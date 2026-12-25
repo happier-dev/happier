@@ -289,7 +289,9 @@ describe('daemon managed Machine Action factory', () => {
         const accountCredentials = { token, encryption: distinctRequester
             ? { type: 'dataKey' as const, machineKey, publicKey, contentRoot } : null };
         const signing = nacl.sign.keyPair();
-        const settings = AccountSettingsSchema.parse({});
+        // A typed command is the person's yes, except where they saved "Ask first".
+        const settings = AccountSettingsSchema.parse(outcome === 'ask-first' ? { actionsSettingsV1: { v: 1,
+            actions: { [MACHINE_PRESET_PREPARE_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli'] } } } } : {});
         const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: distinctRequester ? 1 : null });
         const settingsContent = distinctRequester ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy, kind: 'account_settings', material, payload: settings, randomBytes: nacl.randomBytes,
@@ -573,7 +575,8 @@ describe('daemon managed Machine Action factory', () => {
             const executionAuthorization = rebindRequesterAccountActionContext(projected, requester.authorization);
             const callerContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
                 runtimeAccountId: accountId, actionRequestId: requestId, serverId: configuration.activeServerId,
-                serverIdentityId: 'srv_home', externalActionTarget: authorization.binding.target } satisfies ActionExecutorContext;
+                serverIdentityId: 'srv_home', externalActionTarget: authorization.binding.target,
+                actionsSettings: normalizeActionsSettingsV1(settings.actionsSettingsV1) } satisfies ActionExecutorContext;
             const confirmation = outcome === 'ask-first' ? callerContext : bindPresentUserActionConfirmationV1(actionId, input, callerContext);
             const context = { ...confirmation, externalActionExecutionAuthorization: executionAuthorization,
                 signExternalActionApprovalInput: (args: Parameters<NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>>[0]) =>
@@ -1773,6 +1776,8 @@ describe('daemon managed Machine Action factory', () => {
         { command: 'a command that starts no computer by itself', actionId: 'projects.script.run', home: 'none', outcome: 'refused' },
         { command: 'a terminal the Home accepts', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started' },
         { command: 'a Run the Home accepts', actionId: 'execution.run.start', home: 'accepts', outcome: 'started' },
+        { command: 'a new Session the Home accepts', actionId: 'session.spawn_new', home: 'accepts', outcome: 'started' },
+        { command: 'a new Session the Home leaves to the owner', actionId: 'session.spawn_new', home: 'asks', outcome: 'asked' },
         { command: 'a terminal the Home leaves to the owner', actionId: 'machines.terminal.open', home: 'asks', outcome: 'asked' },
         { command: 'a terminal while the question about a colleague is open', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started', behind: 'a colleague' },
         { command: 'a terminal while the question about their limited token is open', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started', behind: 'a limited token' },

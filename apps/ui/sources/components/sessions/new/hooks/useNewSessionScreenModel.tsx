@@ -252,7 +252,7 @@ import { useNewSessionScreenPreflightState } from '@/components/sessions/new/hoo
 import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
 import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgentScopedPluginSettingsSnapshot';
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
-import { buildNewSessionLaunchStatus } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
+import { buildNewSessionLaunchStatus, describeNewSessionStart } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
 import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
 import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
@@ -5371,12 +5371,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
         ? discoveredConnectedAccountDefaultsBlockLine : null;
     const managedCreationStopping = managedMachineCreationProgress.kind === 'acquiring' && managedMachineCreationProgress.stopping === true;
+    const startingText = describeNewSessionStart(selectedMachineStartsOnSend ? composerMachineName : null);
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
             stopping: managedCreationStopping,
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
-            translate: t,
+            startingText,
             agentStartBlock: agentLaunchRefusal && selectedMachineId
                 ? { text: describeInlineMachineAgentStartRefusal({
                     code: agentLaunchRefusal.code,
@@ -5388,7 +5389,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 }), wrapText: true }
                 : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
@@ -5807,7 +5808,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canCreate: canSend,
             isCreating,
             pendingLaunchAttempt,
-            launchPendingPreviewVisible: launchPresentation === 'machine',
+            launchPendingPreviewText: launchPresentation === 'machine' ? startingText : null,
             providerLaunchError,
             retryProviderLaunch,
             launchApproval: launchApproval.notice,
@@ -5869,7 +5870,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canCreate: canSend,
             isCreating,
             pendingLaunchAttempt,
-            launchPendingPreviewVisible: launchPresentation === 'machine',
+            launchPendingPreviewText: launchPresentation === 'machine' ? startingText : null,
             providerLaunchError,
             retryProviderLaunch,
             launchApproval: launchApproval.notice,

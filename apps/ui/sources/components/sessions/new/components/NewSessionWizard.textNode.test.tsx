@@ -386,7 +386,7 @@ describe('NewSessionWizard', () => {
             promptStore: createNewSessionPromptStore('Build the wizard pending launch state'),
             isCreating: true,
             pendingLaunchAttempt,
-            launchPendingPreviewVisible: true,
+            launchPendingPreviewText: 'Starting session…',
         });
 
         expect(screen.findByProps({ testID: 'new-session-launch-pending-preview' })).toBeTruthy();
@@ -422,7 +422,7 @@ describe('NewSessionWizard', () => {
             // presentation instead of re-deriving it from its own props.
             isCreating: false,
             pendingLaunchAttempt,
-            launchPendingPreviewVisible: true,
+            launchPendingPreviewText: 'Starting session…',
         });
 
         expect(screen.findByProps({ testID: 'new-session-launch-pending-preview-prompt' }).props.children)
@@ -449,7 +449,7 @@ describe('NewSessionWizard', () => {
             // real pending attempt, while its own blocking surface owns the screen.
             isCreating: true,
             pendingLaunchAttempt,
-            launchPendingPreviewVisible: false,
+            launchPendingPreviewText: null,
         });
 
         expect(screen.findByTestId('new-session-launch-pending-preview')).toBeNull();

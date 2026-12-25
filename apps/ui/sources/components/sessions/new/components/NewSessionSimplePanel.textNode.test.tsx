@@ -381,7 +381,7 @@ describe('NewSessionSimplePanel', () => {
                 canCreate={false}
                 isCreating={true}
                 pendingLaunchAttempt={pendingLaunchAttempt}
-                launchPendingPreviewVisible
+                launchPendingPreviewText="Waking studio…"
                 emptyAutocompleteKinds={[]}
                 emptyAutocompleteSuggestions={async () => []}
                 sessionPromptInputMaxHeight={200}
@@ -407,6 +407,7 @@ describe('NewSessionSimplePanel', () => {
         expect(screen.findByProps({ testID: 'new-session-launch-pending-preview' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'new-session-launch-pending-preview-prompt' }).props.children)
             .toBe('Build the pending launch state');
+        expect(screen.findByProps({ testID: 'new-session-launch-pending-preview-status' }).props.children).toBe('Waking studio…');
     });
 
     it('renders the canonical typed Provider launch recovery above the simple composer', async () => {

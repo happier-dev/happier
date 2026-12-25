@@ -273,7 +273,7 @@ export interface NewSessionWizardFooterProps {
     isCreating: boolean;
     pendingLaunchAttempt?: NewSessionLaunchAttempt | null;
     /** Resolved once by `resolveNewSessionLaunchPresentation`; the Wizard only places the card. */
-    launchPendingPreviewVisible?: boolean;
+    launchPendingPreviewText?: string | null;
     providerLaunchError?: ProviderErrorV1 | null;
     retryProviderLaunch?: () => void;
     launchApproval?: NewSessionLaunchApprovalNoticeState | null;
@@ -787,10 +787,10 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                       * Temporary-computer request cannot grow a second
                                       * pending presentation behind its frozen overlay.
                                       */}
-                                    {props.footer.launchPendingPreviewVisible === true
+                                    {props.footer.launchPendingPreviewText != null
                                         && props.footer.pendingLaunchAttempt != null ? (
                                         <View style={{ paddingBottom: theme.space.s8 }}>
-                                            <NewSessionLaunchPendingPreview launchAttempt={props.footer.pendingLaunchAttempt} />
+                                            <NewSessionLaunchPendingPreview launchAttempt={props.footer.pendingLaunchAttempt} statusText={props.footer.launchPendingPreviewText} />
                                         </View>
                                     ) : null}
                                     <PluginContextualResourceStoreProvider>

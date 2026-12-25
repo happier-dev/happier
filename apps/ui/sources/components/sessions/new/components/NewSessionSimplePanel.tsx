@@ -77,12 +77,12 @@ export type NewSessionSimplePanelProps = Readonly<{
     isCreating: boolean;
     pendingLaunchAttempt?: NewSessionLaunchAttempt | null;
     /**
-     * Whether the compact pending card is the active launch presentation,
-     * resolved once by `resolveNewSessionLaunchPresentation`. This layout places
+     * What the compact pending card says while it is the active launch
+     * presentation (null otherwise), resolved once by `resolveNewSessionLaunchPresentation`. This layout places
      * the card; it never re-decides, which is how a Temporary-computer request
      * used to end up with a pending card behind its own blocking surface.
      */
-    launchPendingPreviewVisible?: boolean;
+    launchPendingPreviewText?: string | null;
     providerLaunchError?: ProviderErrorV1 | null;
     retryProviderLaunch?: () => void;
     launchApproval?: NewSessionLaunchApprovalNoticeState | null;
@@ -315,12 +315,10 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
             ),
         }
         : props;
-    const showPendingLaunchPreview = props.launchPendingPreviewVisible === true
-        && props.pendingLaunchAttempt != null;
     // A bottom-anchored composer leaves the screen above it to the card; a centred desktop composer
     // has no such region (its content area is zero-height), so there the card sits in the composer
     // column, directly above the composer, and can never cover it.
-    const pendingLaunchPreview = showPendingLaunchPreview ? (
+    const pendingLaunchPreview = props.launchPendingPreviewText != null && props.pendingLaunchAttempt != null ? (
         <View
             style={{
                 width: '100%',
@@ -330,7 +328,7 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
             }}
         >
             <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                <NewSessionLaunchPendingPreview launchAttempt={props.pendingLaunchAttempt} />
+                <NewSessionLaunchPendingPreview launchAttempt={props.pendingLaunchAttempt} statusText={props.launchPendingPreviewText} />
             </View>
         </View>
     ) : null;

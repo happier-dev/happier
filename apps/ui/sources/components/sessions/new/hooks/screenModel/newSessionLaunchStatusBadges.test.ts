@@ -9,8 +9,13 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 describe('buildNewSessionLaunchStatus', () => {
     let buildNewSessionLaunchStatus: typeof import('./newSessionLaunchStatusBadges').buildNewSessionLaunchStatus;
+    let describeNewSessionStart: typeof import('./newSessionLaunchStatusBadges').describeNewSessionStart;
+    let pendingActivationLineCopy: typeof import('@/components/sessions/pending/pendingActivationLineCopy').pendingActivationLineCopy;
+    let t: typeof import('@/text').t;
     beforeAll(async () => {
-        ({ buildNewSessionLaunchStatus } = await import('./newSessionLaunchStatusBadges'));
+        ({ buildNewSessionLaunchStatus, describeNewSessionStart } = await import('./newSessionLaunchStatusBadges'));
+        ({ pendingActivationLineCopy } = await import('@/components/sessions/pending/pendingActivationLineCopy'));
+        ({ t } = await import('@/text'));
     }, 120_000);
 
     it('states why creation is blocked on the status line, not as a badge, and withdraws it once ready', () => {
@@ -18,14 +23,14 @@ describe('buildNewSessionLaunchStatus', () => {
             isCreating: false,
             disabledReason: 'Selected credentials are unavailable',
             requesterDisclosure: { owner: 'Alice', machine: 'devbox', signIn: 'full' },
-            translate: (key) => key,
+            startingText: 'Starting',
         });
         // The status line above the card carries the cause (left, like a session's status);
         // badges on the right keep only facts with their own detail.
         expect(blocked.line).toEqual({ kind: 'blocked', text: 'Selected credentials are unavailable' });
         expect(blocked.badges.map((badge) => badge.key)).toEqual(['machine-requester-disclosure']);
 
-        expect(buildNewSessionLaunchStatus({ isCreating: false, disabledReason: null, translate: (key) => key }))
+        expect(buildNewSessionLaunchStatus({ isCreating: false, disabledReason: null, startingText: 'Starting' }))
             .toEqual({ line: null, badges: [] });
     });
 
@@ -35,19 +40,19 @@ describe('buildNewSessionLaunchStatus', () => {
         const line = buildNewSessionLaunchStatus({
             isCreating: false, disabledReason: 'Claude · Needs sign-in',
             agentStartBlock: { text: 'Claude needs to sign in on Devbox.', action, secondaryAction },
-            translate: (key) => key,
+            startingText: 'Starting',
         }).line;
         expect(line).toEqual({ kind: 'blocked', text: 'Claude needs to sign in on Devbox.', action, secondaryAction });
         // Once creation is underway, progress replaces the blocker.
-        expect(buildNewSessionLaunchStatus({ isCreating: true, agentStartBlock: { text: 'x', action }, translate: (key) => key }).line)
-            .toEqual({ kind: 'starting', text: 'newSession.startingSession' });
+        expect(buildNewSessionLaunchStatus({ isCreating: true, agentStartBlock: { text: 'x', action }, startingText: 'Starting' }).line)
+            .toEqual({ kind: 'starting', text: 'Starting' });
     });
 
     it('keeps the requester disclosure as a badge with its detail popover', () => {
         const status = buildNewSessionLaunchStatus({
             isCreating: false,
             requesterDisclosure: { owner: 'Alice', machine: 'devbox', signIn: 'full' },
-            translate: (key) => key,
+            startingText: 'Starting',
         });
         expect(status.line).toBeNull();
         expect(status.badges).toEqual([expect.objectContaining({
@@ -58,23 +63,29 @@ describe('buildNewSessionLaunchStatus', () => {
     });
 
     it('says the launch is in progress on the status line while a spawn request is unresolved', () => {
-        const translate = vi.fn((key: string) => key);
         const status = buildNewSessionLaunchStatus({
             isCreating: true,
             disabledReason: 'Selected credentials are unavailable',
-            translate,
+            startingText: 'Starting',
         });
-        expect(status).toEqual({ line: { kind: 'starting', text: 'newSession.startingSession' }, badges: [] });
-        expect(translate).toHaveBeenCalledWith('newSession.startingSession');
+        expect(status).toEqual({ line: { kind: 'starting', text: 'Starting' }, badges: [] });
+    });
+    it('names the sleeping computer while the start wakes it, and only then', () => {
+        const starting = (wakingMachine: string | null) => buildNewSessionLaunchStatus({
+            isCreating: true, startingText: describeNewSessionStart(wakingMachine),
+        }).line?.text;
+        expect(starting('studio')).toBe(pendingActivationLineCopy('waking', 'studio').text);
+        expect(starting(null)).toBe(t('newSession.startingSession'));
+        expect(starting('studio')).not.toBe(starting(null));
     });
     it('says no start beside the card of a creation that is being stopped', () => {
-        expect(buildNewSessionLaunchStatus({ isCreating: true, stopping: true, translate: key => key }).line).toBeNull();
+        expect(buildNewSessionLaunchStatus({ isCreating: true, stopping: true, startingText: 'Starting' }).line).toBeNull();
     });
     it.each(['machine', 'temporary_computer'] as const)('leaves progress to the active %s launch presentation', (launchPresentation) => {
         const status = buildNewSessionLaunchStatus({
             isCreating: true, launchPresentation,
             requesterDisclosure: { owner: 'Alice', machine: 'devbox', signIn: 'full' },
-            translate: key => key,
+            startingText: 'Starting',
         });
         expect(status.line).toBeNull();
         expect(status.badges.map(badge => badge.key)).toEqual(['machine-requester-disclosure']);

@@ -2007,7 +2007,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const asleep = { nativeReady: false, wakeState: 'asleep' as const, newSessionWake: { kind: 'available' as const } };
         const guest = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
             serverIdentityId: homeId, accountId, machineId: 'sleeping-guest', installationId: 'guest-installation',
-            machine: { active: false, managedMachineRef: { homeId, managedId: 'sleeping' }, managedInputRuntime: asleep },
+            machine: { active: false, presenceProtocolVersion: 1, managedMachineRef: { homeId, managedId: 'sleeping' }, managedInputRuntime: asleep },
             actionId: 'session.spawn_new', tokenEpoch: 0,
             execute: async (startInput, { envelope }) => {
                 starts.push({ input: startInput, machineRuntimeDemand: envelope.v === 2 ? envelope.machineRuntimeDemand
@@ -2083,6 +2083,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             send();
             await vi.waitFor(() => expect(starts, JSON.stringify(model().managedMachineDraft?.progress)).toHaveLength(1), { timeout: 30_000 });
             await flushHookEffects();
+            // The person sees that the computer is being woken, on the card of their message.
+            if (input) expect(model().simpleProps.launchPendingPreviewText).toMatch(/^Waking /);
 
             // The App is loaded again, and the draft comes back from the device.
             await hook.unmount();

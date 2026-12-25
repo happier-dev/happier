@@ -181,7 +181,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     isCreating: boolean;
     isTemporaryComputer?: boolean;
     pendingLaunchAttempt?: NewSessionWizardFooterProps['pendingLaunchAttempt'];
-    launchPendingPreviewVisible?: NewSessionWizardFooterProps['launchPendingPreviewVisible'];
+    launchPendingPreviewText?: NewSessionWizardFooterProps['launchPendingPreviewText'];
     providerLaunchError?: NewSessionWizardFooterProps['providerLaunchError'];
     retryProviderLaunch?: NewSessionWizardFooterProps['retryProviderLaunch'];
     launchApproval?: NewSessionWizardFooterProps['launchApproval'];
@@ -597,7 +597,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             isCreating: params.isCreating,
             isTemporaryComputer: params.isTemporaryComputer,
             pendingLaunchAttempt: params.pendingLaunchAttempt,
-            launchPendingPreviewVisible: params.launchPendingPreviewVisible,
+            launchPendingPreviewText: params.launchPendingPreviewText,
             providerLaunchError: params.providerLaunchError,
             retryProviderLaunch: params.retryProviderLaunch,
             launchApproval: params.launchApproval,
@@ -647,7 +647,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.isResumeSupportChecking,
         params.machinePopover,
         params.pendingLaunchAttempt,
-        params.launchPendingPreviewVisible,
+        params.launchPendingPreviewText,
         params.pathPopover,
         params.folderChipState,
         params.onRemoveFolder,

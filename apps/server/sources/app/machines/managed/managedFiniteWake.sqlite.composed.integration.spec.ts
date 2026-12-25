@@ -1660,7 +1660,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(wake.actionOrigin.binding.accountId).toBe(requester.id);
             if (delegated) expect(wake.actionOrigin.binding.custodianAccountId).toBe(requester.id);
             if (!ownerSendOptedOut) await test.check(wake.actionOrigin);
-            expect(await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, wake))).not.toBeNull();
+            // Home decides about a new Session for somebody who doesn't manage the computer, so their sign-in stays out of it.
+            expect(await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, wake)) === null).toBe(sessionInput);
             return { ok: true as const, result: { ok: true, result: {
                 kind: 'accepted', managedId: test.row.id, intentRevision: 1, operation: { operationId: 'native-policy' },
             } } };
@@ -1873,6 +1874,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Run they start', actionId: 'execution.run.start', outcome: 'starts' },
         { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', outcome: 'asks' },
         { command: 'a Run their limited token starts', actionId: 'execution.run.start', token: 'limited', outcome: 'asks' },
+        { command: 'a new Session their limited token starts', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, token: 'limited', outcome: 'starts' },
         { command: 'a terminal a colleague\'s full token opens', actionId: 'machines.terminal.open', token: 'full', by: 'colleague', outcome: 'asks' },
         { command: 'another command of their full token', actionId: 'projects.script.run', token: 'full', outcome: 'stays off' },
         { command: 'a full token with waking off', actionId: 'machines.terminal.open', token: 'full', wakeOnAcceptedMessage: false, outcome: 'stays off' },
@@ -1913,6 +1915,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Run', actionId: 'execution.run.start', input: { sessionId: null, intent: 'delegate',
             backendTarget: { kind: 'backend', backendId: 'claude' }, cwd: '/workspace', instructions: 'Say hello.', permissionMode: 'default',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+        { command: 'a new Session', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: { directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
     ] as const)('starts the sleeping computer made for a member for $command they open in the App, without handing on their sign-in', async ({ actionId, input }) => {
         const test = await setupMemberComputer();
         const { member } = test;
@@ -1942,7 +1946,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
             const request = { v: 1 as const, machineId: test.guest.id, envelope: { v: 1 as const, requestId: test.requestId,
                 target: { kind: 'machine' as const, machineId: test.guest.id },
-                input: actionId === 'machines.terminal.open' ? { ...input, serverId: homeId, machineId: test.guest.id } : input } };
+                input: actionId === 'machines.terminal.open' ? { ...input, serverId: homeId, machineId: test.guest.id }
+                    : actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { ...input, executionTarget: { serverId: homeId, machineId: test.guest.id } } : input } };
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, payload: request, headers });
             expect(minted.statusCode, minted.body).toBe(200);
             expect(minted.json()).not.toHaveProperty('managedFiniteWake');
@@ -1956,7 +1961,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
     it.each([
         { who: 'a colleague', level: 'view', custody: false },
         { who: 'somebody who manages it', level: 'admin', custody: true },
-    ] as const)('leaves the question about a terminal of $who to the right person (their sign-in goes to the controller: $custody)', async ({ level, custody }) => {
+    ] as const)('leaves the question about a terminal, a Run or a new Session of $who to the right person (their sign-in goes to the controller: $custody)', async ({ level, custody }) => {
         const test = await setupMemberComputer();
         // The managing computer would take this person's sign-in, and with it they could answer the question about the start themselves.
         await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'full' } });
@@ -1964,7 +1969,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId, machineId, level: granted,
                 principal: { kind: 'account', accountId: test.colleague.id } }));
         }
-        for (const actionId of ['machines.terminal.open', 'execution.run.start'] as const) {
+        for (const actionId of ['machines.terminal.open', 'execution.run.start', SESSION_SPAWN_NEW_ACTION_ID_V1] as const) {
             const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: test.colleague.id,
                 authentication: { kind: 'account', tokenEpoch: test.colleague.tokenEpoch }, serverIdentityId: homeId,
                 machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
@@ -2307,11 +2312,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 methods.push(request.method);
                 if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
                     const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
-                    if (!carrier?.managedFiniteWake) throw new Error('Expected the original admitted wake carrier');
+                    if (!carrier || !sessionInput && !carrier.managedFiniteWake) throw new Error('Expected the original admitted wake carrier');
                     expect(wake).toMatchObject({ target: test.target, actionOrigin: { token: carrier.token, binding: carrier.binding } });
                     expect(wake.actionOrigin.requesterAccountContext).toBeUndefined();
                     expect(wake.actionOrigin.managedFiniteWake?.requesterAccountContext)
-                        .toEqual(foreignController ? carrier.managedFiniteWake.requesterAccountContext : undefined);
+                        .toEqual(foreignController ? carrier.managedFiniteWake?.requesterAccountContext : undefined);
                     await test.check(wake.actionOrigin);
                     await db.machine.update({ where: { id: test.guest.id }, data: { active: true } });
                     return { ok: true, result: { ok: true, result: { kind: 'accepted', managedId: test.row.id,
@@ -2333,20 +2338,15 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers, payload: { v: 1, machineId: test.guest.id, envelope } });
-            if (controllerAccessUnresolved) {
-                expect(minted.statusCode, minted.body).toBe(409);
-                expect(minted.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
-                expect(methods).toEqual([]);
-                return;
-            }
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            if (!root.managedFiniteWake) throw new Error('Actual Home must supply the controller custody recipient');
+            // A new Session of somebody who doesn't manage the computer takes no sign-in to its controller.
+            expect(root.managedFiniteWake === undefined).toBe(sessionInput);
             carrier = { ...root,
                 requesterAccountContext: { kind: 'installation_sealed_v1', installationId: root.binding.installationId, ciphertext: 'guest_box' },
-                managedFiniteWake: { ...root.managedFiniteWake, requesterAccountContext: {
+                ...(root.managedFiniteWake ? { managedFiniteWake: { ...root.managedFiniteWake, requesterAccountContext: {
                     kind: 'installation_sealed_v1', installationId: root.managedFiniteWake.target.controller.installationId, ciphertext: 'controller_box',
-                } } };
+                } } } : {}) };
             const result = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
                 payload: { v: 1, machineId: test.guest.id, envelope, executionAuthorization: carrier } });
             if (boundaryErrors.length > 0) throw boundaryErrors[0];

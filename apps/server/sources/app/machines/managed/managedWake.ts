@@ -54,7 +54,7 @@ import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessio
 import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
-import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
+import { isManagedWakeOwnPressActionId, isManagedWakeStartedForRequesterActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { hasManagedWakeAuthority, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
@@ -85,9 +85,9 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     if (!row) return null;
     try { await assertManagedWakeOriginCurrentInternalInTx(tx, { row, target, actionOrigin: input.actionOrigin }, binding); }
     catch (error) { if (error instanceof ManagedMachineError) return null; throw error; }
-    // A terminal or a Run of somebody who doesn't manage the computer takes no sign-in along: with it they would answer the
+    // A terminal, a Run or a new Session of somebody who doesn't manage the computer takes no sign-in along: with it they would answer the
     // question about the start themselves. The controller asks Home under its own Account instead, and Home decides.
-    if (isManagedWakeOwnPressActionId(binding.actionId)
+    if (isManagedWakeStartedForRequesterActionId(binding.actionId)
         && await resolveManagedMachineRoleInTx(tx, row, binding.accountId) !== 'manage') return null;
     const controller = input.controller && input.controller.custodianAccountId === row.custodianAccountId
         ? input.controller

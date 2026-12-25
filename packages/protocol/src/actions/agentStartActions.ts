@@ -164,6 +164,11 @@ export function isManagedWakeOwnPressActionId(actionId: string): boolean {
     || isAgentStartActionV1(actionId) && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 
+/** The commands whose start another person's managing computer carries out under its own Account, as Home decides: a terminal, a Run or a new Session. */
+export function isManagedWakeStartedForRequesterActionId(actionId: string): boolean {
+  return isManagedWakeOwnPressActionId(actionId) || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+}
+
 /** Work that keeps the requester's sign-in on the Machine and reads their Account content there. */
 export function readsAccountContentOnMachineV1(actionId: string): boolean {
   return isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId) || actionId === SESSION_HANDOFF_ACTION_ID_V1

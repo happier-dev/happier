@@ -174,7 +174,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'canCreate'
         | 'isCreating'
         | 'pendingLaunchAttempt'
-        | 'launchPendingPreviewVisible'
+        | 'launchPendingPreviewText'
         | 'providerLaunchError'
         | 'retryProviderLaunch'
         | 'launchApproval'

@@ -11104,13 +11104,21 @@ with their own full API token: creating that token was their yes. A limited
 token, an Agent or another person that asks for one doesn't. Programs a person
 runs on their computer with their own sign-in count as that person.
 
-On a computer that a Team Preset made for a member, a terminal or a Run that this
-member presses, or starts with their full token, counts the same way. A
-colleague's, and that of the member's limited token or Agent, asks the person who
-manages the computer; only that person answers. So their sign-in never goes to
-the managing computer: it asks Home under its own Account, and Home decides from
-the verified request (`startsWithoutRequesterSignIn`). An open question holds up
-nobody else's start.
+On a computer that a Team Preset made for a member:
+
+- A message in the member's own Session starts it without a question, whoever may
+  write there.
+- The member's own new Session starts it, also one that their Agent or a limited
+  token may start: it counts like a message. So does a terminal or a Run that this
+  member presses or starts with their full token.
+- A colleague's new Session, terminal or Run asks the person who manages the
+  computer; only that person answers. A terminal or a Run of the member's limited
+  token or Agent asks them too.
+
+So the sign-in of somebody who doesn't manage the computer never goes to the
+managing computer for such a start: it asks Home under its own Account, and Home
+decides from the verified request (`startsWithoutRequesterSignIn`). An open
+question holds up nobody else's start.
 
 This question exists only where another computer manages the machine. For one the
 Home runs itself (`startHomeRunMachine`), `wakeOnAcceptedMessage` is the yes: whoever

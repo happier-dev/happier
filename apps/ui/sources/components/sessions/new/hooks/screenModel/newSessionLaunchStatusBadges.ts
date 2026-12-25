@@ -2,6 +2,8 @@ import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/age
 import { buildRequesterDisclosureStatusBadge } from '@/components/machines/managed/managedComposerBadges';
 import type { RequesterDisclosureModel } from '@/components/machines/managed/RequesterDisclosure';
 import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { pendingActivationLineCopy } from '@/components/sessions/pending/pendingActivationLineCopy';
+import { t } from '@/text';
 import type { NewSessionLaunchPresentation } from '../../modules/newSessionLaunchPresentation';
 
 type NewSessionLaunchStatusParams = Readonly<{
@@ -14,7 +16,8 @@ type NewSessionLaunchStatusParams = Readonly<{
     /** The chosen agent cannot start on the chosen machine: that cause leads the line, with its own actions. */
     agentStartBlock?: (AgentSessionStartBlockLine & { wrapText?: boolean }) | null;
     requesterDisclosure?: RequesterDisclosureModel;
-    translate: (key: 'newSession.startingSession') => string;
+    /** What an unresolved start is doing (`describeNewSessionStart`). */
+    startingText: string;
 }>;
 
 /**
@@ -36,12 +39,17 @@ export type NewSessionLaunchStatus = Readonly<{
     badges: ReadonlyArray<AgentInputStatusBadge>;
 }>;
 
+/** What an unresolved start is doing: waking the sleeping computer it was sent to, then starting the Session there. */
+export function describeNewSessionStart(wakingMachineName: string | null): string {
+    return wakingMachineName === null ? t('newSession.startingSession') : pendingActivationLineCopy('waking', wakingMachineName).text;
+}
+
 export function buildNewSessionLaunchStatus(params: NewSessionLaunchStatusParams): NewSessionLaunchStatus {
     const badges: ReadonlyArray<AgentInputStatusBadge> = params.requesterDisclosure
         ? [buildRequesterDisclosureStatusBadge(params.requesterDisclosure)] : [];
     if (params.isCreating) {
         return { line: params.stopping || params.launchPresentation && params.launchPresentation !== 'none'
-            ? null : { kind: 'starting', text: params.translate('newSession.startingSession') }, badges };
+            ? null : { kind: 'starting', text: params.startingText }, badges };
     }
     // One cause, one line: the agent's own start block (with its actions) says why the launch is disabled.
     if (params.agentStartBlock) return { line: { kind: 'blocked', ...params.agentStartBlock }, badges };

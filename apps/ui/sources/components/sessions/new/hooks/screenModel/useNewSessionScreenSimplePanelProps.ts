@@ -56,7 +56,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'canCreate'
         | 'isCreating'
         | 'pendingLaunchAttempt'
-        | 'launchPendingPreviewVisible'
+        | 'launchPendingPreviewText'
         | 'providerLaunchError'
         | 'retryProviderLaunch'
         | 'launchApproval'

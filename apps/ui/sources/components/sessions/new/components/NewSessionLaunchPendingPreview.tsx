@@ -5,7 +5,6 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
-import { t } from '@/text';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 
 /**
@@ -17,6 +16,8 @@ import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/
  */
 export function NewSessionLaunchPendingPreview(props: Readonly<{
     launchAttempt: NewSessionLaunchAttempt | null | undefined;
+    /** What the start is doing, in the same words as the status line. */
+    statusText: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     if (!props.launchAttempt) {
@@ -28,7 +29,7 @@ export function NewSessionLaunchPendingPreview(props: Readonly<{
 
     return (
         <View
-            accessibilityLabel={t('newSession.startingSession')}
+            accessibilityLabel={props.statusText}
             accessibilityRole="progressbar"
             testID="new-session-launch-pending-preview"
             style={{
@@ -60,7 +61,7 @@ export function NewSessionLaunchPendingPreview(props: Readonly<{
                         color: theme.colors.text.secondary,
                     }}
                 >
-                    {t('newSession.startingSession')}
+                    {props.statusText}
                 </Text>
             </View>
             <View

@@ -25,7 +25,7 @@ import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/tr
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
+import { isManagedWakeStartedForRequesterActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { logger } from '@/ui/logger';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
@@ -238,12 +238,12 @@ async function serializeNativeCredentialWrite<T>(homeId: string, managedId: stri
 }
 
 /**
- * Another person's terminal or Run that came without their sign-in. This computer then asks Home under its own Account, and
+ * Another person's terminal, Run or new Session that came without their sign-in. This computer then asks Home under its own Account, and
  * Home decides from the verified request: start by itself, or ask this computer's owner first.
  */
 function startsWithoutRequesterSignIn(actionOrigin: ExternalActionExecutionAuthorizationV1): boolean {
     return actionOrigin.managedFiniteWake?.requesterAccountContext === undefined
-        && isManagedWakeOwnPressActionId(actionOrigin.binding.actionId);
+        && isManagedWakeStartedForRequesterActionId(actionOrigin.binding.actionId);
 }
 
 export function createDaemonManagedMachineActionAdapter(params: ManagedMachineActionAdapterParams) {
