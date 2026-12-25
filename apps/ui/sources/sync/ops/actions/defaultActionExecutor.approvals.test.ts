@@ -2127,9 +2127,11 @@ describe('createDefaultActionExecutor approvals', () => {
 
     it('refuses a self-name proposal borrowing an unrelated read carrier', async () => {
         const { artifactId } = await invitationApproval('account.name.set', true, true, 'teams.list');
+        const refused = { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' } };
+        // Its signature can never become valid, so the refusal ends the request.
         expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context()))
-            .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'approval_stale' });
-        expectReusableApproval(artifactId);
+            .toMatchObject({ ok: true, result: { ok: true, status: 'failed', execution: refused } });
+        expect(persistedApproval(artifactId)).toMatchObject({ status: 'failed', execution: refused });
         expect(homes.requestsFor('/v1/account/profile').filter(request => request.input !== null)).toEqual([]);
         expect(outgoing).toEqual([]);
     });
