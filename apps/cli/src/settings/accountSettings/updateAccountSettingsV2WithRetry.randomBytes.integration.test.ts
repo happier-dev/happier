@@ -1,20 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { projectPath } from '@/projectPath';
 
-const nodeRequire = createRequire(import.meta.url);
-
-function resolveTsxLoaderPath(): string {
-  const tsxPkgJsonPath = nodeRequire.resolve('tsx/package.json');
-  return join(dirname(tsxPkgJsonPath), 'dist', 'esm', 'index.mjs');
-}
-
 describe('updateAccountSettingsV2WithRetry source-mode random bytes', () => {
-  it('updates encrypted account settings successfully when executed via tsx source mode', () => {
+  it('updates encrypted account settings successfully when run from source', () => {
     const cliProjectDir = projectPath();
     const script = `
 import { accountSettingsParse, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
@@ -75,13 +68,10 @@ console.log(JSON.stringify({
 
     const result = spawnSync(
       process.execPath,
-      ['--import', resolveTsxLoaderPath(), '--input-type=module', '-e', script],
+      ['--conditions=happier-source', '--import', pathToFileURL(join(cliProjectDir, '../../packages/cli-common/registerSourceRuntime.mjs')).href,
+        '--input-type=module', '-e', script],
       {
         cwd: cliProjectDir,
-        env: {
-          ...process.env,
-          TSX_TSCONFIG_PATH: join(cliProjectDir, 'tsconfig.json'),
-        },
         encoding: 'utf-8',
       },
     );
