@@ -10,7 +10,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { materializeNextPendingMessage, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
+import { discardPendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -340,6 +340,17 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect(await readOccurrence(secondAccepted.message.id)).toMatchObject({ reactionWithdrawn: true });
             expect(await readOccurrence(firstAccepted.message.id)).not.toHaveProperty('reactionWithdrawn');
             expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+
+            // The Agent refused this wake: its row is discarded, but the transcript already shows it.
+            expect((await react(next, thumbRequest)).statusCode).toBe(200);
+            const refused = await claim();
+            if (!refused?.ok || !refused.didMaterialize) throw new Error(`Expected the refused reaction claim: ${JSON.stringify(refused)}`);
+            const { localId } = refused.message;
+            const { seq } = await db.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } }, select: { seq: true } });
+            const shown = await db.sessionMessage.create({ data: { sessionId, seq, localId, messageRole: 'user', content: claimedContent } });
+            await discardPendingMessage({ actorUserId: owner.id, sessionId, localId, authentication, reason: 'refused' });
+            expect(await remove()).toEqual({ facts: [], wakeStatus: 'removed' });
+            expect(await readOccurrence(shown.id)).toMatchObject({ reactionWithdrawn: true });
         });
     });
 });

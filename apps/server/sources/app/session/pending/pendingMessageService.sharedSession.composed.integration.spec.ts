@@ -9696,6 +9696,29 @@ describe("pendingMessageService (shared sessions)", () => {
             ok: true, outcome: 'removed', pendingCount: 0, pendingBlockedCount: 0,
         });
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: rejectedId } })).toBe(1);
+        // Under "Not sent" the row is discarded while the transcript keeps the message. As with Re-queue, the row decides.
+        const discardAdmitted = async (localId: string, seq: number, reason: 'refused' | 'dismissed') => {
+            await enqueuePendingMessage({ ...request, localId, ciphertext: localId });
+            await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
+            await createCommittedTranscriptMessage({ sessionId: session.id, localId, seq, messageRole: 'user', ciphertext: localId });
+            if (reason === 'refused') {
+                await discardPendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, reason: 'cloud_permission_policy_unsupported' });
+                return;
+            }
+            await blockPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId, reason: 'delivery_outcome_uncertain' });
+            await dismissPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId });
+        };
+        const notSentId = `not-sent-${randomUUID()}`;
+        await discardAdmitted(notSentId, 3, 'refused');
+        await expect(deletePendingMessage({ ...request, localId: notSentId })).resolves.toMatchObject({
+            ok: true, outcome: 'removed', pendingCount: 0, pendingBlockedCount: 0,
+        });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: notSentId } })).toBe(0);
+        const dismissedId = `dismissed-${randomUUID()}`;
+        await discardAdmitted(dismissedId, 4, 'dismissed');
+        expect(await db.sessionPendingMessage.findFirst({ where: { sessionId: session.id, localId: dismissedId } }))
+            .toMatchObject({ status: 'discarded', discardedReason: 'dismissed_uncertain' });
+        await expect(deletePendingMessage({ ...request, localId: dismissedId })).resolves.toMatchObject({ ok: true, outcome: 'already_delivered' });
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const removedId = `route-withdraw-${randomUUID()}`;
             await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: removedId, ciphertext: 'route-original' });

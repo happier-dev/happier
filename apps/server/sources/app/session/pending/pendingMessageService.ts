@@ -4048,7 +4048,8 @@ type QueuedInput = Readonly<{ sessionId: string; actorUserId: string; localId: s
 /** Withdraw the admitted occurrence retained by the authenticated reactor's fact. */
 export async function withdrawSessionReactionWakeInTx(tx: Tx, input: QueuedInput): Promise<PendingMessageWithdrawOutcomeV1> {
     const outcome = await withdrawQueuedInputInTx(tx, input, "reaction-wake-withdrawal");
-    if (outcome === 'already_delivered') {
+    // A refused wake is taken back although the transcript already shows it.
+    if (outcome !== 'delivery_unknown') {
         await markWithdrawnReactionWakeInTx(tx, input);
     }
     return outcome;
@@ -4161,8 +4162,10 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
     if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
         ...(withdraw ? { outcome: 'already_delivered' as const } : {}) } as const;
     // Host admission writes the user transcript before provider acceptance.
-    // Pending custody, or its terminal delivery resolution, decides withdrawal.
-    if (alreadyDelivered && (!existing || existing.status !== 'queued'
+    // Pending custody, or its terminal delivery resolution, decides withdrawal. A discarded row that
+    // Re-queue would send again was not delivered.
+    if (alreadyDelivered && (!existing || existing.status !== 'queued' && (existing.replyProgress !== null
+            || isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason))
         || readStoredSessionMessageDeliveryResolutionV1(alreadyDelivered.deliveryResolution) !== null)) {
         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome: 'already_delivered' } as const;
     }
