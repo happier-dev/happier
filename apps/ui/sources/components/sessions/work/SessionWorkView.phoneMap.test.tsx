@@ -12,6 +12,7 @@ import { createPlainSessionByIdResponseFixture, createSessionListRenderableSessi
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { selectSessionReportSubtree } from './reportSubtree';
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -298,6 +299,65 @@ describe('phone Work List → Map', () => {
             await connection.dispose();
         }
     });
+    it('knows its crew after a reload, when only the short list rows of the members were read', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+        const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { createSessionReadBatchHttpBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { sync } = await import('@/sync/syncEngine');
+        const members = ['Critic', 'Builder', 'Writer'];
+        const work = (roles: object) => ({ sessionRolesV1: SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, notes: '', ...roles }) });
+        const metadata = { path: '/work/tidebook', host: 'laptop' };
+        const lead = createPlainSessionWithDisplayRecordFixture({ id: 'lead', metadata: { ...metadata, work: work({ crew: {
+            source: { kind: 'account' }, rows: members.map(label => ({ rowId: label, as: 'session', label, job: 'Work' })) } }) } });
+        const records = [lead, ...members.map(title => createPlainSessionWithDisplayRecordFixture({ id: `s-${title}`, manager: { sessionId: 'lead' },
+            metadata: { ...metadata, work: work({ startedCrewRow: { rowId: title, title, job: 'Work' } }) } }))];
+        const persisted = createSessionMetadataHttpBoundary(() => ({}));
+        for (const record of records) persisted.replaceSession(record.id, record);
+        const transport = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions'
+            ? Response.json({ sessions: records.map(createCompactSessionListRowFixture), hasNext: false, nextCursor: null })
+            : persisted.handle(request.url, { method: request.method, headers: request.headers })
+                ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined);
+        const account = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://work-crew-reload.test', accountId: 'account', currentAccount: true }],
+            route: request => transport.handle(request) });
+        const initial = storage.getState();
+        const batches = () => account.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await account.restoreActiveConnection();
+            const { id: serverId, serverUrl } = account.homes.owner!;
+            const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+            await ensureSessionDraftRepositoryHydrated(getActiveServerAccountScope()!);
+            await sync.refreshSessions({ awaitSessionListHydration: true });
+            await sync.ensureSessionVisibleForMessageRoute('lead', { serverId, hydrateMessages: false });
+            expect(Object.keys(storage.getState().sessions)).not.toContain('s-Critic');
+            const before = batches().length;
+            screen = await renderScreen(<WorkHost serverId={serverId} />, {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+            });
+            await waitForHomeGovernance(() => {
+                for (const title of members) expect(screen!.findHostByTestId(`session-crew-open:session:s-${title}`)).not.toBeNull();
+            });
+            // One read for all of them, however many there are, and none for a panel that is opened again.
+            expect(batches().length - before).toBe(1);
+            await screen.unmount();
+            screen = await renderScreen(<WorkHost serverId={serverId} />, {
+                wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+            });
+            expect(screen.findHostByTestId('session-crew-open:session:s-Critic')).not.toBeNull();
+            expect(batches().length - before).toBe(1);
+        } finally {
+            await screen?.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
+            await account.dispose();
+        }
+    });
+
     it('submits a blocking Side Conversation question from the parent composer tray', async () => {
         const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');

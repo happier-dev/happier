@@ -365,7 +365,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const archivedReports = useSessionArchivedReports({ sessionId: props.sessionId, serverId: sessionServerId, enabled: demandWork });
     const archivedCount = projection?.archivedSessions.length ?? 0;
     // Live Sessions can appear in the list or map. Archived row content follows the list's disclosure.
-    useWorkReportContentDemand(projection?.sessions, sessionServerId, demandWork);
+    const hasCrew = roles?.crew !== undefined && stepRunId === null;
+    useWorkReportContentDemand(projection?.sessions, sessionServerId, demandWork, hasCrew);
     const summary = projection?.summary ?? null;
     // The digest is a coordinator's (C1 R12): the same derived fact as the list's row mark, never a role or stored flag.
     const isCoordinator = deriveSessionCoordinatorV1({
@@ -384,7 +385,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
         archivedLoading: archivedReports.loading,
     });
     // The invitation is for a Session that never started anything: an archived child is something it did.
-    const hasCrew = roles?.crew !== undefined && stepRunId === null;
     const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null && !hasCrew;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
     const closeDetailsTab = pane.closeDetailsTab;
