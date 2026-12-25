@@ -242,7 +242,7 @@ export async function openTeamCredentialQuotaBroker(
                 accountId: input.actorAccountId, sessionId,
             });
             if (!selected.ok) return { ok: false, reasonCode: 'resource_forbidden' } as const;
-            if (selected.binding?.deliveryMode !== 'brokered' || !selected.binding.resourceId) {
+            if (!selected.binding?.resourceId || selected.binding.deliveryMode !== 'brokered') {
                 return { ok: false, reasonCode: 'not_bound' } as const;
             }
             request = { v: 4, resourceId: selected.binding.resourceId, initiatorMachineId, consumer: { kind: 'quota_read', sessionId } };
@@ -400,5 +400,5 @@ export async function openTeamCredentialQuotaBroker(
     input.signal.throwIfAborted();
     const failure = routed.find(result => 'ok' in result);
     if (failure && 'ok' in failure) return failure;
-    return { ok: true, routes: routed.filter(result => !('ok' in result)), plainWindows, freshness, ...(selection ? { selection } : {}) };
+    return { ok: true, routes: routed.filter((result): result is ProviderBrokerQuotaRouteV4 => !('ok' in result)), plainWindows, freshness, ...(selection ? { selection } : {}) };
 }
