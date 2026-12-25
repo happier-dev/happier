@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
+import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
 
 it('refuses a foreign Environment receipt before yielding any row from its page', async () => {
     const { deployment } = createDeploymentReceiptDetailV1();
@@ -28,6 +28,33 @@ it('carries the observed stopped incumbent through the canonical private receipt
     body.machineResults = [{ ...machine, incumbentStopped: false }];
     expect(await read()).not.toHaveProperty('cancellationConsequence');
     expect(opens).toBe(2);
+});
+
+it('reads a receipt again when a deploy saved its next step in between, and refuses content that never matches', async () => {
+    const { deployment, content } = createDeploymentReceiptDetailV1();
+    let saved = deployment.contentBodyVersion;
+    let metadataReads = 0;
+    const read = (saveWhileReading: () => void) => readDeploymentReceiptForHost({ environmentId: deployment.environmentId,
+        deploymentId: deployment.id, context: {} }, {
+        async readMetadata() { metadataReads++; return { ok: true, deployment: { ...deployment, state: 'running', contentBodyVersion: saved } }; },
+        async open() { saveWhileReading(); return { artifactId: deployment.contentArtifactId,
+            revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: saved },
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Candidate' }, body: JSON.stringify(content) }; },
+        async assertCurrent() {},
+    });
+    let saves = 1;
+    expect(await read(() => { if (saves-- > 0) saved++; })).toMatchObject({ deployment: { contentBodyVersion: saved } });
+    expect(metadataReads).toBe(2);
+    metadataReads = 0;
+    const stale = readDeploymentReceiptForHost({ environmentId: deployment.environmentId, deploymentId: deployment.id, context: {} }, {
+        async readMetadata() { metadataReads++; return { ok: true, deployment }; },
+        async open() { return { artifactId: deployment.contentArtifactId,
+            revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: deployment.contentBodyVersion + 1 },
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Candidate' }, body: JSON.stringify(content) }; },
+        async assertCurrent() {},
+    });
+    await expect(stale).rejects.toMatchObject({ code: 'deployment_conflict' });
+    expect(metadataReads).toBe(2);
 });
 
 it('distinguishes possible interruption during activation from the earlier build phase', async () => {

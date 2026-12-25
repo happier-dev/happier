@@ -237,12 +237,13 @@ function createHttpHarness(accountId: string, readChanges?: (after: number) => r
         return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
 
+    const readStoredTexts = () => [...stored.values()].map(row => JSON.stringify(decodePlainArtifactStoredContent(String(row.body))));
     const readStoredHeaders = () => [...stored.values()].map(row => {
         const header = decodePlainArtifactStoredContent(String(row.header));
         if (!isRecord(header)) throw new Error('Expected a plain notice header');
         return header;
     });
-    return { stored, counts, project, readStoredHeaders, restore: () => { get.mockRestore(); post.mockRestore(); request.mockRestore(); } };
+    return { stored, counts, project, readStoredHeaders, readStoredTexts, restore: () => { get.mockRestore(); post.mockRestore(); request.mockRestore(); } };
 }
 
 afterEach(() => {
@@ -440,6 +441,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                 resolved: false,
                 title: `Field Guide ${environment.content!.name}: app needs attention`,
             });
+            expect(http.readStoredTexts()[0]).toContain('app runs on Production server, but its health check fails.');
 
             // Transition down -> up recovers the alert.
             harness.setHealth(harness.handles[0]!, 'up');
@@ -450,6 +452,12 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                 resolved: false,
                 title: `Field Guide ${environment.content!.name}: app recovered`,
             });
+            expect(http.readStoredTexts()[0]).toContain('app runs again on Production server.');
+
+            harness.setHealth(harness.handles[1]!, 'down', 'stopped');
+            await attachment.settled();
+            expect(http.readStoredHeaders()[1]).toMatchObject({ title: `Field Guide ${environment.content!.name}: worker stopped` });
+            expect(http.readStoredTexts()[1]).toContain('worker stopped on Production server.');
 
             const writesAfterRecovery = http.counts.artifactWrites;
             const labelsAfterRecovery = http.counts.machineLabelReads;
@@ -557,6 +565,8 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             await attachment.settled();
             expect(phases()).toEqual(['open']);
             expect(http.readStoredHeaders()[0]).toMatchObject({ title: `Field Guide ${environment.content!.name}: db ${down === 'stopped' ? 'stopped' : 'needs attention'}` });
+            expect(http.readStoredTexts()[0]).toContain(down === 'stopped' ? 'db stopped on Production server.'
+                : 'db runs on Production server, but its health check fails.');
 
             harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
             health.adopt(database('unknown', 'running_unverified', 3));

@@ -127,6 +127,14 @@ const isOnlyStopped = (aggregate: Pick<ReturnType<DeploymentHealthAggregateLease
     aggregate.degraded === 0 && aggregate.members.every(member => member.evidence.every(evidence =>
         evidence.status !== 'down' || evidence.expectedDown === 'stop' || evidence.reason === 'stopped'));
 
+const noMachineName = 'a machine without a name';
+
+/** One sentence a person can act on; the reading's own codes stay with the service page. */
+const serviceOutageText = (name: string, machine: string, { health, native }: Pick<MachineServiceRowV1, 'health' | 'native'>) =>
+    health?.reason === 'stopped' ? `${name} stopped on ${machine}.`
+        : native?.phase === 'running' && native.readiness === 'not_ready' ? `${name} runs on ${machine}, but its health check fails.`
+            : `${name} is ${health?.status ?? 'down'} on ${machine}.`;
+
 const serviceHealthSubjectKey = (subject: ServiceHealthNoticeSubject) =>
     JSON.stringify(healthAlertIdentityTupleV1(subject));
 
@@ -578,12 +586,15 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     ...recovery,
                     // Without a check the evidence stays "unknown" although it runs again: a recovery says that, not the reading.
                     body: [...recovered ? [`Running again on ${[...new Set(aggregate.members.filter(member => member.roles.includes('runtime'))
-                        .map(member => labels.get(member.machineId) ?? 'a machine without a name'))].join(', ')}.`]
+                        .map(member => labels.get(member.machineId) ?? noMachineName))].join(', ')}.`]
                         : aggregate.members.flatMap(member => member.evidence.filter(evidence => evidence.status !== 'up' && evidence.expectedDown !== 'stop')
-                        .map(evidence => {
-                            const names = evidence.role === 'runtime' ? affectedRows.filter(row => row.deployment?.service.machineId === member.machineId)
-                                .map(row => row.name) : [];
-                            return `${labels.get(member.machineId) ?? 'Machine name unavailable'} ${evidence.role}${names.length ? ` (${names.join(', ')})` : ''}: ${evidence.status}${evidence.reason ? ` (${evidence.reason})` : ''}.`;
+                        .flatMap(evidence => {
+                            const machine = labels.get(member.machineId) ?? noMachineName;
+                            if (evidence.status === 'unknown') return [`The state on ${machine} can't be read right now.`];
+                            if (evidence.role === 'edge') return [`The edge ${machine} is ${evidence.status}.`];
+                            const affected = affectedRows.filter(row => row.deployment?.service.machineId === member.machineId);
+                            return affected.length ? affected.map(row => serviceOutageText(row.deployment?.service.composeService ?? row.name, machine, row))
+                                : [evidence.reason === 'stopped' ? `A service stopped on ${machine}.` : `A service is ${evidence.status} on ${machine}.`];
                         })),
                         ...(alertDelivery?.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${alertDelivery.code}).`] : []),
                     ].join(' '),
@@ -617,7 +628,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         let mayHaveOpenNotice = false;
         let stopped = false;
         const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery) => {
-            const { health, native } = row;
+            const { health } = row;
             // As above: a service without a check recovers from a stop by running again.
             const runsAgain = stopped && isDeploymentServiceRunningWithoutCheckV1(health?.status, health?.reason);
             if (!isCurrent() || !health || health.status === 'unknown' && !runsAgain || health.expectedDown === 'stop') return;
@@ -651,13 +662,12 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                         machine: { serverId: input.serverId, machineId: subject.machineId },
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: subject.environmentId } },
-                    title: `${subjectName}: ${subject.composeService} ${recovered ? 'recovered' : 'needs attention'}`,
+                    title: `${subjectName}: ${subject.composeService} ${recovered ? 'recovered' : health.reason === 'stopped' ? 'stopped' : 'needs attention'}`,
                     type: !recovered && fresh.environment.protection === 'production' ? 'blocked' : 'update',
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
                     ...recovery,
-                    body: [`${labels.get(subject.machineId) ?? 'Machine name unavailable'}: ${row.name}. Service health: ${health.status}.`,
-                        ...(native ? [`Readiness: ${native.readiness.replaceAll('_', ' ')}.`] : []),
-                        ...(native ? [`Native phase: ${native.phase.replaceAll('_', ' ')}.`] : []),
+                    body: [recovered ? `${subject.composeService} runs again on ${labels.get(subject.machineId) ?? noMachineName}.`
+                        : serviceOutageText(subject.composeService, labels.get(subject.machineId) ?? noMachineName, row),
                         ...(alertDelivery?.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${alertDelivery.code}).`] : []),
                     ].join(' '),
                     signal,

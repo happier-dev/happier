@@ -187,9 +187,20 @@ export async function readDeploymentReceiptForHost(
             Promise<Extract<import('zod/mini').infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>>;
     }>,
 ): Promise<DeploymentReceiptDetailV1> {
-    const detail = await host.readMetadata(request);
-    if (detail.deployment.id !== request.deploymentId || detail.deployment.environmentId !== request.environmentId) {
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+    let failedRead: Readonly<{ version: string; error: unknown }> | undefined;
+    for (;;) {
+        const { deployment } = await host.readMetadata(request);
+        if (deployment.id !== request.deploymentId || deployment.environmentId !== request.environmentId) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+        }
+        const version = `${deployment.contentArtifactId}/${deployment.contentHeaderVersion}/${deployment.contentBodyVersion}`;
+        if (failedRead?.version === version) throw failedRead.error;
+        try {
+            return await openDeploymentReceiptForHost(deployment, request.context, host);
+        } catch (error) {
+            // A running deploy saves its steps: content saved between the two reads belongs to the next metadata.
+            if (!(error instanceof Error) || !('code' in error) || error.code !== 'deployment_conflict') throw error;
+            failedRead = { version, error };
+        }
     }
-    return openDeploymentReceiptForHost(detail.deployment, request.context, host);
 }

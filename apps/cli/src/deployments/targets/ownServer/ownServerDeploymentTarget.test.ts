@@ -159,7 +159,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
 import { createDaemonDeploymentChildExecutor } from '../../deploymentChild';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
+import { DeploymentChildRpcV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol';
 import { createCliDeploymentActionDeps } from '../../createCliDeploymentActionDeps';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -4627,6 +4627,18 @@ describe('own-server target at the Action host boundary', () => {
                 expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names).toContain(database);
                 return;
             }
+            /** What the observers of the version being replaced say while Happier replaces it: its own stop is no outage. */
+            const followReplacedServices = () => {
+                const rows = mounted.registry.projectManagedServices.machineServiceRows;
+                const seen: MachineServiceRowV1['health'][] = [];
+                const observation = rows.subscribe('machine-a', mounted.registry.projectManagedServices.listProjectServices()
+                    .filter(handle => handle.kind === 'environment' && !incumbentServices.has(handle)), change => { if (change.row) seen.push(change.row.health); });
+                return () => {
+                    observation.dispose();
+                    expect(seen).toContainEqual(expect.objectContaining({ expectedDown: 'stop' }));
+                    expect(seen.filter(health => health?.status === 'down' && health.expectedDown !== 'stop')).toEqual([]);
+                };
+            };
             if (startFirst || replaceRoute) {
                 phase('seed-incumbent');
                 if (scenario === 'stop_first_route_tunnel') environment.content.ingress = { kind: 'cloudflareTunnel' };
@@ -4928,9 +4940,11 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
                 const previous = incumbentNativeIds;
                 const previousNetworks = await docker.readNetworkIds();
+                const assertOwnStopsExpected = followReplacedServices();
                 const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true, state: 'running' });
+                assertOwnStopsExpected();
                 const current = await docker.readContainerIds();
                 expect(previous.length).toBeGreaterThan(0);
                 if (replacesStartFirst) {
@@ -4951,6 +4965,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
                 const before = (await docker.readInvocations()).length;
                 phase('start-first-member');
+                const assertOwnStopsExpected = followReplacedServices();
                 const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 phase('start-first-settled');
@@ -4967,6 +4982,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(native.some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
                 } else {
                     expect(result, result.ok ? 'activated' : result.errorCode).toMatchObject({ ok: true, state: 'running' });
+                    assertOwnStopsExpected();
                     expect(stop).toBeGreaterThanOrEqual(0);
                     expect(before + stop).toBeGreaterThanOrEqual(routeWrites[0]!);
                     expect(native[stop]!.args).toEqual(['container', 'stop', ...incumbentNativeIds]);

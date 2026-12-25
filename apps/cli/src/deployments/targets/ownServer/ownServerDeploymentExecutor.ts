@@ -1546,6 +1546,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 await markCommit();
                 activated = true;
             };
+            const markOwnStops = createOwnServerExpectedStops({ owner: prepared.runtime.projectManagedServices,
+                homeServerIdentityId: prepared.homeServerIdentityId, machineId: host.machineId,
+                environmentId: receipt.deployment.environmentId });
             try {
                 if (input.phase !== 'activate') await prepared.stageOutput?.beginStep({ stepId: input.phase });
                 const rendered = await prepared.project.render({ signal: snapshot.signal });
@@ -1884,6 +1887,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases[phase]}\n`));
                             }
                         } : undefined;
+                    // Replacing the serving version stops its services: that is no outage, unless nothing runs afterwards.
+                    const expectOwnStops = () => markOwnStops([...new Set([...activationRender.services,
+                        ...(incumbentReceipt?.content.ownServer?.approvedInputBasis.services ?? [])])]);
                     const activate = async () => {
                         await settlePublications(context);
                         if (startFirst && incumbent) {
@@ -1916,7 +1922,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     target = observed.activation;
                                 }
                                 const result = await activationProject.activateStartFirst({ render: activationRender, context, incumbent,
-                                    ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), routes, beforeCommit: startActivation,
+                                    ...(target ? { target } : {}), ...(onPhase ? { onPhase } : {}), beforeCommit: startActivation,
+                                    // The serving version keeps running until the route has moved.
+                                    routes: { async switch(change) {
+                                        const switched = await routes.switch(change);
+                                        if (switched.kind === 'switched') await expectOwnStops();
+                                        return switched;
+                                    } },
                                     signal: snapshot.signal });
                                 if (result.kind !== 'activated') {
                                     await settleCleanup('Start-first failed activation dispose', () => result.activation.dispose());
@@ -1926,7 +1938,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             } finally { await settleCleanup('Start-first activation launch release', () => launch.release()); }
                         }
                         const activateReplacement = () => activationProject.activate({ render: activationRender, context,
-                            signal: snapshot.signal, beforeCommit: startActivation, onIncumbentServicesChanged, ...(onPhase ? { onPhase } : {}),
+                            signal: snapshot.signal, async beforeCommit() { await startActivation(); await expectOwnStops(); }, onIncumbentServicesChanged, ...(onPhase ? { onPhase } : {}),
                             ...(!snapshot.link.activeDeploymentId && receipt.content.onFailure === 'rollbackAll'
                                 ? { cleanupOnFailure: restored ? 'retain-images' : 'abandon-images' } : {}) });
                         if (!incumbentReceipt || !host.readStartFirstRoutes) return activateReplacement();
@@ -2072,6 +2084,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     },
                 } };
             } finally {
+                await settleCleanup('Expected service stops end', () => markOwnStops([]));
                 await settleCleanup('Incumbent activation dispose', () => incumbent?.dispose());
                 if (retainedProject !== retained?.project) {
                     await settleCleanup('Retained candidate project dispose', () => retainedProject?.dispose());

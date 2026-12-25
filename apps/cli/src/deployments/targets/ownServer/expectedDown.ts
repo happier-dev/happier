@@ -29,7 +29,7 @@ export function createOwnServerExpectedDownPublisher(input: Readonly<{
 type StoppableService = Readonly<{ kind: string; machineId?: string; homeServerIdentityId?: string | null; environmentId?: string;
     composeService?: string }> & Pick<ProjectManagedServiceHandle, 'expectNativeStop' | 'inspectCurrentOccurrence'>;
 
-/** Marks the services an admitted backup or restore stops on their own observers, so its short pause is no outage and
+/** Marks the services an admitted deploy, backup or restore stops on their own observers, so its short pause is no outage and
  * raises no alert. A mark ends after a fresh reading: a service that didn't come back is an outage again. */
 export function createOwnServerExpectedStops(input: Readonly<{
     homeServerIdentityId: string; machineId: string; environmentId: string;
