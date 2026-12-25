@@ -20347,7 +20347,7 @@ const enSessionGettingStarted = {
     connectMachine: 'Set up this machine',
     startDaemon: 'Reconnect this machine',
     machinesStopped: "None of your machines is running",
-    oneMoreStep: "One more step on that computer",
+    oneMoreStep: "Waiting for that computer",
     createSession: 'Create a session',
     selectSession: 'Select a session',
     loading: 'Loading…',
@@ -20359,7 +20359,7 @@ const enSessionGettingStarted = {
     machinesStopped: ({ command }: { command: string }) =>
       `Turn one on, or run “${command}” in its terminal. Happier then keeps running there.`,
     oneMoreStep: ({ command }: { command: string }) =>
-      `Run “${command}” in its terminal. Happier then keeps running there.`,
+      `Happier is starting there. If nothing changes after a minute, run “${command}” in its terminal.`,
     startDaemon: ({ targetLabel }: { targetLabel: string }) =>
       `Use the desktop setup flow to reconnect the background service for ${targetLabel}.`,
     createSession:

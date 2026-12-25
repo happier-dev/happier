@@ -18090,7 +18090,7 @@ settingsSession: {
       connectMachine: "Настроить эту машину",
       startDaemon: "Переподключить эту машину",
       machinesStopped: "Ни одна из ваших машин не работает",
-      oneMoreStep: "Ещё один шаг на том компьютере",
+      oneMoreStep: "Ожидание того компьютера",
       createSession: "Создать сессию",
       selectSession: "Выбрать сессию",
       loading: "Загрузка…",
@@ -18102,7 +18102,7 @@ settingsSession: {
       machinesStopped: ({ command }: { command: string }) =>
         `Включите одну или выполните «${command}» в её терминале. После этого Happier будет работать там постоянно.`,
       oneMoreStep: ({ command }: { command: string }) =>
-        `Выполните «${command}» в его терминале. После этого Happier будет работать там постоянно.`,
+        `Happier там запускается. Если через минуту ничего не изменится, выполните «${command}» в его терминале.`,
       startDaemon: ({ targetLabel }: { targetLabel: string }) =>
         `Используйте настольный мастер настройки, чтобы переподключить фоновую службу для ${targetLabel}.`,
       createSession: "Начните новую сессию кнопкой + или из терминала.",

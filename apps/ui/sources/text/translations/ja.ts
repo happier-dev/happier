@@ -18396,7 +18396,7 @@ settingsSession: {
               startDaemon: 'このマシンを再接続',
 
               machinesStopped: "稼働中のマシンがありません",
-              oneMoreStep: "そのコンピューターであと 1 ステップ",
+              oneMoreStep: "そのコンピューターを待っています",
 
               createSession: 'セッションを作成',
 
@@ -18416,7 +18416,7 @@ settingsSession: {
               machinesStopped: ({ command }: { command: string }) =>
                 `マシンの電源を入れるか、そのターミナルで「${command}」を実行してください。以後、Happier はそこで動き続けます。`,
               oneMoreStep: ({ command }: { command: string }) =>
-                `そのターミナルで「${command}」を実行してください。以後、Happier はそこで動き続けます。`,
+                `Happier がそこで起動しています。1 分たっても変わらない場合は、そのターミナルで「${command}」を実行してください。`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

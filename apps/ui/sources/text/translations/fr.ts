@@ -17987,7 +17987,7 @@ settingsSession: {
               startDaemon: 'Reconnecter cette machine',
 
               machinesStopped: "Aucune de tes machines n’est en marche",
-              oneMoreStep: "Encore une étape sur cet ordinateur",
+              oneMoreStep: "En attente de cet ordinateur",
 
               createSession: 'Créer une session',
 
@@ -18007,7 +18007,7 @@ settingsSession: {
               machinesStopped: ({ command }: { command: string }) =>
                 `Allumes-en une ou lance « ${command} » dans son terminal. Happier y restera alors en marche.`,
               oneMoreStep: ({ command }: { command: string }) =>
-                `Lance « ${command} » dans son terminal. Happier y restera alors en marche.`,
+                `Happier y démarre. Si rien ne change au bout d’une minute, lance « ${command} » dans son terminal.`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 
