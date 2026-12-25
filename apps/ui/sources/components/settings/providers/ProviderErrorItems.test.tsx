@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -69,6 +70,17 @@ describe('ProviderErrorItems', () => {
         });
         await React.act(async () => { await recovery(screen)?.props.onPress?.(); });
         expect(push).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
+    });
+
+    it('opens the connection on the computer that refused it, not on the one last looked at', async () => {
+        const { NewSessionProviderLaunchError } = await import('@/components/sessions/new/components/NewSessionProviderLaunchError');
+        const { setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const home = await upsertServerProfile({ serverUrl: 'https://refused-start.example.test', name: 'Home' });
+        await setServerProfileIdentityForUrl(home.serverUrl, 'srv_refused_start');
+        const screen = await renderScreen(<NewSessionProviderLaunchError serverId={home.id}
+            error={createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_a', machineId: 'machine-b' })} />);
+        await React.act(async () => { await recovery(screen)?.props.onPress?.(); });
+        expect(push).toHaveBeenCalledWith('/(app)/settings/providers/pc_a?serverIdentityId=srv_refused_start&machineId=machine-b');
     });
 
     it('fits one compact line in a picker: glyph + title, icon-only retry, detail behind the glyph', async () => {

@@ -93,7 +93,9 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
     reviewCurrentState?: () => void | Promise<void>;
     configureSecret?: () => void | Promise<void>;
     enableOnMachine?: () => void | Promise<void>;
-}> & (Readonly<{ error: ProviderErrorV1; recovery?: never }>
+}> & (Readonly<{ error: ProviderErrorV1; recovery?: never;
+    /** The Machine that reported the error: its page opens on it. */
+    machine?: MachineAdministrationTargetV1 | null }>
     | Readonly<{ recovery: ProviderConnectionReviewRecovery; error?: never }>)): Promise<boolean> {
     if (input.recovery) {
         input.router.push(providerConnectionDetailRoute(input.recovery.connectionId, { machine: input.recovery.machine }) as never);
@@ -112,7 +114,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         enableOnMachine: input.enableOnMachine !== undefined,
     })) return false;
     const connectionPath = error.connectionId
-        ? providerConnectionDetailRoute(error.connectionId)
+        ? providerConnectionDetailRoute(error.connectionId, input.machine ? { machine: input.machine } : {})
         : null;
     const target = error.connectedAccountTarget;
     const connectionRoute = target

@@ -9,6 +9,8 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import { presentProviderError, presentProviderRecoveryAction } from '@/providers/connection/errorPresentation';
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
+import { readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { t } from '@/text';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 
@@ -37,6 +39,8 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
     subject?: string | null;
     /** Replaces the general description where the caller can name what it is about. */
     reason?: string | null;
+    /** The Home of the Machine that reported the error: its recovery opens the connection on that Machine. */
+    serverId?: string | null;
     retry?: () => void | Promise<void>;
     loadModel?: () => void | Promise<void>;
     reviewAndRestart?: () => void | Promise<void>;
@@ -77,6 +81,8 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
         try {
             await dispatchProviderRecoveryAction({
                 error: typedError.data,
+                machine: readMachineAdministrationTargetRouteParams({ machineId: typedError.data.machineId,
+                    serverIdentityId: resolvePortableServerIdentityForRoutingId(props.serverId) ?? undefined }),
                 router,
                 retry: props.retry,
                 loadModel: props.loadModel,

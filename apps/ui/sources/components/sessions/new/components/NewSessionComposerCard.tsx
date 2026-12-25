@@ -225,6 +225,7 @@ export function NewSessionComposerCard(input: Readonly<{
                 <View style={{ width: '100%', alignSelf: 'center' }}>
                     <NewSessionProviderLaunchError
                         error={props.providerLaunchError}
+                        serverId={props.targetServerId}
                         retry={props.retryProviderLaunch}
                     />
                     {outcome?.speaks && outcome.kind === 'approval' ? null : <NewSessionLaunchApprovalNotice approval={props.launchApproval} />}

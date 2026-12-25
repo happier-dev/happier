@@ -1275,7 +1275,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const rememberSearch = React.useCallback((search: string) => { if (searchRef) searchRef.current = search; }, [searchRef]);
     const emptyFailureContent = props.scope && !presentedSections.some(section => section.options.length > 0)
         && sourceFailureLines.length > 0 ? <>
-            {sourceFailureLines.map(line => <ProviderErrorItems key={line.key} error={line.error}
+            {sourceFailureLines.map(line => <ProviderErrorItems key={line.key} error={line.error} serverId={props.sourceBrowse?.serverId}
                 size="line" retry={projectionLineRetry} />)}
         </> : undefined;
     const footerContent = hasDiscoveryErrorLine || hiddenSourcesLine ? (
@@ -1287,6 +1287,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                             presentation="line"
                             key={line.key}
                             error={line.error}
+                            serverId={props.sourceBrowse?.serverId}
                             subject={line.subjects.length > 0 ? line.subjects.join(', ') : null}
                             retry={projectionLineRetry}
                         />
@@ -1371,7 +1372,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                         />
                     ) : null}
                     {currentSelectionRecovery ? (
-                        <ProviderErrorItems presentation="line" error={currentSelectionRecovery.error} />
+                        <ProviderErrorItems presentation="line" error={currentSelectionRecovery.error}
+                            serverId={props.sourceBrowse?.serverId} />
                     ) : null}
                     {projectionApprovalOpen ? (
                         <ActionApprovalPendingNotice

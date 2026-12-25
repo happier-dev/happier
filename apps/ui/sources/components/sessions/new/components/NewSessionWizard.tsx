@@ -777,6 +777,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                 <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
                                     <NewSessionProviderLaunchError
                                         error={props.footer.providerLaunchError}
+                                        serverId={serverId}
                                         retry={props.footer.retryProviderLaunch}
                                     />
                                     <NewSessionLaunchApprovalNotice approval={props.footer.launchApproval} />
