@@ -173,6 +173,7 @@ describe('TeamMemberDetailScreen management source', () => {
         vi.mocked(Modal.confirm).mockReturnValueOnce(decision.promise);
         await screen.pressByTestIdAsync('team-member-remove');
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('teams.members.removal.ends');
         expect(harness.requestsFor(MEMBER_REMOVE_PATH)).toHaveLength(0);
         await act(async () => decision.resolve(false));
 
@@ -211,6 +212,22 @@ describe('TeamMemberDetailScreen management source', () => {
         await screen.pressByTestIdAsync('team-member-remove');
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).includes('teams.members.removal.joinAgain')).toBe(rejoins);
+    });
+
+    it.each([
+        { who: 'an admin', manageOwners: false, role: 'owner' as const, says: true },
+        { who: 'an owner', manageOwners: true, role: 'owner' as const, says: false },
+        { who: 'an admin about a member', manageOwners: false, role: 'member' as const, says: false },
+    ])('says where Remove would stand that only an owner removes an owner: $who', async ({ manageOwners, role, says }) => {
+        const serverId = await addHome(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners }),
+        }));
+        harness.answer(serverId, MEMBER_GET_PATH, {
+            body: teamMembershipFixture({ accountId: 'account-grace', role, capabilities: NO_MEMBER_CAPABILITIES }),
+        });
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-history');
+        expect(screen.getTextContent().includes('teams.members.ownerLifecycleNote')).toBe(says);
     });
 
     it('says a member who is no longer in the Team is gone, not that access was refused', async () => {

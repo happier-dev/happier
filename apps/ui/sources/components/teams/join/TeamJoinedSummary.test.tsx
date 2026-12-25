@@ -217,6 +217,32 @@ it('says the setup belongs to the Account that joined when another one is active
   }
 });
 
+it('names every kind the Team shares, not only sessions, setups, sources and keys', async () => {
+  const { serverId, scope } = await joinedHome('joined-every-kind');
+  homes.answer(serverId, '/v1/teams/get', {
+    body: teamSummaryFixture({ id: TEAM_ID, policy: teamPolicyFixture({ managedDefaults: null }) }),
+  });
+  homes.answer(serverId, summaryPath, { body: { teamId: TEAM_ID, kinds: [
+    { kind: 'machines', status: 'available', count: 2 },
+    { kind: 'prompts', status: 'available', count: 0 },
+    { kind: 'discussions', status: 'unavailable', count: null, reason: 'discussions_unavailable' },
+    { kind: 'otherArtifacts', status: 'available', count: 4 },
+    { kind: 'sessions', status: 'available', count: 1 },
+  ] } });
+  const { screen } = await renderJoined(scope);
+  try {
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(t('teams.join.summary.sessions', { count: 1 })));
+    const rows = ['sessions', 'machines', 'otherArtifacts', 'prompts', 'discussions']
+      .filter(kind => screen.findByTestId(`team-join-joined-summary-${kind}`) !== null);
+    // Nothing shared of a kind, or a kind this Home doesn't offer, is no part of what the person gets.
+    expect(rows).toEqual(['sessions', 'machines', 'otherArtifacts']);
+    expect(screen.getTextContent()).toContain(t('teams.overview.shared.kinds.machines'));
+  } finally {
+    await screen.unmount();
+  }
+});
+
 function readWaysOn(screen: Awaited<ReturnType<typeof renderScreen>>) {
   return ['joined-action', 'joined-open-team', 'joined-setup'].filter(testID => screen.findByTestId(testID) !== null);
 }

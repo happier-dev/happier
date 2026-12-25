@@ -622,6 +622,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     const hasLifecycleActions = membership.capabilities.suspend
         || membership.capabilities.reactivate
         || membership.capabilities.remove;
+    // An admin finds no Remove on an owner's page: the row it would stand in says who has it.
+    const ownerLifecycleNote = membership.role === 'owner'
+        && context.team.capabilities.manageMembers && !context.team.capabilities.manageOwners;
 
     return (
         <>
@@ -787,6 +790,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
             {/* The page closes with the quiet leave-and-destroy row: suspension on the left, the
                 irreversible removal at the far edge, their consequences beneath. Any further
                 destructive action on this membership (the member leaving) belongs in this row. */}
+            {ownerLifecycleNote ? (
+                <SectionButtonRow footnote={t('teams.members.ownerLifecycleNote')}>{null}</SectionButtonRow>
+            ) : null}
             {hasLifecycleActions ? (
                 <ItemGroup surface="none">
                     <SectionButtonRow

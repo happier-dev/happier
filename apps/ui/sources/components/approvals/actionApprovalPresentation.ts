@@ -421,6 +421,15 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             destructive: true,
         };
     }
+    // Removing someone from a Team says what they lose and what stays; the Details name the person and the Team.
+    if (spec.id === 'teams.members.remove') {
+        return {
+            title: t('actionPresentation.title', { actionId: spec.id, source: resolveActionTitle(spec.id, spec), subject }),
+            summary: `${t('teams.members.removal.ends')} ${t('teams.members.removal.kept')}`,
+            confirmLabel,
+            destructive: true,
+        };
+    }
     if (spec.id === 'scm.diffSummary.result.clear' && spec.inputSchema.safeParse(input.actionArgs).success) {
         return {
             title: t('walkthroughSettings.clearTitle'),

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import type { TeamShareableResourceKindV1, TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
 import {
   readTeamSetupOffer,
@@ -22,6 +22,7 @@ import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+/** The kinds this page says in its own words, first; every other kind follows under the name the Team page gives it. */
 type SummaryKind =
   | 'sessions'
   | 'machinePresets'
@@ -61,7 +62,9 @@ function findKind(
  * a kind its owner could not read says so in its row rather than disappearing. The Machine setup is
  * named once its own owner opens it, and the Project Sources by their names.
  */
-export type TeamJoinedSummaryRow = Readonly<{ kind: SummaryKind; title: string; detail: string | null }>;
+export type TeamJoinedSummaryRow = Readonly<{
+  kind: TeamShareableResourceKindV1; icon: IconName; title: string; detail: string | null; count?: number;
+}>;
 
 /** What the Team already shares, as rows: a kind it shares nothing of is left out; one its owner could not read says so. */
 export function buildTeamJoinedSummaryRows(input: Readonly<{
@@ -70,27 +73,36 @@ export function buildTeamJoinedSummaryRows(input: Readonly<{
   sourceNames: readonly string[];
   teamName: string;
 }>): readonly TeamJoinedSummaryRow[] {
-  return SUMMARY_KINDS.flatMap((kind): TeamJoinedSummaryRow[] => {
+  const told = SUMMARY_KINDS.flatMap((kind): TeamJoinedSummaryRow[] => {
     const row = findKind(input.kinds, kind);
     if (!row) return [];
+    const icon = ICONS[kind];
     if (row.status === 'unavailable') {
-      return [{ kind, title: UNAVAILABLE_TITLE[kind](), detail: t('teams.join.summary.unavailable') }];
+      return [{ kind, icon, title: UNAVAILABLE_TITLE[kind](), detail: t('teams.join.summary.unavailable') }];
     }
     if (row.count === 0) return [];
     switch (kind) {
       case 'sessions':
-        return [{ kind, title: t('teams.join.summary.sessions', { count: row.count }), detail: t('teams.join.summary.sessionsDetail') }];
+        return [{ kind, icon, title: t('teams.join.summary.sessions', { count: row.count }), detail: t('teams.join.summary.sessionsDetail') }];
       case 'machinePresets':
-        return [{ kind, title: input.presetName ?? t('teams.join.summary.presets', { count: row.count }), detail: t('teams.join.summary.presetsDetail') }];
+        return [{ kind, icon, title: input.presetName ?? t('teams.join.summary.presets', { count: row.count }), detail: t('teams.join.summary.presetsDetail') }];
       case 'projectSources': {
         const named = input.sourceNames.join(', ');
         const detail = named && row.count > input.sourceNames.length ? `${named}, …` : named;
-        return [{ kind, title: t('teams.join.summary.projectSources', { count: row.count }), detail: detail || null }];
+        return [{ kind, icon, title: t('teams.join.summary.projectSources', { count: row.count }), detail: detail || null }];
       }
       case 'credentials':
-        return [{ kind, title: t('teams.join.summary.keys', { count: row.count }), detail: t('teams.join.summary.keysDetail', { team: input.teamName }) }];
+        return [{ kind, icon, title: t('teams.join.summary.keys', { count: row.count }), detail: t('teams.join.summary.keysDetail', { team: input.teamName }) }];
     }
   });
+  // Only what is counted: a kind this Home doesn't offer reads as unavailable and is no part of what the person gets.
+  const others = input.kinds.flatMap((row): TeamJoinedSummaryRow[] => {
+    if (row.status !== 'available' || row.count === 0 || row.kind === 'accountCollections'
+      || SUMMARY_KINDS.some((kind) => kind === row.kind)) return [];
+    const { icon, title } = TEAM_SHARED_KIND_PRESENTATION[row.kind];
+    return [{ kind: row.kind, icon, title: t(title), detail: null, count: row.count }];
+  }).sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order);
+  return [...told, ...others];
 }
 
 const NO_ROWS: readonly TeamJoinedSummaryRow[] = Object.freeze([]);
@@ -117,9 +129,12 @@ export const TeamJoinedSummaryView = React.memo(function TeamJoinedSummaryView(p
         <Item
           key={row.kind}
           testID={`${props.testID}-${row.kind}`}
-          icon={<Icon name={ICONS[row.kind]} size={20} color={theme.colors.text.secondary} />}
+          icon={<Icon name={row.icon} size={20} color={theme.colors.text.secondary} />}
           title={row.title}
           subtitle={row.detail ?? undefined}
+          detail={row.count === undefined ? undefined : String(row.count)}
+          accessibilityLabel={row.count === undefined ? undefined
+            : t('teams.overview.shared.countA11y', { kind: row.title, count: row.count })}
           showChevron={false}
           // A short list read at a glance (lab L1-joinedP): rows stand apart by rhythm, not hairlines.
           showDivider={false}
