@@ -58,10 +58,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             };
             const metadata = await read(`${url}?consent=true`);
             expect(metadata.response.statusCode, metadata.response.body).toBe(200);
-            expect(metadata.response.json()).toMatchObject({ owner: { id: owner.id }, session: { id: session.id } });
+            // A visitor sees the owner's name, never the Account.
+            expect(metadata.response.json()).toMatchObject({ owner: { firstName: "Synthetic Owner" }, session: { id: session.id } });
+            expect(metadata.response.body).not.toContain(owner.id);
             const refused = await read(`${url}/messages`);
             expect(refused.response.statusCode).toBe(403);
-            expect(refused.response.json()).toMatchObject({ requiresConsent: true, owner: { id: owner.id } });
+            expect(refused.response.json()).toMatchObject({ requiresConsent: true, owner: { firstName: "Synthetic Owner" } });
             const page = await read(`${url}/messages?consent=true`);
             expect(page.response.statusCode, page.response.body).toBe(200);
             expect(page.response.json()).toMatchObject({ messages: [], hasMore: false });
@@ -114,9 +116,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             const continuation = await read('H');
             console.info('DESIGN_GUEST_POSTGRES_SQL', JSON.stringify({ inventory: 1001, publishStatements, one, many, continuation }));
             expect(many).toEqual(one);
-            expect(one.artifactReads).toBe(1);
-            expect(continuation.artifactReads).toBe(1);
-            expect(continuation.writes).toBe(0);
+            // The link brings the Artifact's header with it; the content is the one other read.
+            expect(one.artifactReads).toBe(2);
+            expect(continuation.artifactReads).toBe(2);
+            // A returning guest uses up nothing; the owner's visit log gets one entry.
+            expect(continuation.writes).toBe(1);
             expect(continuation.statements).toBeLessThan(one.statements);
             const refused = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`,
                 headers: { host, authorization: 'Bearer application-credential' } });

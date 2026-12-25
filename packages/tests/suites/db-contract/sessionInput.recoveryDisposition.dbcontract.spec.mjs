@@ -68,7 +68,7 @@ it('returns the existing unavailable recovery disposition through the real input
         expect(produced.json()).toEqual({ error: 'Message not found', inputDisposition: { localId,
             result: { status: 'rejected', code: 'session_input_target_unavailable' } } });
         paths.length = 0;
-        const accountToken = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const accountToken = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         // Canonical plain-Account credentials contain no client encryption material.
         const credentials = { token: accountToken, encryption: null };
         paths.length = 0;
@@ -88,7 +88,7 @@ it('returns the existing unavailable recovery disposition through the real input
             data: { providerAction: 'send' } });
         expect(await runWithServerHttpBaseUrl(origin, () => readSessionInputResult({
             credentials, idOrPrefix: session.id, localId,
-        }))).toEqual({ ok: false, code: 'result_read_failed' });
+        }))).toMatchObject({ ok: false, code: 'result_read_failed', failureCause: { httpStatus: 404 } });
         await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId } },
             data: { providerAction: null } });
 

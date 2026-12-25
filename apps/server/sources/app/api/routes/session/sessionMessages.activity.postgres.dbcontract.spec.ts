@@ -142,7 +142,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 const twinParams: unknown = JSON.parse(twins.params);
                 expect(twinParams).toEqual(expect.arrayContaining([session.id, runLocalId, safeLocalId]));
                 expect(twinParams).not.toContain(oldLocalId);
-                const pageRead = captured.find(({ query }) => /^SELECT\b/.test(query) && query.includes('FROM "public"."SessionMessage"'))!;
+                const pageRead = captured.find(({ query }) => /^SELECT\b/.test(query) && /FROM (?:"public"\.)?"SessionMessage"/.test(query))!;
                 const enclosingBegin = (statement: DriverStatementEvent) => {
                     for (let index = captured.indexOf(statement) - 1; index >= 0; index -= 1) {
                         if (/^BEGIN\b/.test(captured[index]!.query)) return index;

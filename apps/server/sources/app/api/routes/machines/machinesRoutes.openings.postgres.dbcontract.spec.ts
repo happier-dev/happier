@@ -3,14 +3,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { inReadSnapshot } from '@/storage/inTx';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
@@ -63,12 +62,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
 
     async function fixture(mode: 'plain' | 'e2ee', count: number, contentRepeats = 1024) {
         const ownerKeys = tweetnacl.box.keyPair();
-        const recipientKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { ...(mode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}), encryptionMode: mode, name: 'Custodian' } });
-        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        const recipient = await createEnrolledE2eeFixtureAccount();
         const dataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const recipientEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const sealed = await sealResourceRecipientEnvelopeFixture(recipient.id, 'machine', dataKey);
+        const recipientEnvelope = decodeBase64(sealed.encryptedDataKey);
         const content = mode === 'plain' ? {
             metadata: encodePlainMachineStoredContent({ host: 'workstation', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -88,9 +87,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         if (mode === 'e2ee') await db.machineKeyEnvelope.createMany({ data: ids.map(machineId => ({ machineId,
             recipientAccountId: recipient.id, encryptedDataKey: recipientEnvelope,
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
+            recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint,
         })) });
-        return { owner, recipient, ids, content, ownerEnvelope, recipientEnvelope, dataKey, recipientKeys };
+        return { owner, recipient, ids, content, ownerEnvelope, recipientEnvelope, dataKey };
     }
 
     it('invalidates the census when the recipient wrapping changes at the same Machine versions', async () => {
@@ -135,11 +134,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
 
                 // Re-delivery can reseal the same Machine key to the same recipient
                 // without changing the owner's wrapper, versions, or access state.
-                const rotated = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'machine',
-                    suite: 'legacy',
-                    dataKey: data.dataKey, recipientPublicKey: data.recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
-                }));
+                const rotated = decodeBase64((await sealResourceRecipientEnvelopeFixture(data.recipient.id, 'machine', data.dataKey)).encryptedDataKey);
                 await db.machineKeyEnvelope.update({
                     where: { machineId_recipientAccountId: { machineId, recipientAccountId: data.recipient.id } },
                     data: { encryptedDataKey: rotated },

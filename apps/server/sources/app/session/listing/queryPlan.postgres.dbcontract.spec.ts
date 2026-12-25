@@ -149,11 +149,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 .toEqual({ state: "tracking", lastViewedSessionSeq: 1, unreadSince: 150 });
             expect(first?.find(rule => rule.ruleId === "rule-1")?.readState)
                 .toEqual({ state: "tracking", lastViewedSessionSeq: 2, unreadSince: 250 });
-            const originalReads = queries.filter(query => /FROM "public"\."SessionMessage"/.test(query.query));
-            expect(originalReads).toHaveLength(4);
+            const originalReads = queries.filter(query => /FROM (?:"public"\.)?"SessionMessage"/.test(query.query));
+            // One read for each of the two rule start times.
+            expect(originalReads).toHaveLength(2);
             expect(Math.max(...originalReads.map(query => JSON.parse(query.params).length))).toBeLessThanOrEqual(999);
             expect(originalReads.every(query => query.query.includes("MAX(") && query.query.includes("GROUP BY"))).toBe(true);
-            expect(queries.filter(query => /FROM "public"\."UserKVStore"/.test(query.query))).toHaveLength(1);
+            expect(queries.filter(query => /(?:FROM|JOIN) (?:"public"\.)?"UserKVStore"/.test(query.query))).toHaveLength(1);
         } finally {
             await client.sessionMessage.deleteMany({ where: { sessionId: { in: sessionIds } } });
             await client.userKVStore.deleteMany({ where: { accountId } });

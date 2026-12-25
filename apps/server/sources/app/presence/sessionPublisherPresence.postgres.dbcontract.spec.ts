@@ -100,7 +100,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         expect(readSessionFollowReceiverAvailabilityChangedV1((await readChange())[0]!, accountBeforeClose.seq)).toBe(true);
     });
 
-    it('recovers Machine and Session deadlines at 60 and 120 seconds from committed PostgreSQL presence', async () => {
+    it('recovers Session and Machine deadlines at 120 and 180 seconds from committed PostgreSQL presence', async () => {
         const base = Date.now();
         const contentAt = new Date('2025-01-01T00:00:00.000Z');
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -113,20 +113,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         let deadlines = preparePresenceTimeouts();
         try {
             await deadlines.start();
-            await vi.advanceTimersByTimeAsync(59_999);
-            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(true);
-            await vi.advanceTimersByTimeAsync(1);
-            await vi.waitFor(async () => expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
-                select: { active: true, lastActiveAt: true, updatedAt: true } }))
-                .toEqual({ active: false, lastActiveAt: new Date(base), updatedAt: contentAt }));
-            expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).active).toBe(true);
-            await deadlines.stop();
-            deadlines = preparePresenceTimeouts();
-            await deadlines.start();
-            await vi.advanceTimersByTimeAsync(base + 119_999 - Date.now());
+            await vi.advanceTimersByTimeAsync(119_999);
             expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).active).toBe(true);
             await vi.advanceTimersByTimeAsync(1);
             await vi.waitFor(async () => expect(await db.session.findUniqueOrThrow({ where: { id: session.id },
+                select: { active: true, lastActiveAt: true, updatedAt: true } }))
+                .toEqual({ active: false, lastActiveAt: new Date(base), updatedAt: contentAt }));
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(true);
+            await deadlines.stop();
+            deadlines = preparePresenceTimeouts();
+            await deadlines.start();
+            // Three missed heartbeats of 60 seconds.
+            await vi.advanceTimersByTimeAsync(base + 179_999 - Date.now());
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(true);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(async () => expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
                 select: { active: true, lastActiveAt: true, updatedAt: true } }))
                 .toEqual({ active: false, lastActiveAt: new Date(base), updatedAt: contentAt }));
         } finally {
