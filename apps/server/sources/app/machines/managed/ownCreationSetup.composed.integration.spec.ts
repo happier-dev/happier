@@ -165,6 +165,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                     payload: { homeId, id: presetId, owner: { kind: 'account', accountId: account.id }, contentEncryptionMode: 'plain',
                         retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, wakeOnAcceptedMessage: true, recipients: [],
                         content: { t: 'plain', v: { v: 1, name: 'Cloud', setup: { scripts: [{ body: script(marker), affects: 'none' }] },
+                            hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                             launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} } } } } });
                 if (saved) expect(saved.statusCode, saved.body).toBe(200);
                 const requestId = randomUUID();

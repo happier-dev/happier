@@ -117,6 +117,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
                         v: {
                             v: 1,
                             name: 'Hosted A2 Sandbox Preset',
+                            hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                             launch: {
                                 provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                                 schemaVersion: 1,
@@ -557,6 +558,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
                         v: {
                             v: 1,
                             name: 'Hosted Default Policy Preset',
+                            hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                             launch: {
                                 provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                                 schemaVersion: 1,
