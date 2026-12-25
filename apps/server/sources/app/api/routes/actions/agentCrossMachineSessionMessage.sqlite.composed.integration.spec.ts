@@ -969,6 +969,42 @@ describe('Agent Session message to a Session on another Machine', () => {
       }
     });
   }, 300_000);
+  it.each([['edit', true], ['view', false]] as const)('writes to another person’s Session shared with the requester at %s: %s', async (accessLevel, delivered) => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-shared-receiver-' }, async () => {
+      const f = await journey();
+      try {
+        await f.setMachineReach({ kind: 'any' });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.foreign.id,
+          accountId: f.account.id, createdByAccountId: f.foreign.accountId, accessLevel } });
+        const sent = await f.call('session.message.send', { sessionId: f.foreign.id, message: 'On which day is the shop closed?' });
+        const diagnostics = JSON.stringify({ sent, refused: f.requests.filter((request) => request.status >= 400) });
+        const stored = await f.pending(f.foreign.id);
+        if (delivered) {
+          expect(sent, diagnostics).toMatchObject({ ok: true, result: { status: 'accepted' } });
+          expect(stored).toHaveLength(1);
+          // It is the sender's own message, so the Turn it starts is another person's in the receiving Session.
+          expect(stored[0]).toMatchObject({ authorAccountId: f.account.id, inputAdmissionReceipt: {
+            issuer: 'authenticatedAccount', actorAccountId: f.account.id, sessionRelationship: 'sharedEditor' } });
+          expect(stored[0]!.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+          // Somebody else's message in the sender's Session doesn't use the sender's right.
+          const steering = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+          expect(await f.callForPerson(steering.id, 'session.message.send', { sessionId: f.foreign.id, message: 'Open on Sunday.' }))
+            .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+          expect(await f.pending(f.foreign.id)).toHaveLength(1);
+        } else {
+          expect(sent, diagnostics).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+          expect(stored).toEqual([]);
+        }
+        // Being allowed to write is not being allowed to stop somebody else's Session.
+        const before = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
+        await f.call('session.stop', { sessionId: f.foreign.id }).catch((error: unknown) => error);
+        const after = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
+        expect({ active: after.active, archivedAt: after.archivedAt }).toEqual({ active: before.active, archivedAt: before.archivedAt });
+      } finally {
+        await f.close();
+      }
+    });
+  }, 300_000);
   it('runs a command on another Machine only while the caller Machine may drive it', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'agent-cross-machine-command-' }, async () => {
       const f = await journey();

@@ -1401,12 +1401,23 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     // reach before Home signed. Like the Session-action RPC source binding, the
     // requester's own Machine may address that Account's Sessions hosted elsewhere.
     if (isAgentRootOnRequesterMachine(binding)) {
-        if (!await reader.session.findFirst({ where: { id: target.sessionId, accountId: binding.accountId }, select: { id: true } })) return false;
+        if (!await reader.session.findFirst({ where: { id: target.sessionId, accountId: binding.accountId }, select: { id: true } })
+            && !await maySendToSharedSessionInTx(reader, binding, target.sessionId)) return false;
         return (await reader.machine.findFirst({ where: { id: binding.machineId, accountId: binding.accountId,
             installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } })) !== null;
     }
     return hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
         machineId: binding.machineId, sessionId: target.sessionId });
+}
+
+/** A person who may steer somebody else's Session may let their own Agent write to it. Its other Actions stay with the owner. */
+async function maySendToSharedSessionInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string): Promise<boolean> {
+    if (binding.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || !('authentication' in binding)) return false;
+    return (await resolveSessionAccessForOperation(reader, {
+        accountId: binding.accountId, sessionId, capability: 'submitAgentInput',
+        authentication: { env: process.env, authority: readExternalActionBindingAuthority(binding),
+            authenticationEvidence: binding.authentication.evidence, tokenEpoch: binding.authentication.tokenEpoch },
+    })).status === 'allowed';
 }
 
 /** An Agent root signed by the Machine hosting its caller Session, whose custodian is the requester. */

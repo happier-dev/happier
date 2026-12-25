@@ -1792,8 +1792,17 @@ export async function sendSessionMessage(
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
   }
   const sessionRole = readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
+  // Somebody else's Session takes an Agent's message as its own person's: from their Account, with their steer right.
+  // Which Session it came from can only be proven to that person's own Sessions.
+  const agentRequest = sessionRole === 'recipient' && protectedAdmission?.request.v === 1
+    && protectedAdmission.request.sourceSession && !protectedAdmission.request.sourceSession.discussionAddressing
+    && !protectedAdmission.request.sourceAuthority && !params.replyIntent ? protectedAdmission.request : null;
+  if (agentRequest) {
+    protectedAdmission = buildTrustedHostSessionInputAdmissionV1(agentRequest.producer === 'happierMcp' ? 'mcp' : 'agent',
+      undefined, agentRequest.permission.requestedPermissionCeiling);
+  }
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
-    && params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization && !params.targetMachineId
+    && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization) && !params.targetMachineId
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
       cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) },
