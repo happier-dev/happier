@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -121,6 +121,8 @@ describe('terminal Run approval occurrence custody', () => {
       runtimeRunId: run.runId, runtimeRunOccurrenceId: 'original-occurrence',
       actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
       reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'acme.external/agent', sessionId: 'session' } },
+      // This person wants to be asked before their Agents change a comment.
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'reviews.comments.edit': { approvalRequiredSurfaces: ['agent'] } } }),
     })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(approval).toMatchObject({ executionOriginV1: { runId: run.runId, runOccurrenceId: 'original-occurrence' } });
     expect(body).toBe('Original finding');

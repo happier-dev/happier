@@ -428,7 +428,7 @@ else if (args[0] === 'review') {
         const published = ReviewFindingsV2Schema.parse(bridge.getStructuredMeta(started.runId)?.payload);
         expect(published.runRef).toMatchObject({ runId: started.runId,
           retentionPolicy: isNative ? 'ephemeral' : 'resumable' });
-        expect(resolveReviewFollowUpAvailability(published.runRef, { sessionId: 'review-owner-session' }))
+        expect(resolveReviewFollowUpAvailability(published.runRef, { machineId: 'fixture-machine' }))
           .toMatchObject({ available: !isNative });
         if (isCodeRabbit) {
           expect(published).toMatchObject({ reviewOutcome: 'complete', findings: [{ title: 'Validate the changed input',
