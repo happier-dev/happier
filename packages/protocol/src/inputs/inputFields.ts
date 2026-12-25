@@ -622,11 +622,12 @@ export const ApprovalReviewInputHintsSchema = createInputHintsSchemasForSharedFi
   ReviewInputHintCrossFieldValidationOptions,
 ).hintsSchema;
 
+/** Gives admitted fields the reader's words. Whoever received the fields has already checked them. */
 export function normalizeInputHintsText<TText>(
   hints: InputHintsDescriptor<TText>,
   resolveText: (value: TText) => string,
 ): InputHints {
-  return InputHintsSchema.parse({
+  return {
     ...(hints.title === undefined ? {} : { title: resolveText(hints.title) }),
     ...(hints.description === undefined ? {} : { description: resolveText(hints.description) }),
     ...(hints.submitLabel === undefined ? {} : { submitLabel: resolveText(hints.submitLabel) }),
@@ -674,5 +675,5 @@ export function normalizeInputHintsText<TText>(
       ...(field.requiredWhen === undefined ? {} : { requiredWhen: field.requiredWhen }),
       ...(field.disabledWhen === undefined ? {} : { disabledWhen: field.disabledWhen }),
     })),
-  });
+  };
 }

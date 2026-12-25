@@ -370,6 +370,23 @@ describe('plugin translation Resource demand', () => {
         runtime.dispose();
     });
 
+    it('draws words that are already here once', async () => {
+        const projection = createProjection();
+        const runtime = createPluginUiTranslationRuntime({
+            projection, readResourceBytes: async () => bytes({ 'review.title': 'Loaded review' }),
+        });
+        await runtime.demand(pluginId, 'en');
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return usePluginLocalizedTextResolver({ projection, runtime, locale: 'en' })(pluginId, keyed);
+        });
+        expect(hook.getCurrent()).toBe('Loaded review');
+        expect(renders).toBe(1);
+        await hook.unmount();
+        runtime.dispose();
+    });
+
     it('reacquires copy when the admitted source changes under a mounted consumer', async () => {
         const projection = createProjection();
         const replacement = createProjection();

@@ -30,11 +30,10 @@ it('does not redraw the open palette Machine demand when the AppShell projection
     expect(demandCommits - baseline).toBe(0);
 });
 
-// Entering and leaving a Session must not rebuild the app-scope Action presentation (a full schema pass over every
-// projected Action) while the app projection itself is unchanged.
+// Entering and leaving a Session must not rebuild the app-scope Action presentation (a pass over every
+// projected Action's fields) while the app projection itself is unchanged.
 it('builds the app-scope Action presentation once per app projection across Session entries and exits', async () => {
     const { vi } = await import('vitest');
-    const { InputHintsSchema } = await import('@happier-dev/protocol/inputs/inputFields');
     const { parseDaemonContributionRegistryProjectionDescribeResponse } = await import('@/sync/api/daemon/daemonContributionRegistryProjectionProtocol');
     const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
     const { useCommandPalettePluginActionPresentation } = await import('./useCommandPalettePluginActionPresentation');
@@ -48,19 +47,20 @@ it('builds the app-scope Action presentation once per app projection across Sess
     } });
     if (!parsed) throw new Error('Expected an admitted describe answer');
     const appProjection = publishDaemonMergedProjectionInputs({ projection: parsed.projection, resourceDeclarations: 'complete' }).pluginUiProjection;
-    const shell: ShellValue = { pluginUiProjection: appProjection, pluginBrowserProjection: null,
+    const hints = appProjection.actionsById['acme.review/refresh']!.inputHints!;
+    const fields = vi.fn(() => hints.fields);
+    const counted = { ...appProjection.actionsById['acme.review/refresh']!, inputHints: Object.defineProperty({ ...hints }, 'fields', { get: fields, enumerable: true }) };
+    const shell: ShellValue = { pluginUiProjection: { ...appProjection, actionsById: { ...appProjection.actionsById, 'acme.review/refresh': counted } }, pluginBrowserProjection: null,
         phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web', accountLifetime: null,
         reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
     const wrapper = ({ children }: React.PropsWithChildren) => React.createElement(AppShellPluginUiProjectionValueProvider, { value: shell, children });
-    const parse = vi.spyOn(InputHintsSchema, 'parse');
-    onTestFinished(() => parse.mockRestore());
     const hook = await renderHook(({ sessionId }: { sessionId: string | null }) => useCommandPalettePluginActionPresentation(sessionId, false, true),
         { wrapper, initialProps: { sessionId: null as string | null } });
     onTestFinished(() => hook.unmount());
-    const first = parse.mock.calls.length;
+    const first = fields.mock.calls.length;
     for (const sessionId of ['session-a', null, 'session-b', null]) await hook.rerender({ sessionId });
     expect(first).toBeGreaterThan(0);
-    expect(parse.mock.calls.length - first).toBe(0);
+    expect(fields.mock.calls.length - first).toBe(0);
 });
 
 // X4 (COMPETITOR W8): a closed palette with no bound plugin Action shortcut demands nothing. The AppShell root must not

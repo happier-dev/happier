@@ -409,26 +409,29 @@ function useTranslationDemand(params: TranslationHookBinding) {
     }, [runtime, scoped, params.projection]);
     const preferredLanguage = usePreferredLanguage(enabled);
     const locale = params.locale?.trim() || preferredLanguage;
-    const demanded = React.useMemo(() => new Set<string>(), [runtime, locale, params.projection]);
-    const subscribe = React.useCallback((notify: () => void) => {
-        const changed = (pluginId: string) => { if (demanded.has(pluginId)) notify(); };
+    /** Each plugin whose words are shown, with the revision they were read at. */
+    const demanded = React.useMemo(() => new Map<string, number>(), [runtime, locale, params.projection]);
+    // Every plugin's words arrive on their own, some twenty when Search opens. As a transition, those that arrive
+    // together redraw their readers once, and a person's typing goes first.
+    const [revision, countArrival] = React.useReducer((count: number) => count + 1, 0);
+    const readRevision = React.useCallback(
+        (pluginId: string) => runtimeFor(pluginId)?.getRevision(pluginId) ?? 0, [runtimeFor]);
+    React.useEffect(() => {
+        const arrived = () => React.startTransition(countArrival);
+        const changed = (pluginId: string) => { if (demanded.has(pluginId)) arrived(); };
         const stopRoot = runtime?.subscribe(changed);
         const stopScoped = scoped?.parent === runtime ? scoped.runtime.subscribe(changed) : undefined;
+        // Words that arrived after this render read them and before it listened.
+        if ([...demanded].some(([pluginId, read]) => readRevision(pluginId) !== read)) arrived();
         return () => { stopRoot?.(); stopScoped?.(); };
-    }, [runtime, scoped, demanded]);
-    const snapshot = React.useCallback(() => {
-        let revision = 0;
-        for (const pluginId of demanded) revision += runtimeFor(pluginId)?.getRevision(pluginId) ?? 0;
-        return revision;
-    }, [runtimeFor, demanded]);
-    const revision = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+    }, [runtime, scoped, demanded, readRevision]);
     const demand = React.useCallback((pluginId: string) => {
-        demanded.add(pluginId);
-    }, [demanded]);
+        demanded.set(pluginId, readRevision(pluginId));
+    }, [demanded, readRevision]);
     // Only committed visible presentation creates IO. Render attempts merely
     // record demand, including strings resolved by the owner's descendants.
     React.useEffect(() => {
-        for (const pluginId of demanded) void runtimeFor(pluginId)?.demand(pluginId, locale, { retryUnavailable: false });
+        for (const pluginId of demanded.keys()) void runtimeFor(pluginId)?.demand(pluginId, locale, { retryUnavailable: false });
     });
     return { runtimeFor, locale, revision, demand };
 }
