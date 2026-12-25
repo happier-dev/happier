@@ -505,7 +505,8 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
     platform,
     homeDir: input?.homeDir,
     localAppDataDir: input?.localAppDataDir,
-    browsers: input?.browsers,
+    // Every browser starts the one helper script removed below.
+    browsers: input?.browsers ?? SUPPORTED_NATIVE_HOST_BROWSERS,
   });
 
   const deleteRegistry =

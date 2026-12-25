@@ -24,7 +24,7 @@ import {
   type BrowserBridgeActionHandler,
 } from './extensionBridgeActionHandler';
 import { extensionIdFromPublicKey } from '../extensions/crx';
-import { resolveNativeHostManifestTargets } from './installNativeHost';
+import { resolveNativeHostManifestTargets, SUPPORTED_NATIVE_HOST_BROWSERS } from './installNativeHost';
 import {
   createExtensionCdpControlTransport,
   type ExtensionBridgeCapturePayload,
@@ -188,10 +188,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const as = (actorAccountId: string) => createBrowserRuntimeActionContext({ actorAccountId, custodianAccountId, sessionId: 'sess-remove' });
     const execute = (actionId: 'browser.bridge.installHost' | 'browser.bridge.removeHost' | 'browser.bridge.status', actor = custodianAccountId) =>
       run({ actionId, input: {}, context: as(actor) });
-    const targets = resolveNativeHostManifestTargets({ platform: 'linux', homeDir });
+    const targets = resolveNativeHostManifestTargets({ platform: 'linux', homeDir, browsers: SUPPORTED_NATIVE_HOST_BROWSERS });
     try {
       expect(await execute('browser.bridge.removeHost')).toEqual({ status: 'removed', removedPaths: [] });
       expect(await execute('browser.bridge.installHost')).toMatchObject({ status: 'installed' });
+      expect(await run({ actionId: 'browser.bridge.installHost', input: { extensionIds: ['browser-bridge@happier.dev'] }, context: as(custodianAccountId) }))
+        .toMatchObject({ status: 'installed' });
       const { path: wrapperPath } = JSON.parse(await readFile(targets[0]!.manifestPath, 'utf8')) as { path: string };
 
       expect(await execute('browser.bridge.removeHost', 'acct-guest')).toMatchObject({ status: 'unavailable', code: 'permission_denied' });
