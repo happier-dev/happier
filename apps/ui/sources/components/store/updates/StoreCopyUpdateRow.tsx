@@ -15,7 +15,8 @@ import type { StoreCopyUpdate } from './useStoreCopyUpdates';
 export function StoreCopyUpdateRow({ copy, go }: Readonly<{ copy: StoreCopyUpdate; go: StoreUpdateRowHost['go'] }>) {
     const { artifactId, kind, title, source, latest } = copy;
     const testID = `store.updates.copy.${artifactId}`;
-    const open = () => go(buildStoreListingRoute({ type: 'registryItem', kind, sourceId: source.sourceId, itemId: source.itemId, version: latest }));
+    const open = () => go(buildStoreListingRoute({ type: 'registryItem', kind, sourceId: source.sourceId, itemId: source.itemId, version: latest },
+        null, undefined, null, null, artifactId));
     return <CapabilityRow testID={testID} title={title} description={`${storeKindWord(kind)} · ${source.version} → ${latest}`}
         mark={<StoreItemMark facts={{ kind, title, listing: true }} size={MARK_PX} />}
         divider={false} stackActionWhenNarrow onPress={open}

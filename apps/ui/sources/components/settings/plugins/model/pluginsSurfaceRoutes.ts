@@ -85,6 +85,11 @@ export function readStoreBrowserProfileRoute(params: Readonly<Record<string, unk
     return readParam(params.browserProfile) ?? null;
 }
 
+/** The copy Updates opened a listing for: that one is updated, also while another copy is already newer. */
+export function readStoreCopyRoute(params: Readonly<Record<string, unknown>>): string | null {
+    return readParam(params.storeCopy) ?? null;
+}
+
 /** One saved browser profile's page inside Store (its Extensions), until the profile page itself exists. */
 export function buildStoreBrowserProfileRoute(machine: QualifiedMachineV1, profileId: string): string {
     return `/plugins/browser-profile?machine=${encodeURIComponent(storeMachineRouteParams(machine).machine!)}`
@@ -134,12 +139,13 @@ export function storeOpenItemParams(item: StoreListingReference | null) {
 }
 
 export function buildStoreListingRoute(item: StoreListingReference, project?: QualifiedProjectKeyV1 | null, continuationId?: string,
-    machine?: QualifiedMachineV1 | null, browserProfile?: string | null) {
+    machine?: QualifiedMachineV1 | null, browserProfile?: string | null, storeCopy?: string) {
     return { pathname: LISTING_PATHNAMES.app, params: { selection: JSON.stringify(item),
         ...(continuationId ? { continuation: continuationId } : {}),
         ...(project ? storeProjectRouteParams(project) : {}),
         ...(machine ? storeMachineRouteParams(machine) : {}),
-        ...(browserProfile ? { browserProfile } : {}) } } as const;
+        ...(browserProfile ? { browserProfile } : {}),
+        ...(storeCopy ? { storeCopy } : {}) } } as const;
 }
 
 /** Shareable app address for the listing selection, independent of the current Project or navigation continuation. */

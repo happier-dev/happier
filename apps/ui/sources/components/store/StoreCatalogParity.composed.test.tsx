@@ -454,6 +454,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version }}
             presentation="pane" onClose={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:primary')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
         const text = screen.getTextContent();
         await screen.pressByTestIdAsync('store.prompt:primary');
         await screen.unmount();
@@ -505,7 +506,7 @@ it('updates the copy a person already has from its listing, and asks before losi
     };
     await reviewUpdate(true);
     expect(router.push).toHaveBeenLastCalledWith(buildStoreListingRoute(
-        { type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }));
+        { type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }, null, undefined, null, null, first!.id));
 
     expect(await press('2')).toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }));
     expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
@@ -529,6 +530,21 @@ it('updates the copy a person already has from its listing, and asks before losi
         await press('3');
         await vi.waitFor(async () => expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review everything.' }]));
     } finally { ask.mockRestore(); }
+
+    // With a second, earlier copy the listing means the current one, unless Review opened it for that earlier one.
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
+    const earlier = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, captureActiveServerAccountScopeLifetime()!);
+    const both = (markdown: string) => expect.arrayContaining([{ id: first!.id, markdown: 'Review everything.' }, { id: earlier, markdown }]);
+    expect(await readBack()).toEqual(both('Review the release.'));
+    expect(await press('3')).toContain(copy('capabilities.store.added'));
+    try {
+        router.setParams({ storeCopy: earlier });
+        expect(await press('3')).toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }));
+        await vi.waitFor(async () => expect(await readBack()).toEqual(both('Review everything.')));
+        await press('3');
+        expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${earlier}`);
+    } finally { router.setParams({ storeCopy: undefined }); }
 });
 
 async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
