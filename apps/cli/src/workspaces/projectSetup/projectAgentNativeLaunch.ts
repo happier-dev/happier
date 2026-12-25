@@ -23,7 +23,7 @@ import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWor
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { projectTerminalCustody } from '@/terminal/pty/custody';
 
-/** What each person last answered about setup, by Session, Account and folder. */
+/** Setup each person chose to skip, by Session, Account and folder. A yes for "this time" is spent on the start it answers. */
 export type ProjectSetupAnswers = Map<string, ActionOperationSetupDecision>;
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */
@@ -34,7 +34,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     sessionId?: string;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
-    /** A Session doesn't ask its person about the same setup version twice, and its Runs follow the answer. */
+    /** Setup skipped once stays skipped for the same version: the Session and its Runs don't ask about it again. */
     setupAnswers?: ProjectSetupAnswers;
     /** Nobody can answer a question on this start: tools and setup steps its person hasn't agreed to stay out. */
     onlyAgreedSetup?: boolean;
@@ -219,7 +219,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                     if (reviewed.kind !== 'pendingApproval') return null;
                                     if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
                                         decision = selected;
-                                        if (answerKey) input.setupAnswers?.set(answerKey, selected);
+                                        if (answerKey && selected.skipForInvocation) input.setupAnswers?.set(answerKey, selected);
                                         return null;
                                     }
                                     return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);

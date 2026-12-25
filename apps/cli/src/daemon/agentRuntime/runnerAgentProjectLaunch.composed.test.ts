@@ -1218,6 +1218,18 @@ it("asks a Session's Run about setup only when its person hasn't answered for th
   expect(h.spawned).toHaveLength(0);
 });
 
+it.each([[0, 'started'], [1, 'asked']] as const)('uses "This time" for one setup only (setup ends with %i)', async (exitCode, next) => {
+  const h = await harness({ setup: true, trusted: false });
+  const launching = h.launchWithOperation().then(launch => launch.release(), () => {});
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  await h.decide(h.operation()!.setupReview!.reviewedEffectDigest, false);
+  await expect.poll(() => h.spawned.length).toBe(1);
+  h.spawned[0]!.exit(exitCode);
+  await launching;
+  expect(await h.startBackgroundRun()).toBe(next);
+  expect(h.spawned).toHaveLength(1);
+});
+
 it('tells the App when a Run that ran the setup has ended', async () => {
   const h = await harness({ setup: true });
   const { states, read } = await h.endBackgroundRun();

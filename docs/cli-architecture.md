@@ -2594,9 +2594,10 @@ This prevents a one-slot operation from queuing its own preparation, including
 when SOURCE and worker differ. Automation cannot supply this human decision.
 Skip bypasses setup only for that invocation and writes no completion record;
 normal native tool, environment, binding and final-effect admission still apply.
-For an Agent's launch, the daemon remembers the person's last one-time or Skip answer
-for that Session, checkout and effect. A Run in the Session follows it instead of asking
-again. Another person, another checkout, changed setup or a restarted daemon asks anew.
+For an Agent's launch, the daemon remembers the person's Skip answer for that Session,
+checkout and effect. A Run in the Session follows it instead of asking again. A one-time
+answer is spent on the start it answers. Another person, another checkout, changed setup
+or a restarted daemon asks anew.
 
 The Scripts review's explicit human “Until it changes” decision separately uses
 `projectSetupConsentDecision.ts` and the approving-Account Trust API to remember
