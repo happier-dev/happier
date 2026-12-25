@@ -1930,6 +1930,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.refresh'
     | 'plugins.channels.surface.refreshing'
     | 'plugins.channels.surface.reload'
+    | 'plugins.channels.surface.resolverEndpointNotFoundDescription'
+    | 'plugins.channels.surface.resolverEndpointNotFoundTitle'
+    | 'plugins.channels.surface.resolverPrincipalNotFoundDescription'
+    | 'plugins.channels.surface.resolverPrincipalNotFoundTitle'
     | 'plugins.channels.surface.resolverRefusedTitle'
     | 'plugins.channels.surface.resolverUnsupportedDescription'
     | 'plugins.channels.surface.resolverUnsupportedTitle'
@@ -13623,6 +13627,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.refresh",
   "plugins.channels.surface.refreshing",
   "plugins.channels.surface.reload",
+  "plugins.channels.surface.resolverEndpointNotFoundDescription",
+  "plugins.channels.surface.resolverEndpointNotFoundTitle",
+  "plugins.channels.surface.resolverPrincipalNotFoundDescription",
+  "plugins.channels.surface.resolverPrincipalNotFoundTitle",
   "plugins.channels.surface.resolverRefusedTitle",
   "plugins.channels.surface.resolverUnsupportedDescription",
   "plugins.channels.surface.resolverUnsupportedTitle",
