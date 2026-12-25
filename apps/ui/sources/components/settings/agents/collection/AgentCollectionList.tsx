@@ -66,14 +66,16 @@ function resolveRowStatus(row: AgentCollectionRow, label: string | undefined): R
     return { status, label: status === 'update' ? t('capabilities.status.update') : label ?? t('machineAgents.needsSignIn') };
 }
 
-function resolveRowStatusLabel(row: AgentCollectionRow): string | undefined {
+function resolveRowStatusLabel(row: AgentCollectionRow, offline: boolean): string | undefined {
     switch (row.status) {
         case 'notInstalled': return t('machineAgents.notInstalled');
         case 'disabled': return t('settingsAgents.stateDisabled');
         case 'needsSignIn': return t('machineAgents.needsSignIn');
         case 'ready':
         case 'updateAvailable': {
-            if (row.ownConnection?.startsAgent) return t('connectedServices.authChip.runsThrough', { source: row.ownConnection.label });
+            // A Machine that is off can start nothing, whatever it last reported.
+            if (offline) return t('machineDetailPage.offline');
+            if (row.ownConnection?.startsAgent && row.ownConnection.label) return t('connectedServices.authChip.runsThrough', { source: row.ownConnection.label });
             if (row.signIn?.status === 'signedIn') {
                 const via = row.signIn.via;
                 if (via?.kind === 'connected') return t('machineAgents.signedInWith', { label: via.profileLabel ?? via.title });
@@ -98,13 +100,13 @@ function resolveRowStatusLabel(row: AgentCollectionRow): string | undefined {
 /**
  * The one state line under an Agent in the phone grid: trouble in its tone, "Ready" only for a known ready Agent, a
  * known state's own word otherwise, and no line at all when the state is unknown (a failed check, or an offline
- * Machine on a first visit), as the desktop list shows no word for it.
+ * Machine on a first visit), as the desktop list shows no word for it. A Machine that is off says so once, above its Agents.
  */
-export function resolveAgentGridCellState(row: AgentCollectionRow): CardGridSheetCell['state'] {
-    const label = resolveRowStatusLabel(row);
+export function resolveAgentGridCellState(row: AgentCollectionRow, offline: boolean): CardGridSheetCell['state'] {
+    const label = resolveRowStatusLabel(row, offline);
     const trouble = resolveRowStatus(row, label);
     if (trouble) return { label: trouble.label, ...(trouble.status === 'signIn' ? { tone: 'attention' as const } : {}) };
-    if (row.status === 'ready' || row.status === 'updateAvailable') return { label: t('settingsAgents.collection.ready') };
+    if (row.status === 'ready' || row.status === 'updateAvailable') return offline ? null : { label: t('settingsAgents.collection.ready') };
     return label ? { label } : null;
 }
 
@@ -299,6 +301,9 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const pathname = usePathname().replace(/\/+$/, '');
     const params = useGlobalSearchParams<{ agentId?: string | string[]; pluginId?: string | string[] }>();
     const { executionTarget, projectionCurrent, agentEntries, machineLabel } = props.catalog;
+    const { state: targetState } = props.catalog.targetSelection;
+    // Known to be off; a Machine whose presence was not read again yet is not called offline.
+    const offline = targetState.kind === 'offline' && targetState.snapshot.availability === 'offline';
     const machine = executionTarget?.machine ?? null;
     const serverId = executionTarget?.serverId ?? null;
     const activeAccountScope = useActiveServerAccountScope();
@@ -339,17 +344,17 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const projectionMachineId = props.catalog.projectionScope?.machineId ?? null;
     const filterFacts = React.useMemo<readonly SettingsCollectionRowFacts<'status' | 'machine'>[]>(() => [
         ...[...allCollection.onMachine, ...allCollection.available].map((row) => agentColumnFacts(row, {
-            context: resolveRowStatusLabel(row) ?? null, machineId: projectionMachineId,
+            context: resolveRowStatusLabel(row, offline) ?? null, machineId: projectionMachineId,
         })),
         // Account-defined commands have no observed Machine readiness; do not invent it for filtering.
         ...commandBackends.map((backend) => ({ key: `definition:${backend.id}`, title: backend.title || backend.name,
             context: null, status: null, fields: { status: null, machine: null } })),
         ...invalidDefinitions.map((diagnostic) => ({ key: `invalid:${diagnostic.path}`, title: diagnostic.displayName ?? diagnostic.path,
             context: diagnostic.reason, status: 'failed', fields: { status: ['failed'], machine: null } })),
-    ], [allCollection, commandBackends, invalidDefinitions, projectionMachineId]);
+    ], [allCollection, commandBackends, invalidDefinitions, offline, projectionMachineId]);
     const filterFields = React.useMemo(() => {
         const statusLabels = new Map<string, string>([...allCollection.onMachine, ...allCollection.available].flatMap((row) => {
-            const label = resolveRowStatusLabel(row);
+            const label = resolveRowStatusLabel(row, offline);
             return label ? [[row.status, label] as const] : [];
         }));
         if (invalidDefinitions.length > 0) statusLabels.set('failed', t('agentInstallJob.failed'));
@@ -357,7 +362,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             status: { label: t('sessionsList.filtersStatus'), icon: 'neutral' as const, valueLabel: (value: string) => statusLabels.get(value) ?? t('common.unavailable') },
             machine: { label: t('sessionsList.filtersMachine'), icon: 'desktop' as const, valueLabel: (value: string) => value === projectionMachineId && machineLabel ? machineLabel : t('common.unavailable') },
         };
-    }, [allCollection, invalidDefinitions, machineLabel, projectionMachineId]);
+    }, [allCollection, invalidDefinitions, machineLabel, offline, projectionMachineId]);
     const columnFilter = useSettingsColumnFilter({
         column: 'agents',
         search: { value: query, set: setQuery },
@@ -390,12 +395,13 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const rail = props.variant === 'rail';
     const renderRow = (row: AgentCollectionRow) => {
         const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
-        const rowStatusLabel = resolveRowStatusLabel(row);
+        const rowStatusLabel = resolveRowStatusLabel(row, offline);
         // The status (P8): amber only for an actionable, current sign-in; a failure in rose; an update neutral. Its word
         // leads line 2 on every width (S10 X4), so the held context after it never repeats "Needs sign-in".
         // Under "Available to install" the group already says it, so those rows stay one calm line.
         const rowStatus = resolveRowStatus(row, rowStatusLabel);
         const statusLabel = (rowStatus && row.status === 'needsSignIn') || (row.status === 'notInstalled' && machineLabel)
+            || (offline && (row.status === 'ready' || row.status === 'updateAvailable'))
             ? undefined : rowStatusLabel;
         const subtitleOf = (context: string | undefined): React.ReactNode => rowStatus === null ? context : (
             <CollectionStatusLine status={rowStatus.status} label={rowStatus.label}
@@ -502,7 +508,8 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     // One grouping for the rail list and the phone grid (the model owns membership); this layer names the groups.
     const groupTitle = (key: AgentCollectionGroupKey) => {
         switch (key) {
-            case 'onMachine': return t('settingsAgents.collection.onMachine', { machine: machineLabel ?? '' });
+            case 'onMachine': return [t('settingsAgents.collection.onMachine', { machine: machineLabel ?? '' }),
+                ...(offline ? [t('machineDetailPage.offline')] : [])].join(' · ');
             case 'available': return t('settingsAgents.collection.availableToInstall');
             case 'enabled': return t('settingsAgents.collection.enabledGroup');
             case 'more': return t('settingsAgents.collection.moreAgents');
@@ -586,7 +593,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     // holds the Agents as a grid of marks, names and states. The machine chip and "+" are the page's own controls,
     // so Add's menu never nests in the navigation overflow.
     const gridCellOf = (row: AgentCollectionRow): CardGridSheetCell => {
-        const state = resolveAgentGridCellState(row);
+        const state = resolveAgentGridCellState(row, offline);
         const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
         const definition = row.definition;
         return definition ? {
@@ -616,7 +623,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             {groups.map((group) => group.rows.length > 0 ? (
                 // The purpose line names the chosen Machine, so its sections don't repeat it (R6, p4).
                 <ItemGroup key={group.key}
-                    title={machineLabel && group.key === 'onMachine' ? t('capabilities.agentsHome.readyTitle')
+                    title={machineLabel && group.key === 'onMachine' ? (offline ? t('machineDetailPage.offline') : t('capabilities.agentsHome.readyTitle'))
                         : machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
                     description={machineLabel && group.key === 'available'
                         ? t('capabilities.agentsHome.addMoreOnMachine', { machine: machineLabel }) : undefined}>

@@ -101,7 +101,7 @@ export type MachineAgentCredentialSelection = Readonly<{
         acceptedConnectedServiceIds?: readonly string[];
     }> | null;
     /** The person's own Provider connection this Agent can use on this Machine; asked only while its sign-in is missing. */
-    readOwnConnection?: () => Readonly<{ label: string }> | null;
+    readOwnConnection?: () => Readonly<{ label: string | null }> | null;
 }> & Pick<Parameters<typeof resolveMachineAgentSignIn>[0], 'credentialBindingsReady' | 'groupOptionsByServiceId' | 'teamCredentialResources'>;
 
 /**
@@ -160,13 +160,12 @@ export function projectMachineAgentForCredential(agent: MachineAgent | null | un
         credentialRouteReady: selection.credentialBindingsReady === false || unreadRoute ? false : selection.providerRoute?.ready,
         authenticationRequired };
     const state = resolveMachineAgentState(facts);
-    const label = agent.signIn.native?.status === 'signedOut'
-        ? agent.ownConnection?.label ?? selection.readOwnConnection?.()?.label : undefined;
+    const ownConnection = agent.signIn.native?.status === 'signedOut' ? agent.ownConnection ?? selection.readOwnConnection?.() : null;
     // An account chosen for the Agent that stopped working stays the person's to repair.
-    const startsAgent = label !== undefined && state === 'needsSignIn' && !ownModels && !chosenAccount;
+    const startsAgent = Boolean(ownConnection) && state === 'needsSignIn' && !ownModels && !chosenAccount;
     const { ownConnection: _previous, ...rest } = agent;
     return { ...rest, signIn: { ...signIn, native: agent.signIn.native },
-        ...(label === undefined ? {} : { ownConnection: { label, ...(startsAgent ? { startsAgent: true as const } : {}) } }),
+        ...(!ownConnection ? {} : { ownConnection: { label: ownConnection.label, ...(startsAgent ? { startsAgent: true as const } : {}) } }),
         state: startsAgent ? resolveMachineAgentState({ ...facts, authenticationRequired: false }) : state };
 }
 

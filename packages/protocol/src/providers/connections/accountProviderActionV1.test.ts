@@ -5,6 +5,7 @@ import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../plugins/cliproxya
 import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
+import { ProviderConnectionIdSchema } from '../ids.js';
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
 import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, findAccountProviderConnectionForAgentV1, listAccountCustomProviderBearerConnectionsV1,
   resolveAccountCustomProviderBearerV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
@@ -113,7 +114,18 @@ describe('shared Provider Account Action producer', () => {
     expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
       action: 'setEnabled', scope: 'account', connectionId, enabled: true,
     }), {})).toMatchObject({ ok: true });
-    expect(find()).toEqual({ connectionId, displayName: 'Work DeepSeek' });
+    expect(find()).toEqual({ displayName: 'Work DeepSeek' });
+    // A connection whose models only a Machine has read comes first, but its name would point at nothing to choose.
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
+      action: 'createContribution', connectionId: 'pc_unread', contributionKey: definitions[0]!.contributionKey,
+      displayName: 'Unread', savedSecretId: formatSharedSavedSecretRefV1('unread-key'), enable: true,
+    }), {})).toMatchObject({ ok: true });
+    const unread = { ...row.catalog, connections: [...row.catalog.connections].reverse(),
+      modelVisibilityByRef: Object.fromEntries(DEEPSEEK_PROVIDER_CONTRIBUTION.catalog.staticModels.map(model => [
+        serializeModelVisibilityRefV1({ scope: 'allAgents', providerConnectionId: ProviderConnectionIdSchema.parse('pc_unread'), modelId: model.id }), 'hidden' as const])) };
+    expect(unread.connections[0]?.id).toBe('pc_unread');
+    expect(find({ catalog: unread })).toEqual({ displayName: 'Work DeepSeek' });
+    expect(find({ catalog: { ...unread, connections: unread.connections.slice(0, 1) } })).toEqual({ displayName: null });
     expect(find({ agent: agentFor('ollama-native') })).toBeNull();
     expect(find({ machineIsShared: true })).toBeNull();
     expect(find({ catalog: { ...row.catalog, secretBindingsByConnectionId: {} } })).toBeNull();

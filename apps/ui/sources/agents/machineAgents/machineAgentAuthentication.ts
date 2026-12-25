@@ -66,7 +66,7 @@ export function projectMachineAgentAuthentication(input: Readonly<{
     });
     const declarationContext = { kind: 'account' as const, projection: input.projection.inputs.pluginProjectionV2 };
     let providerDefinitions: ReturnType<typeof readAccountProviderDeclarations> | undefined;
-    const readOwnConnection = (identity: (typeof agents)[number][1]['identity']): Readonly<{ label: string }> | null => {
+    const readOwnConnection = (identity: (typeof agents)[number][1]['identity']): Readonly<{ label: string | null }> | null => {
         if (!identity || !input.providerCatalog?.connections.length) return null;
         const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity });
         const agent = readAccountAgentProviderRequirements(agentTargetKey, declarationContext);

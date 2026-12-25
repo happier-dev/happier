@@ -249,6 +249,29 @@ it.each(['rail', 'page'] as const)('narrows the actual Agents %s through shared 
     } finally { await screen.unmount(); vi.unstubAllGlobals(); }
 });
 
+it.each(['rail', 'page'] as const)('says once that the Machine is offline, and calls none of its Agents ready (%s)', async variant => {
+    const { serverId, accountId } = await account.restore({ serverIdentityId: 'srv_agent_offline', machines: [
+        createMachineFixture({ id: 'offline-machine', active: false, activeAt: 0, metadata: { ...createMachineFixture().metadata!, displayName: 'Workstation' } })] });
+    await account.selectMachine(serverId, 'offline-machine', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
+    function Collection() {
+        return <AgentCollectionList variant={variant} catalog={useAgentAdministrationCatalog()} />;
+    }
+    const screen = await renderScreen(<AppPaneProvider><Collection /></AppPaneProvider>);
+    try {
+        await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey({
+            serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId,
+        }, 'machine-agents', 'offline-machine'), { status: 'offline', lastCheckedAt: 2, items: [{
+            agentId: 'codex', title: 'codex', installed: true, version: '1.0.0', latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+        }] }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-agents-collection.row.codex')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text.split('machineDetailPage.offline')).toHaveLength(2);
+        for (const ready of ['capabilities.agentsHome.readyTitle', 'settingsAgents.collection.ready', 'machineAgents.signedIn']) expect(text).not.toContain(ready);
+    } finally { await screen.unmount(); }
+});
+
 it('keeps held installation counts without a selected Machine or successful local check and marks incomplete totals', async () => {
     const metadata = { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex', 'custom-acp'] } };
     await account.restore({ serverIdentityId: 'srv_unselected_held_summary', machines: [

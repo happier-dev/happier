@@ -203,6 +203,8 @@ function compatibilityEndpoints(connection: ProviderConnectionV1, definition: No
 /**
  * The first saved connection this Agent can start through on one Machine: it is on there, has its keys, and speaks a
  * protocol the Agent accepts. Saved facts only; no address is asked. `null` when the Agent has only its own sign-in.
+ * It is named only when the Agent's Account model list offers a model of it: one whose models only a Machine has read
+ * still starts the Agent, but a name there would point at nothing to choose.
  */
 export function findAccountProviderConnectionForAgentV1(input: Readonly<{
   catalog: ProviderConnectionsCatalogV1;
@@ -212,9 +214,9 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
   machineIsShared: boolean;
   agentTargetKey: string;
   agent: AgentProviderRequirementsV1;
-}>): Readonly<{ connectionId: string; displayName: string }> | null {
+}>): Readonly<{ displayName: string | null }> | null {
   const { catalog, machineId, agentTargetKey, agent } = input;
-  const usable = catalog.connections.find(connection => {
+  const usable = catalog.connections.filter(connection => {
     const source = sourceFor(connection, input.definitions);
     if (!source) return false;
     const { definition } = source;
@@ -234,7 +236,12 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
       ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}) });
     return projectProviderBindingCompatibilityForConnectionV1(result).status !== 'incompatible';
   });
-  return usable ? { connectionId: usable.id, displayName: usable.displayName } : null;
+  if (usable.length === 0) return null;
+  const models = projectAccountProviderModelsV1({ catalog: { ...catalog, connections: usable }, definitions: input.definitions, agent,
+    request: { agentTargetKey, mode: 'picker' } });
+  const offered = models.status === 'success' ? models.groups.find(group =>
+    group.rows.some(row => row.compatibility.result.status !== 'incompatible')) : undefined;
+  return { displayName: usable.find(connection => connection.id === offered?.connectionId)?.displayName ?? null };
 }
 
 function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,

@@ -346,7 +346,8 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
 
 /** How the agent is signed in, in the sign-in owner's words; null when nothing names it. */
 function describeSignedIn(agent: MachineAgent): string | null {
-    if (agent.ownConnection?.startsAgent) return t('connectedServices.authChip.runsThrough', { source: agent.ownConnection.label });
+    if (agent.ownConnection?.startsAgent) return agent.ownConnection.label
+        ? t('connectedServices.authChip.runsThrough', { source: agent.ownConnection.label }) : null;
     const via = agent.signIn.via;
     if (via?.kind === 'connected') return t('machineAgents.signedInWith', { label: via.profileLabel ?? via.title });
     if (via?.kind === 'native' && via.accountLabel) return t('machineAgents.signedInAs', { label: via.accountLabel });

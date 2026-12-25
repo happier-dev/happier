@@ -72,8 +72,8 @@ describe('Agents collection partial inventory', () => {
 describe('Agents grid cell state', () => {
     const row = (status: 'ready' | 'unknown') => ({ key: 'codex', entry: { agentId: 'codex', title: 'Codex' }, status, signIn: null, trouble: false }) as unknown as Parameters<typeof resolveAgentGridCellState>[0];
     it('says Ready only for a known ready Agent, and nothing for one whose state is unknown', () => {
-        expect(resolveAgentGridCellState(row('ready'))?.label).toBe('settingsAgents.collection.ready');
+        expect(resolveAgentGridCellState(row('ready'), false)?.label).toBe('settingsAgents.collection.ready');
         // A failed check or an offline Machine on a first visit leaves the state unknown: no status line, never "Ready".
-        expect(resolveAgentGridCellState(row('unknown'))).toBeNull();
+        expect(resolveAgentGridCellState(row('unknown'), false)).toBeNull();
     });
 });

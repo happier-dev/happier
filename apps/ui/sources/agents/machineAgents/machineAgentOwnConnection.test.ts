@@ -5,6 +5,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
@@ -65,6 +66,15 @@ describe('an Agent the person uses through their own connection', () => {
         expect(projectMachineAgentForAuthoredSelection(claude, { connectedServices: { v: 2, bindingsByServiceId: {} } })?.state).toBe('ready');
         expect(projectMachineAgentForAuthoredSelection(claude, model('account_provider_connection'))?.state).not.toBe('needsSignIn');
         expect(projectMachineAgentForAuthoredSelection(claude, model('native'))?.state).toBe('needsSignIn');
+    });
+
+    it('is ready but names nothing when no model of the connection can be chosen in Settings', async () => {
+        const catalog = await savedZai(true);
+        const models = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.contributionKey === 'happier.provider.zai/zai')!.definition.catalog.staticModels ?? [];
+        const claude = claudeHere({ ...catalog, modelVisibilityByRef: Object.fromEntries(models.map(model => [
+            serializeModelVisibilityRefV1({ scope: 'allAgents', providerConnectionId: catalog.connections[0]!.id, modelId: model.id }), 'hidden' as const])) }).agents[0]!;
+        expect(claude).toMatchObject({ state: 'ready', ownConnection: { label: null, startsAgent: true } });
+        expect(formatMachineAgentStatus(resolveMachineAgentStatus(claude))).not.toContain('Z.AI');
     });
 
     it('still needs its sign-in where a start uses its own default model', async () => {
