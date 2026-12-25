@@ -273,18 +273,8 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
         uidValidity: String(imap.control.getMailbox('INBOX').uidvalidity), lastUid: 1,
       } }]);
       expect(admitted).toEqual([]);
-      if (scenario === 'ready') {
-        const baseline = await journey.state.get(connection.id);
-        expect(baseline?.value.payload).toMatchObject({ historyGap: { reason: 'providerHistoryUnavailable' } });
-        const revision = baseline?.value.payload;
-        if (!isChannelStateJsonRecord(revision)
-          || typeof revision.configurationRevision !== 'number') throw new Error('Missing baseline notice revision');
-        await journey.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss, {
-          connectionId: connection.id, expectedRevision: revision.configurationRevision,
-        });
-        await journey.poll();
-        expect((await journey.state.get(connection.id))?.value.payload).toMatchObject({ historyGap: null });
-      }
+      // Nothing was missed on the first read of a mailbox. The resets below are real gaps.
+      expect((await journey.state.get(connection.id))?.value.payload).toMatchObject({ historyGap: null });
       if (freshRoot) {
         // Reload34b P's public topology: a fresh root, no References/Sender,
         // one allowed owner and an aligned receiving-MTA authentication result.
