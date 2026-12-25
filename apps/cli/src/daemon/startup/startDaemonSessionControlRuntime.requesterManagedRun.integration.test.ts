@@ -149,6 +149,9 @@ it("gives an E2EE guest's Session and its Run the skills that came with their st
     const { skillId, name, digest } = items.find(item => item.skillId === 'library')!;
     expect(await read({ kind: 'selected_skill_body', request: { skillId: 'library' }, item: { skillId, name, digest } })).toMatchObject({
       ok: true, result: { facts: { outcome: { ok: true, result: { skillId: 'library', skillMd: expect.stringContaining('Private steps') } } } } });
+  } finally { await fixture.cleanup(); }
+});
+
 it("gives an E2EE guest's Session and its Run the prompts that came with their start, and reports nothing missing when none came", async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
     requesterEncryption: 'e2ee', coldProviderCatalog: true });
