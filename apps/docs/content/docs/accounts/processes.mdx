@@ -151,11 +151,9 @@ The row shows no memory or CPU when nothing on the machine can be counted for
 that session alone. The shared process says how many sessions run
 in it, and killing it asks first because they all end with it.
 
-**Start again** can restart supported service or Browser work. An agent can start
-a service again when the launch owner finds the same reviewed effect and you did not stop that process.
-After your Stop or a change to the effect, the agent needs approval through the
-service launcher. An agent also needs approval through the Browser open Action
-to reopen a Browser.
+**Start again** can restart supported service or Browser work. It follows its own
+Action approval setting. If a service definition changes, review the updated
+effect through the service launcher.
 
 **Kill process…** and **Kill tree…** ask you to review the consequence, including
 unsaved work. A session tree offers **Stop session instead** as the gentler
@@ -165,11 +163,11 @@ changed owner, unreadable identity or protected process is refused. If Happier
 cannot confirm that a process ended, it reports that uncertainty instead of
 showing success.
 
-The custodian can stop or kill another Account's work on the machine. Before
-either action, the confirmation names whose work ends. That permission does not grant access
+The custodian can stop or kill another Account's work on the machine. By default,
+the confirmation names whose work ends. That permission does not grant access
 to the other Account's private session content. Freeing a port held by the
-terminal's own shell asks you to confirm that **this closes the terminal** and
-may end work running there.
+terminal's own shell asks by default because **this closes the terminal** and
+may end work running there. Both flows honor your saved Action approval setting.
 
 For **Left behind**, search or filter first, choose **Clean up**, then review the
 selected rows. The displayed count describes that exact selection, not every

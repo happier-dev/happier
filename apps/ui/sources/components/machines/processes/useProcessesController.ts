@@ -325,7 +325,8 @@ export function useProcessesController(
   );
 
   const runStop = React.useCallback(
-    (item: ProcessesOwnerItem, target: MachineProcessTargetV1, confirmation?: MachineProcessesActionScope['confirmation']) => {
+    (item: ProcessesOwnerItem, target: MachineProcessTargetV1,
+      presentation?: Pick<MachineProcessesActionScope, 'confirmation' | 'defaultUiConfirmation'>) => {
       const captured = captureTarget();
       if (!captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent } = captured;
@@ -342,7 +343,7 @@ export function useProcessesController(
           const outcome = await executeMachineProcessesActionV1(
             'machines.processes.stop',
             { machineId, targets: [target] },
-            { ...actionScope, confirmation },
+            { ...actionScope, ...presentation },
           );
           if (!isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
@@ -397,17 +398,20 @@ export function useProcessesController(
       if (!target) return;
       const requester = item.owner.requester;
       if (!requester) {
-        runStop(item, target, confirmation);
+        runStop(item, target, { confirmation });
         return;
       }
       const name = titleOf(item);
-      runStop(item, target, async () => (await showProcessConfirmDialog({
+      runStop(item, target, {
+        defaultUiConfirmation: true,
+        confirmation: async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
           paragraphs: [t('machineProcesses.kill.guest', { name: describeProcessRequester(requester) })],
           facts: [],
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
-        })) === 'confirm');
+        })) === 'confirm',
+      });
     },
     [runStop, titleOf],
   );

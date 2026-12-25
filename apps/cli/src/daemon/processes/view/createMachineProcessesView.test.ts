@@ -117,6 +117,56 @@ it('preserves the sole Processes viewer sampling cadence across reply re-arms', 
     }
 });
 
+it('publishes external exits and starts on broad re-arm with monitoring Off', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    let externalPids = [42];
+    const nativeRead = async ({ pids }: ProcessCensusInput): Promise<ProcessCensusSnapshot> => ({
+        status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [100, ...externalPids].filter(pid => !pids || pids.includes(pid)).map(pid => ({
+            pid, ppid: 1, start: { startTimeMs: pid }, principal: { kind: 'uid', value: '1000' },
+            name: pid === 100 ? 'daemon' : 'external', memory: { bytes: pid, kind: 'rss' }, cpuTimeUs: null,
+        })),
+    });
+    boundary.read.mockImplementation(nativeRead);
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({
+        readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+        historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } },
+    });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => true, requesterForOwner: () => ({ accountId: 'owner' }) });
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const request = { machineId: 'machine', scope: 'all' as const, view: 'tree' as const };
+    const pidsIn = (result: MachineProcessesWatchResultV1) =>
+        result.changed ? result.answer.notHappier?.flatMap(group => group.members.map(member => member.pid)) : undefined;
+    const rearm = async (since: number) => {
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        const cancellation = new AbortController();
+        const pending = view.watch({ ...request, since }, requester, cancellation.signal);
+        await vi.advanceTimersByTimeAsync(0);
+        cancellation.abort();
+        return await pending;
+    };
+    try {
+        await sampler.start();
+        const initial = await view.watch(request, requester);
+        expect(pidsIn(initial)).toEqual([42]);
+        if (!initial.changed) throw new Error('Expected the discovery snapshot');
+        externalPids = [];
+        const afterExit = await rearm(initial.answer.capturedAtMs);
+        expect(pidsIn(afterExit)).toEqual([]);
+        if (!afterExit.changed) throw new Error('Expected the external exit');
+        externalPids = [43];
+        const afterStart = await rearm(afterExit.answer.capturedAtMs);
+        expect(pidsIn(afterStart)).toEqual([43]);
+        expect(boundary.read.mock.calls.filter(([input]) => !input.pids)).toHaveLength(3);
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
+
 it('keeps the previous process answer parked through repeated unavailable metric reads', async () => {
     vi.useFakeTimers(); vi.setSystemTime(1000);
     const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing' } });

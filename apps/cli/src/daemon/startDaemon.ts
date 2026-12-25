@@ -1569,10 +1569,7 @@ export async function startDaemon(
     const endedProcessRoots = new Map<string, HappierProcessRootSource>();
     const retainEndedProcessRoot = (root: HappierProcessRootSource) => {
       const key = `${processOwnerKey(root.owner)}:${root.pid}`;
-      const previous = endedProcessRoots.get(key);
-      const stoppedByPresentPerson = root.stoppedByPresentPerson
-        || previous?.stoppedByPresentPerson && previous.start && root.start && equalProcessStart(previous.start, root.start);
-      endedProcessRoots.set(key, { ...root, live: false, ...(stoppedByPresentPerson ? { stoppedByPresentPerson: true } : {}) });
+      endedProcessRoots.set(key, { ...root, live: false });
     };
     // An ended owner is what lets managed-service recovery act; it re-reads native ownership only then.
     let requestManagedServiceRecovery = (): void => {};
@@ -3389,13 +3386,6 @@ export async function startDaemon(
       onRootEnded: root => {
         retainEndedProcessRoot({ ...root, endedAtMs: Date.now() });
         requestManagedServiceRecovery();
-      },
-      onPersonRestarted: root => {
-        const key = `${processOwnerKey(root.owner)}:${root.pid}`;
-        const retained = endedProcessRoots.get(key);
-        if (!retained?.start || !equalProcessStart(retained.start, root.start)) return;
-        const { stoppedByPresentPerson: _cleared, ...restarted } = retained;
-        endedProcessRoots.set(key, restarted);
       },
       stopOwner: async (root, execution) => {
         if (root.owner.kind === 'session') {

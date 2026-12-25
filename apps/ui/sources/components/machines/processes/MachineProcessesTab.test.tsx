@@ -178,7 +178,8 @@ async function mount(
     askBeforeKill?: boolean;
     denyProcessGet?: boolean;
     askBeforeStop?: boolean;
-    askBeforePortStop?: boolean;
+    defaultStopApproval?: boolean;
+    portStopApproval?: 'default' | 'ask';
     sharedPort?: number;
     /** Session Resources in the tab's place. */
     sessionPane?: boolean;
@@ -206,10 +207,10 @@ async function mount(
             v: 1,
             actions: options.denyProcessGet ? { 'machines.processes.get': { enabled: false } } : {},
             approvalWaivedSurfaces: {
-              ...(options.askBeforeStop ? {} : { 'machines.processes.stop': ['ui'] }),
+              ...(options.askBeforeStop || options.defaultStopApproval ? {} : { 'machines.processes.stop': ['ui'] }),
               ...(options.askBeforeKill ? {} : { 'machines.processes.kill': ['ui'] }),
               'machines.processes.leftBehind.cleanUp': ['ui'],
-              ...(options.askBeforePortStop ? {} : { 'localServices.actions.terminateDetected': ['ui'] }),
+              ...(options.portStopApproval ? {} : { 'localServices.actions.terminateDetected': ['ui'] }),
               'localServices.actions.copyUrl': ['ui'],
             },
           },
@@ -331,6 +332,9 @@ async function mount(
   }
   // FX77 makes the default direct; this scenario needs the person's explicit Account-owned Ask setting.
   if (options.askBeforeStop) await act(async () => { await home.requireUiApproval(serverId, 'machines.processes.stop'); });
+  if (options.portStopApproval === 'ask') {
+    await act(async () => { await home.requireUiApproval(serverId, 'localServices.actions.terminateDetected'); });
+  }
   return { screen, serverId, setParams };
 }
 
@@ -1268,12 +1272,12 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-stop-guest-confirm')).toBeNull();
   });
 
-  it('keeps guest work available when the person cancels an explicit Ask-first Stop', async () => {
+  it.each(['default', 'ask'])('asks once before stopping guest work with %s approval', async (approval) => {
     const base = createProcessesAnswer();
     const answer = { ...base, owners: base.owners.map(owner => owner.rowId === 'session:refactor'
       ? { ...owner, requester: { accountId: 'guest', displayName: 'Ben' } } : owner) };
     const stops: unknown[] = [];
-    const { screen, serverId } = await mount({ answer, askBeforeStop: true, reply: rpc => {
+    const { screen, serverId } = await mount({ answer, askBeforeStop: approval === 'ask', defaultStopApproval: approval === 'default', reply: rpc => {
       if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
       stops.push(rpc.payload);
       return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended' }] };
@@ -1291,6 +1295,8 @@ describe('MachineProcessesTab', () => {
     await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'stop'); });
     await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stop-guest-confirm')).not.toBeNull());
     expect(stops).toHaveLength(0);
+    await act(async () => { screen.pressByTestId('machine-processes-stop-guest-confirm'); });
+    await vi.waitFor(() => expect(stops).toHaveLength(1));
     expect(approvals.list()).toHaveLength(0);
   });
 
@@ -1608,7 +1614,8 @@ const unreachablePreview = {
 };
 const ACCESS_URL_4000 = 'https://preview-4000.preview.test/?previewToken=fresh';
 
-const detected = (port: number) => ({
+const detected = (port: number, sessionId?: string) => ({
+  ...(sessionId ? { sessionId } : {}),
   id: `detected:${port}`,
   source: 'inventory_entry' as const,
   sourceClass: { kind: 'inventory_entry' as const, inventoryEntryId: `entry-${port}` },
@@ -1626,7 +1633,7 @@ const detected = (port: number) => ({
 });
 
 /** Local services' daemon boundary: the inventory and launcher reads, and the Actions it executes. */
-function localServicesReply(executed: Record<string, unknown>[]) {
+function localServicesReply(executed: Record<string, unknown>[], shellSessionId?: string) {
   return (rpc: Rpc): unknown => {
     if (
       rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT ||
@@ -1648,7 +1655,7 @@ function localServicesReply(executed: Record<string, unknown>[]) {
     if (rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT)
       return {
         protocolVersion: 1,
-        snapshot: { v: 1, machineId: 'machine', updatedAt: 2_000, targets: [detected(8080), detected(4000)] },
+        snapshot: { v: 1, machineId: 'machine', updatedAt: 2_000, targets: [detected(8080, shellSessionId), detected(4000)] },
       };
     if (rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT)
       return {
@@ -1897,9 +1904,9 @@ describe('MachineProcessesTab port chips', () => {
       target: { kind: 'inventory_entry', inventoryEntryId: 'entry-4000' } });
   });
 
-  it('uses the terminal-loss disclosure when shared Stop policy asks and keeps a decline quiet', async () => {
+  it.each(['default', 'ask'] as const)('uses the terminal-loss disclosure with %s approval and keeps a decline quiet', async (portStopApproval) => {
     const executed: Record<string, unknown>[] = [];
-    const { screen } = await mount({ answer: terminalPortsAnswer(), reply: localServicesReply(executed), askBeforePortStop: true });
+    const { screen } = await mount({ answer: terminalPortsAnswer(), reply: localServicesReply(executed, 'session-1'), portStopApproval });
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.alert).mockClear();
     await openTerminal(screen);
@@ -1926,7 +1933,7 @@ describe('MachineProcessesTab port chips', () => {
     });
     expect(executed[0]).toMatchObject({
       action: 'terminate_detected',
-      target: { kind: 'inventory_entry', inventoryEntryId: 'entry-8080' },
+      target: { kind: 'inventory_entry', inventoryEntryId: 'entry-8080', sessionId: 'session-1' },
     });
 
     // A second press is a fresh invocation, so declining it leaves the prior result intact.

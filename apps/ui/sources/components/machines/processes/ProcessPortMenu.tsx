@@ -161,7 +161,7 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
           })
         : undefined;
       const subtitle = blocked ?? frees;
-      const closesTerminal = processPortClosesTerminal(props.item);
+      const closesTerminal = processPortClosesTerminal(props.item, props.port);
       list.push({
         id: 'stop',
         category: 'stop',
@@ -193,6 +193,7 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
                 });
                 return decision === 'confirm';
               } : undefined;
+              const presentation = { confirmation, defaultUiConfirmation: closesTerminal };
               await run({
                 id: `port:${props.inventoryEntryId}`,
                 failureTitle: managed
@@ -204,8 +205,8 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
                     }),
                 action: async () =>
                   managed
-                    ? handlers.onStopManagedService?.(row.target, { confirmation })
-                    : handlers.onTerminateDetectedService?.(row.target, { confirmation }),
+                    ? handlers.onStopManagedService?.(row.target, presentation)
+                    : handlers.onTerminateDetectedService?.(row.target, presentation),
               });
             })(),
             { tag: 'MachineProcesses.portStop' },

@@ -107,9 +107,6 @@ describe('Process Actions through retained lifecycle owners', () => {
             expect(browser.adapter.ownsView({ browserSessionId: 'other', viewId: 'view' })).toBe(true);
             const agent = { surface: 'agent', authority: 'account_automation' } as const;
             await expect(actions.startOwner(retainedRoot, { actionContext: agent }))
-                .resolves.toEqual({ status: 'refused', reasonCode: 'approval_required' });
-            expect(browser.adapter.ownsView({ browserSessionId: 'session', viewId: 'view' })).toBe(false);
-            await expect(actions.startOwner(retainedRoot, { actionContext: { surface: 'ui', authority: 'present_user' } }))
                 .resolves.toEqual({ status: 'started' });
             expect(browser.adapter.ownsView({ browserSessionId: 'session', viewId: 'view' })).toBe(true);
             await expect(fs.stat(originalMarkers.profile)).rejects.toMatchObject({ code: 'ENOENT' });

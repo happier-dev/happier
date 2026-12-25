@@ -9927,8 +9927,8 @@ associated-work list for linked terminals, Runs and services.
 Destructive execution re-reads evidence and checks the daemon-issued generation ref and expected
 owner/level. Refs identify processes; they confer no authority. Stop dispatches through
 the existing lifecycle owner; deliberate Session end stamps stop intent before signalling
-so the respawn owner does not treat it as a crash. Start again keeps the service's original
-reviewed effect digest on the same stopped-root record; definition changes return the
+so the respawn owner does not treat it as a crash. Start again uses its own Action
+approval setting and keeps the service's original reviewed effect digest on the same stopped-root record; definition changes return the
 launcher's existing review-required result and use the existing review flow.
 For a Session, Start again returns its next-message wake behavior after an
 identity-only read and the same requester/generation checks. Service and browser
@@ -9953,10 +9953,12 @@ on agent/MCP/CLI; there is no cross-Action approval delegation or extra floor. S
 declare the shared `approvalNarrowing` contract: a person can reduce, not expand, the
 reviewed set. The Left-behind selector's count and cleanup refs are the same filtered,
 deduplicated set; cleanup never sweeps unseen rows and reports ended/skipped outcomes.
-The machine custodian may stop or kill a guest Account's work after confirmation.
-On guest-owned rows, both Processes controls show the guest-consequence dialog before executing the Action;
-physical custody does not authorize guest Home reads using the custodian's credentials. A port-release
-Action may end its own Session shell after the UI confirms that this closes the terminal.
+The machine custodian may stop or kill a guest Account's work. On guest-owned rows,
+the Action asks by default and the Processes dialog names whose work will end.
+Physical custody does not authorize guest Home reads using the custodian's credentials.
+When releasing a port ends a Session's own shell, the Action asks by default and
+the dialog explains that this closes the terminal. The person's saved approval
+setting applies to each of these Actions.
 
 All processes is the custodian-only `processes.allProcessesVisible` opt-in in the one
 machine resources policy, changed through `machines.resources.policy.set`. Not-Happier

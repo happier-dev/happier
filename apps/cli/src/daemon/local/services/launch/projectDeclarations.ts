@@ -696,8 +696,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         return result;
     }
 
-    async function resolveStartTarget(request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead,
-        requireReview?: boolean): Promise<LocalServiceLauncherStartResolution<SelectedDeclaration>> {
+    async function resolveStartTarget(request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext,
+        executeCanonicalAction?: CanonicalPoolRead): Promise<LocalServiceLauncherStartResolution<SelectedDeclaration>> {
         const nativeInvocations = new Set<ProjectNativeEffectCaptureForHost>();
         let uncertain = false;
         try {
@@ -706,8 +706,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const current = await review(nativeInvocations, reviewInputs, false, executeCanonicalAction);
             const expectedEffectDigest = context?.nativeServiceStartApproval?.reviewedEffectDigest ?? request.expectedEffectDigest;
             const changed = expectedEffectDigest !== undefined && expectedEffectDigest !== current.reviewedEffectDigest;
-            if (requireReview || changed) return {
-                ok: false, reasonCode: changed ? 'project_service_effect_changed' : 'project_service_effect_review_required',
+            if (changed) return {
+                ok: false, reasonCode: 'project_service_effect_changed',
                 reviewedEffect: current.reviewedEffect, reviewedEffectDigest: current.reviewedEffectDigest,
             };
             const destination = current.kind === 'target' ? current.plan.workspace : current.basis.target;

@@ -21,7 +21,8 @@ export type FrontDoorActionExecute = ActionExecutorLike['execute'] & Pick<Return
 /** The UI front door admits the full Action catalog, including setup before a runtime effect. */
 export type FrontDoorRuntimeActionExecute = (
   args: Omit<RuntimeActionExecuteArgs, 'actionId'> & Readonly<{ actionId: ActionId }>,
-  options?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>, 'presentUserActionConfirmation'>,
+  options?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>,
+    'presentUserActionConfirmation' | 'defaultUiConfirmationActionId'>,
 ) => Promise<unknown>;
 /** A runtime surface retains the same front door for preparation and designed confirmation. */
 export type FrontDoorRuntimeActionExecutor = FrontDoorRuntimeActionExecute & Readonly<{

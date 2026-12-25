@@ -11,14 +11,18 @@ export type MachineProcessesActionScope = Readonly<{
     serverId: string; expectedAccountId: string; signal?: AbortSignal; actionRequestId?: string;
     /** Rich surface content is rendered only when the shared Action policy asks. */
     confirmation?: NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation'];
+    defaultUiConfirmation?: boolean;
 }>;
 const execute = createFrontDoorActionExecute();
 
 /** Preserve canonical success, failure and approval-Artifact outcomes for the mounted surface. */
 export function executeMachineProcessesActionV1<Id extends MachineProcessesActionId>(actionId: Id,
     input: z.infer<(typeof MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS)[Id]>, scope: MachineProcessesActionScope) {
-    const { confirmation, ...context } = scope;
-    const invoke = confirmation ? createFrontDoorActionExecute(undefined, { presentUserActionConfirmation: confirmation }) : execute;
+    const { confirmation, defaultUiConfirmation, ...context } = scope;
+    const invoke = confirmation ? createFrontDoorActionExecute(undefined, {
+        presentUserActionConfirmation: confirmation,
+        ...(defaultUiConfirmation ? { defaultUiConfirmationActionId: actionId } : {}),
+    }) : execute;
     return invoke(actionId, input, { ...context, surface: 'ui' });
 }
 

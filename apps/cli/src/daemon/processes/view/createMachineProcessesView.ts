@@ -701,9 +701,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
                 if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
-                if (!refreshForDiscovery) {
-                    // Expired custody was refreshed before parking. That read
-                    // has no CPU delta; let this watch collect its metrics pair.
+                if (!refreshForDiscovery && !options.machineVitals.isMonitoringOff()) {
+                    // This read has no CPU delta. With monitoring on, let the watch
+                    // collect its metrics pair. Off has only this discovery read.
                     ownershipAtArm = latestRead;
                     since = Math.max(since, latestMetricAtMs ?? 0);
                 }

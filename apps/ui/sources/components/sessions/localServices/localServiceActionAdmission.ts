@@ -11,6 +11,7 @@ import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoor
 /** Native presentation only; admission and approval custody remain with this mounted owner. */
 export type LocalServiceActionInvocationOptions = Readonly<{
     confirmation?: NonNullable<NonNullable<Parameters<FrontDoorRuntimeActionExecute>[1]>['presentUserActionConfirmation']>;
+    defaultUiConfirmation?: boolean;
 }>;
 
 type LocalServiceActionRequest = Parameters<FrontDoorRuntimeActionExecute>[0];
@@ -77,8 +78,7 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
     execute: LocalServiceRuntimeActionExecute;
     request: LocalServiceActionRequest;
     admission: LocalServiceActionAdmission;
-    confirmation?: LocalServiceActionInvocationOptions['confirmation'];
-}>): Promise<unknown> {
+}> & LocalServiceActionInvocationOptions): Promise<unknown> {
     const { admission, request } = input;
     if (!isLocalServiceActionAdmissionCurrent(admission)) return cancelled();
     const context: UiActionExecutorContext = { ...request.context,
@@ -96,7 +96,10 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
             const args = { ...request, context };
             dispatched = true;
             const value = await (input.confirmation
-                ? input.execute(args, { presentUserActionConfirmation: input.confirmation })
+                ? input.execute(args, {
+                    presentUserActionConfirmation: input.confirmation,
+                    ...(input.defaultUiConfirmation ? { defaultUiConfirmationActionId: request.actionId } : {}),
+                })
                 : input.execute(args));
             if (!isLocalServiceActionAdmissionCurrent(admission)) return { value: retired() };
             const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);

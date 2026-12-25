@@ -18,7 +18,6 @@ export type HappierProcessRootSource = Readonly<{
     hostedSession?: HappierProcessRoot['hostedSession'];
     serviceIds?: HappierProcessRoot['serviceIds'];
     ancestryOnly?: HappierProcessRoot['ancestryOnly'];
-    stoppedByPresentPerson?: HappierProcessRoot['stoppedByPresentPerson'];
     containment?: HappierProcessRoot['containment']; stop?: HappierProcessRoot['stop'];
     /** Actual physical launch unit retained by the incumbent launch owner, not inferred from a Session ID. */
     linuxLaunchUnit?: string;
@@ -212,7 +211,6 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
             ...(platform === 'linux' ? { ownerCreatedStartTimeMs: Math.min(start.startTimeMs, source.ownerCreatedStartTimeMs
                 ?? (source.ownerCreatedAtMs !== undefined && input.bootTimeMs !== undefined ? Math.max(0, createdAt - input.bootTimeMs) : start.startTimeMs)) } : {}),
             ...(source.endedAtMs === undefined ? {} : { endedAtMs: source.endedAtMs }),
-            ...(source.stoppedByPresentPerson ? { stoppedByPresentPerson: true } : {}),
             ...(source.workspacePath ? { workspacePath: source.workspacePath } : {}),
             ...(source.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: source.requesterWorkAttributionV1 } : {}),
             ...(source.startAgain ? { startAgain: source.startAgain } : {}),

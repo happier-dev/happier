@@ -900,6 +900,7 @@ function deferActionPort<T>(create: () => T): () => T {
   onScmDispatched?: () => void;
   /** Private native presentation; only the canonical Action policy decides whether to ask. */
   presentUserActionConfirmation?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+  defaultUiConfirmationActionId?: ActionId;
   /** Retire a mounted native review before decision without interrupting an admitted effect. */
   nativeConfirmationSignal?: AbortSignal;
   presentReissuedApiToken?: ProjectSourceTeamMoveRevealApiToken;
@@ -6745,6 +6746,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}),
     environmentListProjection: 'metadata',
     requireExplicitApprovalRequestId: true,
+    ...(opts?.defaultUiConfirmationActionId ? { defaultUiConfirmationActionId: opts.defaultUiConfirmationActionId } : {}),
   });
 
   // Surface attribution is owned by the host that constructs the executor, mirroring

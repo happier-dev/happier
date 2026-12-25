@@ -2401,31 +2401,20 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
             services: { worker: { source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 2000)"` } } },
         }));
         const result = await executor.execute('machines.processes.startAgain', input, { ...agent, actionRequestId: 'agent-start-again' });
-        if (scenario === 'unchanged') {
+        if (scenario !== 'changed') {
             expect(result).toMatchObject({ ok: true, result: { status: 'started' } });
             expect(proposals).toBe(0);
             expect(managed().filter(target => target.root.pid !== root.pid)).toHaveLength(1);
             expect(managed().every(target => target.root.pid !== root.pid)).toBe(true);
             return;
         }
-        const reasonCode = scenario === 'changed' ? 'project_service_effect_changed' : 'project_service_effect_review_required';
+        const reasonCode = 'project_service_effect_changed';
         expect(result).toMatchObject({ ok: true, result: { status: 'refused', reasonCode,
             serviceStart: { request: original, response: { status: 'denied', reasonCode,
                 reviewedEffect: expect.anything(), reviewedEffectDigest: expect.any(String) } },
         } });
-        const subsequentLaunches = () => managed().filter(target => target.root.pid !== root.pid);
-        expect(subsequentLaunches()).toEqual([]);
-        if (personEnded) {
-            expect(await executor.execute('localServices.launcher.start', original,
-                { ...agent, actionRequestId: 'agent-launcher-review' }))
-                .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-            expect(proposals).toBe(1);
-            expect(subsequentLaunches()).toEqual([]);
-            expect(await executor.execute('machines.processes.startAgain', input,
-                { ...person, actionRequestId: 'person-start-again' }))
-                .toMatchObject({ ok: true, result: { status: 'started' } });
-            expect(subsequentLaunches()).toHaveLength(1);
-        }
+        expect(managed().filter(target => target.root.pid !== root.pid)).toEqual([]);
+        expect(proposals).toBe(0);
     });
 
     it('reviews portable Home worker Services through the real source/preparation ports without widening binding or custody', async () => {

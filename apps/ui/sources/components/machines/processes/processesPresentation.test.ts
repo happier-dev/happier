@@ -6,6 +6,7 @@ import {
   isProcessRowEmphasized,
   listMachineProcessesKinds,
   mergeStableProcessOrder,
+  processPortClosesTerminal,
   selectMachineProcessesTotals,
   type ProcessesItem,
 } from './processesPresentation';
@@ -50,6 +51,17 @@ describe('buildMachineProcessesView', () => {
         processRow('api', 'zsh', { ports: [{ port: 8787, inventoryEntryId: 'port-8787' }] })] }] });
     const view = buildMachineProcessesView({ answer, scope: 'happier', sessionId: 's1', sort: { key: 'memory', direction: 'descending' } });
     expect(byKey(view.items, 'o:terminal:t1')).toMatchObject({ group: 'linked', ports: [{ port: 8787, inventoryEntryId: 'port-8787' }] });
+  });
+
+  it('says that freeing a port closes the terminal only for a port of the terminal\'s own shell', () => {
+    const answer = createProcessesAnswer({ owners: [{ rowId: 'terminal:t1', owner: { kind: 'terminal', terminalId: 't1', sessionId: 's1' },
+      state: 'running', totals: { memoryBytes: 2, cpuPercent: 0, processCount: 2 },
+      members: [processRow('zsh', 'terminal:t1', { ports: [{ port: 5173, inventoryEntryId: 'port-5173' }] }),
+        processRow('api', 'zsh', { ports: [{ port: 8787, inventoryEntryId: 'port-8787' }] })] }] });
+    const row = byKey(buildMachineProcessesView({ answer, scope: 'happier', sessionId: 's1', sort: { key: 'cpu', direction: 'descending' } }).items, 'o:terminal:t1');
+    if (!row) throw new Error('Expected the linked terminal row');
+    expect(processPortClosesTerminal(row, 5173)).toBe(true);
+    expect(processPortClosesTerminal(row, 8787)).toBe(false);
   });
 
   it('keeps unknown CPU in app and search aggregates, while measured zero stays zero', () => {

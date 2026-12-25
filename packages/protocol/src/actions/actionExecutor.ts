@@ -895,6 +895,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   environmentListProjection?: 'metadata';
   /** This host binds its own unsigned approval request IDs; do not fabricate one for unhosted surfaces. */
   requireExplicitApprovalRequestId?: boolean;
+  /** The native host knows this clicked Action has a consequence its input alone cannot express. */
+  defaultUiConfirmationActionId?: ActionId;
 }>): Readonly<{
   prepare: (actionId: ActionId, input: unknown, context?: ActionExecutorContext,
     options?: import('./executor/types.js').ActionPrepareOptions) => Promise<ActionPrepareResult>;
@@ -5341,7 +5343,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
       }
     }
-    let contextualUiConfirmation = visualAdmission?.expandsVisualAuthority || widgetMoveWidensAudience || widgetRemovalDeletesContent || homeRemovalDeletesContent ? true : undefined;
+    const nativeUiConsequence = hostOptions?.defaultUiConfirmationActionId === actionId
+      && context.surface === 'ui' && context.authority === 'present_user';
+    let contextualUiConfirmation = nativeUiConsequence || visualAdmission?.expandsVisualAuthority || widgetMoveWidensAudience || widgetRemovalDeletesContent || homeRemovalDeletesContent ? true : undefined;
     if (!existingAdmission && actionId === 'machines.access.grant.set'
       && (ctx.surface === 'ui' || isSignedCliMachineGrantReviewInvocationV1(actionId, ctx))
       && resolveHostStampedAuthority(ctx) === 'present_user' && deps.machineAccessAction) {

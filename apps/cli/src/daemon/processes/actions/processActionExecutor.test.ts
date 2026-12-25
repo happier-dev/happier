@@ -552,25 +552,31 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(f.signals).toEqual([]);
     });
 
-    it('honors explicit Ask before starting a retained service for a Session agent, then starts the same target once', async () => {
+    it('honors explicit Ask and restarts a service stopped by a person after accepting once', async () => {
         const request = { machineId: 'machine', targetId: 'managed:svc', expectedEffectDigest: 'a'.repeat(43) };
         const starts: DaemonLocalServiceLauncherStartRequestV1[] = [];
         const adapters = createProcessActionOwnerAdapters({
             // The native service host is the effect boundary of this composition.
-            startService: async saved => {
+            startService: async (saved, ...options: unknown[]) => {
+                const snapshot = { v: 1 as const, machineId: saved.machineId, updatedAt: 1000, targets: [] };
+                if (options.at(3) === true) return { protocolVersion: 1, ...saved, status: 'denied',
+                    reasonCode: 'project_service_effect_review_required', snapshot };
                 starts.push(saved);
-                return { protocolVersion: 1, ...saved, status: 'succeeded',
-                    snapshot: { v: 1, machineId: saved.machineId, updatedAt: 1000, targets: [] } };
+                return { protocolVersion: 1, ...saved, status: 'succeeded', snapshot };
             },
         });
-        const f = fixture(adapters);
-        const endedService: HappierProcessRoot = { ...f.roots[1]!, owner: { kind: 'service', serviceId: 'svc' }, live: false };
-        const savedService = adapters.captureServiceRoot({ root: endedService, wayBack: [
+        const f = fixture({ ...adapters, onRootEnded(root) { f.roots[1] = { ...root, live: false }; } });
+        const serviceOwner = { kind: 'service', serviceId: 'svc' } as const;
+        const service: HappierProcessRoot = { ...f.roots[1]!, owner: serviceOwner, async stop() { f.rows.delete(30); return true; } };
+        const savedService = adapters.captureServiceRoot({ root: service, wayBack: [
             { label: 'start_again', actionId: 'localServices.launcher.start', input: request },
         ] });
-        f.roots[1] = { ...endedService, startAgain: savedService.startAgain };
-        f.rows.delete(30);
-        const input = { machineId: 'machine', ref: processRef(endedService.pid, endedService.start) };
+        f.roots[1] = { ...service, startAgain: savedService.startAgain };
+        f.rows.set(30, f.row(30, 1, `v1.${scope}.service.svc`));
+        const input = { machineId: 'machine', ref: processRef(service.pid, service.start) };
+        expect(await f.executor.executeStop({ machineId: input.machineId,
+            targets: [{ ref: input.ref, expect: { level: 'proven', owner: serviceOwner } }],
+        }, custodian, { actionContext: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ status: 'ended' });
         let artifact: ApprovalRequest | null = null;
         const settings = normalizeActionsSettingsV1({ v: 1, actions: { 'machines.processes.startAgain': { approvalRequiredSurfaces: ['agent'] } } });
         const actions = createActionExecutor({
