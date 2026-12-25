@@ -46,6 +46,7 @@ async function setup() {
     source.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'source-owner'));
     const focused = createArtifactStoreBoundary({ ownerAccountId: () => 'focused-owner', encryptionMode: 'plain' });
     let focusedGrantRead: Promise<void> | undefined;
+    let sourceDelete: Promise<void> | undefined;
     focused.replaceStoredRow(createPlainArtifactHttpFixture({ ...artifact, title: 'Focused Home document',
         header: { title: 'Focused Home document' }, ownerAccountId: 'focused-owner' }, 'focused-owner'));
     served = await serveActionHomes({ homes: [
@@ -53,13 +54,15 @@ async function setup() {
         { key: 'focused', serverUrl: 'https://artifact-operation-focused.test', accountId: 'focused-owner', currentAccount: true },
     ], route: async request => {
         if (request.home === 'focused' && request.path.endsWith('/grants')) await focusedGrantRead;
+        if (request.home === 'source' && request.method === 'DELETE') await sourceDelete;
         return (request.home === 'source' ? source : focused).handle(request.path, {
             method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         }) ?? undefined;
     } });
     return { home: served, artifact: { ...artifact, sourceServerId: served.homes.source!.id }, source, focused,
-        holdFocusedGrants: (pending: Promise<void>) => { focusedGrantRead = pending; } };
+        holdFocusedGrants: (pending: Promise<void>) => { focusedGrantRead = pending; },
+        holdSourceDelete: (pending: Promise<void>) => { sourceDelete = pending; } };
 }
 
 async function renderOperations(artifact: DecryptedArtifact, onDeleted?: (id: string) => void) {
@@ -109,6 +112,21 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         expect(focused.read(artifact.id)).not.toBeNull();
         expect(home.requests.filter(request => request.method === 'DELETE').map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
+    });
+
+    it('leaves the page of a deleted Artifact when its row goes before the Home answers', async () => {
+        const { home, artifact, holdSourceDelete } = await setup();
+        const answer = createDeferred<void>();
+        holdSourceDelete(answer.promise);
+        const onDeleted = vi.fn();
+        const hook = await renderHook((row: DecryptedArtifact | null) => useArtifactOperations(row, onDeleted), { initialProps: artifact });
+        await flushHookEffects();
+        let removal: Promise<unknown> | undefined;
+        await act(async () => { removal = hook.getCurrent().remove(); });
+        await vi.waitFor(() => expect(home.requests.some(request => request.method === 'DELETE')).toBe(true));
+        await hook.rerender(null);
+        await act(async () => { answer.resolve(); await removal; });
+        expect(onDeleted).toHaveBeenCalledWith(artifact.id);
     });
 
     it.each([

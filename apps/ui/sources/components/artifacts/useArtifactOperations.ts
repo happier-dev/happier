@@ -71,7 +71,10 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const commandBridge = useCurrentUiContextCommandBridge();
     const router = useRouter();
     const activeScope = useActiveServerAccountScope();
-    const mounted = useMountedActionExecution(addressedScope ?? artifact?.sourceServerId ?? activeScope);
+    // A Delete outlives its row, which may go before the Home answers: keep the row's Home for it.
+    const homeRef = React.useRef(artifact?.sourceServerId);
+    if (artifact) homeRef.current = artifact.sourceServerId;
+    const mounted = useMountedActionExecution(addressedScope ?? homeRef.current ?? activeScope);
     const scope = mounted.binding?.scope ?? null;
     const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
