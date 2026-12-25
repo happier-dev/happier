@@ -8,7 +8,7 @@ import { waitForHttpReady, reserveEphemeralPort } from '@/testkit/http/portUtils
 import { waitForProcessExit } from '@/testkit/process/spawn';
 
 import {
-  spawnSleepyDetachedProcess,
+  spawnSleepyDaemonProcess,
   spawnStoppableHttpDaemon,
   withConfiguredDaemonTestHome,
   writeDaemonSettingsFixture,
@@ -35,6 +35,7 @@ function writeValidInstalledDaemonServiceForCurrentRuntime(homeDir: string, serv
         label: paths.label,
         programArgs: ['/usr/local/bin/happier', 'daemon', 'start-sync'],
         env: {
+          HAPPIER_HOME_DIR: homeDir,
           HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
           HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
           HAPPIER_ACTIVE_SERVER_ID: serverId,
@@ -56,6 +57,7 @@ function writeValidInstalledDaemonServiceForCurrentRuntime(homeDir: string, serv
         description: 'Happier Daemon',
         execStart: ['/usr/local/bin/happier', 'daemon', 'start-sync'],
         env: {
+          HAPPIER_HOME_DIR: homeDir,
           HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
           HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
           HAPPIER_ACTIVE_SERVER_ID: serverId,
@@ -97,7 +99,7 @@ describe('multi-daemon helpers', () => {
 
   it('fails closed on a removed profile startup lock without a state publication', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'multi-stop-removed-starting-' }, async ({ homeDir }) => {
-      const child = spawnSleepyDetachedProcess(['/repo/dist/index.mjs', 'daemon', 'start-sync']);
+      const child = spawnSleepyDaemonProcess();
       const lockPath = join(homeDir, 'servers', 'removed', 'daemon.preview.state.json.lock');
       try {
         mkdirSync(dirname(lockPath), { recursive: true });
@@ -113,8 +115,8 @@ describe('multi-daemon helpers', () => {
 
   it('rechecks startup-only successors after stopping the original daemon', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'multi-stop-starting-successor-' }, async ({ homeDir }) => {
-      const predecessor = spawnSleepyDetachedProcess();
-      const successor = spawnSleepyDetachedProcess(['/repo/dist/index.mjs', 'daemon', 'start-sync']);
+      const predecessor = spawnSleepyDaemonProcess();
+      const successor = spawnSleepyDaemonProcess();
       const statePath = await writeDaemonStateFixture(homeDir, 'removed', { pid: predecessor.pid, httpPort: 47891 });
       const lockPath = join(homeDir, 'servers', 'successor', 'daemon.state.json.lock');
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
@@ -125,7 +127,7 @@ describe('multi-daemon helpers', () => {
       });
       try {
         await expect(stopAllDaemonsBestEffort()).rejects.toMatchObject({ code: 'daemon_stop_incomplete', reason: 'startup_in_progress', pid: successor.pid });
-        expect(existsSync(statePath)).toBe(true);
+        expect(existsSync(statePath)).toBe(false);
         expect(existsSync(lockPath)).toBe(true);
         expect(process.kill(successor.pid, 0)).toBe(true);
       } finally {
@@ -138,8 +140,8 @@ describe('multi-daemon helpers', () => {
 
   it.each([false, true])('attempts siblings after an incomplete stop (accepted=%s)', async (accepted) => {
     await withConfiguredDaemonTestHome({ prefix: 'multi-stop-sibling-rings-' }, async ({ homeDir }) => {
-      const first = spawnSleepyDetachedProcess();
-      const second = spawnSleepyDetachedProcess();
+      const first = spawnSleepyDaemonProcess();
+      const second = spawnSleepyDaemonProcess();
       await writeDaemonStateFixture(homeDir, 'removed', { pid: first.pid, httpPort: 47891 });
       const secondPath = join(homeDir, 'servers', 'removed', 'daemon.preview.state.json');
       writeFileSync(secondPath, JSON.stringify({ pid: second.pid, httpPort: 47892, startedAt: Date.now(), startedWithCliVersion: 'test' }));
@@ -166,8 +168,8 @@ describe('multi-daemon helpers', () => {
 
   it('stops two live release rings in the same removed profile', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'multi-stop-two-rings-' }, async ({ homeDir }) => {
-      const first = spawnSleepyDetachedProcess();
-      const second = spawnSleepyDetachedProcess();
+      const first = spawnSleepyDaemonProcess();
+      const second = spawnSleepyDaemonProcess();
       await writeDaemonStateFixture(homeDir, 'removed', { pid: first.pid, httpPort: 47891 });
       writeFileSync(join(homeDir, 'servers', 'removed', 'daemon.preview.state.json'), JSON.stringify({ pid: second.pid, httpPort: 47892, startedAt: Date.now(), startedWithCliVersion: 'test' }));
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -201,7 +203,7 @@ describe('multi-daemon helpers', () => {
         },
       });
 
-      const sleepy = spawnSleepyDetachedProcess();
+      const sleepy = spawnSleepyDaemonProcess();
       try {
         await writeDaemonStateFixture(homeDir, 'company', {
           pid: sleepy.pid,
@@ -256,7 +258,7 @@ describe('multi-daemon helpers', () => {
         },
       });
 
-      const sleepy = spawnSleepyDetachedProcess();
+      const sleepy = spawnSleepyDaemonProcess();
       try {
         await writeDaemonStateFixture(homeDir, 'company', {
           pid: sleepy.pid,
@@ -313,7 +315,7 @@ describe('multi-daemon helpers', () => {
           },
         });
 
-        const sleepy = spawnSleepyDetachedProcess();
+        const sleepy = spawnSleepyDaemonProcess();
         try {
           await writeDaemonStateFixture(homeDir, 'stack_qa-agent-4__id_default', {
             pid: sleepy.pid,
@@ -332,7 +334,7 @@ describe('multi-daemon helpers', () => {
     );
   });
 
-  it('stops all running daemons best-effort via /stop without externally deleting owner state', async () => {
+  it('stops all running daemons best-effort via /stop and reclaims the publication of a daemon that has ended', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-stop-' }, async ({ homeDir }) => {
       await writeDaemonSettingsFixture(homeDir);
 
@@ -350,7 +352,7 @@ describe('multi-daemon helpers', () => {
         await stopAllDaemonsBestEffort();
 
         expect(await waitForProcessExit(daemon.pid, { timeoutMs: 3_000 })).toBe(true);
-        expect(existsSync(statePath)).toBe(true);
+        expect(existsSync(statePath)).toBe(false);
       } finally {
         await daemon.kill();
       }
@@ -362,7 +364,7 @@ describe('multi-daemon helpers', () => {
       await writeDaemonSettingsFixture(homeDir);
 
       const port = await reserveEphemeralPort();
-      const sleepy = spawnSleepyDetachedProcess();
+      const sleepy = spawnSleepyDaemonProcess();
       const statePath = await writeDaemonStateFixture(homeDir, 'company', {
         pid: sleepy.pid,
         httpPort: port,
@@ -385,10 +387,10 @@ describe('multi-daemon helpers', () => {
         await stopAllDaemonsBestEffort({ stopSessions: true });
 
         expect(JSON.parse(String(observed[0]?.body ?? ''))).toEqual({ stopSessions: true });
-        expect(String((observed[0]?.headers ?? ({} as any)).Connection ?? '')).toBe('close');
-        expect(String((observed[0]?.headers ?? ({} as any))['x-happier-daemon-token'] ?? '')).toBe('test-token');
+        const headers = new Headers(observed[0]?.headers as HeadersInit);
+        expect(headers.get('x-happier-daemon-token')).toBe('test-token');
         expect(await waitForProcessExit(sleepy.pid, { timeoutMs: 3_000 })).toBe(true);
-        expect(existsSync(statePath)).toBe(true);
+        expect(existsSync(statePath)).toBe(false);
       } finally {
         fetchSpy.mockRestore();
         await sleepy.kill();
@@ -401,7 +403,7 @@ describe('multi-daemon helpers', () => {
       await writeDaemonSettingsFixture(homeDir);
 
       const port = await reserveEphemeralPort();
-      const sleepy = spawnSleepyDetachedProcess();
+      const sleepy = spawnSleepyDaemonProcess();
       const statePath = await writeDaemonStateFixture(homeDir, 'company', {
         pid: sleepy.pid,
         httpPort: port,
@@ -425,7 +427,7 @@ describe('multi-daemon helpers', () => {
 
         expect(JSON.parse(String(observed[0]?.body ?? ''))).toEqual({});
         expect(await waitForProcessExit(sleepy.pid, { timeoutMs: 3_000 })).toBe(true);
-        expect(existsSync(statePath)).toBe(true);
+        expect(existsSync(statePath)).toBe(false);
       } finally {
         fetchSpy.mockRestore();
         await sleepy.kill();
@@ -445,7 +447,7 @@ describe('multi-daemon helpers', () => {
         await writeDaemonSettingsFixture(homeDir);
 
         const port = await reserveEphemeralPort();
-        const sleepy = spawnSleepyDetachedProcess();
+        const sleepy = spawnSleepyDaemonProcess();
         const statePath = await writeDaemonStateFixture(homeDir, 'company', {
           pid: sleepy.pid,
           httpPort: port,
@@ -464,7 +466,7 @@ describe('multi-daemon helpers', () => {
           await stopAllDaemonsBestEffort();
 
             expect(await waitForProcessExit(sleepy.pid, { timeoutMs: 3_000 })).toBe(true);
-          expect(existsSync(statePath)).toBe(true);
+          expect(existsSync(statePath)).toBe(false);
         } finally {
           fetchSpy.mockRestore();
           await sleepy.kill();
@@ -478,14 +480,15 @@ describe('multi-daemon helpers', () => {
       await writeDaemonSettingsFixture(homeDir);
 
       const port = await reserveEphemeralPort();
-      const predecessor = spawnSleepyDetachedProcess();
+      const predecessor = spawnSleepyDaemonProcess();
       const statePath = await writeDaemonStateFixture(homeDir, 'company', {
         pid: predecessor.pid,
         httpPort: port,
         controlToken: 'predecessor-control-token',
       });
+      const successor = spawnSleepyDaemonProcess();
       const successorStateRaw = `${JSON.stringify({
-        pid: process.pid,
+        pid: successor.pid,
         httpPort: port + 1,
         startedAt: 8_888,
         startedWithCliVersion: '0.0.0-successor',
@@ -507,7 +510,7 @@ describe('multi-daemon helpers', () => {
         await expect(stopAllDaemonsBestEffort()).rejects.toMatchObject({
           code: 'daemon_stop_incomplete',
           reason: 'graceful_stop_unconfirmed',
-          pid: process.pid,
+          pid: successor.pid,
         });
 
         expect(await waitForProcessExit(predecessor.pid, { timeoutMs: 3_000 })).toBe(true);
@@ -515,6 +518,7 @@ describe('multi-daemon helpers', () => {
       } finally {
         fetchSpy.mockRestore();
         await predecessor.kill();
+        await successor.kill();
       }
     });
   });

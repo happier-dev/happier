@@ -10,10 +10,7 @@ import { resolveDaemonStateBasenameForRing } from '@/cli/runtime/publicReleaseCh
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore'
 import { createEnvKeyScope } from '@/testkit/env/envScope'
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir'
-import {
-  spawnDetachedInlineNodeTestProcess,
-  spawnDetachedTestProcess,
-} from '@/testkit/process/spawn'
+import { spawnDetachedTestProcess } from '@/testkit/process/spawn'
 
 const baselineServers = {
   cloud: {
@@ -153,6 +150,13 @@ async function killOwnedTestProcess(child: ChildProcess): Promise<boolean> {
   return true
 }
 
+/** The command line of a daemon: presence reads it, so a process without it is a recycled PID. */
+const daemonCommandLine = ['/repo/dist/index.mjs', 'daemon', 'start-sync'] as const
+
+export function spawnSleepyDaemonProcess(): ReturnType<typeof spawnSleepyDetachedProcess> {
+  return spawnSleepyDetachedProcess([...daemonCommandLine])
+}
+
 export function spawnSleepyDetachedProcess(args: string[] = []): { pid: number; kill: () => Promise<boolean> } {
   const child = spawnDetachedTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args])
   const pid = child.pid
@@ -172,7 +176,8 @@ export function spawnStoppableHttpDaemon(
   stopStatus = 200,
   options: Readonly<{ controlToken?: string; exitOnStop?: boolean; pingStatus?: number; lockFile?: string; stateFile?: string; retainLockAfterControlClose?: boolean; successorLockPid?: number }> = {},
 ): { pid: number; kill: () => Promise<boolean> } {
-  const child = spawnDetachedInlineNodeTestProcess(
+  const child = spawnDetachedTestProcess(process.execPath, [
+    '-e',
     [
       'const http = require("http");',
       'const fs = require("fs");',
@@ -200,7 +205,8 @@ export function spawnStoppableHttpDaemon(
       `server.listen(${port}, "127.0.0.1");`,
       'setInterval(() => {}, 1000);',
     ].join('\n'),
-  )
+    ...daemonCommandLine,
+  ])
   const pid = child.pid
 
   if (!pid) {
