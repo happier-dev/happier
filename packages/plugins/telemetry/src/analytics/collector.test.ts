@@ -112,16 +112,16 @@ it('counts a campaign landing and same-path SPA pageview as one referral entry',
             .toEqual({ rows: [{ channel: 'social_referrals', entries: 1 }] });
         expect((await post('Mozilla/5.0 Chrome/130 Googlebot/2.1 private-UA', [
             { id: 'bot', name: '$pageview', path: '/bot' },
+            { id: 'bot-event', name: 'signup_completed' },
         ])).status).toBe(200);
         const rows = await analytics.db.query("SELECT * FROM analyticsEvents WHERE partition = 'environment:shop' ORDER BY id");
         expect(rows).toMatchObject([
-            { id: 'bot', browser: null, actorId: null },
             { id: 'entry', path: '/first', referrer: 'chatgpt.com', utm_source: 'explicit', utm_medium: 'social',
                 utm_campaign: 'launch', browser: 'Samsung Internet',
                 properties: JSON.stringify({ utm_content: 'hero', utm_term: 'docs', browserVersion: '26.1' }) },
             { id: 'spa', path: '/first', referrer: null, utm_source: null, utm_medium: null, utm_campaign: null },
         ]);
-        expect(rows[2]).toMatchObject({
+        expect(rows[1]).toMatchObject({
             properties: JSON.stringify({ navigationType: 'spa', step: 'checkout', browserVersion: '26.1' }),
         });
         expect(JSON.stringify(rows)).not.toContain('private-');

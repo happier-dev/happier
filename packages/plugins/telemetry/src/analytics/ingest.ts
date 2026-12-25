@@ -60,10 +60,11 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
     ): AnalyticsEventV1[] => {
         const { now, partition, ip, ua, batchId } = context;
         const browser = ua && context.browser ? parseAnalyticsUserAgent(ua) : undefined;
-        const pseudonym = ip && context.browser && !browser?.isBot ? visitorHash(now, partition, ip, ua ?? '') : undefined;
+        // A crawler that runs the page's script is not a visit.
+        if (browser?.isBot) return [];
+        const pseudonym = ip && context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
         return events.flatMap((event, index) => {
             const vital = event.name === webVitalEvent;
-            if (vital && browser?.isBot) return [];
             const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);
             const isPageview = event.name === pageview;
             const spa = isPageview && event.properties?.navigationType === 'spa';

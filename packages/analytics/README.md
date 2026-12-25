@@ -35,6 +35,7 @@ Visits on different days cannot be joined using that pseudonym. The salt is
 in memory, so a collector restart also starts a fresh set of visitor IDs.
 Native and server events without a browser identity or explicit actor are
 counted as events without a visitor ID.
+Page views and events from known crawlers and headless browsers are not counted.
 
 Call `identify(actorId)` when the product needs stable, cross-day attribution.
 A server that handles many people names the person on each event instead:
