@@ -1003,7 +1003,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                 testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-scripts')}
                             >
                                 <React.Suspense fallback={<PaneLoadingFallback />}>
-                                    <SessionRightPanelScriptsView checkout={projectCheckout} outputScopeId={props.scopeId} />
+                                    <SessionRightPanelScriptsView checkout={projectCheckout} sessionId={props.sessionId} outputScopeId={props.scopeId} />
                                 </React.Suspense>
                             </SessionRetainedPane>
                         ) : null}

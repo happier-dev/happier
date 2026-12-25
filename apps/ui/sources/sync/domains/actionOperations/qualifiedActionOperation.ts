@@ -23,6 +23,8 @@ export type ActionOperationProjectWorkspaceQuery = Readonly<{
     accountId: string | null;
     /** Original Source checkout, not the operation's execution placement. */
     workspace: WorkspaceAddressV1;
+    /** The Session the checkout is shown in: while its own start runs the setup, that is what it shows. */
+    sessionId?: string;
 }>;
 
 export type ActionOperationProjectScriptQuery = ActionOperationProjectWorkspaceQuery & Readonly<{

@@ -89,10 +89,12 @@ export function useProjectScriptsController(
     /** Current portable Script rows; absent while their inspection is unavailable. */
     runChoiceKeys?: readonly string[];
     environmentBindingsEnabled?: boolean;
+    /** The Session beside which these Scripts show. */
+    sessionId?: string;
   }>,
 ) {
   const accountId = binding?.isCurrent() ? binding.accountId : null;
-  const setupOperation = useProjectSetupRun(workspace, accountId, binding);
+  const setupOperation = useProjectSetupRun(workspace, accountId, binding, options?.sessionId);
   const setupStop = useActionOperationStopControl(setupOperation);
   const scopeKey = JSON.stringify([
     workspace.serverId,
@@ -106,7 +108,7 @@ export function useProjectScriptsController(
   const retainedOperation = useActionOperation(retained?.scopeKey === scopeKey
     ? retained.address : { serverId: workspace.serverId, operationId: '' });
   // A review survives a reload and another client's Run: the store's held review is the checkout's own.
-  const storeHeldOperation = useProjectHeldSetupReview(workspace, accountId);
+  const storeHeldOperation = useProjectHeldSetupReview(workspace, accountId, options?.sessionId);
   const heldOperation = retainedOperation?.snapshot.setupReview ? retainedOperation
     : setupOperation?.snapshot.setupReview ? setupOperation : storeHeldOperation;
   const heldReview = heldOperation?.snapshot.setupReview;

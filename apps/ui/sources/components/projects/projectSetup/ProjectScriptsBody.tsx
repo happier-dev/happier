@@ -133,6 +133,8 @@ export type ProjectScriptsBodyProps = Readonly<{
   onOpenScripts?: () => void;
   /** The host's pane scope whose bottom terminal shows script output; absent where the host has none. */
   outputScopeId?: string | null;
+  /** The Session beside which these Scripts show: its own start's setup comes before another start's. */
+  sessionId?: string;
   /** One explicit keyboard invocation, consumed after this checkout's inspection is ready. */
   runLastScript?: boolean;
   testID?: string;
@@ -160,6 +162,7 @@ export function ProjectScriptsBody({
   onOpenServices,
   onOpenScripts,
   outputScopeId,
+  sessionId,
   runLastScript = false,
   initialManagedConfiguration,
   testID = 'project-scripts',
@@ -200,7 +203,7 @@ export function ProjectScriptsBody({
       .filter(([, declaration]) => declaration.execution === 'portable')
       .map(([name]) => projectScriptRowKey(workspace, name)) : [];
   }, [read, workspace]);
-  const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget' });
+  const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget', sessionId });
   const lastScript = useLatestProjectScriptActionOperation(runLastScript && accountId ? { accountId, workspace } : null);
   const rerunConsumed = React.useRef(false);
   const [noLastScript, setNoLastScript] = React.useState(false);
@@ -225,7 +228,7 @@ export function ProjectScriptsBody({
   const reviewEntryTarget = React.useRef<FocusReturnTarget>(null);
   const reviewFocusPending = React.useRef(false);
   const restoreReviewEntryFocus = useRestoreFocusToTrigger(reviewEntryTarget);
-  const setupRun = useProjectSetupRun(workspace, controller.accountId);
+  const setupRun = useProjectSetupRun(workspace, controller.accountId, undefined, sessionId);
   const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun);
   const { setScope: setReviewScope } = setupReview;
   React.useLayoutEffect(() => {
@@ -336,6 +339,7 @@ export function ProjectScriptsBody({
         inspection={read.value}
         binding={binding}
         controller={controller}
+        sessionId={sessionId}
         workers={workers}
         page={page}
         glance={glance}
@@ -422,6 +426,7 @@ export function ProjectScriptsContent(
     /** The Account reading this checkout; names a shared setup's Source. Absent in the dev specimen. */
     binding?: ServerCredentialAccountScopeBinding | null;
     controller: ScriptsController;
+    sessionId?: string;
     workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     /** The Overview widget: scripts as glance rows (name and status), not the runnable sheet. */
@@ -561,6 +566,7 @@ function DeclaredScripts(
     binding?: ServerCredentialAccountScopeBinding | null;
     inspection: ProjectDefinitionInspection;
     controller: ScriptsController;
+    sessionId?: string;
     workers?: ReturnType<typeof useWorkspaceWorkerPreference>;
     page: boolean;
     glance?: boolean;
@@ -594,7 +600,7 @@ function DeclaredScripts(
     (props.manifest.workspace?.setup?.length ?? 0) > 0 ||
     (props.manifest.toolchain !== undefined &&
       props.manifest.toolchain.kind !== 'host');
-  const setupRun = useProjectSetupRun(props.workspace, props.controller.accountId);
+  const setupRun = useProjectSetupRun(props.workspace, props.controller.accountId, undefined, props.sessionId);
   const setupPresentation = presentProjectRun(setupRun, machineName, '');
   const setupReadiness = setupPresentation.live || props.controller.consent || props.controller.pendingKeys.setup
     ? undefined : props.inspection.setupReadiness;

@@ -44,8 +44,9 @@ export function useProjectSetupRun(
   workspace: WorkspaceAddressV1 | null,
   accountId: string | null,
   lifetime?: ServerAccountScopeLifetime | null,
+  sessionId?: string,
 ): ActionOperationProjection | null {
-  const operation = useProjectSetupActionOperation(workspace ? { accountId, workspace: { ...workspace,
+  const operation = useProjectSetupActionOperation(workspace ? { accountId, sessionId, workspace: { ...workspace,
     serverId: resolveServerProfileScopeIdForIdentifier(workspace.serverId) } } : null);
   return useProjectRunObservation(operation, lifetime);
 }
@@ -54,7 +55,8 @@ export function useProjectSetupRun(
 export function useProjectHeldSetupReview(
   workspace: WorkspaceAddressV1,
   accountId: string | null,
+  sessionId?: string,
 ): ActionOperationProjection | null {
-  return useProjectHeldSetupReviewOperation({ accountId, workspace: { ...workspace,
+  return useProjectHeldSetupReviewOperation({ accountId, sessionId, workspace: { ...workspace,
     serverId: resolveServerProfileScopeIdForIdentifier(workspace.serverId) } });
 }

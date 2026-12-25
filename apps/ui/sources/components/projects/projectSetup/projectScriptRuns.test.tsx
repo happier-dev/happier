@@ -63,7 +63,7 @@ installDisconnectedServerSocketBoundary();
 // Load credential ownership only after the shared platform harness is configured for real storage.
 // Its connection graph otherwise reaches the harness's default internal stub during static imports.
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
-const { useProjectScriptRun, useProjectSetupRun } = await import('./projectScriptRuns');
+const { useProjectHeldSetupReview, useProjectScriptRun, useProjectSetupRun } = await import('./projectScriptRuns');
 const { useProjectDefinitionInspection, projectDefinitionInspectionKey } = await import('./useProjectDefinitionInspection');
 const { useProjectScriptsController } = await import('./useProjectScriptsController');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -632,6 +632,49 @@ describe('Scripts canonical operation subscriptions', () => {
             await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{ ...starting, revision: 2, state: 'failed', settledAt: 500 }] }); });
             expect(hook.getCurrent()?.snapshot.operationId).toBe('standalone');
             await hook.unmount();
+        } finally { await connection.dispose(); }
+    });
+
+    it("shows a Session its own start's setup while another start in the folder waits for an answer", async () => {
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://setup-two-starts.test', serverIdentityId: 'srv_setup_two_starts', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        try {
+            const workspace: WorkspaceAddressV1 = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), machineId: 'machine', workspaceId: 'workspace', rootPath: '/repo' };
+            const start = (sessionId: string, createdAt: number): ActionOperationSnapshotV1 => ({ version: 1, operationId: `start-${sessionId}`, revision: 1,
+                actionId: 'session.spawn_new', state: 'running', scope: { accountId: 'account', machineId: 'machine' }, title: 'New Session', createdAt, startedAt: createdAt,
+                cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: workspace.serverId, machineId: 'machine',
+                    workspaceRefId: 'workspace', cwd: '/repo', sourceWorkspace: workspace, destinationSessionId: sessionId } });
+            const waiting: ActionOperationSnapshotV1 = { ...start('waiting', 200), setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                reviewedEffectDigest: 'effect', reviewedEffect: { commands: ['pnpm install'] } } };
+            const running = start('running', 100);
+            actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [running, waiting] });
+            expect(actionOperationStore.getSnapshot().operationsByKey.size).toBe(2);
+            const homes = [workspace.serverId];
+            const read = async (sessionId?: string) => await renderHook(() => {
+                const binding = useServerCredentialAccountScopeBindings(homes).get(workspace.serverId) ?? null;
+                const accountId = binding?.isCurrent() ? binding.accountId : null;
+                return { setup: useProjectSetupRun(workspace, accountId, undefined, sessionId)?.snapshot.operationId,
+                    question: useProjectHeldSetupReview(workspace, accountId, sessionId)?.snapshot.operationId };
+            });
+            const own = await read('running');
+            const other = await read('waiting');
+            const project = await read();
+            await vi.waitFor(() => expect(own.getCurrent()).toEqual({ setup: 'start-running', question: undefined }));
+            expect(other.getCurrent()).toEqual({ setup: 'start-waiting', question: 'start-waiting' });
+            // The Project itself still shows the question the folder waits on.
+            expect(project.getCurrent().question).toBe('start-waiting');
+            // Once its own setup is over, the Session shows what the folder waits on again.
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{ ...running, revision: 2, state: 'succeeded', settledAt: 300, result: {} }] }); });
+            expect(own.getCurrent()).toEqual({ setup: 'start-waiting', question: 'start-waiting' });
+            await own.unmount(); await other.unmount(); await project.unmount();
         } finally { await connection.dispose(); }
     });
 });

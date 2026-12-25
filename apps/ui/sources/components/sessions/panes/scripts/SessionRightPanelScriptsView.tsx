@@ -56,6 +56,7 @@ export const SessionRightPanelScriptsView = React.memo(
   function SessionRightPanelScriptsView(
     props: Readonly<{
       checkout: WorkspaceAddressV1;
+      sessionId?: string;
       /** The Session pane whose bottom terminal shows script output. */
       outputScopeId?: string;
     }>,
@@ -65,6 +66,7 @@ export const SessionRightPanelScriptsView = React.memo(
         workspace={props.checkout}
         presentation="rail"
         outputScopeId={props.outputScopeId}
+        sessionId={props.sessionId}
         testID="session-rightpanel-scripts"
       />
     );

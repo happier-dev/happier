@@ -61,6 +61,10 @@ export function readActionOperationStartedSessionId(snapshot: ActionOperationSna
     return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
 }
 
+function isLiveStartOf(snapshot: ActionOperationSnapshotV1, sessionId: string | undefined): boolean {
+    return sessionId !== undefined && !isActionOperationTerminal(snapshot.state) && readActionOperationStartedSessionId(snapshot) === sessionId;
+}
+
 export const readActionOperationIntervention = readActionOperationInterventionV1;
 
 /** Activity rows and the closed launcher share the same lifecycle classification. */
@@ -604,11 +608,14 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         // Other operations, such as a Session start, run the same setup. Once they end, their result isn't the setup's.
         (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state))
         && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
-    ));
+    ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */
-    const selectHeldProjectSetupReview = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) =>
-        selectProjectOperation(state, query, isProjectSetupReviewHeld);
+    const selectHeldProjectSetupReview = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {
+        const own = query.sessionId ? selectForProjectSetup(state, query) : null;
+        if (own && isLiveStartOf(own.snapshot, query.sessionId)) return isProjectSetupReviewHeld(own.snapshot) ? own : null;
+        return selectProjectOperation(state, query, isProjectSetupReviewHeld);
+    };
 
     const selectHeldProjectSetupReviews = (state: ActionOperationStoreSnapshot, accountId: string, workspaces: readonly WorkspaceAddressV1[]) => {
         if (!accountId || workspaces.length === 0) return EMPTY_OPERATIONS;
