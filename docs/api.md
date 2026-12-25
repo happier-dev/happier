@@ -371,7 +371,9 @@ The App sends one `{operation:'settings-upgrade'}` body to the promote route. Th
 Home creates the rows, rewrites retained Settings versions through the history
 owner and removes the converted source in one transaction with a compare-and-swap
 on the captured Settings version, so an interrupted attempt leaves the source
-as it was.
+as it was. When the App supplies the remote alert policy, the Home binds it to
+the new Settings version in that transaction so focused computers can mute
+phone wakes as soon as the upgrade finishes.
 
 - A row of the Account that already exists in 0.3 is kept, and its older copy is
   removed. When the id belongs to another person's secret, or a different 0.3

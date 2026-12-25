@@ -3832,7 +3832,8 @@ export async function upgradeAccountSettingsInTx(tx: Tx, input: Readonly<{
     }
     const settings = await writeAccountSettingsInTx({ tx, accountId,
         authenticatedTokenEpoch: authentication.authenticatedTokenEpoch,
-        expectedVersion: upgrade.expectedSettingsVersion, next: { kind: 'v2', content: upgrade.nextSettings },
+        expectedVersion: upgrade.expectedSettingsVersion,
+        next: { kind: 'v2', content: upgrade.nextSettings, remoteAlertPolicy: upgrade.remoteAlertPolicy },
     });
     if (settings.status !== 'success') throw new SavedSecretResourceTransactionAbort(
         settings.status === 'version_mismatch' ? 'settings_conflict' : 'settings_invalid');

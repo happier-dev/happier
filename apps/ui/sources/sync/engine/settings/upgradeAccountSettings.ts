@@ -63,6 +63,7 @@ import { captureOwnerSavedSecretResourceSealer } from '@/sync/encryption/savedSe
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { prepareAccountSettingsHistoryUpgrade } from './accountSettingsHistoryRestore';
+import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
 import { AccountSettingsUpgradeRefused, AccountSettingsUpgradeUnreachable, publishRetainedAccountSettingsUpgradeItems, readRetainedAccountSettingsUpgradeCapture,
     type RetainedAccountSettingsUpgradeItem } from './accountSettingsUpgradeOpening';
 
@@ -806,10 +807,11 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             requestContext: { request: context.request, isCurrent: context.accountLifetime.isCurrent, signal },
         }) : null;
         const { content, sealedRaw } = await input.seal(next);
+        const remotePolicy = await createRemoteAlertPolicyWriteback(captured).prepare(raw, sealedRaw, true);
         context.assertCurrent();
         if (unanswered) throw new AccountSettingsUpgradeUnreachable();
         const body = AccountSettingsUpgradeInputV1Schema.parse({ operation: 'settings-upgrade',
-            expectedSettingsVersion: input.version, nextSettings: content, savedSecrets,
+            expectedSettingsVersion: input.version, nextSettings: content, savedSecrets, ...remotePolicy,
             expectedProfileReferenceGuardRevision: profileCatalog?.referenceGuardRevision ?? 'absent', profileMutations: mutations,
             catalogMutations, ...(notificationChannelMutation ? { notificationChannelMutation } : {}),
             ...(machineDriveReach ? { machineDriveReach } : {}), ...(settingsHistory ? { settingsHistory } : {}) });

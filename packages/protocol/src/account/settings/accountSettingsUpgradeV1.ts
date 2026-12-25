@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProfileReferenceGuardRevisionV1Schema, ProfileRowMutationV1Schema } from '../../profiles/profileRecordSchemaV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { AccountRemoteAlertPolicyV1Schema } from './accountRemoteAlertPolicy.js';
 import { AccountSettingsV2HistoryMutationBatchRequestSchema } from './accountSettingsApiV2.js';
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
 import { NotificationChannelCatalogMutationV1Schema } from './notificationChannelSchemasV1.js';
@@ -12,6 +13,7 @@ export const AccountSettingsUpgradeInputV1Schema = lazyZodSchema(() => z.strictO
   operation: z.literal('settings-upgrade'),
   expectedSettingsVersion: z.number().check(z.int(), z.nonnegative()),
   nextSettings: AccountSettingsStoredContentEnvelopeSchema,
+  remoteAlertPolicy: z.optional(z.nullable(AccountRemoteAlertPolicyV1Schema)),
   savedSecrets: z.array(SharedSavedSecretCreateInputV1Schema),
   expectedProfileReferenceGuardRevision: ProfileReferenceGuardRevisionV1Schema,
   profileMutations: z.array(ProfileRowMutationV1Schema).check(z.superRefine((mutations, context) => {
