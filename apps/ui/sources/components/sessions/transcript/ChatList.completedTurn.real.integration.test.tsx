@@ -84,7 +84,7 @@ function DraftInput(props: Readonly<{ serverId: string; focused: boolean; draftI
         entries: backendEntries, configuredCatalogReady: true, projectionPhase: 'ready',
     });
     const { promptStore, setSessionPrompt } = useNewSessionPromptAutomationState({
-        prompt: undefined, dataId: undefined, automationParam: undefined,
+        dataId: undefined, automationParam: undefined,
         persistedDraftEntryIntent: 'session', hydratedTempAuthoringDraft: null,
         hydratedPersistedAuthoringDraft: null,
     });

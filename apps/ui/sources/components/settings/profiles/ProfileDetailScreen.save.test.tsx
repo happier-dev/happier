@@ -797,7 +797,7 @@ describe('Profile editor acknowledged save', () => {
         const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
         const header = buildLaunchProfileArtifactHeaderV1(content);
         const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
-            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            id: 'release-team-preset', header: { title: shared.name, ...header }, rawHeader: header, title: shared.name,
             body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'alice');
         artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
@@ -829,7 +829,7 @@ describe('Profile editor acknowledged save', () => {
         const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
         const header = buildLaunchProfileArtifactHeaderV1(content);
         const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
-            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            id: 'release-team-preset', header: { title: shared.name, ...header }, rawHeader: header, title: shared.name,
             body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'alice');
         artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
@@ -850,7 +850,7 @@ describe('Profile editor acknowledged save', () => {
         const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
         const header = buildLaunchProfileArtifactHeaderV1(content);
         const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
-            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            id: 'release-team-preset', header: { title: shared.name, ...header }, rawHeader: header, title: shared.name,
             body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'alice');
         artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
@@ -859,9 +859,9 @@ describe('Profile editor acknowledged save', () => {
         // The page's address holds the Preset's own id; the Home only knows the item that contains it.
         let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = createLockedArtifactHttpHandler({ id: stored.id, kindHint: LAUNCH_PROFILE_ARTIFACT_KIND_V1 });
         const { scope } = await setupAcknowledgedSave({ teams: true, artifacts: { handle: (path, init) => {
-            if (locked && path.split('?')[0] === '/v1/artifacts') return Response.json({ items: [locked.row], hasUnclassified: false,
-                coverage: { status: 'complete', unclassifiedCount: 0 } });
-            return locked?.handle(path, init) ?? artifacts.handle(path, init);
+            const answer = locked && path.split('?')[0] === '/v1/artifacts' ? Response.json({ items: [locked.row], hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } }) : locked?.handle(path, init);
+            return answer ? Promise.resolve(answer) : artifacts.handle(path, init);
         } } });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title')));
@@ -878,7 +878,7 @@ describe('Profile editor acknowledged save', () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
         const artifact = (id: string, header: Readonly<Record<string, unknown>>) => createPlainArtifactHttpFixture({
-            id, header, rawHeader: header, title: id, isDecrypted: true,
+            id, header: { title: id, ...header }, rawHeader: header, title: id, isDecrypted: true,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'alice');
         const role = artifact('team-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Team reviewer' });

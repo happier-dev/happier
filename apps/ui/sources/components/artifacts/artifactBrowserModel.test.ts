@@ -88,7 +88,7 @@ describe('artifactBrowserModel', () => {
     it('leaves out a locked approval request stored with its subject, and keeps an own document of that name', () => {
         const kind = approvalArtifactSubjectIndexedKindV1('subject');
         const locked: DecryptedArtifact = { id: 'approval', title: null, header: null, rawHeader: null, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-            isDecrypted: false, kindHint: kind, availability: { kind: 'locked', reason: 'key_not_held' } };
+            isDecrypted: false, storageMode: 'e2ee', kindHint: kind, availability: { kind: 'locked', reason: 'key_not_held' } };
         expect(classifyArtifactBrowserKind(locked)).toBeNull();
         expect(readArtifactBrowserMembership(locked)).toBe(false);
         const own = artifact('own', { kind, title: 'Own' });

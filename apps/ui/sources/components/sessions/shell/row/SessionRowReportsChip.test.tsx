@@ -83,7 +83,7 @@ describe('SessionRowProgressChip', () => {
     const screen = await renderScreen(<SessionRowProgressChip sessionId="settings"
       progress={{ done: 2, total: 2, label: 'Done - settings layout verified (Critic PASS)', dim: true, complete: true }} />);
     const chip = screen.findByTestId('session-row-progress-chip:settings')!;
-    const styleOf = (text: string) => StyleSheet.flatten(screen.findAll(node => node.type === 'Text'
+    const styleOf = (text: string) => StyleSheet.flatten(screen.findAll(node => String(node.type) === 'Text'
       && node.props.children === text)[0]?.props.style);
     // Nothing between the row's end and the label may keep its full width; the count is never the one cut.
     expect(StyleSheet.flatten(chip.props.style)).toMatchObject({ flexShrink: 1, minWidth: 0 });

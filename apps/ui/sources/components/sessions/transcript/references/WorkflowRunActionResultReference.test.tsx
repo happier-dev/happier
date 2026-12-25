@@ -116,7 +116,7 @@ async function getResult(
 ) {
     const run = createWorkflowRunSummaryFixture({ id: RUN_ID, ownerAccountId: ACCOUNT_ID,
         origin: { kind: 'direct', originSessionId: 'session-1' }, state, revision });
-    if (run.origin.kind !== 'direct') throw new Error('direct_run_fixture_required');
+    if (run.origin.kind !== 'direct' || run.machineId === null) throw new Error('direct_run_fixture_required');
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
         definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
             document: { text: 'Continue', references: [], attachments: [] } }] }),
@@ -306,7 +306,7 @@ describe('inline transcript workflow Run result', () => {
         };
         const runs = body.runs.map(run => ({ ...run, attentionRequired: true, invocationAttentionRequired: true }));
         if (preloaded) {
-            storage.getState().applyWorkflowRunListPage({ windowId: 'library', runs,
+            storage.getState().applyWorkflowRunListPage({ windowId: 'all', runs,
                 metadataByRunId: {}, mode: 'replace', nextCursor: null });
         }
         home.answer(serverId, STORAGE_ROUTE, runStorage({ ...body, runs,

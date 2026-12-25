@@ -54,7 +54,7 @@ describe('a preset a person cannot start', () => {
       key] as const),
   ] as const)('says what to choose instead %s', (_case, failure, key) => {
     expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t(key));
-    expect(resolveActionExecutionFailureMessage(failure)).toBe(t(key));
+    expect(resolveActionExecutionFailureMessage(failure, 'details')).toBe(t(key));
     expect(t(key)).not.toBe(key);
   });
 });
@@ -150,7 +150,7 @@ describe('Preview sharing policy refusal copy', () => {
 describe('Service refusal recovery copy', () => {
   it('explains the transport refusal in the launcher without discarding its code', () => {
     const copy = resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: RPC_ERROR_CODES.FORBIDDEN });
-    expect(copy.body).toBe(t('localServices.actions.failure.refused'));
+    expect(copy.body).toBe(t('localServices.actions.failure.refused', {}));
     expect(copy.diagnosticCode).toBe(RPC_ERROR_CODES.FORBIDDEN);
   });
   it('presents an ineligible people audience as a refusal rather than a retryable failure', () => {

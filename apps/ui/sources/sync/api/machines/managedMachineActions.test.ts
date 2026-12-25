@@ -44,11 +44,10 @@ describe('managed Machine public Action transport', () => {
             .rejects.toMatchObject({ code: 'intent_changed', status: 409 });
         expect(request.mock.calls[0]?.[0]).toBe('/v1/machines/managed/actions/setup.skip');
     });
-    it('says that a computer Happier only works on cannot be deleted from here', async () => {
+    it('keeps the reason when a computer Happier only works on refuses a change', async () => {
         const client = createManagedMachineActionClient({ request: vi.fn<ServerFetch>(async () =>
             Response.json({ code: 'native_intent_unsupported' }, { status: 409 })) });
-        await expect(client.execute('machines.managed.delete', { homeId: 'home', managedId: 'attached', when: 'now', expectedRevision: 1,
-            intent: 'delete', reviewedDependencies: true })).rejects.toMatchObject({ code: 'native_intent_unsupported', status: 409 });
+        await expect(client.execute('machines.managed.setup.skip', { homeId: 'home', managedId: 'attached', expectedIntentRevision: 4 })).rejects.toMatchObject({ code: 'native_intent_unsupported', status: 409 });
     });
     it('rejects forged or malformed fields without disclosing protected payloads', async () => {
         const request = vi.fn<ServerFetch>(async () => Response.json({ machines: [], secret: 'private material' }));

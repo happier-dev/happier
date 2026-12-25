@@ -119,7 +119,8 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         const answer = createDeferred<void>();
         holdSourceDelete(answer.promise);
         const onDeleted = vi.fn();
-        const hook = await renderHook((row: DecryptedArtifact | null) => useArtifactOperations(row, onDeleted), { initialProps: artifact });
+        const hook = await renderHook<ReturnType<typeof useArtifactOperations>, DecryptedArtifact | null>(
+            row => useArtifactOperations(row, onDeleted), { initialProps: artifact });
         await flushHookEffects();
         let removal: Promise<unknown> | undefined;
         await act(async () => { removal = hook.getCurrent().remove(); });
@@ -187,7 +188,7 @@ describe('Artifact operations on a Home other than the focused Home', () => {
     it('reads the source audience and refreshes only for that Home and Artifact', async () => {
         const { home, artifact, holdFocusedGrants } = await setup();
         const hook = await renderHook((serverId: string) => useArtifactAudience({ artifactId: artifact.id,
-            header: artifact.header, body: artifact.body, access: artifact.access, publicAudience: artifact.publicAudience,
+            header: artifact.header ?? {}, body: artifact.body, access: artifact.access, publicAudience: artifact.publicAudience,
             ownerAccountId: serverId === artifact.sourceServerId ? 'source-owner' : 'focused-owner' }, serverId),
         { initialProps: artifact.sourceServerId });
         const grants = () => home.requests.filter(request => request.path.endsWith('/grants'));

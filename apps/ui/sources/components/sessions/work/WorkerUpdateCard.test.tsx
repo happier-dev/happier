@@ -237,13 +237,16 @@ describe('WorkerUpdateCard hosted navigation', () => {
     });
 
     it.each(['execution_run', 'session'] as const)('folds a long answer of a %s, keeps what stands around it, and tells the chat before it moves', async (workerKind) => {
+        const answer = { v: 1, workerId: 'worker', wake: 'finished', headline: 'Checked every file',
+            result: 'Line of the answer.\n\n'.repeat(80), truncated: true, canInspect: false } as const;
+        const update: WorkerUpdateV1 = workerKind === 'session' ? { ...answer, workerKind, ownerState: 'settled' }
+            : { ...answer, workerKind, ownerState: 'succeeded' };
         const moves: string[] = [];
         const store = createTranscriptFindRowStore();
         const screen = await renderScreen(<TranscriptRowLayoutMutationProvider value={(move) => { moves.push(move.reason); }}>
             <TranscriptFindProvider store={store}><StructuredFindMessageProvider messageId="report"><DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead' } }}
                 pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}><AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
-                <WorkerUpdateCard update={{ v: 1, workerKind, workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
-                    headline: 'Checked every file', result: 'Line of the answer.\n\n'.repeat(80), truncated: true, canInspect: false }} />
+                <WorkerUpdateCard update={update} />
             </AppSessionTranscriptSourceProvider></DestinationInstanceHost></StructuredFindMessageProvider></TranscriptFindProvider>
         </TranscriptRowLayoutMutationProvider>);
         const measure = async (height: number) => {

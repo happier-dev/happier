@@ -87,7 +87,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
         else router.replace(fromTeam ? teamSharedKindPath(fromTeam, 'crews') : crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
     };
     const initial = crewId !== null ? opened?.ok ? asEditorInitial(opened.value) : null
-        : crewDraftId ? seed && { ...seed, saved: null } : NEW_CREW;
+        : crewDraftId ? seed && asUnsavedInitial(seed) : NEW_CREW;
     if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
         <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
     </ItemList>;
@@ -133,6 +133,10 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
             title={locked?.title ?? failure?.reason ?? t('common.loading')} reason={locked?.body}
             action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
     </ItemList>;
+}
+
+function asUnsavedInitial(seed: Omit<CrewEditorInitial, 'saved'>): CrewEditorInitial {
+    return { ...seed, saved: null };
 }
 
 function asEditorInitial(detail: Extract<Awaited<ReturnType<CrewEditorActions['get']>>, { ok: true }>['value']): CrewEditorInitial {

@@ -199,7 +199,7 @@ describe('a Team sub-page while its Team is read', () => {
         harness.answer(target, TEAM_GET, { body: teamSummaryFixture({ name: 'Northwind Field Survey' }), respondAfter: new Promise<void>(() => {}) });
         const screen = await renderScreen(
             <TeamSection serverId={target} teamId="team-1" title="Groups" description="Named sets of members." presentation="virtualized-list">
-                {(_context, header) => <VirtualizedItemList data={[]} renderItem={() => null} ListHeaderComponent={<>{header}</>} />}
+                {(_context, header) => <VirtualizedItemList data={[]} keyExtractor={String} renderItem={() => null} ListHeaderComponent={<>{header}</>} />}
             </TeamSection>,
         );
         await waitForHomeGovernance(() => expect(harness.requestsFor(TEAM_GET).length).toBeGreaterThan(0));

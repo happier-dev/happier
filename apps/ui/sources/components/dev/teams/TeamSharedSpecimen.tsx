@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { TeamSharedResourcesSummaryV1Schema, type TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
 import { TeamSharedResourcesView } from '@/components/settings/teams/TeamSharedResourcesSection';
+import { teamSessionsPath } from '@/components/settings/teams/teamsRoutes';
 import { ItemList } from '@/components/ui/lists/ItemList';
 
 /**
@@ -38,7 +39,7 @@ export function TeamSharedSpecimen(props: Readonly<{ state: string | null }>) {
       <View style={styles.frame}>
         <ItemList testID="team-shared-specimen">
           <TeamSharedResourcesView teamName="Acme" serverId="server-specimen" summary={summary}
-            destinationOf={() => '/dev/team-shared'} onOpen={() => {}} />
+            destinationOf={() => teamSessionsPath({ serverId: 'server-specimen', teamId: 'team-acme' })} onOpen={() => {}} />
         </ItemList>
       </View>
     </View>

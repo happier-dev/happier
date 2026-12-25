@@ -14,7 +14,7 @@ vi.mock('@/text', async () => {
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
-import { stopSessionAndRunAction } from '@/components/sessions/sessionStopArchiveFlow';
+import { stopSessionAndRunAction, type StopSessionAndRunActionParams } from '@/components/sessions/sessionStopArchiveFlow';
 import {
     alertComposerActionResultFailure,
     alertComposerError,
@@ -49,7 +49,7 @@ describe('the composer failure presenter', () => {
     it('retries the same Stop after a Machine refusal only while the original Session is current', async () => {
         const requestId = 'stop-session-refusal';
         let current = true;
-        const stopSession = vi.fn(async () => ({ success: false, code: 'RPC_FORBIDDEN', message: 'Forbidden', requestId,
+        const stopSession = vi.fn<StopSessionAndRunActionParams['stopSession']>(async () => ({ success: false, code: 'RPC_FORBIDDEN', message: 'Forbidden', requestId,
             failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: 403 },
             effectAttempted: false }));
         const stop = async (): Promise<void> => {

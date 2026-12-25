@@ -30,9 +30,9 @@ describe('resolveAgentSessionStartBlockLine', () => {
             connectedServicesRecoveryAction: { label: 'Reconnect', testID: 'new-session-agent-blocker.reconnect', onPress: reconnect },
         });
         expect(line?.text).toBe('connectedServices.diagnostics.status.connected_service_credential_reconnect_required');
-        expect(line?.action.testID).toBe('new-session-agent-blocker.reconnect');
+        expect(line?.action?.testID).toBe('new-session-agent-blocker.reconnect');
         expect(line?.secondaryAction).toBeUndefined();
-        line?.action.onPress();
+        line?.action?.onPress();
         expect(reconnect).toHaveBeenCalledOnce();
     });
     it('says nothing when the agent can start', () => {
@@ -61,8 +61,8 @@ describe('resolveAgentSessionStartBlockLine', () => {
     it('opens setup for the agent once its consumer has a resolved destination', () => {
         const openSetup = vi.fn();
         const line = resolveAgentSessionStartBlockLine({ agent: signedOutAgent, machineName: 'Devbox', onSetUp: openSetup });
-        expect(line?.action.disabled).not.toBe(true);
-        line?.action.onPress();
+        expect(line?.action?.disabled).not.toBe(true);
+        line?.action?.onPress();
         expect(openSetup).toHaveBeenCalledWith(signedOutAgent);
     });
 
@@ -73,9 +73,9 @@ describe('resolveAgentSessionStartBlockLine', () => {
         const openSetup = vi.fn();
         const line = resolveAgentSessionStartBlockLine({ agent: signedOutAgent, machineName: 'Devbox', onSetUp: openSetup,
             connectedServicesRecoveryAction: { label: 'Use Claude (work)', onPress: recover, testID: 'new-session-agent-blocker.connected' } });
-        expect(line?.action.testID).toBe('new-session-agent-blocker.connected');
+        expect(line?.action?.testID).toBe('new-session-agent-blocker.connected');
         expect(line?.secondaryAction?.testID).toBe('new-session-agent-blocker.action');
-        line?.action.onPress();
+        line?.action?.onPress();
         expect(recover).toHaveBeenCalledOnce();
         line?.secondaryAction?.onPress();
         expect(openSetup).toHaveBeenCalledWith(signedOutAgent);
@@ -91,7 +91,7 @@ describe('resolveAgentSessionStartBlockLine', () => {
         expect(notInstalled?.text).not.toContain('Devbox');
         expect(notInstalled?.detail).toContain('Devbox');
         // A connected account cannot install an agent: setup stays the only action.
-        expect(notInstalled?.action.testID).toBe('new-session-agent-blocker.action');
+        expect(notInstalled?.action?.testID).toBe('new-session-agent-blocker.action');
         expect(notInstalled?.secondaryAction).toBeUndefined();
     });
 });

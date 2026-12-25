@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
@@ -358,7 +359,7 @@ describe('Settings › Roles detail', () => {
             const notice = screen.findAll(node => node.props?.testID === `settings.roles.bulk.failure.${roleId}` && Array.isArray(node.props.details))[0];
             expect(notice?.props.details.join('\n')).toContain('action_disabled');
         }
-        expect(home.artifacts.list().some(row => row.approvalStatus === 'open')).toBe(false);
+        expect(home.artifacts.list().some(row => isApprovalArtifactKindV1(row.kindHint))).toBe(false);
     });
 
     it.each(['user', 'built_in'] as const)('saves an Automation through the %s Role writer', async source => {

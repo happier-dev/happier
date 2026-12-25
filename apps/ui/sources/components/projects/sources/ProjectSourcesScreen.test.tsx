@@ -20,6 +20,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable,
   publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readCollectionRailWidths, writeCollectionRailWidth } from '@/sync/domains/state/paneGeometryUiState';
 import { t } from '@/text';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -516,14 +517,15 @@ describe('Projects › Sources', () => {
   it('restores the device-local Sources rail width without changing another collection', async () => {
     signIn();
     shared.routes.params = { source: 'new' };
-    storage.getState().applyLocalSettings({ collectionRailWidthsV1: { 'project-sources': 365, inbox: 410 } });
+    writeCollectionRailWidth('project-sources', 365);
+    writeCollectionRailWidth('inbox', 410);
     const screen = await renderScreen(<ProjectSourcesScreen />);
     const layout = screen.findHostByTestId('projects.sources.layout');
     expect(layout).not.toBeNull();
     await act(async () => layout!.props.onLayout({ nativeEvent: { layout: { width: 1200, height: 800 } } }));
     const divider = screen.findHostByTestId('projects.sources.layout-resize-handle');
     expect(divider?.props.accessibilityValue.now).toBeCloseTo(365);
-    expect(storage.getState().localSettings.collectionRailWidthsV1.inbox).toBe(410);
+    expect(readCollectionRailWidths().inbox).toBe(410);
   });
 
   it('renews the mounted catalog exactly once when the same Account lifetime retires', async () => {

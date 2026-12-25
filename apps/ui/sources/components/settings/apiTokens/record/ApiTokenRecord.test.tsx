@@ -86,7 +86,7 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
         }
         // This older key kept the materialization it was issued with.
         Object.assign(token, { grant: materializeApiTokenApprovalProfileGrantV1(grant, {
-            id, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+            id, revision: { headerVersion: 1, bodyVersion: 1 },
             profile: { id, name: 'Installed rules', unlistedDefault: 'off', actions: { 'daemon.filesystem.readFile': {} } },
         }) });
     }

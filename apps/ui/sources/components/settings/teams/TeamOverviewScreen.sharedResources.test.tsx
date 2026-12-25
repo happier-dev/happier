@@ -127,7 +127,7 @@ describe('Team overview: Shared with this Team', () => {
   /** One page of the Home's Artifact list, as this Account opens it. */
   const artifactPage = (headers: ReadonlyArray<Record<string, unknown>>) => ({
     items: headers.map((header, index) => createPlainArtifactHttpFixture({
-      id: `artifact-${index}`, title: null, header, rawHeader: header, isDecrypted: true,
+      id: `artifact-${index}`, title: null, header: { title: null, ...header }, rawHeader: header, isDecrypted: true,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     }, 'account-ada')),
     nextCursor: null, hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },

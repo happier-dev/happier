@@ -270,7 +270,7 @@ it('cold Receipt recovery lookup reads only the selected notice header', async (
     await act(async () => { storage.setState({ isDataReady: true, profileScope: scope }); });
     const onRender = vi.fn();
     const screen = await renderScreen(<React.Profiler id="receipt-notice" onRender={onRender}>
-        <DeploymentNoticeRecoveryChoices scope={scope} environmentId="staging" deploymentId="failed-deploy" testID="receipt-notice" />
+        <DeploymentNoticeRecoveryChoices scope={scope} environmentId="staging" deploymentId="failed-deploy" testID="receipt-notice" onReview={() => {}} />
     </React.Profiler>);
     try {
         await vi.waitFor(() => expect(lists).toEqual([[deploymentNoticeIndexedKindV1('staging', 'failed-deploy')]]));
