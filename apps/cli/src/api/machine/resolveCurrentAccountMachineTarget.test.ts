@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundaries = vi.hoisted(() => ({ axiosGet: vi.fn(), axiosPost: vi.fn() }));
 
-vi.mock('axios', () => ({ default: { defaults: {}, get: boundaries.axiosGet, post: boundaries.axiosPost } }));
+vi.mock('axios', async importOriginal => {
+  const { getUri, interceptors } = (await importOriginal<typeof import('axios')>()).default;
+  return { default: { defaults: {}, getUri, interceptors, get: boundaries.axiosGet, post: boundaries.axiosPost } };
+});
 vi.mock('@/api/clientCompatibility/cliClientCompatibility', () => ({
   buildCurrentAccountStoredContentCompatibilityHttpHeaders: () => ({
     'X-Happier-Account-Content': 'current',
@@ -227,6 +230,7 @@ describe('resolveCurrentAccountMachineTarget', () => {
     boundaries.axiosGet.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
     const params = { token: 'token', projection: 'hostFacts' as const, signal: controller.signal };
     const reading = listCurrentAccountMachines(params);
+    await vi.waitFor(() => expect(boundaries.axiosGet).toHaveBeenCalled());
     controller.abort();
     finishRead!({ data: [currentMachine('selected')] });
     await expect(reading).rejects.toMatchObject({ name: 'AbortError' });
