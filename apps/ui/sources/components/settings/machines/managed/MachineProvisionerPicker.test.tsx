@@ -1233,6 +1233,18 @@ describe('provisioner picker demand', () => {
 
   it('keeps the real provisioner picker open when its last controller is confirmed absent', () => withPopoverWebGlobals(async () => {
     const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
+    // The App keeps an answered list for its signed-in Account while the picker's rows come and go.
+    const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const previousRuntime = getAppliedActiveServerSnapshot(), previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    const { profileScope: previousScope } = storage.getState();
+    onTestFinished(() => {
+      publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+      storage.setState({ profileScope: previousScope });
+    });
+    publishAppliedActiveServerSnapshot({ ...previousRuntime, serverId, serverUrl: 'https://build.example' });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' } });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     const controller = { machineId: 'ghost', installationId: 'ghost-installation' };
