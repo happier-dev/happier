@@ -4,7 +4,7 @@ import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { z } from 'zod/mini';
 import axios from 'axios';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountProfileSchema, AccountSettingsV2GetResponseSchema, ApprovalRequestSchema, createActionExecutor, FeaturesResponseSchema, RPC_METHODS } from '@happier-dev/protocol';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -111,6 +111,105 @@ describe('SCM Action execution at the Git backend', () => {
       git(command, '--abort');
     }
     expect(discards).toHaveLength(1);
+  });
+
+  it.each(['discard everything', 'discard named files', 'commit named files', 'stage and unstage named files'])('counts paths from the repository for a Session in a folder inside it: %s', async act => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-subfolder-' });
+    repositories.push(fixture.rootPath);
+    const git = (...args: string[]) => runScmExecutable(fixture.rootPath, 'git', args);
+    const write = (path: string, text: string) => writeFile(join(fixture.rootPath, path), text);
+    const workingDirectory = join(fixture.rootPath, 'packages', 'x');
+    await mkdir(workingDirectory, { recursive: true });
+    await write('packages/x/changed.txt', 'base\n'); await write('outside.txt', 'base\n');
+    git('add', '.'); git('commit', '-m', 'base');
+    await write('packages/x/changed.txt', 'mine\n'); await write('packages/x/new.txt', 'new\n'); await write('outside.txt', 'mine\n');
+    // The App and every Session leave the folder to the Session.
+    const run = (actionId: 'scm.change.discard' | 'scm.commit.create' | 'scm.change.include' | 'scm.change.exclude', input: unknown) =>
+      executeScmActionOperation({ actionId, input, registry, workingDirectory });
+    const paths = ['packages/x/changed.txt', 'packages/x/new.txt'];
+    if (act === 'discard everything') {
+      const executor = createActionExecutor({
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.change.discard': ['cli'] } }),
+        scmActionExecute: async ({ actionId, input }) => await executeScmActionOperation({ actionId, input: { ...input as object, cwd: undefined }, registry, workingDirectory }),
+      } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+      const result = await executor.execute('scm.change.discard', { scope: { kind: 'all-pending' } },
+        { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true } });
+      // The question names the repository, so all of it is meant.
+      expect(git('status', '--porcelain', '-uall')).toBe('');
+      return;
+    }
+    if (act === 'discard named files') {
+      expect(await run('scm.change.discard', { entries: [{ path: paths[0], kind: 'modified' }, { path: paths[1], kind: 'untracked' }] })).toMatchObject({ success: true });
+      expect(git('status', '--porcelain', '-uall').trim()).toBe('M outside.txt');
+      expect(await run('scm.change.discard', { entries: [{ path: 'packages/x/absent.txt', kind: 'untracked' }] }))
+        .toMatchObject({ success: false, errorCode: 'not_found' });
+      return;
+    }
+    if (act === 'commit named files') {
+      expect(await run('scm.commit.create', { message: 'x', scope: { kind: 'paths', include: paths } })).toMatchObject({ success: true });
+      expect(git('show', '--name-only', '--format=').trim().split('\n')).toEqual(paths);
+      return;
+    }
+    expect(await run('scm.change.include', { paths })).toMatchObject({ success: true });
+    expect(git('diff', '--cached', '--name-only').trim().split('\n')).toEqual(paths);
+    expect(await run('scm.change.exclude', { paths })).toMatchObject({ success: true });
+    expect(git('diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('never discards on a guess when a path was counted from the folder of the Session', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-misread-' });
+    repositories.push(fixture.rootPath);
+    const git = (...args: string[]) => runScmExecutable(fixture.rootPath, 'git', args);
+    const write = (path: string, text: string) => writeFile(join(fixture.rootPath, path), text);
+    const workingDirectory = join(fixture.rootPath, 'packages', 'x');
+    await mkdir(workingDirectory, { recursive: true });
+    await write('package.json', 'root\n'); await write('packages/x/package.json', 'inner\n');
+    git('add', '.'); git('commit', '-m', 'base');
+    await write('packages/x/package.json', 'mine\n'); await write('packages/x/new.txt', 'new\n');
+    const discard = (path: string, kind: 'modified' | 'untracked' = 'modified') => executeScmActionOperation({ actionId: 'scm.change.discard',
+      input: { entries: [{ path, kind }] }, registry, workingDirectory });
+    for (const [path, kind] of [['package.json', 'modified'], ['new.txt', 'untracked']] as const) {
+      expect(await discard(path, kind)).toMatchObject({ success: false, errorCode: 'not_found',
+        error: `Paths count from the repository's folder, and ${path} has no changes there. packages/x/${path} has.` });
+    }
+    expect(git('status', '--porcelain', '-uall').trim().split('\n').map(line => line.trim())).toEqual(['M packages/x/package.json', '?? packages/x/new.txt']);
+    // With changes in both, the path means what the list of changes calls by that name.
+    await write('package.json', 'mine\n');
+    expect(await discard('package.json')).toMatchObject({ success: true });
+    expect(await readFile(join(fixture.rootPath, 'package.json'), 'utf8')).toBe('root\n');
+    expect(await readFile(join(workingDirectory, 'package.json'), 'utf8')).toBe('mine\n');
+  });
+
+  it.each(['everything', 'what is staged', 'a named file', 'a patch', 'a rename out of the folder'])('for a caller that may only write in its own folder: %s', async act => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-restricted-' });
+    repositories.push(fixture.rootPath);
+    const git = (...args: string[]) => runScmExecutable(fixture.rootPath, 'git', args);
+    const workingDirectory = join(fixture.rootPath, 'packages', 'x');
+    await mkdir(workingDirectory, { recursive: true });
+    await writeFile(join(fixture.rootPath, 'outside.txt'), 'base\n'.repeat(8)); await writeFile(join(workingDirectory, 'inside.txt'), 'base\n');
+    git('add', '.'); git('commit', '-m', 'base');
+    const run = (actionId: 'scm.change.discard' | 'scm.commit.create' | 'scm.change.include', input: unknown) => executeScmActionOperation({ actionId,
+      input, registry, workingDirectory, accessPolicy: { kind: 'restrictedRoots', roots: [workingDirectory] } });
+    if (act === 'a rename out of the folder') {
+      git('mv', 'outside.txt', 'packages/x/moved.txt');
+      expect(await run('scm.change.discard', { entries: [{ path: 'packages/x/moved.txt', kind: 'renamed' }, { path: 'outside.txt', kind: 'deleted' }] }))
+        .toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+      expect(git('status', '--porcelain').trim()).toBe('R  outside.txt -> packages/x/moved.txt');
+      return;
+    }
+    await writeFile(join(fixture.rootPath, 'outside.txt'), 'mine\n'); await writeFile(join(workingDirectory, 'inside.txt'), 'mine\n');
+    if (act === 'a named file' || act === 'a patch') {
+      const patch = git('diff', '--', 'outside.txt');
+      expect(await (act === 'a patch' ? run('scm.change.include', { patch })
+        : run('scm.commit.create', { message: 'x', scope: { kind: 'paths', include: ['outside.txt'] } }))).toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+      expect(git('diff', '--cached', '--name-only')).toBe('');
+      return;
+    }
+    // Neither names a file. Both have always taken in the whole repository, whatever the folder is.
+    if (act === 'what is staged') git('add', '.');
+    expect(await run('scm.commit.create', { message: 'x', ...(act === 'everything' ? { scope: { kind: 'all-pending' } } : {}) })).toMatchObject({ success: true });
+    expect(git('show', '--name-only', '--format=').trim().split('\n')).toEqual(['outside.txt', 'packages/x/inside.txt']);
   });
 
   it('refuses a discard whose list nobody made', async () => {

@@ -1,3 +1,4 @@
+import { relative, resolve } from 'node:path';
 import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readScmRequestGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
@@ -22,6 +23,7 @@ import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrence
 import type { ScmReviewedMarksSource, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm/reviewedMarks';
 import type { ScmActionExecute, ActionExecutorContext, ScmComparison, ScmReviewedMarkInput, ScmReviewedMarkResponse, ScmActionId, ScmHostingRepositoryDescribePublishTargetsRequest, ScmHostingRepositoryDescribePublishTargetsResponse, ScmHostingRepositoryPublishRequest, ScmHostingRepositoryPublishResponse, ScmPullRequestCheckoutRequest, ScmPullRequestCheckoutResponse, ScmPullRequestGetRequest, ScmPullRequestGetResponse, ScmPullRequestListRequest, ScmPullRequestListResponse, ScmPullRequestOpenComposeRequest, ScmPullRequestOpenComposeResponse, ScmPullRequestOpenOrReuseRequest, ScmPullRequestOpenOrReuseResponse, ScmPullRequestPrepareWorktreeRequest, ScmPullRequestPrepareWorktreeResponse, ScmPullRequestRunStackedRequest, ScmPullRequestRunStackedResponse, ScmReviewWorkspaceMaterializePreparedRequest, ScmReviewWorkspaceMaterializePreparedResponse, ScmRepositoryCloneInput, ScmRepositoryCloneOutput, ScmRepositoryInitRequest, ScmRepositoryInitResponse, ScmRepositoryRemoveIndexLockRequest, ScmRepositoryRemoveIndexLockResponse } from '@happier-dev/protocol';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
+import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
 import { admitScmCommitPolicy, admitScmCommitUndoLast } from '@happier-dev/protocol/scm/capabilities';
 import { normalizeScmOperationOutcome, ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import type * as scm from '@happier-dev/protocol/scm';
@@ -69,6 +71,24 @@ type ScmDiffSummaryActionId = Extract<ScmActionId, 'scm.diffSummary.generate' | 
 type LocalScmActionId = Exclude<ScmActionId, ScmDiffSummaryActionId>;
 
 type RunMutation = <T>(operation: () => Promise<T>) => Promise<T>;
+
+/**
+ * Every list of files counts its paths from the repository's own folder, so a write does too, also for a Session in a
+ * folder inside it. A caller that may only write in its own folder is refused for a path outside it.
+ */
+function atRepositoryRoot(context: ScmBackendContext, paths: readonly string[] = []): ScmBackendContext {
+    const cwd = context.detection.rootPath ?? context.cwd;
+    for (const path of paths) context.assertFilesystemPathAuthorized?.(resolve(cwd, path));
+    return { ...context, cwd };
+}
+
+const namedChangePaths = ({ paths = [], patch }: scm.ScmChangeApplyRequest) => [...paths, ...(patch ? parseScmPatchPaths(patch) : [])];
+
+/** The Session's own folder as the repository names it; empty at the repository's own folder. */
+function folderInRepository({ cwd, detection }: ScmBackendContext): string {
+    const folder = relative(detection.rootPath ?? cwd, cwd).replace(/\\/g, '/');
+    return folder.startsWith('..') ? '' : folder;
+}
 
 export type ExecuteScmDiffSummaryAction = (input: Readonly<{
     request: unknown;
@@ -466,7 +486,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmDiffFileResponse>(),
                 runWithBackend: async ({ context, selection }) => selection.backend.diffFile
-                    ? await selection.backend.diffFile({ context, request: liveRequest })
+                    ? await selection.backend.diffFile({ context: atRepositoryRoot(context), request: liveRequest })
                     : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
             });
             if (!response.success || response.diff === undefined || liveRequest.area !== 'both') return response;
@@ -508,7 +528,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmChangeApplyResponse>(),
                 runWithBackend: async ({ context, selection }) => selection.backend.changeInclude
-                    ? await selection.backend.changeInclude({ context, request })
+                    ? await selection.backend.changeInclude({ context: atRepositoryRoot(context, namedChangePaths(request)), request })
                     : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
             }));
         }
@@ -519,7 +539,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmChangeApplyResponse>(),
                 runWithBackend: async ({ context, selection }) => selection.backend.changeExclude
-                    ? await selection.backend.changeExclude({ context, request })
+                    ? await selection.backend.changeExclude({ context: atRepositoryRoot(context, namedChangePaths(request)), request })
                     : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
             }));
         }
@@ -533,15 +553,25 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmChangeDiscardResponse>(),
                 runWithBackend: async ({ context, selection }) => {
-                    if (params.emitFileReviewNote && request.entries.some(entry => entry.kind !== 'comparison')) {
+                    const folder = folderInRepository(context);
+                    if ((params.emitFileReviewNote || folder) && request.entries.some(entry => entry.kind !== 'comparison')) {
                         // HEAD discard's success reply does not distinguish no-op paths. Use
                         // the existing status owner before mutation, never command stdout.
                         const before = await selection.backend.statusSnapshot({ context, request: { cwd: context.cwd } }).catch(() => null);
                         if (before?.success && before.snapshot) headNoteEvidence.changedPaths = before.snapshot.entries.flatMap(entry =>
                             entry.previousPath ? [entry.path, entry.previousPath] : [entry.path]);
                     }
+                    const { changedPaths } = headNoteEvidence;
+                    if (folder && changedPaths) {
+                        // Whoever counted from the Session's folder means another file: never discard on a guess.
+                        const isChanged = (scopePath: string) => changedPaths.some(changedPath => scmPathMatchesScopePath({ changedPath, scopePath }));
+                        const misread = request.entries.find(({ path, kind }) => kind !== 'comparison' && !isChanged(path) && isChanged(`${folder}/${path}`));
+                        if (misread) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_FOUND,
+                            error: `Paths count from the repository's folder, and ${misread.path} has no changes there. ${folder}/${misread.path} has.` };
+                    }
                     if (request.entries.every(entry => entry.kind !== 'comparison')) return selection.backend.changeDiscard
-                        ? await selection.backend.changeDiscard({ context, request: { ...request, entries: request.entries } })
+                        ? await selection.backend.changeDiscard({ context: atRepositoryRoot(context, request.entries.map(entry => entry.path)),
+                            request: { ...request, entries: request.entries } })
                         : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
                     // Admit every retained Session namespace before any entry can mutate the tree.
                     for (const entry of request.entries) {
@@ -567,7 +597,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                         } else {
                             prepared.push({ result: { path: entry.path, status: 'discarded', hashBefore: null, hashAfter: null },
                                 commit: async () => {
-                                    const result = await selection.backend.changeDiscard({ context, request: { ...request, entries: [entry] } });
+                                    const result = await selection.backend.changeDiscard({ context: atRepositoryRoot(context, [entry.path]), request: { ...request, entries: [entry] } });
                                     return { path: entry.path, status: result.success ? 'discarded' : 'refused', hashBefore: null, hashAfter: null,
                                         ...(result.errorCode ? { errorCode: result.errorCode } : {}), ...(result.error ? { error: result.error } : {}) };
                                 } });
@@ -673,8 +703,10 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 runWithBackend: async ({ context, selection }) => {
                     const admission = admitScmCommitPolicy(request, selection.backend.getCapabilities({ mode: selection.mode }));
                     if (!admission.success) return admission;
+                    const { scope, patches } = request;
+                    const named = [...(scope?.kind === 'paths' ? scope.include : []), ...(patches ?? []).map(({ path }) => path)];
                     return selection.backend.commitCreate
-                        ? await selection.backend.commitCreate({ context, request })
+                        ? await selection.backend.commitCreate({ context: atRepositoryRoot(context, named), request })
                         : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
                 },
             }));

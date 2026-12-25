@@ -53,7 +53,7 @@ export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   if (scope === undefined) return { ok: true, input };
   const repository = await readRepository(deps, operands, context, { operationStateVersion: 1 });
   if ('ok' in repository) return repository;
-  const { entries, repo, operationState, hasConflicts } = repository.snapshot;
+  const { entries, operationState, hasConflicts } = repository.snapshot;
   // The open merge would stay, and the next commit would finish it without the other side's changes.
   if (operationState || hasConflicts) {
     return refuseInWords(SCM_OPERATION_ERROR_CODES.BRANCH_OPERATION_IN_PROGRESS, operationState
@@ -63,8 +63,7 @@ export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
   const listed = entries.filter(({ path }) => !isDirectoryLikeScmPath(path)).flatMap(({ path, previousPath, kind }) =>
     [{ path, kind }, ...(kind === 'renamed' && previousPath ? [{ path: previousPath, kind: 'deleted' as const }] : [])]);
   if (!listed.length) return refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_FOUND, 'There are no changes to discard.');
-  // The paths count from the repository's own folder, also when the call names a folder inside it.
-  return { ok: true, input: { ...operands, cwd: repo.rootPath, entries: listed } };
+  return { ok: true, input: { ...operands, entries: listed } };
 }
 
 /**

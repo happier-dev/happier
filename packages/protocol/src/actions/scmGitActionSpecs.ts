@@ -181,6 +181,9 @@ const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.Sc
 }));
 export type ScmCommitCreateActionInput = z.infer<typeof ScmCommitCreateActionInputSchema>;
 
+/** Where every list and write of files counts from, also for a Session in a folder inside the repository. */
+const PATHS_COUNT_FROM_REPOSITORY = "Paths count from the repository's own folder, as scm.status.snapshot lists them, not from the Session's folder.";
+
 /** Files by name, or everything pending. `listPendingScmDiscard` turns the latter into names before anybody is asked. */
 const ScmChangeDiscardActionInputSchema = lazyZodSchema(() => z.extend(scm.ScmChangeDiscardRequestSchema, {
   entries: z.optional(z.array(scm.ScmChangeDiscardEntrySchema).check(z.minLength(1))),
@@ -343,7 +346,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       title: 'Diff file',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
-        { path: 'path', title: 'path', widget: 'text' },
+        { path: 'path', title: 'path', widget: 'text', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'area', title: 'area', widget: 'text' },
       ],
     },
@@ -428,7 +431,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       title: 'Change include',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
-        { path: 'paths', title: 'paths', widget: 'text_list', listSeparator: 'newline' },
+        { path: 'paths', title: 'paths', widget: 'text_list', listSeparator: 'newline', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'patch', title: 'patch', widget: 'textarea' },
       ],
     },
@@ -452,7 +455,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       title: 'Change exclude',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
-        { path: 'paths', title: 'paths', widget: 'text_list', listSeparator: 'newline' },
+        { path: 'paths', title: 'paths', widget: 'text_list', listSeparator: 'newline', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'patch', title: 'patch', widget: 'textarea' },
       ],
     },
@@ -467,7 +470,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     workspaceWrite: true,
     titleKey: "common.discardChanges",
     title: 'Discard changes',
-    description: "Discard changes in the selected source-control repository. Use scope {kind:'all-pending'} for everything that is not committed, new files included, or name files in entries. In Voice this is what \"discard my changes\" means; \"tell it to discard\" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
+    description: "Discard changes in the selected source-control repository. Use scope {kind:'all-pending'} for everything that is not committed, new files included, or name files in entries, with paths as scm.status.snapshot lists them. In Voice this is what \"discard my changes\" means; \"tell it to discard\" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
     prompting: { voiceHotPath: true },
     safety: 'danger',
     placements: [],
@@ -482,7 +485,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       title: 'Discard changes',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
-        { path: 'entries', title: 'entries', widget: 'json' },
+        { path: 'entries', title: 'entries', widget: 'json', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'scope', title: 'scope', widget: 'json' },
       ],
     },
@@ -512,8 +515,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
         { path: 'mode', title: 'Commit mode', widget: 'select', options: [{ value: 'commit', label: 'Create commit' }, { value: 'amend', label: 'Amend HEAD' }] },
         { path: 'signOff', title: 'Add sign-off', widget: 'boolean' },
         { path: 'allowPublishedAmend', title: 'Acknowledge published HEAD rewrite', widget: 'boolean' },
-        { path: 'scope', title: 'scope', widget: 'json' },
-        { path: 'patches', title: 'patches', widget: 'json' },
+        { path: 'scope', title: 'scope', widget: 'json', description: PATHS_COUNT_FROM_REPOSITORY },
+        { path: 'patches', title: 'patches', widget: 'json', description: PATHS_COUNT_FROM_REPOSITORY },
       ],
     },
   }),

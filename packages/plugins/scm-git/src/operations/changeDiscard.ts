@@ -24,6 +24,7 @@ export async function gitChangeDiscard(input: {
 
     const outputs: string[] = [];
     const errors: string[] = [];
+    const missing: string[] = [];
 
     for (const entry of entries) {
         const normalized = normalizePathspec(entry.path, context.cwd);
@@ -94,11 +95,14 @@ export async function gitChangeDiscard(input: {
                     stderr: clean.stderr,
                 };
             }
+            // Git says nothing about a path where it found no file to remove.
+            if (!shouldRestore && !clean.stdout) missing.push(entry.path);
         }
     }
 
     return {
-        success: true,
+        ...(missing.length ? { success: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_FOUND, error: `There is no such file: ${missing.join(', ')}` }
+            : { success: true }),
         stdout: outputs.join(''),
         stderr: errors.join(''),
     };
