@@ -32,6 +32,10 @@ describe('review findings verification input', () => {
   });
 });
 
+it('tells the Agent that a fix covers only the findings it was handed, because it can read the whole Review', () => {
+  expect(protocol.REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1).toContain('Only the findings given here were accepted for this fix.');
+});
+
 it('excludes dismissed roots with retained acceptance from Apply until deliberately reopened, and fixed (resolved) ones for good', () => {
   const finding = { id: 'finding-1', title: 'Total subtracts prices', summary: 'The reducer subtracts instead of adding.' };
   const comment: ReviewCommentV1 = {
