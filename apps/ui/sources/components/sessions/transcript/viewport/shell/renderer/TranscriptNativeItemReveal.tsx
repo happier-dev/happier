@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { View } from 'react-native';
+import { NativeFindMarkContext, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
 
 type NativeItemReveal = (node: View) => (() => void) | undefined;
 
@@ -13,9 +14,13 @@ export function useTranscriptNativeItemReveal(): NativeItemReveal | null {
 export function TranscriptNativeItemRevealProvider(props: Readonly<{
     index: number;
     reveal: (index: number, node: View) => (() => void) | undefined;
+    onFindMark: (index: number, mark: NativeFindMark) => () => void;
     children: React.ReactNode;
 }>) {
-    const { index, reveal } = props;
+    const { index, onFindMark, reveal } = props;
     const value = React.useCallback((node: View) => reveal(index, node), [index, reveal]);
-    return <TranscriptNativeItemRevealContext.Provider value={value}>{props.children}</TranscriptNativeItemRevealContext.Provider>;
+    const onMark = React.useCallback((mark: NativeFindMark) => onFindMark(index, mark), [index, onFindMark]);
+    return <TranscriptNativeItemRevealContext.Provider value={value}>
+        <NativeFindMarkContext.Provider value={onMark}>{props.children}</NativeFindMarkContext.Provider>
+    </TranscriptNativeItemRevealContext.Provider>;
 }

@@ -5,6 +5,7 @@ import { HappierTextSelectabilityScope } from '@happier-dev/plugin-ui/presentati
 import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 
 type HorizontalOverflowScrollViewProps = Readonly<{
+    scrollRef?: React.Ref<ScrollView>;
     children: React.ReactNode;
     testID?: string;
     dataSet?: Readonly<Record<string, string>>;
@@ -16,11 +17,12 @@ type HorizontalOverflowScrollViewProps = Readonly<{
     onScroll?: ScrollViewProps['onScroll'];
 }>;
 
-function IosHorizontalOverflowScrollView(props: ScrollViewProps) {
+function IosHorizontalOverflowScrollView({ scrollRef, ...props }: ScrollViewProps & Pick<HorizontalOverflowScrollViewProps, 'scrollRef'>) {
     const screenReaderEnabled = useScreenReaderEnabled();
     return (
         <GestureHandlerScrollView
             {...props}
+            ref={scrollRef as React.Ref<React.ElementRef<typeof GestureHandlerScrollView>>}
             // UIKit includes the indicators as separate VoiceOver elements.
             showsHorizontalScrollIndicator={screenReaderEnabled ? false : props.showsHorizontalScrollIndicator}
             showsVerticalScrollIndicator={false}
@@ -47,8 +49,8 @@ export const HorizontalOverflowScrollView = React.memo<HorizontalOverflowScrollV
 
     // Native nested scrolling lets Android horizontal content cooperate with the transcript list.
     if (Platform.OS === 'web' || Platform.OS === 'android') {
-        return <ScrollView {...sharedProps} />;
+        return <ScrollView ref={props.scrollRef} {...sharedProps} />;
     }
 
-    return <IosHorizontalOverflowScrollView {...sharedProps} />;
+    return <IosHorizontalOverflowScrollView scrollRef={props.scrollRef} {...sharedProps} />;
 });

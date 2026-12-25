@@ -1983,7 +1983,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         reveal: (match, context) => revealTranscriptFindMatch(match, {
             items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
             waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
-            readClearancePx: () => findClearanceRef.current,
+            readClearancePx: () => findClearanceRef.current, placeAgainOnceDrawn: Platform.OS !== 'web',
         }, context),
     });
     React.useEffect(() => {

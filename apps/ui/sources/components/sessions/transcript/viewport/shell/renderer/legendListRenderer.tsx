@@ -16,6 +16,7 @@ import {
 
 import { TranscriptLayoutCommitObserver } from './TranscriptLayoutCommitObserver';
 import { TranscriptNativeItemRevealProvider } from './TranscriptNativeItemReveal';
+import { readNativeFindMarkPlace, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
 import { useTranscriptFindClearance } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import {
     createTranscriptRendererContentDemand,
@@ -272,6 +273,7 @@ function LegendListTranscriptRendererInner<TItem>(
     const paneHeaderScrollSink = usePaneHeaderScrollSink();
     const findClearancePx = useTranscriptFindClearance();
     const nativeItemRevealRef = React.useRef({ onReveal: props.onRevealNativeItem, clearancePx: findClearancePx });
+    const nativeFindMarkRef = React.useRef<Readonly<{ index: number; mark: NativeFindMark }> | null>(null);
     useCommittedTranscriptRef(nativeItemRevealRef, { onReveal: props.onRevealNativeItem, clearancePx: findClearancePx });
 
     const data = React.useMemo(() => toLegendData(props.data, props.frame.dataOrder), [props.data, props.frame.dataOrder]);
@@ -1552,6 +1554,13 @@ function LegendListTranscriptRendererInner<TItem>(
             if (!Number.isFinite(y) || !Number.isFinite(height)) return undefined;
             return { x: 0, y, width: 0, height };
         },
+        readNativeFindMarkTop: (index) => {
+            const current = nativeFindMarkRef.current;
+            if (current?.index !== index) return null;
+            const legendIndex = toLegendIndex(index, dataLength, projectChronologicalIndex);
+            const rowHost = legendListRef.current?.getState().elementAtIndex?.(legendIndex) as View | null | undefined;
+            return rowHost ? readNativeFindMarkPlace(current.mark, rowHost)?.y ?? null : null;
+        },
         holdWebEntryAnchor,
         scrollToEnd: (params) => {
             invalidateNativePhysicalViewportCapture();
@@ -1606,6 +1615,12 @@ function LegendListTranscriptRendererInner<TItem>(
         return () => { cancelled = true; };
     }, [isWebFrame]);
 
+    const onNativeFindMark = React.useCallback((index: number, mark: NativeFindMark) => {
+        const current = { index, mark };
+        nativeFindMarkRef.current = current;
+        return () => { if (nativeFindMarkRef.current === current) nativeFindMarkRef.current = null; };
+    }, []);
+
     // Each mounted cell subscribes to its own element (legend/cellStore): a new row renderer or new data
     // redraws only the cells whose element changed, never Legend's Container/PositionView of the rest.
     const [cellStore] = React.useState(() => createTranscriptCellStore<TItem>());
@@ -1614,7 +1629,7 @@ function LegendListTranscriptRendererInner<TItem>(
         keyExtractor: props.keyExtractor,
         renderCell: (item, sourceIndex, itemKey) => (
             <TranscriptRendererRowContentDemandProvider itemKey={itemKey}>
-              <TranscriptNativeItemRevealProvider index={sourceIndex} reveal={revealNativeItem}>
+              <TranscriptNativeItemRevealProvider index={sourceIndex} reveal={revealNativeItem} onFindMark={onNativeFindMark}>
                 {props.renderItem({
                     item,
                     index: sourceIndex,
@@ -1624,7 +1639,7 @@ function LegendListTranscriptRendererInner<TItem>(
             </TranscriptRendererRowContentDemandProvider>
         ),
         inputs: [props.renderItem, revealNativeItem],
-    }), [props.data, props.keyExtractor, props.renderItem, revealNativeItem]);
+    }), [onNativeFindMark, props.data, props.keyExtractor, props.renderItem, revealNativeItem]);
     const renderItem = React.useCallback<NonNullable<LegendListProps<TItem>['renderItem']>>((info) => {
         const sourceIndex = toSourceIndex(info.index, dataLength, projectChronologicalIndex);
         const itemKey = props.keyExtractor(info.item, sourceIndex);

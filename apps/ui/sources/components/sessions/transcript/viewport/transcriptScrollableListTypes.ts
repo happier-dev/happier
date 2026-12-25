@@ -29,6 +29,8 @@ export type ScrollableChatListRef = Readonly<{
     getAbsoluteLastScrollOffset?: () => number;
     getFirstVisibleIndex?: () => number;
     getLayout?: (index: number) => { x: number; y: number; width: number; height: number } | undefined;
+    /** On a phone: how far below its row's top Find's current mark sits, once that row is mounted. */
+    readNativeFindMarkTop?: (index: number) => number | null;
     observeNativePhysicalViewport?: (
         request: TranscriptRendererNativePhysicalViewportObservationRequest,
     ) => TranscriptRendererNativePhysicalViewportObservationResult;

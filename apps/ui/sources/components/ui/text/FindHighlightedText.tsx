@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, type View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { HappierFindHighlightedText, type FindMarkStyle, type FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { FIND_MATCH_CURRENT_TEST_ID } from './findMarkTestIds';
+import { NativeFindMarkContext } from './nativeFindMark';
 export { sliceFindRanges } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -49,6 +50,19 @@ function resolvePassageMarkStyles(theme: ReturnType<typeof useUnistyles>['theme'
     };
 }
 
+type FindMarkProps = Pick<React.ComponentProps<typeof Text>, 'style' | 'selectable' | 'children'>;
+
+/** On a phone the current mark tells the surface around it where it is, so that surface can bring it into view. */
+function CurrentFindMark(props: FindMarkProps) {
+    const markRef = React.useRef<View>(null);
+    const onMark = React.useContext(NativeFindMarkContext);
+    // After the layout: the surfaces around it have their own nodes by then.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' && markRef.current) return onMark?.(markRef.current);
+    }, [onMark]);
+    return <Text ref={markRef} useDefaultTypography={false} testID={FIND_MATCH_CURRENT_TEST_ID} {...props} />;
+}
+
 /**
  * Half-open UTF-16 display ranges; nested Text preserves parent typography and links. `kind` says what
  * the ranges are: Find matches (default) or a Doc's commented passages.
@@ -61,5 +75,6 @@ export function FindHighlightedText(props: Readonly<{ text: string; ranges?: rea
     return <HappierFindHighlightedText {...rest} marks={marks} renderMatch={({ key, text, current, style, selectable }) => passage
         ? <Text key={key} useDefaultTypography={false} selectable={selectable} testID={current ? 'passage-mark-current' : 'passage-mark'}
             style={current ? passage.current : passage.all}>{text}</Text>
-        : <Text key={key} useDefaultTypography={false} selectable={selectable} testID={current ? FIND_MATCH_CURRENT_TEST_ID : 'find-match-all'} style={style}>{text}</Text>} />;
+        : current ? <CurrentFindMark key={key} selectable={selectable} style={style}>{text}</CurrentFindMark>
+            : <Text key={key} useDefaultTypography={false} selectable={selectable} testID="find-match-all" style={style}>{text}</Text>} />;
 }

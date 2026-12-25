@@ -155,12 +155,16 @@ function performNativeStandardIndexCommand(
                 : {}),
         });
     } else {
-        // Native has no mounted focus geometry: the renderer layout decides whether the row fits.
-        const layout = command.align?.kind === 'reveal' ? node.getLayout?.(index) : undefined;
+        // The renderer's layout decides whether the row fits. In a taller one Find's mark is placed, a third down the
+        // screen: inside a long wrapped paragraph its line is known only to within a few lines.
+        const reveals = command.align?.kind === 'reveal';
+        const layout = reveals ? node.getLayout?.(index) : undefined;
+        const markTop = reveals ? node.readNativeFindMarkTop?.(index) ?? null : null;
         const placement = resolveTranscriptJumpPlacement({
             align: command.align ?? { kind: 'center' },
             itemHeight: layout && Number.isFinite(layout.height) ? layout.height : null,
             viewportHeight: deps.listLayoutHeightRef.current,
+            focusTopPx: markTop === null ? null : markTop - deps.listLayoutHeightRef.current / 3,
         });
         deps.lastNativeRestoreIndexCommandRef.current = {
             index,

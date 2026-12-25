@@ -47,11 +47,13 @@ type FakeScrollNode = ScrollableChatListRef & {
 
 function createFakeScrollNode(options: Readonly<{
     getLayout?: ScrollableChatListRef['getLayout'];
+    readNativeFindMarkTop?: ScrollableChatListRef['readNativeFindMarkTop'];
 }> = {}): FakeScrollNode {
     const indexCalls: ScrollToIndexCall[] = [];
     const offsetCalls: ScrollToOffsetCall[] = [];
     return {
         ...(options.getLayout ? { getLayout: options.getLayout } : {}),
+        ...(options.readNativeFindMarkTop ? { readNativeFindMarkTop: options.readNativeFindMarkTop } : {}),
         indexCalls,
         offsetCalls,
         scrollToIndex: (params) => {
@@ -241,6 +243,22 @@ describe('transcript viewport command host', () => {
             contentHeight: 1200,
             nativeMountSettleStable: true,
         });
+    });
+
+    it.each([
+        // The mark, 1400 down a row of more than two screens, lands a third down the 600 high screen.
+        { height: 1700, markTop: 1400, placement: { viewOffset: 200 - 1400 } },
+        { height: 1700, markTop: null, placement: { viewPosition: 0.5 } },
+        { height: 300, markTop: 250, placement: { viewPosition: 0.5 } },
+    ])('puts a Find match on the screen of a phone (row $height, mark $markTop)', ({ height, markTop, placement }) => {
+        const controller = createTranscriptViewportCommandController();
+        controller.resetForSession({ openEntryTransaction: false, sessionId: BASE_SESSION });
+        const node = createFakeScrollNode({ getLayout: () => ({ x: 0, y: 0, width: 390, height }), readNativeFindMarkTop: () => markTop });
+        const bundle = buildDriverDeps({ node, listLayoutHeight: 600 });
+        const host = createHost({ controller, deps: { ...bundle.deps, resolveRendererDataTarget: () => ({ kind: 'data', index: 2 }) as never } });
+        host.execute({ kind: 'jump-to-seq', sessionId: BASE_SESSION, reason: 'jump-to-seq', mode: 'jump-to-seq', seq: 42,
+            align: { kind: 'reveal', clearancePx: 0, focusTestId: 'find-match-current' } });
+        expect(node.indexCalls).toEqual([{ index: 2, animated: true, ...placement }]);
     });
 
     it('executeWithAnimation applies animation only to scroll commands', () => {

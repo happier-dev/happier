@@ -119,6 +119,18 @@ describe('transcript Find model', () => {
             { kind: 'reveal', clearancePx: 102, focusTestId: 'find-match-current' },
         ]);
     });
+    it.each([{ stopped: false, jumps: 2 }, { stopped: true, jumps: 1 }])(
+        'jumps again on a phone once the row is drawn, unless Find was stopped ($stopped)', async ({ stopped, jumps }) => {
+            const controller = new AbortController();
+            let drawn = 0;
+            let jumped = 0;
+            await revealTranscriptFindMatch({ messageId: 'm', message: message('m', 'needle') } as never, {
+                items: [], setToolCallsGroupExpanded() {}, setThinkingExpanded() {}, readClearancePx: () => 0, placeAgainOnceDrawn: true,
+                waitForVisualUpdate: async () => { drawn += 1; if (stopped && drawn === 2) controller.abort(); },
+                jumpToTarget: async (target) => { jumped += 1; return { status: 'scrolled', target }; },
+            }, { signal: controller.signal });
+            expect(jumped).toBe(jumps);
+        });
     it('excludes diagrams without making transcript text coverage incomplete', () => {
         const model = createTranscriptFindModel({
             readCorpus: () => ({ messages: [message('diagram', '```mermaid\ngraph TD; A-->B\n```'), message('plain', 'needle')],

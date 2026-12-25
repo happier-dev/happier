@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
-import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveCodeBlockFramePaint } from './codeBlockPaint';
 
 import { FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
+import { NativeFindMarkContext, readNativeFindMarkPlace, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
 import { Text } from '@/components/ui/text/Text';
 import { HorizontalOverflowScrollView } from '@/components/ui/scroll/HorizontalOverflowScrollView';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
@@ -32,7 +33,7 @@ export type CodeBlockViewFrameProps = Readonly<{
     markedLines?: readonly number[];
     /** The code is drawn in part: how much of it, and the way to the next part. `code` stays whole for Copy. */
     rest?: DrawnCode['rest'];
-    /** Where Find's current match starts: on the web a new one scrolls sideways into view. */
+    /** Where Find's current match starts: on the web a new one scrolls sideways into view. On a phone the mark itself asks. */
     currentFindStart?: number;
     children: React.ReactNode;
 }>;
@@ -51,6 +52,9 @@ const HEADER_ROW_PADDING_HORIZONTAL = 12;
  */
 export const CODE_BLOCK_OVERLAY_COPY_INSET = COPY_BUTTON_OVERLAY_OFFSET
     + COPY_ICON_BUTTON_SIZE;
+
+/** How much code stays to the left of a match on a phone: narrow enough that the match itself fits beside it. */
+const NATIVE_FIND_LEAD_PX = 120;
 
 /** Find's jump places the row up and down; a match on a long line also needs this block's own sideways scroll. */
 function revealSideways(mark: Element | null, block: HTMLElement | null) {
@@ -86,6 +90,15 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
         const block = blockRef.current as unknown as HTMLElement | null;
         revealSideways(block?.querySelector(`[data-testid="${FIND_MATCH_CURRENT_TEST_ID}"]`) ?? null, block);
     }, [currentFindStart, wrap]);
+    const wellRef = React.useRef<ScrollView>(null);
+    const contentRef = React.useRef<View>(null);
+    const onMarkInTranscript = React.useContext(NativeFindMarkContext);
+    const onMark = React.useCallback((mark: NativeFindMark) => {
+        const place = contentRef.current && readNativeFindMarkPlace(mark, contentRef.current);
+        // The code before the match stays in view: a line's start says more than what follows the match.
+        if (place) wellRef.current?.scrollTo({ x: Math.max(0, place.x - NATIVE_FIND_LEAD_PX), animated: false });
+        return onMarkInTranscript?.(mark) ?? (() => {});
+    }, [onMarkInTranscript]);
     // The last press removes its own button. The block takes the focus first and stays able to hold it, so Tab goes on
     // from here and not from the top of the page.
     const [holdsFocus, setHoldsFocus] = React.useState(false);
@@ -105,6 +118,11 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
             ))}
         </View>
     ) : null;
+    const body = Platform.OS === 'web' ? children : (
+        <NativeFindMarkContext.Provider value={onMark}>
+            <View ref={contentRef} collapsable={false}>{children}</View>
+        </NativeFindMarkContext.Provider>
+    );
     const paint = resolveCodeBlockFramePaint(theme);
     const behavior = resolveHappierCodeBlockLayout({
         language,
@@ -175,6 +193,7 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
                 </View>
             ) : (
                 <HorizontalOverflowScrollView
+                    scrollRef={wellRef}
                     dataSet={themeSurfaceDataSet('code-block', 'body', 'default')}
                     keepNativeTextSelection={!showCopyButton}
                     testID={scrollTestID}
@@ -183,7 +202,7 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
                     // A marked block's content is at least the well's width, so its band runs edge to edge past short lines.
                     contentContainerStyle={marked ? [contentPaddingStyle, styles.markedContent] : contentPaddingStyle}
                 >
-                    {marked ? <View style={styles.markedBody}>{marked}{children}</View> : children}
+                    {marked ? <View style={styles.markedBody}>{marked}{body}</View> : body}
                 </HorizontalOverflowScrollView>
             )}
             {rest ? (
