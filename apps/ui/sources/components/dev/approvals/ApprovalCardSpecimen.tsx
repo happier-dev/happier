@@ -448,7 +448,6 @@ export function ApprovalCardSpecimen(
             // As the composer passes it: what the page leaves the tray to grow into so a decision stays whole. The
             // specimen has no input row beneath the tray, so that is the window's height.
             maxHeightCeilingPx={windowHeight}
-            presentation="oneAtATime"
             onContentSizeChange={noop}
             onLayout={noop}
             onScroll={noop}

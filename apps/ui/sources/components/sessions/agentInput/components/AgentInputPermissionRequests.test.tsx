@@ -113,14 +113,13 @@ vi.mock('@/components/appShell/currentUiContext/CurrentUiContextCommands', async
 const { AgentInputPermissionRequests } = await import('./AgentInputPermissionRequests');
 
 describe('AgentInputPermissionRequests', () => {
-    it('renders a single outer chrome wrapper and uses inline cards with dividers', async () => {
+    it('renders a single outer chrome wrapper and uses inline cards', async () => {
         capturedPermissionPromptCardProps.length = 0;
 
         const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
             sessionId: 's1',
             permissionRequests: [
                 { id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null },
-                { id: 'p2', kind: 'permission', tool: 'execute', arguments: { command: 'ls' }, createdAt: null },
             ],
             permissionLocationsById: new Map(),
             metadata: null,
@@ -134,11 +133,7 @@ describe('AgentInputPermissionRequests', () => {
 
         expect(screen.findByTestId('agentInput.permissionRequests.chrome')).toBeTruthy();
 
-        expect(capturedPermissionPromptCardProps).toHaveLength(2);
         expect(capturedPermissionPromptCardProps[0].chrome).toBe('inline');
-
-        // 2 rows => 1 divider (attached to the second row).
-        expect(screen.findByTestId('agentInput.permissionRequests.divider:p2')).toBeTruthy();
     });
 
     it('lets request controls handle their first tap while the native keyboard is open', async () => {
@@ -151,7 +146,7 @@ describe('AgentInputPermissionRequests', () => {
         expect(screen.findHostByTestId('agentInput.permissionRequests.scroll')?.props.keyboardShouldPersistTaps).toBe('handled');
     });
 
-    it('presents one request at a time on a phone, with a pager that follows decided requests', async () => {
+    it('presents one waiting request at a time, with a pager that follows decided requests', async () => {
         const { act } = await import('react-test-renderer');
         const request = (id: string) => ({ id, kind: 'permission' as const, tool: 'execute', arguments: { command: id }, createdAt: null });
         const props = (ids: readonly string[]) => ({
@@ -161,7 +156,6 @@ describe('AgentInputPermissionRequests', () => {
             metadata: null,
             canApprovePermissions: true,
             maxHeightPx: 280,
-            presentation: 'oneAtATime',
             onContentSizeChange: () => {},
             onLayout: () => {},
             onScroll: () => {},
@@ -233,11 +227,10 @@ describe('AgentInputPermissionRequests', () => {
 
         expect(screen.findByTestId('agentInput.permissionRequests.chrome')).toBeTruthy();
         expect(capturedPermissionPromptCardProps).toHaveLength(1);
+        await screen.pressByTestIdAsync('agentInput.permissionRequests.next');
         expect(capturedApprovalPromptCardProps).toHaveLength(1);
-        expect(capturedUserActionPromptCardProps).toHaveLength(0);
         expect(capturedApprovalPromptCardProps[0]).toEqual(expect.objectContaining({ chrome: 'inline' }));
-        expect(screen.findByTestId('agentInput.permissionRequests.divider:approval:approval-1')).toBeTruthy();
-        expect(screen.findByTestId('agentInput.permissionRequests.divider:userAction:u1')).toBeNull();
+        expect(capturedUserActionPromptCardProps).toHaveLength(0);
     });
 
     it('tells the transcript it holds exactly its waiting permission and open approval, only while mounted', async () => {
@@ -443,10 +436,7 @@ describe('AgentInputPermissionRequests', () => {
         }) as unknown as NonNullable<React.ComponentProps<typeof AgentInputPermissionRequestsComponent>['approvalRequests']>[number];
         // A 1280 × 577 window leaves the tray this little room above the input.
         const SHORT_TRAY_PX = 160;
-        const props = (
-            approvals: ReturnType<typeof approval>[],
-            presentation: 'shared' | 'oneAtATime' = 'shared',
-        ) => ({
+        const props = (approvals: ReturnType<typeof approval>[]) => ({
             sessionId: 's1',
             permissionRequests: [],
             approvalRequests: approvals,
@@ -455,7 +445,6 @@ describe('AgentInputPermissionRequests', () => {
             canApprovePermissions: true,
             maxHeightPx: SHORT_TRAY_PX,
             maxHeightCeilingPx: SHORT_TRAY_PX,
-            presentation,
             onContentSizeChange: () => {},
             onLayout: () => {},
             onScroll: () => {},
@@ -515,10 +504,10 @@ describe('AgentInputPermissionRequests', () => {
             expect(trayScrollToEnd).toHaveBeenCalledTimes(1);
         });
 
-        it('pages only the pending approvals on a phone', async () => {
+        it('pages only the pending approvals', async () => {
             const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
                 approval('failed-1', 'executed'), approval('pending', 'open'),
-            ], 'oneAtATime')));
+            ])));
             expect(screen.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['pending']);
             expect(screen.findByTestId('agentInput.permissionRequests.pager')).toBeNull();
             expect(screen.findByTestId(FOLD_TEST_ID)).toBeTruthy();

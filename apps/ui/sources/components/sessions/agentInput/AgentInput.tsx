@@ -2969,7 +2969,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             disabledReason: props.permissionDisabledReason,
             maxHeightPx: permissionRequestsMaxHeightPx,
             maxHeightCeilingPx: permissionRequestsMaxHeightCeilingPx,
-            presentation: compactCommandMenu ? 'oneAtATime' : 'shared',
             onContentSizeChange: (_w, h) => {
                 permissionRequestsFades.onContentSizeChange?.(_w, h);
             },
@@ -2984,7 +2983,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return <AgentInputAttentionRequestsWithLocations {...sharedProps} />;
     }, [
         canApprovePermissions,
-        compactCommandMenu,
         composerApprovalRequests,
         composerPermissionRequests,
         confidentialSendInProgress,

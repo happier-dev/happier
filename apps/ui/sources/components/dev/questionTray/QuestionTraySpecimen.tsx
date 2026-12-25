@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
@@ -114,7 +114,6 @@ export function QuestionTraySpecimen(
     answerUserAction?: () => Promise<void>;
   }>,
 ) {
-  const { width } = useWindowDimensions();
   const [draft, setDraft] = React.useState('');
   const requests = SCENES[props.scene];
   const { answerUserAction } = props;
@@ -173,7 +172,6 @@ export function QuestionTraySpecimen(
               canApprovePermissions
               maxHeightPx={props.roomPx}
               maxHeightCeilingPx={props.roomPx}
-              presentation={width < 700 ? 'oneAtATime' : 'shared'}
               onContentSizeChange={noop}
               onLayout={noop}
               onScroll={noop}

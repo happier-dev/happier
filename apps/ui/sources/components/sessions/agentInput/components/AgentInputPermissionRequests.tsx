@@ -138,12 +138,6 @@ type AgentInputPermissionRequestsProps = Readonly<{
     maxHeightPx: number;
     /** The room the rest of the composer leaves; the tray grows into it to keep its decisions whole. Null until measured. */
     maxHeightCeilingPx?: number | null;
-    /**
-     * `shared` (wide layouts): every request shares the tray so each decision is in view at once.
-     * `oneAtATime` (a phone): the tray shows the first request whole, with a pager to the others, so a stack
-     * of requests never takes the screen from the transcript nor slips a card under the input.
-     */
-    presentation?: 'shared' | 'oneAtATime';
     onContentSizeChange: (width: number, height: number) => void;
     onLayout: (event: LayoutChangeEvent) => void;
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
@@ -225,9 +219,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         },
     }], [earlierFailuresLabel, foldedFailures.length, pendingKey]), { contextKey: 'composer.attentionRequests', unbound: 'local' });
     const shownFailures = failuresShown ? foldedFailures : NO_ATTENTION_REQUESTS;
-    // The request on screen when one shows at a time. Deciding it shows the one that takes its place.
+    // Waiting requests show one at a time, whole, with a pager to the others, so a stack of them never takes the
+    // screen from the transcript nor slips a card under the input. Deciding one shows the one that takes its place.
     const [current, setCurrent] = React.useState<Readonly<{ key: string; index: number }> | null>(null);
-    const oneAtATime = props.presentation === 'oneAtATime' && pendingRequests.length > 1;
+    const oneAtATime = pendingRequests.length > 1 && pendingRequests.every(isPendingAttentionRequest);
     const currentIndex = (() => {
         if (!oneAtATime || !current) return 0;
         const held = pendingRequests.findIndex((item) => getAttentionRequestKey(item) === current.key);
