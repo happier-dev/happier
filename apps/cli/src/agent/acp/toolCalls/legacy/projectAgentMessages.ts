@@ -40,11 +40,12 @@ export function projectLegacyAcpToolResultMessage(
     result: MergedAcpToolResult,
     callKind: string | null,
     value: unknown,
+    reportedWithoutOutput = false,
 ): AgentMessage {
     const metadata = { kind: callKind ?? 'unknown' };
     const decorated = isRecord(value)
         ? { ...value, _acp: { ...(isRecord(value._acp) ? value._acp : {}), ...metadata } }
-        : { output: value, _acp: metadata };
+        : reportedWithoutOutput ? { _acp: metadata } : { output: value, _acp: metadata };
     return {
         type: 'tool-result',
         toolName: result.toolName,

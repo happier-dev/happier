@@ -1228,7 +1228,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (message.callLocalId) {
         if (origin?.childContainer === 'settled') return;
         if (origin?.childContainer) emittedToolCalls.set(message.callLocalId, { ...origin, childContainer: 'settled' });
-        else {
+        // A tool reported as done without output may still send it; that later result revises the row.
+        else if (!isRecord(output.data) || Object.keys(output.data).some(key => key !== '_acp')) {
           emittedToolCalls.delete(message.callLocalId);
           if (turn && turn.turnId === origin?.turnId) turn.settledToolCallIds.add(message.callLocalId);
         }

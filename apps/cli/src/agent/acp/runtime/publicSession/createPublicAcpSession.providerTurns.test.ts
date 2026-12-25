@@ -569,6 +569,34 @@ it('projects an Antigravity background failure and resumed output through the sa
   });
 });
 
+it('settles a tool that completes without any output', async () => {
+  await withPublicContinuation(async ({ host, events }) => {
+    const sink = host.beginContinuation({ id: 'task', turnId: '1' });
+    expect(sink).not.toBeNull();
+    // Cursor completes an answered question, a mode switch and a plan with a bare status.
+    await sink!.update({ sessionUpdate: 'tool_call', toolCallId: '1:silent', title: 'Pantry', kind: 'think', status: 'pending', rawInput: {} });
+    await sink!.update({ sessionUpdate: 'tool_call_update', toolCallId: '1:silent', status: 'completed' });
+    await sink!.finish({ kind: 'completed' });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete')).toBe(true);
+    expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId === '1:silent'))
+      .toEqual([expect.objectContaining({ isError: false })]);
+  });
+});
+
+it('keeps the output a tool sends after it was reported as done', async () => {
+  await withPublicContinuation(async ({ host, events }) => {
+    const sink = host.beginContinuation({ id: 'task', turnId: '1' });
+    expect(sink).not.toBeNull();
+    await sink!.update({ sessionUpdate: 'tool_call', toolCallId: '1:late', title: 'Read', kind: 'read', status: 'pending', rawInput: {} });
+    await sink!.update({ sessionUpdate: 'tool_call_update', toolCallId: '1:late', status: 'completed' });
+    await sink!.update({ sessionUpdate: 'tool_call_update', toolCallId: '1:late', status: 'completed', rawOutput: 'two eggs' });
+    await sink!.finish({ kind: 'completed' });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete')).toBe(true);
+    expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId === '1:late').at(-1))
+      .toMatchObject({ isError: false, output: { output: 'two eggs' } });
+  });
+});
+
 it('uses the awaitable plugin invocation for a native permission request', async () => {
   await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
     const sink = host.beginContinuation({ id: 'task', turnId: '1' });
