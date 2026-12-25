@@ -13022,8 +13022,8 @@ const machineDetailPageTranslations = { de: translated({
             volumes: {
                 purgeable: "System kann freigeben",
                 label: "Datenträger",
-                systemDisk: "Systemlaufwerk",
-                systemDiskInSentence: "Laufwerk",
+                systemDisk: "Laufwerk",
+                systemDiskInSentence: "Systemlaufwerk",
                 freeOf: ({ whole }) => `frei von ${whole}`,
                 everythingElse: "Alles andere",
                 happier: "Happier",
