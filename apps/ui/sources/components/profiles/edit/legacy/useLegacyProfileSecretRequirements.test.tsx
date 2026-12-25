@@ -225,6 +225,16 @@ describe('useLegacyProfileSecretRequirements', () => {
         expect(hook.getCurrent().readPrivateSecretBindingsForSave()).toEqual({ MASKED: null });
     });
 
+    it('starts without private bindings on a shared Preset the person may edit but has no own record for', async () => {
+        storage.setState({ settingsScope: scope });
+        applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination', authority: 'active', records: [],
+            control: null, controlRevision: 'absent', referenceGuardRevision: 'absent', diagnostics: [] }, true);
+        const profile: AiLaunchProfile = { ...createEmptyCustomProfile(), name: 'Team preset', enabled: true, secretBindings: {}, artifactId: 'team-preset',
+            revision: { headerVersion: 1, bodyVersion: 1 } };
+        const hook = await renderHook(() => useLegacyProfileSecretRequirements({ profile, profileName: profile.name, environmentVariables: [] }));
+        expect(hook.getCurrent().readPrivateSecretBindingsForSave()).toEqual({});
+    });
+
     it('retains clone private bindings for canonical source admission regardless of display freshness', async () => {
         capture.modalAlert.mockClear();
         const source = { ...AIBackendProfileSchema.parse({ id: 'legacy-source', name: 'Login', authMode: 'machineLogin',

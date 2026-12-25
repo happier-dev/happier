@@ -45,7 +45,8 @@ export function useLegacyProfileSecretRequirements(params: Readonly<{
             ? row?.revision === profile.profileRecordRevision ? row.record.secretBindings : null
             : params.legacyCloneSource
                 ? params.draftSecretBindings ?? null
-                : isLaunchProfileV2(params.profile) && !profile.artifactId && !row
+                // A new Preset, or a shared one the person has no private record for: nothing private is stored yet.
+                : (profile.artifactId || isLaunchProfileV2(params.profile)) && !row
                     ? params.draftSecretBindings ?? {} : null;
         capture.current = { scope, bindings };
     }
