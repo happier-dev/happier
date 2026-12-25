@@ -200,7 +200,7 @@ describe("server heap retention & canonical lifecycle contracts", () => {
         rateLimitProfileIds: ["default"],
       },
       peopleAdmission: {
-        isInAudience: async () => true,
+        readAudienceMembership: async () => ({ inAudience: true }),
         sharerHoldsService: async () => true,
       },
     });

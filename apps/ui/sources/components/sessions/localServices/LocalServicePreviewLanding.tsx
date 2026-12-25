@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { resolveSignInRouteReturningTo } from '@/auth/routing/signInRouteReturningTo';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
@@ -63,6 +64,9 @@ export function LocalServicePreviewLanding(props: Readonly<{ exposureId: string 
         case 'no_access':
             return <ItemList><SurfaceStateCard testID={`${testID}-no-access`} kind="denied" title={title}
                 reason={t('localServices.publicPreview.landing.noAccess')} action={openHappier('no-access')} /></ItemList>;
+        case 'team_sign_in':
+            return <ItemList><TeamSignInRequiredCard testID={`${testID}-team-sign-in`} teamId={state.teamId}
+                serverId={getActiveServerId() || null} /></ItemList>;
         case 'ended':
             return <ItemList><SurfaceStateCard testID={`${testID}-ended`} replacesContent kind="unavailable" title={title}
                 reason={state.reason === 'public_preview_disabled'

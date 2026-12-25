@@ -44,7 +44,7 @@ import {
 import { createLocalServicePublicAuditRecorder } from "@/app/local/services/public/audit";
 import { createLocalServicePublicQuickTunnelOpener } from "@/app/local/services/public/quickTunnel";
 import type { CloudflaredExecutableAvailability } from "@happier-dev/cli-common/relayAccess";
-import { isLocalServicePublicAudienceEligible, isLocalServicePublicAudienceMember } from "@/app/local/services/public/peopleAudience";
+import { isLocalServicePublicAudienceEligible, readLocalServicePublicAudienceMembership } from "@/app/local/services/public/peopleAudience";
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveWebappBaseUrlForHome } from '@/app/serverUrls/effectiveServerUrls';
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
@@ -188,7 +188,7 @@ export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalSe
         },
         resolvePreview: (previewId) => preview.resolvePreview(previewId),
         peopleAdmission: {
-            isInAudience: isLocalServicePublicAudienceMember,
+            readAudienceMembership: readLocalServicePublicAudienceMembership,
             // The sharer's Machine admission and the Service's current starter, re-proved once.
             sharerHoldsService: async ({ sharerAccountId, preview: resource }) => Boolean(
                 await readLocalServicePreviewAdmission({ accountId: sharerAccountId, resource })),

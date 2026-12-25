@@ -697,6 +697,34 @@ describe("Action occurrence admission through the real router", () => {
         } finally { await app.close(); }
     });
 
+    it("asks for the sign-in of the Team that shares an Approval Profile before a trigger may manage it", async () => {
+        const [owner, editor] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: "plain", publicKey: randomUUID() } })));
+        const serverId = await getOrCreateServerIdentityId();
+        const profile = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: encodeArtifactKindV1({ kind: "other", kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 }), header: Buffer.from("header"), body: Buffer.from("body"),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"), headerVersion: 1, bodyVersion: 1 } });
+        const teamThatShares = async (authenticationPolicy?: object) => {
+            const team = await db.team.create({ data: { name: "Approvers", authenticationPolicy } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: "member" } });
+            await db.artifactGrant.create({ data: { artifactId: profile.id, principalKind: "team", teamId: team.id, accessLevel: "edit", createdByAccountId: owner.id } });
+        };
+        await teamThatShares({ v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }] });
+        const subject = { kind: "approvalProfile" as const, serverId, profileId: profile.id };
+        const signedIn = [{ kind: "home_method" as const, methodId: "key_challenge" }];
+        const reaches = (accountId: string, authenticationEvidence?: typeof signedIn) => Promise.all([{ mode: "plain" as const, subject },
+            { mode: "e2ee" as const, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject) }].map(definition =>
+            inTx(tx => resolveAutomationActionReachInTx(tx, { accountId, definition,
+                authentication: { authenticationAuthority: "present_user", authenticationEvidence } }))));
+
+        expect(await reaches(editor.id)).toEqual([false, false]);
+        expect(await reaches(editor.id, signedIn)).toEqual([true, true]);
+        expect(await reaches(owner.id)).toEqual([true, true]);
+        // A running Automation brings no request credential and goes on.
+        await expect(inTx(tx => resolveAutomationActionReachInTx(tx, { accountId: editor.id, definition: { mode: "plain", subject } }))).resolves.toBe(true);
+        await teamThatShares();
+        expect(await reaches(editor.id)).toEqual([true, true]);
+    });
+
     it("matches an owned Action subject using the canonical structural key", async () => {
         const accountId = randomUUID();
         const machineId = randomUUID();

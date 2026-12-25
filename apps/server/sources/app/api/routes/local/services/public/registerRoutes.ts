@@ -85,7 +85,7 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
     validateAudience?: (input: Readonly<{ actorAccountId: string; ownerAccountId: string; audience: LocalServicePublicExposureAudienceV1 }>) => Promise<boolean>;
     /** The Happier app origin serving the `people` landing, for the request's Home. */
     resolveLandingBaseUrl?: (request: object) => Promise<string | null>;
-    admitViewer?: (input: Readonly<{ exposureId: string; viewerAccountId: string }>) => Promise<LocalServicePublicRuntimeAdmissionResult>;
+    admitViewer?: LocalServicePublicRuntime['admitViewer'];
     revokeExposure: LocalServicePublicRuntime['revokeExposure'];
     validateAccess: (input: Readonly<{
         exposureId: string;
@@ -666,14 +666,16 @@ async function handleAdmitViewer(
         sendError(reply, 400, "invalid_public_preview_request", "missing_exposure_id");
         return;
     }
-    const result = await options.admitViewer?.({ exposureId, viewerAccountId })
+    const result = await options.admitViewer?.({ exposureId, viewerAccountId,
+        authentication: readSessionAccessAuthenticationFromRequest(request) })
         ?? { ok: false as const, reasonCode: "service_unavailable" as const };
     applyPublicResponsePrivacyHeaders(reply);
     reply.header?.("Cache-Control", "no-store");
     if (!result.ok) {
         const statusCode = result.reasonCode === "exposure_not_found" ? 404
             : result.reasonCode === "service_unavailable" || result.reasonCode === "audit_sink_unavailable" ? 503 : 403;
-        reply.code?.(statusCode).send?.({ error: "public_preview_admission_denied", reasonCode: result.reasonCode });
+        reply.code?.(statusCode).send?.({ error: "public_preview_admission_denied", reasonCode: result.reasonCode,
+            ...(result.signInTeamId ? { signInTeamId: result.signInTeamId } : {}) });
         return;
     }
     reply.send?.(LocalServicePublicPreviewAdmissionResponseV1Schema.parse({

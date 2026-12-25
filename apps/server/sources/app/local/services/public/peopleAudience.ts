@@ -1,7 +1,8 @@
 import type { LocalServicePublicExposureAudienceV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { inTx } from '@/storage/inTx';
-import { readResourceGrantPrincipalFactsInTx, resolveResourceGrantAccessFromFacts,
-    validateResourceGrantPrincipalsInTx } from '@/app/teams/resourceGrantAccess';
+import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { projectResourceGrantRows, readResourceGrantPrincipalRowsInTx, resolveResourceGrantAccessFromFacts, resourceGrantCallerTeams,
+    validateResourceGrantPrincipalsInTx, withoutRefusedTeamGrants } from '@/app/teams/resourceGrantAccess';
 
 /**
  * A `people` Service preview share stores its audience on the in-memory exposure, not in a
@@ -24,12 +25,21 @@ export async function isLocalServicePublicAudienceEligible(input: Readonly<{
     });
 }
 
-export async function isLocalServicePublicAudienceMember(input: Readonly<{
-    sharerAccountId: string; audience: LocalServicePublicExposureAudienceV1; viewerAccountId: string;
-}>): Promise<boolean> {
+/** `signInTeamId` names the viewer's own Team that lets them in once they use its sign-in. */
+export type LocalServicePublicAudienceMembership = Readonly<{ inAudience: boolean; signInTeamId?: string }>;
+
+export async function readLocalServicePublicAudienceMembership(input: Readonly<{
+    sharerAccountId: string; audience: LocalServicePublicExposureAudienceV1; viewerAccountId: string; authentication?: SessionAccessAuthentication;
+}>): Promise<LocalServicePublicAudienceMembership> {
     return await inTx(async (tx) => {
-        const facts = await readResourceGrantPrincipalFactsInTx(tx, { ownerAccountId: input.sharerAccountId,
-            principals: input.audience, actorAccountId: input.viewerAccountId });
-        return resolveResourceGrantAccessFromFacts(facts, input.viewerAccountId) !== null;
+        const { viewerAccountId, sharerAccountId, authentication } = input;
+        const grants = await readResourceGrantPrincipalRowsInTx(tx, { principals: input.audience, actorAccountId: viewerAccountId });
+        const refused = authentication && viewerAccountId !== sharerAccountId ? await readRefusedTeamCredentialsInTx(tx, {
+            accountId: viewerAccountId, authentication, teams: resourceGrantCallerTeams(grants, viewerAccountId) }) : new Map<string, never>();
+        const opens = (withheld: Pick<ReadonlyMap<string, unknown>, 'has'>) => resolveResourceGrantAccessFromFacts({ ownerAccountId: sharerAccountId,
+            encryptionMode: null, ...projectResourceGrantRows(withoutRefusedTeamGrants(grants, withheld)) }, viewerAccountId) !== null;
+        if (opens(refused)) return { inAudience: true };
+        const signInTeamId = findSignInTeamId(refused, opens);
+        return { inAudience: false, ...(signInTeamId ? { signInTeamId } : {}) };
     });
 }

@@ -27,7 +27,7 @@ vi.mock('expo-router', async () => {
 });
 
 // The Home's admission endpoint is the network boundary; the landing's own mapping of its refusal stays real.
-const fetchBoundary = vi.hoisted(() => ({ reasonCode: 'expired' as string }));
+const fetchBoundary = vi.hoisted(() => ({ reasonCode: 'expired' as string, signInTeamId: undefined as string | undefined }));
 vi.mock('@/sync/http/client', () => ({
   serverFetch: vi.fn(
     async () =>
@@ -38,6 +38,7 @@ vi.mock('@/sync/http/client', () => ({
               ? 'public_preview_denied'
               : 'public_preview_admission_denied',
           reasonCode: fetchBoundary.reasonCode,
+          signInTeamId: fetchBoundary.signInTeamId,
         }),
         { status: 403, headers: { 'content-type': 'application/json' } },
       ),
@@ -109,6 +110,15 @@ describe('LocalServicePreviewLanding', () => {
     const route = String(routerMock.value?.spies.replace.mock.calls.at(-1)?.[0]);
     expect(JSON.parse(new URL(route, 'https://app.test').searchParams.get('onboardingDestination')!))
       .toEqual(['/preview-link/exp-1', getActiveServerId() || null, false, null]);
+  });
+
+  it('asks for the sign-in of the Team it is shared with instead of saying there is no access', async () => {
+    fetchBoundary.signInTeamId = 'design-team';
+    try {
+      const screen = await renderLanding('not_in_audience');
+      expect(screen.getTextContent()).toContain('teams.entry.signInToTeam');
+      expect(screen.getTextContent()).not.toContain('localServices.publicPreview.landing.noAccess');
+    } finally { fetchBoundary.signInTeamId = undefined; }
   });
 
   it('retries an unreachable preview with the shared Retry', async () => {

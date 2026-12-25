@@ -504,6 +504,8 @@ export type LocalServicePublicPreviewAdmissionResponseV1 = z.infer<typeof LocalS
 export const LocalServicePublicPreviewAdmissionFailureV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('public_preview_admission_denied'),
   reasonCode: LocalServicePublicPreviewAdmissionFailureReasonV1Schema,
+  /** The viewer's own Team that lets them in once they use its sign-in. */
+  signInTeamId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 /** The app landing a `people` share's link points at. */

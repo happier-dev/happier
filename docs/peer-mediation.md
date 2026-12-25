@@ -1114,8 +1114,9 @@ resource-grant principals (`PrincipalRefV1[]`) instead of a secret. The audience
 in-memory exposure record in `public/runtime.ts` — exposures are never persisted, so there is no
 grant table — and its rules come from the resource-grant owner: `validateResourceGrantPrincipalInTx`
 (share eligibility) at create, and `resolveResourceGrantAccessFromFacts` over
-`readResourceGrantPrincipalFactsInTx` (Team grants exclude guests; explicit Group grants admit them) at
-admission (`public/peopleAudience.ts`). The link is the app landing `/preview-link/:exposureId`.
+`readResourceGrantPrincipalRowsInTx` (Team grants exclude guests; explicit Group grants admit them) at
+admission (`public/peopleAudience.ts`). A Team that asks for its own sign-in admits nobody without it, and the
+refusal names it (`signInTeamId`). The link is the app landing `/preview-link/:exposureId`.
 The signed-in app calls `POST /v1/local-services/public-admission/:exposureId`; the runtime's
 `admitViewer` decides once — exposure active, viewer in the audience (the sharer counts as owner),
 and the shared preview is still current: a Session preview's current registration, and for a declared

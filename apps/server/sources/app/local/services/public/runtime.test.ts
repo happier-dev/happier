@@ -321,7 +321,7 @@ describe("local service public exposure runtime", () => {
             recordAuditEvent: () => undefined,
             checkRateLimit: () => true,
             peopleAdmission: {
-                isInAudience: async ({ viewerAccountId }) => (deps.members ?? ["viewer_b"]).includes(viewerAccountId),
+                readAudienceMembership: async ({ viewerAccountId }) => ({ inAudience: (deps.members ?? ["viewer_b"]).includes(viewerAccountId) }),
                 sharerHoldsService: async () => deps.holds?.() ?? true,
             },
         });

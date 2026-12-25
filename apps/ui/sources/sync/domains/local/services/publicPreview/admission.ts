@@ -11,6 +11,8 @@ import { createServerRequestWithServerScope } from '@/sync/runtime/orchestration
 export type LocalServicePublicPreviewAdmission =
     | Readonly<{ kind: 'admitted'; admissionUrl: string }>
     | Readonly<{ kind: 'no_access' }>
+    // The share reaches this Account through a Team that asks for its own sign-in.
+    | Readonly<{ kind: 'team_sign_in'; teamId: string }>
     // `reason` is set only when the Home itself no longer shares previews publicly; an expired or revoked link has none.
     | Readonly<{ kind: 'ended'; reason?: 'public_preview_disabled' }>
     | Readonly<{ kind: 'unavailable' }>;
@@ -42,6 +44,7 @@ export async function requestLocalServicePublicPreviewAdmission(exposureId: stri
     }
     switch (refusal.data.reasonCode) {
         case 'not_in_audience':
+            return refusal.data.signInTeamId ? { kind: 'team_sign_in', teamId: refusal.data.signInTeamId } : { kind: 'no_access' };
         case 'not_people_share':
             return { kind: 'no_access' };
         case 'exposure_not_found':

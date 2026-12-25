@@ -19,7 +19,7 @@ import { EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE, isEffectiveTeamGroupMembership, 
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveShareAccountSubjectsInTx, resolveShareSubjectInTx, resolveShareSubjectWithDetailsInTx, resolveShareSubjectsInTx, type ShareSubjectError, type ShareSubjectValidatedDetails } from './shareEligibility';
-import { resourceGrantRelationsSelect } from './resourceGrantRelationsSelect';
+import { resourceGrantCredentialRelationsSelect } from './resourceGrantRelationsSelect';
 export { resourceGrantRelationsSelect } from './resourceGrantRelationsSelect';
 
 type Member = Readonly<{ accountId: string; status: TeamMembershipStatus; account: Readonly<{ status: AccountStatus }> }>;
@@ -439,22 +439,11 @@ export async function resolveResourceGrantAudienceInTx(tx: Tx, adapter: Resource
     return row ? resolveResourceGrantAudienceFromFacts(row) : [];
 }
 
-/** Facts for grants that are not stored in a grant table (a prospective grant, or an
- * in-memory audience such as a Service preview share), read through the same relations. */
-export async function readResourceGrantPrincipalFactsInTx(tx: Tx, input: Readonly<{
-    ownerAccountId: string; principals: readonly PrincipalRefV1[]; actorAccountId?: string;
-}>): Promise<ResourceGrantAccessFacts> {
-    const grants = await readResourceGrantPrincipalContributionsInTx(tx, input);
-    return { ...grants, ownerAccountId: input.ownerAccountId, encryptionMode: null };
-}
-
-export async function readResourceGrantPrincipalContributionsInTx(tx: Tx, input: Readonly<{
+/** Principals without a stored grant (a preview's audience, a prospective share) as the grants they stand for. */
+export async function readResourceGrantPrincipalRowsInTx(tx: Tx, input: Readonly<{
     principals: readonly PrincipalRefV1[]; actorAccountId?: string;
-}>): Promise<ResourceGrantContributionFacts> {
-    const relations = resourceGrantRelationsSelect(input.actorAccountId);
-    const accountGrants: ResourceGrantAccessFacts['accountGrants'][number][] = [];
-    const teamGrants: ResourceGrantAccessFacts['teamGrants'][number][] = [];
-    const groupGrants: ResourceGrantAccessFacts['groupGrants'][number][] = [];
+}>) {
+    const { select } = resourceGrantCredentialRelationsSelect(input.actorAccountId);
     const accountIds = [...new Set(input.principals.flatMap(principal => principal.kind === 'account'
         && (input.actorAccountId === undefined || principal.accountId === input.actorAccountId) ? [principal.accountId] : []))];
     const teamIds = [...new Set(input.principals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []))];
@@ -463,27 +452,26 @@ export async function readResourceGrantPrincipalContributionsInTx(tx: Tx, input:
         Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1 }).map(ids =>
             tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, status: true } }))).then(rows => rows.flat()),
         Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: input.actorAccountId === undefined ? 0 : 1 }).map(ids =>
-            tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...relations.grants.select.team.select } }))).then(rows => rows.flat()),
+            tx.team.findMany({ where: { id: { in: [...ids] } }, select: select.team.select }))).then(rows => rows.flat()),
         Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: input.actorAccountId === undefined ? 0 : 1 }).map(ids =>
-            tx.teamGroup.findMany({ where: { id: { in: [...ids] } },
-                select: { id: true, ...relations.grants.select.teamGroup.select, teamId: true } }))).then(rows => rows.flat()),
+            tx.teamGroup.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...select.teamGroup.select } }))).then(rows => rows.flat()),
     ]);
     const accountsById = new Map(accounts.map(account => [account.id, account]));
     const teamsById = new Map(teams.map(team => [team.id, team]));
     const groupsById = new Map(groups.map(group => [group.id, group]));
-    for (const principal of input.principals) {
-        if (principal.kind === 'account') {
-            const account = accountsById.get(principal.accountId);
-            if (account) accountGrants.push({ accountId: principal.accountId, accessLevel: 'view', account });
-        } else if (principal.kind === 'team') {
-            const team = teamsById.get(principal.teamId);
-            if (team) teamGrants.push({ teamId: principal.teamId, accessLevel: 'view', team });
-        } else {
-            const group = groupsById.get(principal.groupId);
-            if (group?.teamId === principal.teamId) groupGrants.push({ teamGroupId: principal.groupId, accessLevel: 'view', teamGroup: group });
-        }
-    }
-    return { accountGrants, teamGrants, groupGrants };
+    return input.principals.flatMap(principal => {
+        const account = principal.kind === 'account' ? accountsById.get(principal.accountId) ?? null : null;
+        const team = principal.kind === 'team' ? teamsById.get(principal.teamId) ?? null : null;
+        const group = principal.kind === 'group' ? groupsById.get(principal.groupId) : undefined;
+        const teamGroup = group && principal.kind === 'group' && group.teamId === principal.teamId ? group : null;
+        return account || team || teamGroup ? [{ principalKind: principal.kind, accessLevel: 'view' as const, account, team, teamGroup,
+            accountId: account?.id ?? null, teamId: team?.id ?? null, teamGroupId: teamGroup?.id ?? null }] : [];
+    });
+}
+
+export async function readResourceGrantPrincipalContributionsInTx(tx: Tx,
+    input: Parameters<typeof readResourceGrantPrincipalRowsInTx>[1]): Promise<ResourceGrantContributionFacts> {
+    return projectResourceGrantRows(await readResourceGrantPrincipalRowsInTx(tx, input));
 }
 
 /** For an admitted review, compare audiences through the same effective-membership owner as access. */

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import {
@@ -15,7 +16,7 @@ import {
 import { createLocalServicePublicRuntime } from '@/app/local/services/public/runtime';
 import {
   isLocalServicePublicAudienceEligible,
-  isLocalServicePublicAudienceMember,
+  readLocalServicePublicAudienceMembership,
 } from '@/app/local/services/public/peopleAudience';
 import { registerLocalServicePublicRoutes } from './registerRoutes';
 
@@ -90,7 +91,7 @@ describe('people Service preview share through real routes (SQLite)', () => {
       checkRateLimit: () => true,
       resolvePreview: () => (previewRegistered ? preview : null),
       peopleAdmission: {
-        isInAudience: isLocalServicePublicAudienceMember,
+        readAudienceMembership: readLocalServicePublicAudienceMembership,
         sharerHoldsService: async () => true,
       },
     });
@@ -248,6 +249,54 @@ describe('people Service preview share through real routes (SQLite)', () => {
         expect(upstreamHits).toHaveLength(1);
       },
       { authentication: 'real' },
+    );
+  });
+
+  it.each(['team', 'group'] as const)('asks a member for the sign-in of the Team it is shared with (%s)', async (sharedWith) => {
+    const [sharer, member] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain', publicKey: randomUUID() } })));
+    const audienceOf = async (authenticationPolicy?: object) => {
+      const team = await db.team.create({ data: { name: 'Previewers', authenticationPolicy } });
+      await db.teamMembership.create({ data: { teamId: team.id, accountId: sharer.id, role: 'member' } });
+      const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+      const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Developers' } });
+      await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+      return sharedWith === 'team' ? { kind: 'team' as const, teamId: team.id } : { kind: 'group' as const, teamId: team.id, groupId: group.id };
+    };
+    const restricted = await audienceOf({ v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+    const open = await audienceOf();
+    let shares = 0;
+    const runtime = createLocalServicePublicRuntime({
+      publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test', tokenSecret: 'fixture-key',
+      policy: { enabled: true, allowedModes: ['people'], maxTtlMs: 60_000, dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
+      generateExposureId: () => `signed-in-${++shares}`, allowTestDevAuditSink: true, recordAuditEvent: () => {}, checkRateLimit: () => true,
+      resolvePreview: () => preview,
+      peopleAdmission: { readAudienceMembership: readLocalServicePublicAudienceMembership, sharerHoldsService: async () => true },
+    });
+    await withAuthenticatedTestApp(
+      (app: Fastify) => registerLocalServicePublicRoutes(app, {
+        ...runtime, retainMachineAccess: () => ({ signal: new AbortController().signal, release: () => {} }), resolvePreview: () => preview,
+        getStatus: runtime.getSnapshot, authorizeSessionAccess: ({ userId }) => userId === sharer.id,
+        validateAudience: isLocalServicePublicAudienceEligible, resolveLandingBaseUrl: async () => 'https://app.example.test', dnsTlsValid: true,
+      }),
+      async (app: Fastify) => {
+        const share = async (audience: readonly object[]) => {
+          const created = await app.inject({ method: 'POST', url: '/v1/local-services/public', headers: { 'x-test-user-id': sharer.id }, payload: {
+            machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, mode: 'people', audience,
+            ttlMs: 60_000, confirmation: { acknowledged: true } } });
+          expect(created.statusCode, created.body).toBe(201);
+          const { exposureId } = LocalServicePublicExposureV1Schema.parse(created.json().exposure);
+          return async (accountId: string, evidence?: readonly object[]) => {
+            const answer = await app.inject({ method: 'POST', url: `/v1/local-services/public-admission/${exposureId}`, headers: {
+              'x-test-user-id': accountId, ...(evidence ? { 'x-test-authentication-evidence': JSON.stringify(evidence) } : {}) } });
+            return answer.statusCode === 200 ? 'admitted' : answer.json();
+          };
+        };
+        const openPreview = await share([restricted]);
+        expect(await openPreview(member.id)).toEqual({ error: 'public_preview_admission_denied', reasonCode: 'not_in_audience', signInTeamId: restricted.teamId });
+        expect(await openPreview(member.id, [{ kind: 'home_method', methodId: 'key_challenge' }])).toBe('admitted');
+        expect(await openPreview(sharer.id)).toBe('admitted');
+        expect(await (await share([restricted, open]))(member.id)).toBe('admitted');
+      },
     );
   });
 });

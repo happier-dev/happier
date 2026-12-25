@@ -25,6 +25,8 @@ import {
 import { resolveLocalServiceHostOrigin } from "@/app/local/services/preview/origin";
 import { log } from '@/utils/logging/log';
 import type { LocalServicePublicPreviewChange } from './changes';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import type { LocalServicePublicAudienceMembership } from './peopleAudience';
 import type { LocalServicePublicRelayOrigin } from './quickTunnel';
 
 type PublicAccessFailureReason =
@@ -73,11 +75,12 @@ type LocalServicePublicExposureCreateInput = Readonly<{
 
 export type LocalServicePublicRuntimeAdmissionResult =
     | Readonly<{ ok: true; admissionUrl: string; expiresAt: number }>
-    | Readonly<{ ok: false; reasonCode: LocalServicePublicPreviewAdmissionFailureReasonV1 }>;
+    | Readonly<{ ok: false; reasonCode: LocalServicePublicPreviewAdmissionFailureReasonV1; signInTeamId?: string }>;
 
 /** The one admission decision's external facts: canonical audience membership and the sharer's Service. */
 export type LocalServicePublicPeopleAdmissionDeps = Readonly<{
-    isInAudience: (input: Readonly<{ sharerAccountId: string; audience: LocalServicePublicExposureAudienceV1; viewerAccountId: string }>) => Promise<boolean>;
+    readAudienceMembership: (input: Readonly<{ sharerAccountId: string; audience: LocalServicePublicExposureAudienceV1; viewerAccountId: string;
+        authentication?: SessionAccessAuthentication }>) => Promise<LocalServicePublicAudienceMembership>;
     sharerHoldsService: (input: Readonly<{ sharerAccountId: string; preview: LocalServicePreviewResourceV1 }>) => Promise<boolean>;
 }>;
 
@@ -143,7 +146,7 @@ export type LocalServicePublicRuntime = Readonly<{
         admission?: LocalServicePublicExposureAdmission;
     }>): LocalServicePublicRuntimeCreateResult;
     /** Decides a signed-in viewer once and mints a one-use admission URL. */
-    admitViewer(input: Readonly<{ exposureId: string; viewerAccountId: string }>): Promise<LocalServicePublicRuntimeAdmissionResult>;
+    admitViewer(input: Readonly<{ exposureId: string; viewerAccountId: string; authentication?: SessionAccessAuthentication }>): Promise<LocalServicePublicRuntimeAdmissionResult>;
     resolveExposure(exposureId: string): LocalServicePublicExposureV1 | null;
     resolveExposureByHost(hostname: string): LocalServicePublicExposureV1 | null;
     /** True only for a Service link asked about by its creator or its Service owner. */
@@ -680,19 +683,20 @@ export function createLocalServicePublicRuntime(
      * sharer still holds the Service. No Machine admission is asked of the viewer. Later
      * requests check only that the exposure is active and the cookie is one this minted.
      */
-    async function admitViewer(admitInput: Readonly<{ exposureId: string; viewerAccountId: string }>): Promise<LocalServicePublicRuntimeAdmissionResult> {
+    async function admitViewer(admitInput: Parameters<LocalServicePublicRuntime['admitViewer']>[0]): Promise<LocalServicePublicRuntimeAdmissionResult> {
         const initial = entries.get(admitInput.exposureId);
         if (!initial || expireExposureIfNeeded(initial, nowMs())) return { ok: false, reasonCode: "exposure_not_found" };
         if (initial.exposure.mode !== "people" || !initial.exposure.audience) return { ok: false, reasonCode: "not_people_share" };
         const deps = input.peopleAdmission;
         const tokenSecret = nonEmptyString(input.tokenSecret);
         if (!deps || !tokenSecret) return { ok: false, reasonCode: "service_unavailable" };
-        let inAudience = false;
+        let membership: LocalServicePublicAudienceMembership = { inAudience: false };
         try {
-            inAudience = await deps.isInAudience({ sharerAccountId: initial.actorId, audience: initial.exposure.audience,
-                viewerAccountId: admitInput.viewerAccountId });
-        } catch { inAudience = false; }
-        if (!inAudience) return { ok: false, reasonCode: "not_in_audience" };
+            membership = await deps.readAudienceMembership({ sharerAccountId: initial.actorId, audience: initial.exposure.audience,
+                viewerAccountId: admitInput.viewerAccountId, authentication: admitInput.authentication });
+        } catch { /* not in the audience */ }
+        if (!membership.inAudience) return { ok: false, reasonCode: "not_in_audience",
+            ...(membership.signInTeamId ? { signInTeamId: membership.signInTeamId } : {}) };
         // The share stands on the sharer's current preview: a Session preview's current registration
         // is that fact; a declared Service also re-proves the sharer's Machine and its starter.
         const preview = resolveCurrentPreviewForAccess(initial);
