@@ -46,6 +46,10 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
+import {
+    presentTeamEntryUnavailableReason,
+    type TeamAuthenticationFailurePresentation,
+} from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 
 import { PasswordField } from './PasswordField';
@@ -90,6 +94,10 @@ type NativeAuthLandingTargetState =
 type NativeAuthLandingActions = Readonly<{
     login: readonly HomeAuthenticationAction[];
     provision: HomeAuthenticationAction | null;
+    /** The mailed link came with a Team invitation, also when this browser no longer remembers it. */
+    invited: boolean;
+    /** Why the Home no longer honours that invitation. */
+    refusal: TeamAuthenticationFailurePresentation | null;
 }>;
 
 const LANDING_TARGET_LOADING: NativeAuthLandingTargetState = Object.freeze({ kind: 'loading' as const });
@@ -347,13 +355,19 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                     ? { kind: 'native_email_verification', token: props.token }
                     : undefined);
             if (!active) return;
+            const invited = entry.kind === 'ready' && entry.projection.scope.kind === 'invitation';
             if (entry.kind !== 'ready'
                 || (entry.projection.state !== 'ready' && entry.projection.state !== 'admission_required')) {
-                setAuthActions(null);
+                const refusal = invited && entry.projection.state === 'unavailable'
+                    ? presentTeamEntryUnavailableReason(entry.projection.reason)
+                    : null;
+                setAuthActions(refusal ? { login: [], provision: null, invited, refusal } : null);
                 return;
             }
             const actions = projectAuthEntryMethodCapabilities(entry.projection).authenticationActions;
             setAuthActions({
+                invited,
+                refusal: null,
                 login: actions.filter((candidate) => candidate.action.id === 'login'),
                 provision: actions.find((candidate) => (
                     candidate.method.id === 'email_password'
@@ -483,7 +497,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                                     serverId: resolveServerProfileScopeIdForIdentifier(landingTarget.serverId),
                                     teamId,
                                 }))
-                                : verificationContinuation?.admission
+                                : authActions.invited
                                     ? () => setSeatPending(true)
                                     : undefined,
                         );
@@ -565,6 +579,15 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         const waiting = resolveTeamJoinPresentation({ outcome: 'seat_pending' });
         return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify-seat-pending"
             stepId="seat-pending" title={waiting.title} subtitle={waiting.body ?? undefined} mark={waiting.glyph}
+            primary={{ testID: 'native-auth-verify-return', label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }}>
+            {null}
+        </LandingShell>;
+    }
+
+    if (state.kind === 'ready' && state.preview.continuation === 'account_admission' && authActions?.refusal) {
+        const { refusal } = authActions;
+        return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-verify-invitation-unavailable"
+            stepId="invitation-unavailable" title={refusal.title} subtitle={refusal.body ?? undefined} mark={refusal.glyph}
             primary={{ testID: 'native-auth-verify-return', label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }}>
             {null}
         </LandingShell>;

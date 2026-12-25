@@ -71,7 +71,8 @@ function currentContinuation() {
 function preview(continuation: 'account_admission' | 'password_enrollment' | 'sign_in_email_change' | null = 'account_admission', valid = true, extra: Partial<HomeDomainAnswer> = {}) {
     homes.answer(savedHomeProfileId, PREVIEW, { body: NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid, maskedDestination: valid ? MASKED_EMAIL : null, continuation }), ...extra });
 }
-function answerEntry(options: { failOnce?: boolean; publicClosed?: boolean } = {}) {
+function answerEntry(options: { failOnce?: boolean; publicClosed?: boolean; invited?: boolean } = {}) {
+    const invited = options.invited ?? false;
     let fail = options.failOnce ?? false;
     homes.answer(savedHomeProfileId, ENTRY, { select: input => {
         const request = AuthEntryRequestV1Schema.parse(input);
@@ -79,7 +80,8 @@ function answerEntry(options: { failOnce?: boolean; publicClosed?: boolean } = {
         const provision = { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } };
         const login = { ...provision, action: 'login', passwordReset: 'email' };
         const invitation = teamInvitationPreviewFixture({ home: { serverId: SAVED_HOME_IDENTITY }, team: { teamId: 'team-a', name: 'Team A' } });
-        return { body: AuthEntryProjectionV1Schema.parse(request.scope.kind === 'invitation' ? {
+        // The Home reads the invitation out of the mailed bearer as well, so it answers both alike.
+        return { body: AuthEntryProjectionV1Schema.parse(request.scope.kind === 'invitation' || (invited && request.scope.kind === 'native_email_verification') ? {
             v: 1, scope: { kind: 'invitation' }, state: 'admission_required', home: invitation.home,
             team: { teamId: invitation.team.teamId, name: invitation.team.name, logo: invitation.team.logo },
             invitationEmailVerificationRequired: true, autoRedirect: null, actions: [{ ...provision, origin: 'team' }],
@@ -225,6 +227,22 @@ it('says the invited Account waits for its seat when the Home admitted it to no 
     expect(screen!.getTextContent()).toContain(t('teams.billing.requestedTitle'));
     expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
     expect(router.replace).not.toHaveBeenCalled();
+    await screen!.pressByTestIdAsync('native-auth-verify-return');
+    expect(router.replace).toHaveBeenCalledWith('/');
+});
+it('says the invited Account waits for its seat when the mail was opened in another browser', async () => {
+    answerEntry({ invited: true }); await mountVerify(); await openProvision(); await createAccount(null, 'native-auth-verify-seat-pending');
+    expect(currentContinuation()).toBeNull();
+    expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
+    expect(router.replace).not.toHaveBeenCalled();
+});
+it('says the invitation is no longer available when it was withdrawn after the mail was sent', async () => {
+    homes.answer(savedHomeProfileId, ENTRY, { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, scope: { kind: 'invitation' }, state: 'unavailable', reason: 'invitation_unavailable', autoRedirect: null,
+    }) });
+    await mountVerify(); await waitForId('native-auth-verify-invitation-unavailable');
+    expect(screen!.getTextContent()).toContain(t('teams.entry.invitationUnavailableTitle'));
+    expect(screen!.findByTestId('native-auth-verify-retry-auth')).toBeNull();
     await screen!.pressByTestIdAsync('native-auth-verify-return');
     expect(router.replace).toHaveBeenCalledWith('/');
 });
