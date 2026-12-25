@@ -82,7 +82,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
             boundary.tuple = {
                 metadataLayoutVersion: 1, metadata: patch.sharedMetadata.ciphertext,
                 ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
-                agentStateVersion: boundary.tuple!.agentStateVersion + 1,
+                agentStateVersion: boundary.tuple!.agentStateVersion! + 1,
             };
         } else {
             throw new Error('Expected a canonical owner tuple mutation');

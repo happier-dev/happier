@@ -2,6 +2,7 @@ import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './wo
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as workflowStoredContent from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { z } from 'zod';
 import {
   openWorkflowCheckpointStoredEnvelopeV1,
   materializeWorkflowAcceptedSnapshotV1,
@@ -118,11 +119,12 @@ describe('recorded durable workflow frontier', () => {
       : { kind: 'loop', mode: 'items', source: { kind: 'definition', reference: { kind: 'literal', value: ids } },
         itemCount: '3', nextMemberIndex: '0', nextBodyBlockOrdinal: '0' } });
     const refusal = new Error('database_transaction_timeout');
+    const admittedRows = z.array(z.looseObject({ parentRecordId: z.string().nullish(), memberOrdinal: z.string().nullish() }));
     let refused = false;
     const storage: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]['storage'] = {
       execute: async (operation, options) => {
-        if (!refused && operation.operation === 'invocations.admit'
-          && operation.invocations[0]?.parentRecordId === owner.recordId && operation.invocations[0].memberOrdinal === '0') {
+        const first = operation.operation === 'invocations.admit' ? admittedRows.parse(operation.invocations)[0] : undefined;
+        if (!refused && first?.parentRecordId === owner.recordId && first.memberOrdinal === '0') {
           refused = true;
           throw refusal;
         }

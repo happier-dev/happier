@@ -145,7 +145,7 @@ describe('role Action effects', () => {
       list: async options => {
         costs.pages++;
         const start = Number(options?.cursor ?? 0);
-        const ids = roleIds.slice(start, start + (options.limit ?? roleIds.length));
+        const ids = roleIds.slice(start, start + (options?.limit ?? roleIds.length));
         costs.bodies += ids.length;
         const next = start + ids.length;
         return { coverage: 'complete', items: ids.map(row), ...(next < roleIds.length ? { nextCursor: String(next) } : {}) };

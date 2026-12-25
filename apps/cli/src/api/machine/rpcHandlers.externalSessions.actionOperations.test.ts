@@ -165,7 +165,7 @@ describe('durable external operations in shared Action Operations', () => {
       v: 1, operationId: initial.operationId, revision: 2, kind: 'materialize',
       status: 'awaiting_user_resume', phase: 'staging',
     } } });
-    expect(result.ok && spec.outputSchema.safeParse(result.result).success).toBe(true);
+    expect(result.ok && spec.outputSchema!.safeParse(result.result).success).toBe(true);
   });
 
   it.each([
@@ -254,7 +254,7 @@ describe('durable external operations in shared Action Operations', () => {
     const result = await execute({ actionId, input: { sessionId: 'session-1' }, context });
     expect(result).toMatchObject({ ok: true, result: { ok: true, machineOnline: true,
       canTakeOverDirect: false, canTakeOverPersist: false } });
-    expect(result.ok && getActionSpec(actionId).outputSchema.safeParse(result.result).success).toBe(true);
+    expect(result.ok && getActionSpec(actionId).outputSchema!.safeParse(result.result).success).toBe(true);
   });
 
   it('opens the source as the admitting agent Session Account after the installed Account has changed', async () => {

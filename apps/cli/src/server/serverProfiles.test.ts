@@ -731,7 +731,7 @@ describe('server profiles', () => {
 
       const out = await removeServerProfile('selfhost', { force: true });
       expect(out.removed.id).toBe('selfhost');
-      expect(out.active.id).toBe('cloud');
+      expect(out.active!.id).toBe('cloud');
     });
   });
 

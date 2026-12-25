@@ -31,7 +31,7 @@ describe('publication Action Machine transport', () => {
         result: { status: 'prepared', packageName: '@fixture/reviewed-publication', publication: { title: 'Reviewed listing' } } } });
       expect(host.delivered).toHaveLength(1);
       expect(host.delivered[0]).toMatchObject({ target: { kind: 'machine', machineId: 'machine-2' } });
-      expect(getActionSpec('plugins.dev.publication.prepare').outputSchema.safeParse(result.ok ? result.result : null).success).toBe(true);
+      expect(getActionSpec('plugins.dev.publication.prepare').outputSchema!.safeParse(result.ok ? result.result : null).success).toBe(true);
       expect(JSON.stringify(result)).not.toContain('authorizationHeader');
     } finally { await host.dispose(); }
   });

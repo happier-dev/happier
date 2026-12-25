@@ -90,7 +90,7 @@ describe('Machine MCP event source custody', () => {
                     const expected = ['release.ready', 'release.finished', ...(withWebhook ? ['release.shipped'] : [])]
                         .map(name => buildMcpEventContributionLocalId('release-server', name));
                     expect(events.map(entry => entry.event.identity.localId).sort()).toEqual(shouldServe ? expected.toSorted() : []);
-                    expect(registry.readReleaseLessMaterializations().filter(entry => entry.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)
+                    expect(registry.readReleaseLessMaterializations!().filter(entry => entry.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)
                         .map(entry => entry.trustState)).toEqual(shouldServe ? ['trusted'] : []);
                     expect(events.map(entry => entry.setupAction.identity.localId).sort())
                         .toEqual(shouldServe ? expected.map(id => `${id}/setup`).sort() : []);

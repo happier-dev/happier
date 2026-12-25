@@ -92,7 +92,7 @@ describe('personal Saved Secret key rotation', () => {
                 if (!('resourceId' in resource)) continue;
                 const created = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId, accountMode: mode,
                     resourceId: resource.resourceId, displayName: 'Fixture', kind: 'apiKey', value: 'synthetic-fixture' });
-                const envelope = created.keyEnvelopes[0]!;
+                const envelope = created.keyEnvelopes![0]!;
                 Object.assign(resource, { encryptionMode: mode, storedContent: created.storedContent,
                     recipientEnvelope: { encryptedDataKey: envelope.encryptedDataKey,
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });

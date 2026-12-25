@@ -455,7 +455,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             const capture = await reader.captureForDetachedRun();
             try {
                 await prepared.dispose();
-                expect(capture.authorization.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'custodian' });
+                expect(capture.authorization!.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'custodian' });
                 await expect(capture.read()).resolves.toBeNull();
                 await expect(capture.read({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
                 expect(requesterSettingsReads).toBe(0);

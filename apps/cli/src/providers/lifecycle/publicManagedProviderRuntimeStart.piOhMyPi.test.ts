@@ -34,7 +34,7 @@ describe('Muse managed source to native configurations', () => {
     const purpose = gateway.connectedAccounts.find(row => row.service.pluginId === 'happier.agent.muse');
     if (!purpose) throw new Error('Public Muse source missing');
     const endpoint = gateway.endpointTemplates.find(row => row.protocol === 'openai-responses' && purpose.endpointTemplateIds.includes(row.id));
-    const model = purpose.staticModels[0];
+    const model = purpose.staticModels![0];
     if (!endpoint || !model) throw new Error('Public Muse model or Responses endpoint missing');
     const contributionKey = `${gatewayManifest.id}/${gateway.id}`;
     const connectionId = ProviderConnectionIdSchema.parse('pc_managed_muse');

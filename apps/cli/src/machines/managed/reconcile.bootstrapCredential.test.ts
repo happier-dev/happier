@@ -116,7 +116,7 @@ describe('managed acquire guest-host private reader producer', () => {
                     try { (await binding.readBootstrapCredential()).fill(0); }
                     catch (error) { credentialRefusals.push(error); }
                 } else if (scenario !== 'stale') {
-                    const bootstrap = await binding.readBootstrapCredential();
+                    const bootstrap = await binding.readBootstrapCredential!();
                     expect(new TextDecoder().decode(bootstrap)).toBe(login);
                     bootstrap.fill(0);
                 }

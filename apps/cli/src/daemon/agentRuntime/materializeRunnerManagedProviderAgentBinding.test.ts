@@ -112,7 +112,7 @@ function input(materialize: AgentProviderBindingAdapter['materialize']) {
 describe('runner managed Provider Agent binding materialization', () => {
     it('carries a real Claude preparation refusal through the daemon failure envelope', async () => {
         const base = input(async () => { throw new Error('Unused fixture adapter'); });
-        const support = AgentProviderRequirementsV1Schema.parse(CLAUDE_PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements);
+        const support = AgentProviderRequirementsV1Schema.parse(CLAUDE_PLUGIN_MANIFEST.contributes.agents![0]?.providerRequirements);
         const claudeTransport = ProviderCredentialTransportV1Schema.parse({ ...transport, protocols: ['anthropic'] });
         const error = await materializeRunnerManagedProviderAgentBinding({
             ...base,

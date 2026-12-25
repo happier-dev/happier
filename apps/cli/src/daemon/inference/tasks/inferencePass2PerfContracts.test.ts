@@ -159,7 +159,7 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
             await new Promise<void>((resolve) => { resolveAbortPipeline = resolve; });
             return Object.assign(async () => [], { dispose: abortDispose });
         });
-        const abortedWarm = runtime.warmModel({ packId: 'birefnet-lite', packDir: '/pack', signal: controller.signal });
+        const abortedWarm = runtime.warmModel!({ packId: 'birefnet-lite', packDir: '/pack', signal: controller.signal });
         await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(2));
         controller.abort();
         resolveAbortPipeline();

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios, { AxiosError } from 'axios';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { z } from 'zod';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -4783,7 +4784,7 @@ describe('installed Account Review custody for another Account Run on this Machi
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       expect(String(url)).toMatch(new RegExp(`${path}$`));
       expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-      const content = decodePlainArtifactStoredContent(body.body);
+      const content = decodePlainArtifactStoredContent(z.looseObject({ body: z.string() }).parse(body).body);
       if (typeof content !== 'object' || content === null
         || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing Review body');
       review = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));

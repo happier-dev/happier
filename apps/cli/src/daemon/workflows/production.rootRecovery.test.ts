@@ -12,6 +12,7 @@ import {
   WorkflowProgressEnvelopeV1Schema,
 } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { z } from 'zod';
 import type { WorkflowAcceptedWorkspaceTargetV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows';
 import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { workflowInvocationKey } from './coordinator';
@@ -364,7 +365,7 @@ describe('Workflow root recovery', () => {
     // Fault only the persistent storage boundary; replay the real durable
     // coordinator and reject an incorrectly opened human review immediately.
     const storage = { ...h.storage, execute: async (operation: Parameters<typeof h.storage.execute>[0]) => {
-      if (operation.operation === 'invocations.admit' && operation.invocations.some(row => row.lifecycle === 'skipped') && skipFault) {
+      if (operation.operation === 'invocations.admit' && z.array(z.looseObject({ lifecycle: z.string() })).parse(operation.invocations).some(row => row.lifecycle === 'skipped') && skipFault) {
         skipFault = false;
         throw failure;
       }

@@ -574,7 +574,7 @@ describe('Provider Connection Team broker source', () => {
             headers: noHeaders,
             body: null,
           };
-          credentialValues.push(lease.credential.value);
+          credentialValues.push(lease.credential!.value);
           try {
             return {
             ok: true,

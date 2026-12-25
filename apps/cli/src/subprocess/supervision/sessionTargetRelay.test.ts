@@ -561,7 +561,7 @@ createInterface({ input: process.stdin }).once('line', () => {
             const handle = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
                 args: ['-e', 'process.stderr.write(JSON.stringify({cwd:process.cwd(),home:process.env.HAPPIER_TEST_AGENT_HOME??null}))'] });
             expect(await handle.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
-            expect(JSON.parse(handle.readBufferedStderr())).toEqual({ cwd: targetRoot, home: '/target/terminal-home' });
+            expect(JSON.parse(handle.readBufferedStderr!())).toEqual({ cwd: targetRoot, home: '/target/terminal-home' });
         } finally { session.abort(); delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY]; }
     });
 

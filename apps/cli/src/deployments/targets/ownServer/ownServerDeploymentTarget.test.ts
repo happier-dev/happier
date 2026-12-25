@@ -900,7 +900,7 @@ describe('own-server target at the Action host boundary', () => {
                 }
                 if (scenario === 'private_publication_refused') expect(input.render.review.services[0]?.ports).toContainEqual(expect.objectContaining({
                     target: 3000, published: '3000', bindAddress: '100.81.1.12' }));
-                else expect(input.environment.content.ownServer?.serviceExports ?? []).toEqual([]);
+                else expect(input.environment.content!.ownServer?.serviceExports ?? []).toEqual([]);
                 throw Object.assign(new Error('private_scope_unenforceable'), { code: 'private_scope_unenforceable' });
             } } : {}),
             ...(startFirst || replaceRoute ? { async readStartFirstRoutes() {
@@ -1223,7 +1223,7 @@ describe('own-server target at the Action host boundary', () => {
                                 retainedSshEndpoints: [], privateWorkloadBindings: nativeWorkloads });
                             if (planned.status !== 'ready') throw new Error(planned.reason);
                             nativeRules = planned.steps[1].rules;
-                            nativeWorkloads = planned.steps[1].exposures.length ? [structuredClone(privateWorkloadBindings)] : [];
+                            nativeWorkloads = planned.steps[1]!.exposures.length ? [structuredClone(privateWorkloadBindings)] : [];
                         },
                     }),
                 });
@@ -1286,7 +1286,7 @@ describe('own-server target at the Action host boundary', () => {
                             if (!result) throw new Error(`Unknown fixture receipt ${transition.deploymentId}`);
                             expect(transition.expectedRevision).toBe(result.deployment.revision);
                             if (transition.content.platform) throw new Error('Expected own-server receipt');
-                            result.content = structuredClone(transition.content);
+                            Object.assign(result, { content: structuredClone(transition.content) });
                             result.deployment = { ...result.deployment, state: transition.state, revision: result.deployment.revision + 1 };
                             return { ok: true, environmentId: transition.environmentId, revision: (transition.environmentId === sourceSnapshot.environment.id ? sourceSnapshot : appEnvironment).environment.revision,
                                 deploymentId: transition.deploymentId, deploymentRevision: result.deployment.revision, state: transition.state };
@@ -3059,7 +3059,7 @@ describe('own-server target at the Action host boundary', () => {
                                             stored.set(id, { id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
                                                 encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                                                 header: encodePlainArtifactStoredContent(createDeploymentReceiptArtifactHeaderV1(
-                                                    selectedEnvironment.content.name, candidate)),
+                                                    selectedEnvironment.content!.name, candidate)),
                                                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(candidate) }),
                                                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
                                             return { contentArtifactId: id,

@@ -67,7 +67,7 @@ function createHome(encrypted?: Readonly<{ credentials: StoredCredentials; dataK
     const patch = SessionMetadataTuplePatchV1Schema.parse(body);
     if (patch.mode !== 'owner') throw new Error('Expected existing owner tuple');
     raw = { ...raw, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
-      metadataVersion: raw.metadataVersion + 1, agentState: patch.agentState.ciphertext, agentStateVersion: raw.agentStateVersion + 1 };
+      metadataVersion: raw.metadataVersion + 1, agentState: patch.agentState.ciphertext, agentStateVersion: raw.agentStateVersion! + 1 };
     return { status: 200, data: { success: true, metadataLayoutVersion: 1,
       sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
   });

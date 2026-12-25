@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { z } from 'zod';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingSeedV1, deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -37,7 +38,8 @@ it('round trips a write from a rotated recovery credential through the Account a
         if (url.endsWith('/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 8 } };
         return { status: 200, data: { status: 'present', revision, content: stored } };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (_url, request) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+        const request = z.looseObject({ expectedRevision: z.number().nullable(), content: z.unknown() }).parse(body);
         if (request.expectedRevision !== revision) return { status: 409, data: { status: 'conflict' } };
         stored = request.content;
         revision += 1;

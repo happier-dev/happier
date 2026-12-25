@@ -23,7 +23,7 @@ describe('registered Qwen Provider settings', () => {
       await writeFile(join(native, 'settings.json'), JSON.stringify({ ui: { theme: 'dark' } }));
       await writeFile(join(native, 'oauth_creds.json'), 'native-auth-fixture');
       const agent = activation.registration('agents', 'qwen');
-      const declaration = PLUGIN_MANIFEST.contributes.agents.find(row => row.id === 'qwen');
+      const declaration = PLUGIN_MANIFEST.contributes.agents!.find(row => row.id === 'qwen');
       if (!agent?.providerBinding || !agent.factory || !declaration) throw new Error('Expected registered Qwen runtime and Provider adapter');
       const model = { id: 'selected-model', name: 'Selected model' };
       const transport = { id: 'fixture-runtime', protocols: ['openai-responses'], uses: ['runtime'],

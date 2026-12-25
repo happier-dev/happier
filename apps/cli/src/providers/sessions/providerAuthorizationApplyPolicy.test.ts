@@ -43,7 +43,7 @@ function resolveApplyPolicyForObservedAuthorization(input: Readonly<{
 }
 
 it('requires a new Oh My Pi conversation for a different custom Responses model', () => {
-  const support = ohMyPiManifest.contributes.agents[0].providerRequirements!;
+  const support = ohMyPiManifest.contributes.agents![0].providerRequirements!;
   const current = authorization('qr12-native-old');
   const next = authorization('qr12-native-next');
   expect(resolveApplyPolicyForObservedAuthorization({

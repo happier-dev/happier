@@ -35,7 +35,7 @@ it('preserves the real reviewed KLIPY child purpose through Home media HTTP with
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
     const target = { kind: 'machine' as const, machineId: 'custodian-machine' };
     const parentInput = { action: { pluginId: 'com.example.parent', localId: 'read' }, input: {} };
-    const source = manifest.contributes.mediaSource[0]!;
+    const source = manifest.contributes.mediaSource![0]!;
     const action = { pluginId: manifest.id, localId: source.search };
     const effect = formatQualifiedPluginActionId(action);
     const input = { kind: 'gif' as const, query: 'hello' };

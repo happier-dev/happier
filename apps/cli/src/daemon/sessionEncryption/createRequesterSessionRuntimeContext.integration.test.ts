@@ -1622,7 +1622,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const transport = { ...createApiMachineTransportFixture(),
         setRPCHandlers: (..._args: Parameters<MachineClient['setRPCHandlers']>) => ({} as ReturnType<MachineClient['setRPCHandlers']>),
         registerLiveStreamRelayRoutes: vi.fn(), connect: vi.fn((options: Parameters<MachineClient['connect']>[0]) => {
-          machineConnected = options.onConnect;
+          machineConnected = options!.onConnect;
         }),
         updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
         onSessionChanged: (listener: NonNullable<typeof changedSession>) => { changedSession = listener; return () => { changedSession = undefined; }; },

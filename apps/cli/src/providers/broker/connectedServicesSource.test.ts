@@ -91,7 +91,7 @@ describe('Connected Services Team credential broker source', () => {
       identity, pluginId: identity.pluginId, definition: { ...definition, id: identity.localId },
       provenance: 'external', source: { kind: 'path' },
     })) });
-    const descriptor = VERCEL_MACHINE.contributes.connectedAccountDescriptors.find(entry => entry.id === account.service.localId);
+    const descriptor = VERCEL_MACHINE.contributes.connectedAccountDescriptors!.find(entry => entry.id === account.service.localId);
     if (!descriptor) throw new Error('Missing Vercel Account descriptor');
     const purposeBindings = bindingOwner(account, undefined, {
       authentication: descriptor.authentication,

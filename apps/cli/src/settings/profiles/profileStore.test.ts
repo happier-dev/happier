@@ -1,4 +1,5 @@
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { z } from 'zod';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -102,8 +103,9 @@ it('converts Profile seeds and preserves exclusion identity through the captured
     }
     if (path === '/v1/artifacts') {
       expect(roles.size).toBe(0);
-      const role = ArtifactHttpReadV1Schema.parse({ id: body.id, header: body.header, body: body.body,
-        dataEncryptionKey: body.dataEncryptionKey, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+      const created = z.looseObject({ id: z.string(), header: z.string(), body: z.string(), dataEncryptionKey: z.string() }).parse(body);
+      const role = ArtifactHttpReadV1Schema.parse({ id: created.id, header: created.header, body: created.body,
+        dataEncryptionKey: created.dataEncryptionKey, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
         publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
       roles.set(role.id, role);
       return { status: 200, data: { ...role, created: true } };

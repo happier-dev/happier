@@ -61,11 +61,11 @@ describe('normalizeExecutionRunToolResult', () => {
       waitForTerminal: async () => {},
     });
     const outputSchema = getActionSpec('execution.run.wait').outputSchema;
-    expect(outputSchema.safeParse(observation).success).toBe(true);
+    expect(outputSchema!.safeParse(observation).success).toBe(true);
     const toolResult = normalizeExecutionRunToolResult(observation, { runId: snapshot.run.runId });
     expect(toolResult.ok).toBe(true);
     if (!toolResult.ok) throw new Error(toolResult.error);
-    expect(outputSchema.safeParse(toolResult.result).success).toBe(true);
+    expect(outputSchema!.safeParse(toolResult.result).success).toBe(true);
     expect(toolResult.result).toEqual(observation);
   });
 
@@ -74,7 +74,7 @@ describe('normalizeExecutionRunToolResult', () => {
       const toolResult = normalizeExecutionRunToolResult({ ok: true });
       expect(toolResult.ok).toBe(true);
       if (!toolResult.ok) throw new Error(toolResult.error);
-      expect(getActionSpec(actionId).outputSchema.safeParse(toolResult.result).success).toBe(true);
+      expect(getActionSpec(actionId).outputSchema!.safeParse(toolResult.result).success).toBe(true);
     },
   );
 

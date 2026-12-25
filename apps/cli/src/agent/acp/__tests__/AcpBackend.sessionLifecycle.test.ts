@@ -165,11 +165,11 @@ describe('AcpBackend negotiated session lifecycle', () => {
   });
 
   it('answers a held Session reopened with session/resume from the stored handshake', () => {
-    const stored = ACP_SESSION_HOLDER_HANDSHAKE.record('session/resume', { sessionId: 'acp-held' }, { modes: null });
+    const stored = ACP_SESSION_HOLDER_HANDSHAKE.record!('session/resume', { sessionId: 'acp-held' }, { modes: null });
     expect(ACP_SESSION_HOLDER_HANDSHAKE.requests['session/resume']).toBe('session');
-    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/resume', { sessionId: 'acp-held' }, stored)).toEqual(stored);
-    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/load', { sessionId: 'acp-held' }, stored)).toEqual(stored);
-    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/resume', { sessionId: 'other' }, stored)).toBeUndefined();
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer!('session/resume', { sessionId: 'acp-held' }, stored)).toEqual(stored);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer!('session/load', { sessionId: 'acp-held' }, stored)).toEqual(stored);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer!('session/resume', { sessionId: 'other' }, stored)).toBeUndefined();
   });
 
   it.each([

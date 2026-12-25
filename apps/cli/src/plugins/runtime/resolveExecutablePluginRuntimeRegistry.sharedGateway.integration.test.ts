@@ -53,7 +53,7 @@ it('keeps an external managed Provider bootstrap after unrelated scoped publicat
             provenance: 'external',
             existingAgentIds: new Set(),
         }), {});
-        const provider = initialContributes.providers.find(candidate => (
+        const provider = initialContributes.providers!.find(candidate => (
             candidate.identity.pluginId === pluginId && candidate.identity.localId === fixture.identity.localId
         ));
         if (!provider?.definition.managedRuntime) throw new Error('Expected external managed Provider declaration');

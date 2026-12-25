@@ -19,7 +19,7 @@ describe('Connected Account runnable model membership', () => {
     try {
       const definition = CLIPROXYAPI_PROVIDER_CONTRIBUTION;
       const family = definition.connectedAccounts.find(row => row.service.pluginId === 'happier.agent.muse');
-      if (!family || family.staticModels.length === 0) throw new Error('Public Muse catalog missing');
+      if (!family || !family.staticModels?.length) throw new Error('Public Muse catalog missing');
       expect(plugin.registration('providers', definition.id)?.managedRuntime).toBeDefined();
       const provider = {
         identity: { pluginId: PLUGIN_MANIFEST.id, localId: definition.id },

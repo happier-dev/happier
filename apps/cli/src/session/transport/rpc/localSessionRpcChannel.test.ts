@@ -729,7 +729,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     };
     try {
       const pendingPerm = handler.requestPermission('perm-1', 'Read', { path: 'README.md' });
-      const permRes = await deps.sessionPermissionRespond({
+      const permRes = await deps.sessionPermissionRespond!({
         sessionId: SESSION,
         context: workflowContext,
         requestId: 'perm-1',
@@ -764,7 +764,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         },
       );
       expect(raised).toMatchObject({ ok: true, requestId: 'q-1' });
-      const questionRes = await deps.sessionUserActionAnswer({
+      const questionRes = await deps.sessionUserActionAnswer!({
         sessionId: SESSION,
         context: workflowContext,
         requestId: 'q-1',

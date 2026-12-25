@@ -2512,7 +2512,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!opened?.material) throw new Error('The guest could not open its installed E2EE child codec');
             expect(opened.material.machineKey).not.toEqual(material?.machineKey);
             expect(opened.material.machineKey).not.toEqual(creationCodecMaterial.machineKey);
-            expect(childCodecKeys.some(key => Buffer.from(key).equals(Buffer.from(opened.material.machineKey)))).toBe(false);
+            expect(childCodecKeys.some(key => Buffer.from(key).equals(Buffer.from(opened.material!.machineKey)))).toBe(false);
             childCodecKeys.push(opened.material.machineKey);
             return opened.material;
         };

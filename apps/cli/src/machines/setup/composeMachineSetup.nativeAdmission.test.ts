@@ -2,6 +2,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import credentialAxios from '@/api/client/credentialAxios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { z } from 'zod';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
@@ -82,17 +83,16 @@ describe('native Setup reviewed child admission', () => {
       const context = { ...fixture.context('machines.setup.apply', 'admitted-setup'),
         surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: 'alice' };
       const original = context.externalActionExecutionAuthorization!;
-      context.externalActionExecutionAuthorization = { ...original, binding: { ...original.binding,
+      Object.assign(context, { externalActionExecutionAuthorization: { ...original, binding: { ...original.binding,
         admittedMachineRole: 'manage', workflowActionOrigin: { runId: 'already-admitted-requester-run',
-          requestId: 'admitted-setup', reviewedChild: child } } };
+          requestId: 'admitted-setup', reviewedChild: child } } } });
       const executor = fixture.createExecutor(fixture.credentials);
       const result = await invokeHostAdmittedSignedReviewedChildV1({ context, child: { ...child, input },
         execute: (value, admitted) => executor.execute('machines.setup.apply', value, admitted) });
       // The native owner may reject this stale desired revision. It must get
       // that far without asking the custodian to reopen the requester's review.
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-      if (!result.ok) throw new Error('Native Apply admission failed');
-      const receipt = ActionOperationAcceptedResultSchema.parse(result.result);
+      const receipt = ActionOperationAcceptedResultSchema.parse(z.looseObject({ ok: z.literal(true), result: z.unknown() }).parse(result).result);
       const settled = ActionOperationGetV1ResponseSchema.parse(await fixture.operations.handlers.getV2(
         { operationId: receipt.operationId, waitForTerminal: true }, context));
       expect(settled).toMatchObject({ kind: 'found', operation: { state: 'failed', error: { errorCode: 'plan_changed' } } });

@@ -48,7 +48,7 @@ describe('readSessionSubagentActivity', () => {
             resolveServerRequestHeaders: () => ({ authorization: 'Bearer fixture-account' }),
         });
         const context = { surface: 'cli' as const };
-        const list = getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID).outputSchema.parse(
+        const list = getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID).outputSchema!.parse(
             await reads.subagentsList({ parentSessionId: sessionId }, context),
         );
         expect(list).toMatchObject({ rows: [{ id: `subagent_sidechain:${sidechainId}` }] });

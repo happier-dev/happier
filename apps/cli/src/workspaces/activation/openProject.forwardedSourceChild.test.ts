@@ -225,7 +225,7 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
     let handlerCalls = 0;
     rpc.registerHandler(RPC_METHODS.PROJECTS_OPEN, async (rawParams, context) => {
       handlerCalls++;
-      capturedProjection = context.callerInputAuthorization?.requesterHttpProjection;
+      capturedProjection = context?.callerInputAuthorization?.requesterHttpProjection;
       liveBoatHeaders = await capturedProjection?.createRequestHeaders({
         method: 'GET', path: '/v1/machines/boat', effectActionId: 'projects.open',
       });

@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { z } from 'zod';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -452,7 +453,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     // substituted. Signature verification, source selection and policy stay real.
     const verify = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(url).toBe('https://home.example/v1/actions/session.spawn_new/execution-authorization/verify');
-      const admitted = homeCurrent && sameStrictJsonValue(body.binding, authorization.binding);
+      const admitted = homeCurrent && sameStrictJsonValue(z.looseObject({ binding: z.unknown() }).parse(body).binding, authorization.binding);
       return { status: admitted ? 200 : 401, data: admitted ? { ok: true }
         : { error: 'invalid_token', authorizationRefusal: 'source_after_principal' } };
     });

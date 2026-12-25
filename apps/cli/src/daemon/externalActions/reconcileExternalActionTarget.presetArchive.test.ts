@@ -31,7 +31,7 @@ it.each(['plain', 'e2ee'] as const)('places only retained host-image Archive on 
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
         encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret }, credentialProvenance: 'stored_session' as const };
-    const provider = { pluginId: LIMA.id, localId: LIMA.contributes.machineProvisioners[0]!.id };
+    const provider = { pluginId: LIMA.id, localId: LIMA.contributes.machineProvisioners![0]!.id };
     const launch = { provider, schemaVersion: 1, name: 'Retained image', choices: { store: '/private/lima' } };
     const authoredContent = { v: 1 as const, name: 'Retained image', launch, preparation: { enabled: true } };
     let preset = ManagedMachinePresetV1Schema.parse({ id: 'archive-preset', homeId: 'srv_home', revision: 5,
@@ -111,7 +111,7 @@ it.each(['plain', 'e2ee'] as const)('places only retained host-image Archive on 
         expect(await select()).toBeNull();
         revokedAt = null;
         // Account providers can retain a historical build Machine without owning a native host image.
-        const cloudProvider = { pluginId: DAYTONA.id, localId: DAYTONA.contributes.machineProvisioners[0]!.id };
+        const cloudProvider = { pluginId: DAYTONA.id, localId: DAYTONA.contributes.machineProvisioners![0]!.id };
         const cloudLaunch = { ...launch, provider: cloudProvider };
         const cloudContent = { ...authoredContent, launch: cloudLaunch };
         preset = ManagedMachinePresetV1Schema.parse({ ...plain, content: { t: 'plain', v: { ...cloudContent,

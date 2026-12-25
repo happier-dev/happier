@@ -76,7 +76,7 @@ function serveReleasedLink(providerId: string, configDir = '/tmp/claude-config')
       ownerMetadata: tuple.ownerMetadata,
       metadataVersion: row.metadataVersion + 1,
       agentState: tuple.agentState.ciphertext,
-      agentStateVersion: row.agentStateVersion + 1,
+      agentStateVersion: row.agentStateVersion! + 1,
     });
     return { status: 200, data: {
       success: true,

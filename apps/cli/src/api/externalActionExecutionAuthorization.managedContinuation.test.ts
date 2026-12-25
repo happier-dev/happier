@@ -485,7 +485,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                     ...('noPlacement' in testCase ? {} : { sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'docker-preset', projectFiles: { kind: 'none' } } }) },
             });
             await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
-                [configuration.activeServerId]: { ...settings.servers['home-profile']!, id: configuration.activeServerId },
+                [configuration.activeServerId]: { ...settings.servers!['home-profile']!, id: configuration.activeServerId },
             } }));
             vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
                 expect(String(url)).toBe('https://home.example/v1/features');

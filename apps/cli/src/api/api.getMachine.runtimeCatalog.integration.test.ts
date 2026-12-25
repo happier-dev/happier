@@ -204,6 +204,7 @@ describe('ApiClient.getMachine capability authority', () => {
       ...capabilities, irohMachineEndpoint: { ...capabilities.irohMachineEndpoint, endpointId: 'invalid' },
     } };
     const malformed = await api.getMachine('target');
+    if (!malformed) throw new Error('Expected the Machine with its malformed capability');
     expect(malformed.operationProtocolCapabilities).toMatchObject({ finiteTransferRpc: capabilities.finiteTransferRpc });
     expect(malformed.operationProtocolCapabilitiesRevision).toBe(7);
     expect(readMachineIrohEndpointAuthorityV1({

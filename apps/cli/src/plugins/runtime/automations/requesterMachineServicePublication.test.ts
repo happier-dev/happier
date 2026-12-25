@@ -321,7 +321,7 @@ it.each([
                 credentials: { token: 'custodian', encryption: null }, actionsSettingsProvider: createActionSettingsProvider(),
             } },
         });
-        expect(fixture.registry.resolveCurrentPluginMaterializationRef(setup.pluginId)).toBeNull();
+        expect(fixture.registry.resolveCurrentPluginMaterializationRef!(setup.pluginId)).toBeNull();
         const installation = await readOrCreateInstallationIdentity();
         const installationId = kind === 'backup' ? 'installation' : installation.installationId;
         const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,

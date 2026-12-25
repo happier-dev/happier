@@ -308,7 +308,7 @@ async function exerciseSavedContinuation(operation: 'refine' | 'addOutputs' | 'r
           replacementTeamCredentialModel = admitted.teamCredentialModel;
           replacementModelSelection = admitted.modelSelection;
           const prepared = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: null, request: admitted });
-          replacementGeneratorModelSelection = (prepared.intentInput as { resultGenerator?: { modelSelection?: unknown } }).resultGenerator?.modelSelection;
+          replacementGeneratorModelSelection = (prepared!.intentInput as { resultGenerator?: { modelSelection?: unknown } }).resultGenerator?.modelSelection;
           prompt = ExecutionRunStartRequestSchema.parse({ ...admitted, ...prepared }).instructions ?? '';
           return { ok: true, result: { runId: 'replacement', callId: 'call', sidechainId: 'sidechain', status: 'running' } };
         }

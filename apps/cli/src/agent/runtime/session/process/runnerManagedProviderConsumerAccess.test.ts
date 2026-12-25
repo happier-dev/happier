@@ -2,6 +2,7 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'nod
 
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { z } from 'zod';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { createRunnerManagedProviderConsumerAccess, createRunnerManagedProviderRunSourceOpener } from './runnerManagedProviderConsumerAccess';
@@ -197,7 +198,7 @@ describe('runner shared Provider consumer access', () => {
             const response = await fetch(`${environment.URL}/messages`, { method: 'POST',
                 headers: { authorization: `Bearer ${environment.TOKEN}` }, body: '{}' });
             expect(response.status).toBe(expectedStatus);
-            const body = await response.json();
+            const body = z.looseObject({ error: z.looseObject({ failureCause: z.optional(z.unknown()) }) }).parse(await response.json());
             expect(body).toMatchObject({ error: { code: expectedCode } });
             if (causeCode === 'managed_provider_authorization_changed') {
                 expect(body.error.failureCause).toMatchObject({ phase: 'providers.runtime_start', errorCode: expectedCode });

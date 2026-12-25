@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, buildApprovalRequestArtifactHeaderV1, encodePlainArtifactStoredContent,
   FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { z } from 'zod';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalExecutionOriginV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -296,7 +297,7 @@ it('returns a signed-in terminal its approved Provider refresh while keeping the
       vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const path = new URL(url).pathname;
         if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
-          const envelope = ExternalActionRequestEnvelopeSchema.parse(body.envelope);
+          const envelope = ExternalActionRequestEnvelopeSchema.parse(z.looseObject({ envelope: z.unknown() }).parse(body).envelope);
           return { status: 200, data: { v: 1, token: 'provider-refresh-proof', binding: {
             accountId, custodianAccountId: accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
             serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain', actionId,

@@ -13,7 +13,7 @@ it('discovers admitted descriptor-only review profiles before native activation'
     contributes: await resolveMergedContributionRegistry({ pluginIds: [pluginId] }),
   } });
   try {
-    const custody = fixture.registry.readPluginSourceCustody(pluginId);
+    const custody = fixture.registry.readPluginSourceCustody!(pluginId);
     expect(custody).toBeTruthy();
     expect(fixture.registry.activatedPluginIds.has(pluginId)).toBe(false);
     const registry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });

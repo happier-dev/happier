@@ -119,7 +119,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
         error: 'target_unavailable',
         details: { reason: 'machine_offline' },
     };
-    const outcome = await prepared.executeAdmittedAction({
+    const outcome = await prepared.executeAdmittedAction!({
         context: {
             hostReviewedChild: {
                 preparedChildren: prepared.children,
@@ -136,7 +136,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
     if (!('executeAdmittedAction' in live)) throw new Error(JSON.stringify(live));
     for (const observation of [prepared, live]) for (const result of [{ odd: true },
         { v: 1, state: 'running', providerDeploymentId: 'dpl_another', observedAtMs: 1001 }]) {
-        await expect(observation.executeAdmittedAction({ context: { hostReviewedChild: {
+        await expect(observation.executeAdmittedAction!({ context: { hostReviewedChild: {
             preparedChildren: observation.children, invoke: async () => ({ ok: true, result }) } } }))
             .resolves.toMatchObject({ ok: false, errorCode: 'provider_response_invalid' });
     }

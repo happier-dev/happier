@@ -275,7 +275,7 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
       for (let refresh = 0; refresh < 3; refresh += 1) { sync.syncFromMetadata(); await sync.flushPendingAfterStart(); }
       expect(rejected).toEqual([]);
       // Direct invalid requests keep their native typed refusal; omission belongs to metadata production.
-      await expect(native.updateConfiguration({ ...configuration,
+      await expect(native.updateConfiguration!({ ...configuration,
         options: { reasoning_effort: { value: 'low', updatedAtMs: 2 } },
       })).resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'claude_model_option_unsupported' } });
       await metadataSession.updateMetadataAsCurrentPublisher(current => ({ ...current,

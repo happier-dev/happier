@@ -87,7 +87,7 @@ async function setup(notify: () => Promise<void>, closeRequester?: () => Promise
     metadata = { ...metadata, sessionGuardStateV1: shared.sessionGuardStateV1 };
     homeMetadata = { ...homeMetadata, metadata: updated.sharedMetadata.ciphertext, ownerMetadata: updated.ownerMetadata,
       metadataLayoutVersion: 1, metadataVersion: homeMetadata.metadataVersion + 1,
-      agentState: updated.agentState.ciphertext, agentStateVersion: homeMetadata.agentStateVersion + 1 };
+      agentState: updated.agentState.ciphertext, agentStateVersion: homeMetadata.agentStateVersion! + 1 };
     metadataCommitted = true;
     return { status: 200, data: { success: true, metadataLayoutVersion: 1,
       sharedMetadata: { version: homeMetadata.metadataVersion }, agentState: { version: homeMetadata.agentStateVersion } } };
