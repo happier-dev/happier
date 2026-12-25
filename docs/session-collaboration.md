@@ -1716,10 +1716,11 @@ Artifact view grant and remain until revoked through that resource's owner;
 they are not temporary Discussion-scoped grants.
 
 The shared Action policy classifies a valid `intent: preview` as read-only for
-default danger confirmation; `intent: ask` remains dangerous. Preview still
-returns source text to its caller, so it retains present-user authority, source
-admission and Voice privacy checks. Explicit Require settings still apply, and
-an automated CLI call cannot claim present-user authority. The sheet passes
+default danger confirmation; `intent: ask` remains dangerous. An Agent previews
+without a question: it gets source text it may read anyway, and a preview shares
+nothing, starts nobody and writes nothing. Work another person asked the Agent
+for still asks. Voice keeps its question and its privacy checks, and the Action
+stays closed to API tokens. Explicit Require settings still apply. The sheet passes
 refusal or deferred-approval codes to the shared diagnostic state rather than
 turning an approval request into a successful preview.
 

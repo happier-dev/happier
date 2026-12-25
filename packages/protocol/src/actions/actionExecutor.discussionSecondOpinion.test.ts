@@ -277,7 +277,7 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.creates).toEqual([]);
     expect(f.posts).toEqual([]);
   });
-  it('previews on CLI under the default policy while retaining explicit Ask and Agent/Voice approval', async () => {
+  it('previews for the CLI and an Agent without a question while retaining explicit Ask and Voice approval', async () => {
     let nativeConfirmations = 0;
     const f = fixture({ presentUserActionConfirmation: async () => { nativeConfirmations++; return true; } });
     const context = { ...f.context, surface: 'cli' as const, bypassApprovals: false,
@@ -294,11 +294,25 @@ describe('Second opinion canonical Action composition', () => {
     expect(await f.executor.execute('discussion.second_opinion.start', request,
       { ...context, authority: 'account_automation' })).toMatchObject({ ok: true,
       result: { status: 'preview', sourceText: 'Exact source answer' } });
-    for (const surface of ['agent', 'voice'] as const) {
-      const automation = await f.executor.execute('discussion.second_opinion.start', request,
-        { ...context, surface, authority: 'account_automation' });
-      expect(automation).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    }
+    expect(await f.executor.execute('discussion.second_opinion.start', request,
+      { ...context, surface: 'voice', authority: 'account_automation' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    // The Agent reads what it may read anyway; asking is what the person answers.
+    const agent = fixture({ publisherSessionId: 'source' });
+    const automation = { ...context, surface: 'agent' as const, authority: 'account_automation' as const, defaultSessionId: 'source',
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 } };
+    const previewed = await agent.executor.execute('discussion.second_opinion.start', request, automation);
+    expect(previewed, JSON.stringify(previewed)).toMatchObject({ ok: true, result: { status: 'preview', sourceText: 'Exact source answer' } });
+    expect(agent.events).toEqual(['discussion.second_opinion.start', 'read-source']);
+    expect(await agent.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: agent.preview() },
+      automation)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(agent.approvals).toHaveLength(1);
+    // Somebody else's words don't stand for this person: that still needs a confirmation, which nobody can be asked for here.
+    const read = agent.events.length;
+    const forBob = await agent.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [] }, { ...automation,
+      actionRequestAttributionV1: { requestRef: 'bobs-message', requester: { serverId: 'home', accountId: 'bob' },
+        persona: { serverId: 'home', sessionId: 'source' }, origin: { kind: 'session', session: { serverId: 'home', sessionId: 'source' }, messageId: 'bobs-message' } } });
+    expect(forBob, JSON.stringify(forBob)).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(agent.events).toHaveLength(read);
     expect(f.events).toEqual(['discussion.second_opinion.start', 'read-source', 'discussion.second_opinion.start', 'read-source']);
     const ask = await f.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: f.preview() }, context);
     expect(ask).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -400,7 +414,8 @@ describe('Second opinion canonical Action composition', () => {
     expect(await executor.execute('discussion.second_opinion.start', request, { serverId: 'home', runtimeAccountId: 'alice',
       actionRequestId: 'agent-preview', actionCaller: { kind: 'session', sessionId: 'source', starterDepth: 0, turnDepth: 0 },
       defaultSessionId: 'source', defaultSessionMachineId: 'machine', surface: 'agent', authority: 'account_automation',
-      actionsSettings: normalizeActionsSettingsV1({ v: 1 }) })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'discussion.second_opinion.start': { approvalRequiredSurfaces: ['agent'] } } }),
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     const approval = readStored();
     if (!approval) throw new Error('No retained approval');
     expect(resolveApprovalExecutor(approval)).toEqual({ kind: 'daemon', machineId: 'machine', sessionId: 'source' });

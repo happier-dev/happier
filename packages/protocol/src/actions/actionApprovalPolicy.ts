@@ -97,7 +97,7 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
-  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId'>;
 
 /**
  * Who already said yes to this call. `named_token`: it is made with a token that names this Action, or the Action whose
@@ -232,10 +232,14 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
  * 2026-10-29, no present-user floors).
  */
 function defaultsPersonClassActionToAsk(
-  ctx: Pick<ActionExecutorContext, 'surface'> | null | undefined,
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>,
+  ctx: Pick<ActionExecutorContext, 'surface' | 'actionRequestAttributionV1' | 'runtimeAccountId'> | null | undefined,
+  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody' | 'safety' | 'safetyForInput'>,
   input: unknown,
 ): boolean {
+  // A use the Action itself declares safe (a preview) shares nothing and changes nothing, so its Agent doesn't ask.
+  // Work another person asked for still asks this Account's person.
+  if (spec.safety === 'danger' && spec.safetyForInput?.(input) === 'safe' && ctx && !isSharedRequesterActionV1(ctx)
+    && sharesAgentApprovalDefault(resolveApprovalSurface(ctx))) return false;
   return canRequestPresentUserApprovalForActionInputV1(spec, input)
     && isAutomationApprovalRequestSurface(ctx?.surface, spec, input);
 }
