@@ -88,6 +88,15 @@ describe('client placement delivery after canonical admission', () => {
     expect(await createActionExecutor({} as ActionExecutorDeps).execute('session.pending.next', {}, { surface: 'ui' }))
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_navigation_host' } });
   });
+  it('names the terminal actions for messages without an answering outbox', async () => {
+    const execution = await createActionExecutor({} as ActionExecutorDeps).execute(
+      'session.pending.retry', { sessionId: 'session', localId: 'message' }, { surface: 'cli' },
+    );
+    expect(execution).toMatchObject({
+      ok: false,
+      details: { recovery: { instruction: expect.stringMatching(/session pending send-now.*session pending requeue/u) } },
+    });
+  });
   it('routes recovery rotation to the answering client and preserves the headless refusal', async () => {
     const actionId = ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1;
     const input = { serverId: 'home', accountId: 'account' };

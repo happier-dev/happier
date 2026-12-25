@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 
 import { projectCliActionFailure, resolveActionFailureMessage } from './projectCliActionFailure';
 
+it('names the reset time when a stopped Session cannot start because its pool is spent', () => {
+  const failureCause = { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit', resetAtMs: 1_794_056_400_000 };
+  expect(projectCliActionFailure({ errorCode: 'usage_limit', details: { failureCause } })).toMatchObject({
+    code: 'usage_limit',
+    details: { failureCause },
+    message: 'The selected pool has reached its usage limits. Try again after 2026-11-07 13:00 UTC.',
+  });
+});
+
 const errorCode = 'session_team_credential_binding_rejected';
 
 describe('a start refused because of a Team’s shared model', () => {

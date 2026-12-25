@@ -372,7 +372,7 @@ export class ConnectedServiceSpawnModelUnavailableError extends Error {
 export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
   readonly code = CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
   readonly failureCause:
-    | Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit' }>
+    | Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit'; resetAtMs?: number }>
     | Readonly<{ code: typeof CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
         phase: 'client_start'; failureReason: 'session_configuration_invalid' }>
     | undefined;
@@ -391,7 +391,8 @@ export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
     }
     this.failureCause = excluded.some(member => member.reason === 'quota_exhausted')
       && excluded.every(member => member.reason === 'quota_exhausted' || member.reason === 'disabled')
-      ? { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' }
+      ? { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit',
+          ...(retryAtMs === null ? {} : { resetAtMs: retryAtMs }) }
       : undefined;
   }
 }

@@ -298,7 +298,7 @@ export function clientActionUnavailable(actionId: ActionId): ActionExecuteResult
   };
   if (actionId === 'session.pending.retry') return { ok: false, errorCode: 'unavailable', error: 'noClient',
     details: { reason: 'client_unavailable', recovery: { kind: 'connect_client', rpcMethod: RPC_METHODS.UI_ACTION_EXECUTE,
-      instruction: 'Open this Session in the Happier app that sent the queued message, then request the retry again. Only that app can retry it.' } } };
+      instruction: 'Use `happier session pending send-now` for a queued message or `happier session pending requeue` for a message under Not sent.' } } };
   if (actionId === SESSION_PENDING_EDIT_ACTION_ID_V1) return { ok: false, errorCode: 'unavailable', error: 'noClient',
     details: { reason: 'client_unavailable', recovery: { kind: 'connect_client', rpcMethod: RPC_METHODS.UI_ACTION_EXECUTE,
       instruction: 'Open this Session in a signed-in Happier app, then request the edit again.' } } };

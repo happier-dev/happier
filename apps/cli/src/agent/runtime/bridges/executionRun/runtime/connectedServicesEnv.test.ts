@@ -19,7 +19,8 @@ import {
     resolveExecutionRunConnectedServicesSelection,
     resolveExecutionRunConnectedServicesEnv,
 } from './connectedServicesEnv';
-import { ConnectedServiceRunMaterializeRequestSchema, ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
+import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunMaterializeRequestSchema, ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
     type ConnectedServiceRunRejectedStartRequest, type ConnectedServiceRunRejectedStartResult } from '@/daemon/connectedServices/runs/materializeContract';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -663,6 +664,40 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             expect.stringContaining('proceeding native'),
             expect.objectContaining({ agentId: 'codex', reason: 'no_connected_selection' }),
         );
+    });
+
+    it('carries the pool reset time from daemon refusal to the Run issue', async () => {
+        const resetAtMs = 1_794_056_400_000;
+        const failure = new ConnectedServiceSpawnNoEligibleMemberError(
+            [{ profileId: 'profile_1', reason: 'quota_exhausted', retryAtMs: resetAtMs }],
+            OPENAI_CODEX_ACCOUNT_SERVICE_ID,
+            resetAtMs,
+        );
+        const deps = createDeps({
+            requestMaterialization: vi.fn(async () => ConnectedServiceRunMaterializationFailureResponseSchema.parse({
+                ok: false,
+                errorCode: failure.code,
+                failureCause: failure.failureCause,
+            })),
+        });
+        const error = await resolveExecutionRunConnectedServicesEnv({
+            launchAuthority: 'installed_account',
+            runId: 'run_1',
+            backendId: 'codex',
+            agentCatalogEntry: findCatalogEntry('codex'),
+            backendSourceKind: 'built_in',
+            connectedServices: CONNECTED_BINDINGS,
+            cwd: '/tmp/project',
+            deps,
+        }).catch((failure: unknown) => failure);
+
+        expect(projectExecutionRunError(error)).toMatchObject({
+            code: 'usage_limit',
+            runtimeIssueV1: {
+                source: 'usage_limit',
+                usageLimit: { resetAtMs },
+            },
+        });
     });
 
     it('fails closed when the daemon bridge rejects or is unreachable', async () => {

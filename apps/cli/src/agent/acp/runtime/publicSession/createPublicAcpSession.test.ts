@@ -788,6 +788,9 @@ function writePublicComposerAgent(dir: string): string {
                   }
               : { configOptions: [] });
           } else if (request.method === 'session/set_mode') {
+            if (scenario === 'resume-replay') {
+              update(request.params.sessionId, 'live answer after load');
+            }
             const advertisedModes = scenario === 'configuration-update-input-policy' ? inputPolicyModes
               : scenario === 'configuration-update-gemini' ? geminiApprovalModes : undefined;
             if (advertisedModes && !advertisedModes.includes(request.params.modeId)) {
@@ -898,7 +901,7 @@ function writePublicComposerAgent(dir: string): string {
                 continue;
               }
             }
-            ok(request.id, scenario === 'mode-publication' ? { modes: modeState() } : {});
+            ok(request.id, scenario === 'mode-publication' || scenario === 'resume-replay' ? { modes: modeState() } : {});
             if (scenario === 'sidechain-permission') {
               // Deliberately out of the pinned native replay contract. Wait for
               // the real persistence boundary so the backend has adopted the load.
@@ -7963,7 +7966,7 @@ describe('createPublicAcpSession', () => {
         sessionId: 'host-resume-replay',
         cwd: dir,
         providerSessionId: 'provider-resume-replay',
-      }, fixture.options, {
+      }, { ...fixture.options, initialSessionModeId: 'default' }, {
         ...fixture.dependencies,
         resumeHistorySession: {
           fetchRecentTranscriptTextItemsForAcpImport: async () => [],

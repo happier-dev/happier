@@ -370,6 +370,7 @@ function normalizeUrl(value: unknown): string | null {
 function buildUsageLimitDetailsFromProviderFailure(
   error: unknown,
   nowMs: number,
+  resetAtMs?: number,
 ): SessionRuntimeUsageLimitDetailsV1 {
   const record = readRecord(error);
   const data = readRecord(record?.data);
@@ -377,7 +378,7 @@ function buildUsageLimitDetailsFromProviderFailure(
   const limitCategory = readProviderLimitCategory(error);
   return {
     v: 1,
-    resetAtMs: normalizeNonNegativeInteger(record?.resetAtMs ?? data?.resetAtMs) ?? timing.resetAtMs,
+    resetAtMs: resetAtMs ?? normalizeNonNegativeInteger(record?.resetAtMs ?? data?.resetAtMs) ?? timing.resetAtMs,
     retryAfterMs: normalizeNonNegativeInteger(record?.retryAfterMs ?? data?.retryAfterMs) ?? timing.retryAfterMs,
     quotaScope: 'unknown',
     recoverability: 'wait',
@@ -725,6 +726,8 @@ export function classifyPrimarySessionRuntimeIssue(
     ? 'team_credential' as const
     : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
     ? 'auth_error' as const
+    : failureCause.data?.code === 'usage_limit' && failureCause.data.phase === 'client_start'
+    ? 'usage_limit' as const
     : runtimeAuthSource
     ? runtimeAuthSource
     : declaredSource
@@ -742,7 +745,8 @@ export function classifyPrimarySessionRuntimeIssue(
     : null;
   const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit)
     ?? declaredUsageLimit
-    ?? (source === 'usage_limit' ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt) : null);
+    ?? (source === 'usage_limit'
+      ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt, failureCause.data?.resetAtMs) : null);
   const temporaryThrottle = source === 'agent_status_error'
     ? buildTemporaryThrottleDetails(input.error)
     : null;

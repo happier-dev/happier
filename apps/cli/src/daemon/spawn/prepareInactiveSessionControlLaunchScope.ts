@@ -188,7 +188,14 @@ export async function prepareInactiveSessionControlLaunchScope(
       effectiveResume: options.resume ?? '', catalogAgentId: agentId, pluginRuntimeRegistry: registry,
       isAccountRuntimeCurrent: async () => { await assertCurrent(); return true; },
     });
-    if (!connected.ok) unavailable();
+    if (!connected.ok) {
+      const detail = connected.result.errorDetail;
+      const failureCause = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail.failureCause : undefined;
+      if (failureCause?.code === 'usage_limit') {
+        throw new PluginError({ code: failureCause.code, retryable: true, details: { failureCause } });
+      }
+      unavailable();
+    }
     const auth = connected.auth;
     resources.register({ onFailure: async () => { await auth?.cleanupOnFailure?.(); },
       onExit: async () => { await auth?.cleanupOnExit?.(); } });

@@ -1781,6 +1781,10 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Resume the requested native session with required mode and source ownership; never substitute a new session. */
   async loadSession(sessionId: SessionId): Promise<StartSessionResult> {
+    return await this.openLoadedSession(sessionId);
+  }
+
+  private async openLoadedSession(sessionId: SessionId, replay?: AcpReplayCapture): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -1797,7 +1801,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
     try {
       const { initTimeout } = await this.createConnectionAndInitialize({ operationId: randomUUID() });
-      const sessionResponse = await this.loadSessionOnCurrentConnection(normalized, initTimeout);
+      const sessionResponse = await this.loadSessionOnCurrentConnection(normalized, initTimeout, undefined, replay);
 
       const retainedMode = this.acpSessionId === normalized ? this.sessionModeState?.currentModeId : undefined;
       this.acpSessionId = normalized;
@@ -1841,29 +1845,24 @@ export class AcpBackend implements CatalogAcpBackend {
     options?: Readonly<{ kind: 'detached'; cwd?: string; metadata?: LoadSessionRequest['_meta'] }>,
   ): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
     const capture = new AcpReplayCapture();
-    this.replayCapture = { sessionId, capture };
-    try {
-      if (options?.kind === 'detached') {
-        if (this.disposed || this.acpSessionId) {
-          throw new Error('Detached ACP replay requires a connection without an active session');
-        }
-        const selected = readNonBlankOpaqueIdentifier(sessionId);
-        if (!selected) throw new Error('Session ID is required');
-        const { initTimeout } = this.connection
-          ? { initTimeout: this.transport.getInitTimeout() }
-          : await this.createConnectionAndInitialize({ operationId: randomUUID() });
-        await this.loadSessionOnCurrentConnection(selected, initTimeout, {
-          method: 'load',
-          cwd: options.cwd,
-          metadata: options.metadata,
-        });
-        return { sessionId: selected, replay: capture.finalize() };
+    if (options?.kind === 'detached') {
+      if (this.disposed || this.acpSessionId) {
+        throw new Error('Detached ACP replay requires a connection without an active session');
       }
-      const result = await this.loadSession(sessionId);
-      return { ...result, replay: capture.finalize() };
-    } finally {
-      this.replayCapture = null;
+      const selected = readNonBlankOpaqueIdentifier(sessionId);
+      if (!selected) throw new Error('Session ID is required');
+      const { initTimeout } = this.connection
+        ? { initTimeout: this.transport.getInitTimeout() }
+        : await this.createConnectionAndInitialize({ operationId: randomUUID() });
+      await this.loadSessionOnCurrentConnection(selected, initTimeout, {
+        method: 'load',
+        cwd: options.cwd,
+        metadata: options.metadata,
+      }, capture);
+      return { sessionId: selected, replay: capture.finalize() };
     }
+    const result = await this.openLoadedSession(sessionId, capture);
+    return { ...result, replay: capture.finalize() };
   }
 
   /**
@@ -2151,6 +2150,7 @@ export class AcpBackend implements CatalogAcpBackend {
     sessionId: string,
     timeoutMs: number,
     open?: Readonly<{ cwd?: string; method: 'load' | 'resume'; metadata?: LoadSessionRequest['_meta'] }>,
+    replay?: AcpReplayCapture,
   ): Promise<unknown> {
     const connection = this.connection;
     if (!connection?.peer) {
@@ -2163,7 +2163,7 @@ export class AcpBackend implements CatalogAcpBackend {
     // history replay) when the Agent advertises it, and with `session/load` while a caller captures the
     // replayed history. The Agent restores neither model nor mode here; the caller re-applies them.
     const resume = (open ? open.method === 'resume' : this.options.preferSessionResume === true)
-      && this.negotiatedSessionCapabilities.resumeSession && !this.replayCapture;
+      && this.negotiatedSessionCapabilities.resumeSession && !replay;
     if (open?.method === 'resume' && !resume) {
       throw new Error(`${this.transport.agentName} did not negotiate ACP session/resume support for native fork`);
     }
@@ -2192,24 +2192,24 @@ export class AcpBackend implements CatalogAcpBackend {
       operation: 'LoadSession',
       mcpServers: request.mcpServers,
       continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
-      start: mcpServers => Promise.race([
-        (resume
-          ? connection.peer.resumeSession({ ...request, mcpServers })
-          : connection.peer.loadSession({ ...request, mcpServers })).then((response: unknown) => {
-          if (timeoutHandle) {
-            clearTimeout(timeoutHandle);
-            timeoutHandle = null;
-          }
-          return response;
-        }),
-        new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(this.createStartupTimeoutError('Load session', timeoutMs));
-          }, timeoutMs);
-        }),
-      ]).finally(() => {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-      }),
+      start: async mcpServers => {
+        // Only a native session/load replays history. A held Agent answers from its stored handshake.
+        if (replay && !reentersHeldSession) this.replayCapture = { sessionId, capture: replay };
+        try {
+          return await Promise.race([
+            resume ? connection.peer.resumeSession({ ...request, mcpServers })
+              : connection.peer.loadSession({ ...request, mcpServers }),
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(() => {
+                reject(this.createStartupTimeoutError('Load session', timeoutMs));
+              }, timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+          this.replayCapture = null;
+        }
+      },
     });
   }
 
@@ -4091,8 +4091,9 @@ export class AcpBackend implements CatalogAcpBackend {
         await this.loadSession(sessionId);
       } else {
         await sourceStopped;
-        this.replayCapture = { sessionId, capture: new AcpReplayCapture() };
-        const response = await this.loadSessionOnCurrentConnection(sessionId, this.transport.getInitTimeout());
+        const response = await this.loadSessionOnCurrentConnection(
+          sessionId, this.transport.getInitTimeout(), undefined, new AcpReplayCapture(),
+        );
         this.rawPromptRequest = null;
         this.rawPromptRequestTurnGeneration = null;
         this.lastSelectedPermissionOptionIdByToolCallId.clear();
@@ -4101,11 +4102,9 @@ export class AcpBackend implements CatalogAcpBackend {
         this.seedSessionModesFromSessionResponse(initialSessionResponse);
         await this.seedSessionModelsFromSessionResponse(initialSessionResponse);
         this.seedSessionConfigOptionsFromSessionResponse(initialSessionResponse);
-        this.replayCapture = null;
         await this.providerTurns?.start();
       }
     } catch (error) {
-      this.replayCapture = null;
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
       // Cleanup detaches the process/connection observers; explicitly retire unrecoverable runtimes.
       this.options.onConnectionLost?.({ detail: error instanceof Error ? error.message : String(error) });

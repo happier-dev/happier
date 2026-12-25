@@ -10,6 +10,8 @@ import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/prot
 import { SessionMessageContentSchema } from '@/api/types';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -172,6 +174,10 @@ describe('a message send after Stop', () => {
       .map(scenario => ({ signIn: 'terminal' as const, scenario })),
     ...(['physical Stop', 'person Stop', 'denied Resume', 'refused start', 'person Stop, then Open'] as const).map(scenario => ({ signIn: 'account' as const, scenario })),
   ])('routes a $signIn sign-in Send through Home and the Session Resume Action after $scenario', async ({ signIn, scenario }) => {
+      const providerError = createProviderErrorV1('provider_not_enabled_on_machine', {
+        connectionId: 'connection-1', machineId: 'machine-1',
+      });
+      const errorDetail = { kind: 'provider_error', providerError } as const;
       const opens = scenario === 'person Stop, then Open';
       if (opens || scenario === 'person Stop' || scenario === 'refused start') heldStop();
       const own = scenario === 'owned managed guest after Start';
@@ -242,7 +248,7 @@ describe('a message send after Stop', () => {
           }
           effects.push('resume dispatch');
           if (scenario === 'refused start') return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
-            execution: { ok: false, errorCode: 'agent_signed_out', error: 'Sign in to the Agent on that computer.' } } };
+            execution: { ok: false, errorCode: providerError.code, error: providerError.code, details: { errorDetail } } } };
           return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
             execution: { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
         }
@@ -306,8 +312,8 @@ describe('a message send after Stop', () => {
         expect(stdout.json()).toMatchObject(scenario === 'denied Resume' ? { ok: false, error: { code: 'session_input_target_unavailable',
             message: expect.stringContaining('could not be started'),
             details: { status: 'rejected', failureCause: { errorCode: 'target_unavailable' } } } }
-          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed', message: expect.stringContaining('Sign in to the Agent on that computer'),
-            details: { status: 'failed', errorDetail: { code: 'agent_signed_out' } } } }
+          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed', message: expect.stringContaining(describeProviderRefusalV1(providerError)),
+            details: { status: 'failed', errorDetail } } }
           : { ok: true, data: { status: 'accepted' } });
       } finally {
         fetchFeatures.mockRestore();

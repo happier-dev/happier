@@ -454,6 +454,7 @@ export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictOb
   actionCause: z.optional(ActionFailureCauseV1Schema),
   code: z.optional(SessionRuntimeFailureCauseCodeV1Schema),
   retryable: z.optional(z.boolean()),
+  resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   requestId: z.optional(NonBlankOpaqueIdentifierSchema),
   phase: z.enum(['authentication', 'client_start', 'thread_open', 'turn_start', 'turn', 'workspace']),
   launchKind: z.optional(z.literal('mcp_stdio')),

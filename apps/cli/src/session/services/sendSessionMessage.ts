@@ -82,7 +82,7 @@ import {
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
 import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -2542,7 +2542,10 @@ export async function sendSessionMessage(
       ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : isOfflineRefusal(result) ? offlineResume : {
         // The Session's Machine refused the start: this settles the accepted message and tells the sender why.
         ok: false, code: result.errorCode, message: result.error, spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-        errorDetail: { kind: 'launch_error', code: result.errorCode, message: result.error },
+        errorDetail: normalizeSpawnSessionErrorDetail(
+          result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'errorDetail') : undefined,
+        )
+          ?? { kind: 'launch_error', code: result.errorCode, message: result.error },
         ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       })
       : await requestInactiveSessionResume({

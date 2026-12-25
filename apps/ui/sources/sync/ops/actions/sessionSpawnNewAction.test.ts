@@ -734,6 +734,21 @@ describe('session.spawn_new Action failure presentation', () => {
         expect(unknown).toContain('daemon_private_cause');
     });
 
+    it('shows the known Provider guidance and keeps an unknown code on a Not sent row', async () => {
+        const { resolvePendingDeliveryFailureMessage } = await import('./sessionSpawnFailurePresentation');
+        const label = t('session.pendingMessages.errors.sendFailed');
+        const failed = (code: string) => resolvePendingDeliveryFailureMessage({
+            code: 'resume_failed',
+            errorDetail: { kind: 'launch_error', code },
+        });
+        expect(failed('provider_not_enabled_on_machine')).toBe([
+            label,
+            t('settingsProviders.errors.notEnabledOnMachineTitle'),
+            t('settingsProviders.errors.notEnabledOnMachineDescription'),
+        ].join('\n'));
+        expect(failed('daemon_private_cause')).toContain('daemon_private_cause');
+    });
+
     it('reserves update guidance for an unavailable Action method', () => {
         const resolveFailurePresentation = (
             sessionSpawnNewAction as unknown as Readonly<{

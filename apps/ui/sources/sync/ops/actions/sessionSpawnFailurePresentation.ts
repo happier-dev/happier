@@ -143,7 +143,7 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
-export type SessionSpawnFailureCodePlacement = 'inline' | 'details';
+export type SessionSpawnFailureCodePlacement = 'inline' | 'details' | 'unknown-only';
 
 function formatSessionSpawnFailureCode(message: string, code: string, placement: SessionSpawnFailureCodePlacement): string {
     return placement === 'details' ? message : t('errors.errorWithCode', { message, code });
@@ -244,7 +244,7 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
         const { childExit: _childExit, ...typedLaunchError } = detail;
         return label + '\n' + resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false, launchError: { ...typedLaunchError, message: '' },
-        });
+        }, undefined, 'unknown-only');
     }
     const diagnostic = resolveConnectedServiceUxDiagnosticPresentation('uxDiagnostic' in detail ? detail.uxDiagnostic : undefined);
     return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
@@ -439,9 +439,11 @@ function resolveSessionSpawnNewResultFailureBody(
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
         // Prefer localized recovery; otherwise retain the launch owner's redacted explanation.
         const cause = result.code === 'spawn_failed' ? result.launchError?.code : undefined;
-        const message = presentSessionStartupFailureCauseFromRedactedText(cause, undefined, safeCause, launchMessage);
+        const message = presentSessionStartupFailureCauseFromRedactedText(
+            cause, undefined, safeCause, codePlacement === 'unknown-only' ? undefined : launchMessage,
+        );
         const presented = presentSessionStartupFailureRecovery([cause])?.message ?? (message !== null && cause !== undefined
-            ? withCode({ message, code: cause })
+            ? codePlacement === 'unknown-only' ? message : withCode({ message, code: cause })
             : withCode({
                 // SessionSpawnLaunchErrorV1 carries the producer's redacted launch explanation.
                 message: t(key),

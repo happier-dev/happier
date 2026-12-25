@@ -19,6 +19,7 @@ import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText
 import { configuration } from '@/configuration';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
 
@@ -132,6 +133,15 @@ export function resolveActionFailureMessage(
   if (isRecord(details) && details.reason === 'client_unavailable' && isRecord(details.recovery)
     && details.recovery.kind === 'connect_client' && typeof details.recovery.instruction === 'string') {
     return details.recovery.instruction;
+  }
+  if (errorCode === 'usage_limit') {
+    const cause = readSessionRuntimeFailureCause({ details });
+    if (cause?.code === 'usage_limit' && cause.phase === 'client_start') {
+      const reset = new Date(cause.resetAtMs ?? NaN);
+      const time = Number.isFinite(reset.getTime()) ? reset.toISOString().slice(0, 16).replace('T', ' ') : null;
+      return time ? `The selected pool has reached its usage limits. Try again after ${time} UTC.`
+        : 'The selected pool has reached its usage limits.';
+    }
   }
   const provider = readProviderRefusalV1({ error: message, errorCode, details });
   if (provider) return describeProviderRefusalV1(provider, options?.modelId);
