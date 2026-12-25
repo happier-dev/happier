@@ -1799,6 +1799,7 @@ export class ConnectedServiceRefreshCoordinator {
     if (profile.kind === 'token' && expiresAt === null) {
       return { status: 'ready', profile: { ...profile, status: 'connected' } };
     }
+    let reportedExpired = false;
     let refreshNeeded = expiresAt !== null && expiresAt - this.params.now()
       <= (input.allowEarlyRefresh === false ? 0 : this.params.refreshWindowMs);
     if (expiresAt === null || profile.status === 'refresh_failed_retryable') {
@@ -1825,7 +1826,8 @@ export class ConnectedServiceRefreshCoordinator {
           return { status: 'refresh_failed' };
         }
         const health = buildCredentialHealthFromPluginStatus(invocation.result);
-        refreshNeeded = refreshNeeded || invocation.result.status === 'expired';
+        reportedExpired = invocation.result.status === 'expired';
+        refreshNeeded = refreshNeeded || reportedExpired;
         // Expiry is an input to refresh, not its outcome. An intermediate
         // health write must not prevent the provider exchange from running.
         if (!refreshNeeded) {
@@ -1865,6 +1867,11 @@ export class ConnectedServiceRefreshCoordinator {
     if (result.status === 'refreshed' || result.status === 'unchanged') {
       return { status: 'ready', profile: { ...profile, ...result.metadata,
         status: 'connected', credentialRevision: result.credentialRevision } };
+    }
+    // Renewed early to be safe. While another computer renews it, or the provider or the Home is away for a
+    // moment, the sign-in still works until it ends.
+    if (result.status === 'refresh_failed' && !reportedExpired && expiresAt !== null && expiresAt > this.params.now()) {
+      return { status: 'ready', profile: readyProfile };
     }
     return { status: result.status,
       ...('reason' in result && result.reason ? { reason: result.reason } : {}),

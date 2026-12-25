@@ -137,6 +137,29 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     })).resolves.toMatchObject({ status: 'refresh_failed' });
   });
 
+  it.each([
+    ['ready', 'another computer renews it', 'connected', 30_000],
+    ['refresh_failed', 'another computer renews it', 'connected', -1],
+    ['ready', 'the provider is away', 'connected', 30_000],
+    ['reconnect_required', 'the provider refuses it', 'connected', 30_000],
+  ] as const)('answers %s when %s for a %s sign-in that ends in %i ms', async (expected, cause, status, validForMs) => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const exchange = vi.fn(async () => cause === 'the provider refuses it'
+      ? Response.json({ error: 'invalid_grant' }, { status: 400 }) : new Response('{}', { status: 503 }));
+    vi.stubGlobal('fetch', exchange);
+    if (cause === 'another computer renews it') {
+      harness.acquireRefreshLease.mockResolvedValue({ acquired: false, ownerId: 'other-computer',
+        credentialRevision: firstRevision, leaseUntil: now + 60_000 });
+    }
+    const profile = { ref: harness.account, authenticationModeId: 'oauth' as const, status, kind: 'oauth' as const,
+      expiresAt: now + validForMs, revisionSemantics: 'revisioned' as const, credentialRevision: firstRevision,
+      configurationRevision: null, configurationReady: true, displayName: 'fixture', scopes: [] };
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile }))
+      .resolves.toMatchObject({ status: expected, ...(expected === 'ready' ? { profile } : {}) });
+    expect(exchange).toHaveBeenCalledTimes(cause === 'another computer renews it' ? 0 : 1);
+  });
+
   it('retains the typed HTTP409 cause when authoritative health settlement fails', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness();
     createdRegistries.push(harness);
