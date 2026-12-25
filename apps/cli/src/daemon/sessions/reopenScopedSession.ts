@@ -184,6 +184,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
   const { limits } = requester;
+  const keptMode = restored.permissionMode ?? 'default';
   const keptPresetId = requester.startValues?.launchProfile?.id;
   const role = readKeptStartRole(requester);
   const options: SpawnSessionOptions = {
@@ -196,8 +197,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
     // Any message may have asked for this start, and the person may have chosen a lower mode while the Session was stopped.
-    ...(restored.permissionMode && resolvePermissionPrivilegeOrdinal(restored.permissionMode)! > resolvePermissionPrivilegeOrdinal('default')!
-      ? { permissionMode: 'default' as const, permissionModeUpdatedAt: 0 } : {}),
+    // At 0, whatever their own message or App then says is newer.
+    permissionMode: resolvePermissionPrivilegeOrdinal(keptMode)! > resolvePermissionPrivilegeOrdinal('default')! ? 'default' : keptMode,
+    permissionModeUpdatedAt: 0,
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt, requester },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.

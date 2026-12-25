@@ -517,6 +517,13 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   tracked.scopedSessionRequester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_open_attestation' };
   const attribution = tracked.requesterWorkAttributionV1;
   tracked.requesterWorkAttributionV1 = undefined;
+  // The mode they chose while it ran is the one it starts again from.
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs,
+    scopedSessionRequester: tracked.scopedSessionRequester, respawn: { version: 1, directory: '/repo', permissionMode: 'yolo' } });
+  expect(await fixture.dispatch({ ...opening, requestId: 'own-mode', ownerRuntimeFacts: { permissionModeIntent: { permissionMode: 'read-only', updatedAt: 9 } } }))
+    .toMatchObject({ ok: true, result: { status: 'recorded' } });
+  const { listSessionMarkers } = await import('@/daemon/sessionRegistry');
+  expect((await listSessionMarkers()).find(marker => marker.happySessionId === sessionId)?.respawn?.permissionMode).toBe('read-only');
   expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(3) } }))
     .toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(readRequesterActionChoices(accountId)).toMatchObject(sendOff(3));

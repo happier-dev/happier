@@ -141,7 +141,7 @@ describe('permission mode of a message where the person\'s settings do not open'
   };
 
   /** The mode a message runs in that names `named`, while this computer knows `known`. */
-  async function admit(sender: Sender, known: PermissionMode, named: PermissionMode | undefined): Promise<unknown> {
+  async function admit(sender: Sender, known: PermissionMode, named: PermissionMode | undefined, toldAt = 1): Promise<unknown> {
     socketAckMock.mockReset();
     const socket = createSocketStub();
     socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId: 'm', didWrite: false, pendingCount: 1, pendingVersion: 2,
@@ -158,7 +158,7 @@ describe('permission mode of a message where the person\'s settings do not open'
       readCurrentAutonomousCheckIn: async () => null,
       getSessionSyncPendingInputServerContractResult: () => contract,
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
-      getMetadata: () => createTestMetadata({ permissionMode: known }),
+      getMetadata: () => createTestMetadata({ permissionMode: known, permissionModeUpdatedAt: toldAt }),
       isModeSealed: () => true,
       getStoredContentCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
       getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
@@ -182,9 +182,21 @@ describe('permission mode of a message where the person\'s settings do not open'
     expect(await admit(own, known, named)).toBe(admitted);
   });
 
-  it.each(Object.entries(others))('never raises the mode for %s', async (_name, sender) => {
-    expect(await admit(sender, 'default', 'yolo')).toBe('default');
-    expect(await admit(sender, 'read-only', 'yolo')).toBe('read-only');
-    expect(await admit(sender, 'read-only', undefined)).toBe('read-only');
+  // A Session that started again after a stop has no word of the guest since: "at 0".
+  it.each([['default', 'yolo', 'yolo'], ['default', 'safe-yolo', 'safe-yolo'], ['read-only', 'yolo', 'yolo'], ['read-only', 'read-only', 'read-only'],
+    ['default', 'read-only', 'read-only'], ['read-only', undefined, 'read-only']] as const)('started again in %s, the guest writes with %s: %s', async (known, named, admitted) => {
+    expect(await admit({ receipt: { ...own.receipt, verifiedPresentUser: true } }, known, named, 0)).toBe(admitted);
   });
+
+  it('goes no higher than the default for a sign-in of the guest that the Home did not verify as a person', async () => {
+    expect(await admit(own, 'default', 'yolo', 0)).toBe('default');
+    expect(await admit(own, 'read-only', 'yolo', 0)).toBe('default');
+  });
+
+  it.each(Object.entries(others).flatMap(([name, sender]) => [[name, sender, 1], [`${name} after a stop`, sender, 0]] as const))(
+    'never raises the mode for %s', async (_name, sender, toldAt) => {
+      expect(await admit(sender, 'default', 'yolo', toldAt)).toBe('default');
+      expect(await admit(sender, 'read-only', 'yolo', toldAt)).toBe('read-only');
+      expect(await admit(sender, 'read-only', undefined, toldAt)).toBe('read-only');
+    });
 });

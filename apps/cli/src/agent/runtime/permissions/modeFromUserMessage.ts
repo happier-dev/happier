@@ -1,4 +1,5 @@
 import { resolvePermissionModeForQueueingUserMessage as resolvePortablePermissionModeForQueueingUserMessage } from '@happier-dev/agent-session-host/sessionInputPermission';
+import type { PermissionIntent } from '@happier-dev/agents';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -19,12 +20,14 @@ export function isTypedByPerson(input: AdmittedInput, receipt: SessionInputAdmis
 
 /**
  * The person of a Session changed its mode, and this computer can't read it in their record: their own message names it.
- * It lifts a stricter mode the Session started in, to 'default' and no higher.
+ * It lifts a stricter mode the Session started in, to 'default' and no higher. In a Session that started again after a
+ * stop, and where they said nothing since, a message the Home verified as theirs lifts it to the mode it names.
  */
-export function readModeLiftedByOwnMessage(input: AdmittedInput, receipt: SessionInputAdmissionReceiptV1, messageMode: unknown, known: PermissionMode): 'default' | undefined {
+export function readModeLiftedByOwnMessage(input: AdmittedInput, receipt: SessionInputAdmissionReceiptV1, messageMode: unknown, known: PermissionMode, startedAgain: boolean): PermissionIntent | undefined {
   if (receipt.sessionRelationship !== 'owner' || !isTypedByPerson(input, receipt)) return undefined;
   const chosen = typeof messageMode === 'string' ? normalizePermissionModeToIntent(messageMode) : undefined;
   const standard = resolvePermissionPrivilegeOrdinal('default')!;
+  if (chosen && startedAgain && receipt.verifiedPresentUser && resolvePermissionPrivilegeOrdinal(chosen)! > resolvePermissionPrivilegeOrdinal(known)!) return chosen;
   return chosen && resolvePermissionPrivilegeOrdinal(known)! < standard && resolvePermissionPrivilegeOrdinal(chosen)! >= standard ? 'default' : undefined;
 }
 

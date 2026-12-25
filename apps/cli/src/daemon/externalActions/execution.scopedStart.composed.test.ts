@@ -198,7 +198,8 @@ it.each([
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     ...(observe ? { observeSessionCommit: true } : {}),
     configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
-      permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
+      // As a Preset that only reads leaves it, when the start itself names no mode.
+      permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } });
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const authentication = { kind: 'account' as const, tokenEpoch: 0 };
   const requestId = 'member-scoped-start';
@@ -292,7 +293,11 @@ it.each([
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
-  if (!byApiToken) expect(JSON.stringify(outcome)).toContain(launchBoundary);
+  if (!byApiToken) {
+    expect(JSON.stringify(outcome)).toContain(launchBoundary);
+    // The launch names the mode itself, so what this Machine keeps of the start holds it too.
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+  }
   else {
     // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.
     expect(JSON.stringify(launches)).toContain('happier:shared-secret:v1:member-secret');

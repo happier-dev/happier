@@ -20,6 +20,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
 import { retainRequesterActionChoices, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { keepScopedSessionPermissionMode } from '@/daemon/sessionRegistry';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -56,9 +57,13 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   const { runtime } = input;
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
-  if (publication.kind === 'runtimeFacts' && publication.facts.actionChoices) {
+  // What their own App or terminal told the runner comes without any other fact.
+  const facts: SessionOwnerRuntimeFacts = publication.kind === 'runtimeFacts' ? publication.facts : {};
+  const { actionChoices: choices, permissionModeIntent, ...others } = facts;
+  if (choices || bootstrap.settingsWithheld && permissionModeIntent && Object.keys(others).length === 0) {
     if (!bootstrap.settingsWithheld || bootstrap.getBoundSessionId() !== input.sessionId || !await input.isTrackedCurrent()) return false;
-    await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, attribution: bootstrap.attribution, choices: publication.facts.actionChoices });
+    if (permissionModeIntent) await keepScopedSessionPermissionMode(input.sessionId, permissionModeIntent.permissionMode);
+    if (choices) await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, attribution: bootstrap.attribution, choices });
     return true;
   }
   if (bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId

@@ -1599,14 +1599,17 @@ the CLI asks for a message in the Session, which opens it again.
 
 That computer can't read the permission mode in the person's record. `keepSessionStartLimits` keeps
 a start mode stricter than `default` for the whole Session, and a reopening starts at no more than
-`default`. The person's own typed message lifts a stricter mode, to `default`. The mode they saved
+`default`. The person's own typed message lifts a stricter mode, to `default`. After a stop, until
+the person said something newer, a message of theirs that the Home verified (`verifiedPresentUser`)
+runs in the mode it names, sealed with the Session's key. The mode they saved
 reaches a running Session with `session.personChoices.follow.v1`, sealed with the Session's key: the
 person's App, or the terminal they signed in to, sends it when they change the mode and with their
 own messages. The Home passes it on only for the Session's owner, and the Session follows it only
 from the person, never from an Agent, a Workflow, somebody who may steer or a paired terminal.
-Known limits: a Session that starts again after a stop runs at no more than `default` until that
-call arrives, and a change made while the computer can't be reached waits for the person's next
-message. A Session whose Role was changed while it ran starts again without a Role, until the
+The daemon keeps a mode followed this way for the next start. Known limits: a Session that somebody
+else's message starts again runs at no more than `default` until the person writes, and a change made
+while the computer can't be reached waits for the person's next message.
+A Session whose Role was changed while it ran starts again without a Role, until the
 person picks one.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation

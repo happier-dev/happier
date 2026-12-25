@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AiLaunchProfileV1Schema } from '@happier-dev/protocol/profiles/read';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
@@ -17,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import type { SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
@@ -79,7 +82,7 @@ describe('reopening a stopped Session of another person', () => {
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
   async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean;
-    role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId' | 'permissionMode'> } = {}) {
+    role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -131,16 +134,47 @@ describe('reopening a stopped Session of another person', () => {
     accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } });
 
   // Somebody else's message may start it, and the person may have chosen a lower mode meanwhile. Their own message names theirs.
-  it.each([['yolo', 'default'], ['safe-yolo', 'default'], ['default', 'default'], ['read-only', 'read-only'], ['plan', 'plan']] as const)(
+  it.each([['yolo', 'default'], ['safe-yolo', 'default'], ['default', 'default'], [undefined, 'default'], ['read-only', 'read-only'], ['plan', 'plan']] as const)(
     'kept %s, starts again in %s', async (permissionMode, startsIn) => {
       const { installationId } = await stopGuestSession({ place: { permissionMode } });
       answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
         admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
       await (await machine()).reconnect();
       expect(started.map(options => options.permissionMode)).toEqual([startsIn]);
-      // Whatever their own App then says is newer.
-      if (startsIn !== permissionMode) expect(started[0]?.permissionModeUpdatedAt).toBe(0);
+      // Whatever their own message or App then says is newer.
+      expect(started[0]?.permissionModeUpdatedAt).toBe(0);
     });
+
+  it("starts again in the mode of the person's Preset when the start named none, whoever's message starts it", async () => {
+    const { projectSessionSpawnStartV1 } = await import('@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1');
+    const { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } = await import('@/daemon/processSupervision/sessionRunnerRespawnDescriptor');
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const key = buildBackendTargetKeyV2(agentTarget);
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Only reads', createdAt: 1, updatedAt: 1,
+      preferredAgentTargetKey: key, defaultPermissionModeByTargetKey: { [key]: 'read-only' } });
+    const prepared = projectSessionSpawnStartV1({ creationKey: 'start', executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/stored/folder' }, agentTarget, profileId: 'preset' },
+    { documents: { preset }, managed: {}, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined });
+    if (!prepared.ok) throw new Error('start refused');
+    const kept = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ directory: '/stored/folder', agentTarget,
+      profileId: 'preset', permissionMode: prepared.input.permissionMode });
+    const { installationId } = await stopGuestSession({ place: { permissionMode: undefined, ...kept } });
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started.map(options => options.permissionMode)).toEqual(['read-only']);
+  });
+
+  it('starts again no higher than the mode its person chose while it ran', async () => {
+    const { installationId } = await stopGuestSession({ place: { permissionMode: 'yolo' }, exiting: true });
+    const { keepScopedSessionPermissionMode, removeSessionMarker, listSessionMarkers } = await import('@/daemon/sessionRegistry');
+    await keepScopedSessionPermissionMode(sessionId, 'read-only');
+    for (const { trackingKey } of await listSessionMarkers()) await removeSessionMarker(trackingKey);
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started.map(options => options.permissionMode)).toEqual(['read-only']);
+  });
 
   // With their sign-in the start already keeps the text of all their Roles, so it isn't stored a second time.
   it.each(['without their sign-in', 'with their sign-in'] as const)('starts it with the Role and notes its person started it with, %s', async sent => {

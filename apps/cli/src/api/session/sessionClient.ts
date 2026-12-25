@@ -9,7 +9,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { applySessionRoleChange, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionRoleChange, createPermissionModeIntentFact, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -5540,6 +5540,7 @@ export class ApiSessionClient extends EventEmitter {
      */
     private async followPersonChoices({ permissionMode, actionChoices }: SessionPersonChoicesV1): Promise<boolean> {
         if (this.hasOwnerMetadataAuthority()) return true;
+        const before = this.metadata?.permissionModeUpdatedAt;
         if (permissionMode) {
             await this.metadataLock.inLock(async () => {
                 if (this.metadata) this.metadata = applyPermissionModeIntentSessionMetadata(this.metadata,
@@ -5547,9 +5548,12 @@ export class ApiSessionClient extends EventEmitter {
             });
             this.emit('metadata-updated');
         }
-        if (!actionChoices) return true;
-        if (!this.ownerRuntimeFactsPublisher) return false;
-        await this.ownerRuntimeFactsPublisher({ actionChoices });
+        // The daemon keeps the mode for the next start.
+        const permissionModeIntent = permissionMode && this.metadata?.permissionModeUpdatedAt !== before
+            ? createPermissionModeIntentFact(permissionMode.mode, permissionMode.updatedAt) : null;
+        if (!actionChoices && !permissionModeIntent) return true;
+        if (!this.ownerRuntimeFactsPublisher) return !actionChoices;
+        await this.ownerRuntimeFactsPublisher({ ...(actionChoices ? { actionChoices } : {}), ...(permissionModeIntent ? { permissionModeIntent } : {}) });
         return true;
     }
 

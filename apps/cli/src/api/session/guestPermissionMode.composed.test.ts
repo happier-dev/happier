@@ -180,6 +180,14 @@ describe('permission mode of a guest whose settings do not open on this computer
             expect(await modeAfterRefresh(client)).toBe(chosen);
         });
 
+        it('has its daemon keep the mode they chose for the next start, once', async () => {
+            const { client } = createGuestClient(withMode(guest, 'yolo'), []);
+            const publish = vi.fn(async () => undefined);
+            client.bindOwnerRuntimeFactsPublisher(publish);
+            for (const _message of ['first', 'second']) expect(await tell(client, mode('read-only'))).toEqual({ ok: true });
+            expect(publish.mock.calls).toEqual([[{ permissionModeIntent: { permissionMode: 'read-only', updatedAt: 10 } }]]);
+        });
+
         it.each([
             ['a program of theirs', { callerAuthority: 'account_automation' }],
             ['their Agent', { callerAuthority: 'present_user', sessionActionOrigin: { v: 1 } }],

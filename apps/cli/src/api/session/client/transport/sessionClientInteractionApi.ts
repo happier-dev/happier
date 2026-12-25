@@ -411,7 +411,8 @@ async function reconcileProtectedPendingInput(params: Readonly<{
                 : undefined;
             const sessionMode = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent ?? 'default';
             const currentSessionPermissionCeiling = runPermissionCeiling
-                ?? (params.modeIsSealed ? readModeLiftedByOwnMessage(request, inputAdmissionReceipt, meta.permissionMode, sessionMode) : undefined)
+                ?? (params.modeIsSealed ? readModeLiftedByOwnMessage(request, inputAdmissionReceipt, meta.permissionMode, sessionMode,
+                    params.metadata?.permissionModeUpdatedAt === 0) : undefined)
                 ?? sessionMode;
             authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt });
         }

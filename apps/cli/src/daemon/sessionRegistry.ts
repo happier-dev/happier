@@ -1,3 +1,4 @@
+import type { PermissionIntent } from '@happier-dev/agents';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -1472,6 +1473,19 @@ export async function updateSessionMarkerHeldAgents(params: Readonly<{
       { preserveHeldAgents: false });
     return true;
   });
+}
+
+/** The person of this running scoped Session chose another permission mode: it starts again from that one. */
+export async function keepScopedSessionPermissionMode(sessionId: string, permissionMode: PermissionIntent): Promise<void> {
+  for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
+    if (happySessionId !== sessionId) continue;
+    await runWithSessionMarkerMutationLock(trackingKey, async () => {
+      const existing = await readSessionMarker(trackingKey);
+      if (!existing?.scopedSessionRequester || !existing.respawn || existing.happySessionId !== sessionId) return;
+      const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
+      await writeSessionMarkerUnlocked({ ...rest, respawn: { ...existing.respawn, permissionMode } });
+    });
+  }
 }
 
 /** Keeps the restart record on the model the runner runs now; false when there is no such record. */
