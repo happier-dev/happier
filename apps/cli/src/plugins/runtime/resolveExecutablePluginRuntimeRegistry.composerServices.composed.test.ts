@@ -384,7 +384,7 @@ describe('declared Composer callback services through admitted runtime compositi
     });
 
     it('uses declared services for neighboring full-context interceptor, event and MCP callbacks', async () => {
-        const subject = await fixture(true);
+        const subject = await fixture(true, true);
         try {
             await subject.registry.activateContributionsOnDemand([
                 { pluginId, family: 'requestInterceptors', localId: 'context' },
@@ -393,7 +393,12 @@ describe('declared Composer callback services through admitted runtime compositi
             const interceptor = subject.registry.requestInterceptors!.find(binding => binding.pluginId === pluginId)!;
             await expect(subject.registry.invokeRequestInterceptor!(interceptor, {
                 method: 'GET', url: 'https://composer.example.test/issue', headers: {},
-            }, new AbortController().signal)).resolves.toMatchObject({
+            }, new AbortController().signal, {
+                // The signed-in person's own Action makes this request.
+                plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: 'read', qualifiedId: `${pluginId}/actions/read` },
+                occurrenceId: 'read', correlationId: 'read', surface: 'cli', signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true, approvalContext: { surface: 'cli', runtimeAccountId: 'composer-fixture-account' },
+            })).resolves.toMatchObject({
                 decision: 'continue', request: { headers: { 'x-fixture-context': marker } },
             });
             const publisher = subject.registry.createPluginEventsService!({ pluginId, pluginVersion: '1.0.0' });

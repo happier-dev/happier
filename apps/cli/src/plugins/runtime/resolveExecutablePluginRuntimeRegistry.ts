@@ -3184,13 +3184,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 : []
         ))),
         activateContributionsOnDemand,
-        readBindings: () => Object.freeze((activatedRegistry.requestInterceptors ?? []).map((binding) => Object.freeze({
+        readBindings: (caller: PluginInvocationServicesSeed) => Object.freeze((activatedRegistry.requestInterceptors ?? []).map((binding) => Object.freeze({
             pluginId: binding.pluginId,
             contribution: binding.contribution,
             invoke: async (
                 request: PluginInterceptedRequest,
                 signal: AbortSignal | undefined,
-            ) => await invokeRequestInterceptor(binding, request, signal),
+            ) => await invokeRequestInterceptor(binding, request, signal, caller),
         }))),
     });
     const stableHttpHost = createStablePluginHttpHost({
@@ -6112,12 +6112,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
         binding: TargetRequestInterceptorBinding,
         request: PluginInterceptedRequest,
         signal: AbortSignal | undefined,
+        caller: PluginInvocationServicesSeed,
     ): Promise<PluginInterceptorResult> {
         const lifetime = createPluginInvocationLifetime(
             composePluginConsumerSignal(binding.pluginId, signal),
         );
         const occurrenceId = readCurrentPluginOccurrenceId(binding.pluginId);
         const sourceCustody = readCurrentPluginSourceCustody(binding.pluginId);
+        // It works for whom the changed request works. A caller that names no Account can be a guest's,
+        // so it stays an unknown Agent caller. A daemon background service names the installed Account.
+        const namesAccount = Boolean(caller.requesterAccount || caller.admittedRequesterAccountId
+            || readAdmittedActionRequesterAccountId(caller.approvalContext, caller.externalActionContext?.externalActionExecutionAuthorization));
         const seed = Object.freeze({
             plugin: Object.freeze({ id: binding.pluginId, version: binding.pluginVersion }),
             contribution: Object.freeze({
@@ -6130,7 +6135,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
             resolveCurrentPluginMaterializationRef: () =>
                 resolveCurrentPluginMaterializationRef(binding.pluginId),
             correlationId: randomUUID(),
-            surface: 'agent' as const,
+            surface: namesAccount ? caller.surface : 'agent' as const,
+            ...(caller.approvalContext ? { approvalContext: caller.approvalContext } : {}),
+            ...(caller.externalActionContext ? { externalActionContext: caller.externalActionContext } : {}),
+            ...(caller.initiatingActionCaller ? { initiatingActionCaller: caller.initiatingActionCaller } : {}),
+            ...(caller.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: caller.admittedRequesterAccountId }),
+            ...(caller.requesterAccount ? { requesterAccount: caller.requesterAccount } : {}),
+            ...(caller.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+            ...(caller.accountUseRefusal ? { accountUseRefusal: caller.accountUseRefusal } : {}),
             signal: lifetime.signal,
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
             isOccurrenceCurrent: () => (

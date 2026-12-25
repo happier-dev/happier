@@ -95,7 +95,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     sharedSaveAdmission?: import('@/plugins/runtime/context/secrets').PluginSharedSaveAdmission;
     /** Host-private binding to a detached Workflow Agent's live controller. */
     workflowActionContext?: WorkflowAgentActionContext;
-    /** Bound only by the canonical daemon background-service lifecycle. */
+    /** Attached to every daemon invocation, a guest's too; it says nothing about whom the work is for. */
     demandBackgroundService?: PluginServices['backgroundServices']['demand'];
     /** Host invocation identity; never projected into the public plugin context. */
     processOwner?: ProcessOwnerRef;

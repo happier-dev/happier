@@ -49,7 +49,7 @@ import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { DeclaredDaemonPluginSecretAdministrationPort } from '../context/secrets';
 import type { ResolvedMcpEndpointDiscoveryResult } from '@/mcp/runtimeTypes';
 import type { TargetPluginInterceptedRequest as PluginInterceptedRequest, TargetPluginInterceptorResult as PluginInterceptorResult, TargetRequestInterceptorBinding } from '../lifecycle/contributions/targetRequestInterceptors';
-import type { AgentInvocationTurnAdmissionWitness, CreateAgentInvocationServices } from '../invocation/services/types';
+import type { AgentInvocationTurnAdmissionWitness, CreateAgentInvocationServices, PluginInvocationServicesSeed } from '../invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { createConnectedAccountContributionRegistry, ConnectedAccountRuntimeLease, ConnectedAccountPortableRuntimeLease } from '../connectedAccounts/contributionRegistry';
 import type { ConnectedAccountHostRuntimeInvoker } from '../connectedAccounts/runtimeInvoker';
@@ -275,6 +275,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         binding: TargetRequestInterceptorBinding,
         request: PluginInterceptedRequest,
         signal: AbortSignal | undefined,
+        /** The invocation whose request is changed. */
+        caller: PluginInvocationServicesSeed,
     ): Promise<PluginInterceptorResult>;
     voiceSpeechProviders?: ReturnType<typeof createTargetVoiceSpeechRegistry>;
     composerReferences?: ReturnType<typeof createTargetComposerReferenceRegistry>;

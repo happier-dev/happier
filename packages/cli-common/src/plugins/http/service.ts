@@ -54,6 +54,11 @@ export type PluginRequestInterceptorRegistryV1 = Readonly<{
     readBindings(): readonly PluginRequestInterceptorBindingV1[];
 }>;
 
+/** The installed interceptors, bound to the invocation whose request they change: they work for whom it works. */
+export type StablePluginHttpInterceptorRegistry<Seed> = Omit<PluginRequestInterceptorRegistryV1, 'readBindings'> & Readonly<{
+    readBindings(caller: Seed): readonly PluginRequestInterceptorBindingV1[];
+}>;
+
 export type CreatePluginHttpServiceParams = Readonly<{
     operationContext?: PluginHttpOperationContext;
     trace?: PluginHttpTrace;
@@ -161,7 +166,7 @@ export type StablePluginHttpHostParams<Seed extends PluginHttpInvocationSeed = P
     operationContext?: PluginHttpOperationContext;
     trace?: PluginHttpTrace;
     adapter: PluginHttpRuntimeAdapter;
-    interceptorRegistry?: PluginRequestInterceptorRegistryV1;
+    interceptorRegistry?: StablePluginHttpInterceptorRegistry<Seed>;
     credentialBindingHost?: StablePluginHttpCredentialBindingHost<Seed, Binding>;
     containsRegisteredSecret?(input: Readonly<{ seed: Seed; value: string }>): boolean;
     purposeHost?: StablePluginHttpPurposeHost<Seed, Binding>;
@@ -169,7 +174,7 @@ export type StablePluginHttpHostParams<Seed extends PluginHttpInvocationSeed = P
 }>;
 
 export type StablePluginHttpBindingPolicy<Seed extends PluginHttpInvocationSeed = PluginHttpInvocationSeed, Binding extends PluginHttpServiceBinding = PluginHttpServiceBinding> = Readonly<{
-    interceptorRegistry?: PluginRequestInterceptorRegistryV1 | null;
+    interceptorRegistry?: StablePluginHttpInterceptorRegistry<Seed> | null;
     credentialBindingHost?: StablePluginHttpCredentialBindingHost<Seed, Binding> | null;
     purposeHost?: StablePluginHttpPurposeHost<Seed, Binding> | null;
 }>;
@@ -811,7 +816,8 @@ export function createStablePluginHttpHost<Seed extends PluginHttpInvocationSeed
             readPrivateCredentialHeaderNames: (request) => (
                 privateCredentialHeaderNamesByRequest.get(request)
             ),
-            ...(interceptorRegistry ? { interceptorRegistry } : {}),
+            ...(interceptorRegistry ? { interceptorRegistry: { ...interceptorRegistry,
+                readBindings: () => interceptorRegistry.readBindings(seed) } } : {}),
             ...(params.containsRegisteredSecret ? {
                 containsRegisteredSecret: (value: string) => params.containsRegisteredSecret!({ seed, value }),
             } : {}),

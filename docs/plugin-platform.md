@@ -2175,6 +2175,10 @@ and headers and may rewrite either, including bound credential headers and the
 request method. Their declarations select which requests invoke them; they do
 not constrain the rewritten destination. The SDK interceptor request remains
 bodyless, and transcript/diagnostic redaction stays with its existing owner.
+In 0.3 development source, an interceptor works for whom the changed request
+works: its services use that request's admitted requester. A guest's request reads
+the guest's own data or is refused, a request of the daemon's own background
+service reads the installed Account's, and a request that names nobody is refused.
 The HTTP service binds host credentials once
 per call through their credential owner. Redirects use the shared release-runtime HTTP policy
 (also exposed through the Home facade): same-origin hops retain
