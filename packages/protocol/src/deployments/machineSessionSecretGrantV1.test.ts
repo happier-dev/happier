@@ -90,6 +90,23 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await open(await seal(cipher(random(32))), sessionCipher)).toBeNull();
     });
 
+    it("keeps the person's Project apart from what else the start brought", async () => {
+        const installation = await recipientKeys();
+        const project = { rows: { workspaceRefs: [] }, secrets: { TOKEN: 'project-sentinel' } };
+        const seal = (kind: 'startProject' | 'startEnvironment') => sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer,
+            subject: subjectFor('session-a', { kind }), installationXWingPublicKey: installation.publicKey,
+            content: kind === 'startProject' ? { kind, project } : { kind, values: { TOKEN: 'typed' } }, randomBytes: random });
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed, sessionCipher: null, issuer };
+        const [own, environment] = [await seal('startProject'), await seal('startEnvironment')];
+        expect(JSON.stringify(own)).not.toContain('project-sentinel');
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: own })).toEqual({ kind: 'startProject', project });
+        // Neither opens under the other's name.
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...own, credential: environment.credential } })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...environment, credential: own.credential } })).toBeNull();
+        expect(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'startProject' })))
+            .not.toBe(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'startEnvironment' })));
+    });
+
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', connected);

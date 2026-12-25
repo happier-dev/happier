@@ -30,6 +30,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     sessionId?: string;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
+    withoutSetup?: ProjectAgentLaunchPreparationInput['withoutSetup'];
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
 }>) {
     const { runtime, ingress } = input;
@@ -119,6 +120,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(environment ? { configEnvironment: environment } : runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
                 ...(runtime.secretEnvironment ? { secretEnvironment: runtime.secretEnvironment } : {}),
                 ...(input.resolveSecretInputs ? { resolveSecretInputs: input.resolveSecretInputs } : {}),
+                ...(input.withoutSetup ? { withoutSetup: true } : {}),
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();

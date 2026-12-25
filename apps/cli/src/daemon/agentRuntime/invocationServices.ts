@@ -68,6 +68,8 @@ import { isAnotherAccountsSession, readSessionAccountId, readTrackedRequester, k
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerProviderTransitionPreparation } from '../spawn/prepareRunnerProviderTransition';
+import { readScopedSessionStartProject } from '../spawn/readScopedSessionStartProject';
+import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { recordRunningModelBinding } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
@@ -1558,6 +1560,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   throw new PluginError({ code: 'project_requester_credentials_unavailable', message: 'Run controller custody is unavailable' });
                 }
                 let installedAccountRuntime: Awaited<ReturnType<ApiMachineClient['resolveProjectFiniteRuntime']>> = null;
+                const scoped = tracked.scopedSessionRequester;
                 const callRunControl = async (method: string) => {
                   if (requester && !await requester.isCurrent()) throw new PluginError({
                     code: 'project_requester_credentials_unavailable', message: 'Run controller custody is unavailable' });
@@ -1588,8 +1591,19 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   } : { followsSessionTurns: true }),
                   ...(nativeLaunchOperation ? { operation: nativeLaunchOperation } : {}),
                   ...(requester ? { requester } : {}),
-                  ...(tracked.scopedSessionRequester ? { scopedSession: { accountId: tracked.scopedSessionRequester.attribution.accountId,
-                    gitIdentity: tracked.scopedSessionRequester.startValues?.gitIdentity } } : {}),
+                  ...(scoped ? { scopedSession: { accountId: scoped.attribution.accountId,
+                    gitIdentity: scoped.startValues?.gitIdentity,
+                    ...(scoped.startValues?.project ? {
+                      startNames: [...Object.keys(tracked.spawnOptions?.environmentVariables ?? {}), ...scoped.startValues.secretEnvironmentNames ?? [],
+                        ...invocationContext.secretReferenceOverlay ? listSecretReferenceOverlayV1BindingNames(invocationContext.secretReferenceOverlay) : []],
+                      readProject: async (projectSignal: AbortSignal) => {
+                        const host = await params.getApiMachineForSessions()?.resolveProjectFiniteRuntime({ signal: projectSignal });
+                        if (!host) throw new PluginError({ code: 'project_finite_execution_unavailable', message: 'Project native launch context is unavailable' });
+                        return { host, requesterIdentity: await resolveIsolationIdentity(projectSignal),
+                          ...await readScopedSessionStartProject({ token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
+                            sessionId, scoped, projectSignal) };
+                      },
+                    } : {}) } } : {}),
                   references: {
                     ...(invocationContext.profileId ? { profileId: invocationContext.profileId } : {}),
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),

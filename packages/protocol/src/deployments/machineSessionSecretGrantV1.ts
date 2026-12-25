@@ -8,6 +8,7 @@ import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { PromptBundleActionEntryV1Schema } from '../prompts/library/promptBundleShapeV1.js';
+import { StartProjectV1Schema } from '../projects/projectAccountRowsV1.js';
 import { SkillSourceFolderNameV1Schema } from '../prompts/library/skills/skillLibraryItemV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
@@ -66,6 +67,8 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */
     z.strictObject({ kind: z.literal('startEnvironment'), values: z.record(z.string().check(z.minLength(1)), z.string()) }),
     z.strictObject({ kind: z.literal('startSkills'), skills: z.array(StartSkillV1Schema).check(z.minLength(1)) }),
+    /** A renewal replaces it whole, so what the person removed is gone. */
+    z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });
@@ -196,8 +199,8 @@ export const SessionSecretGrantResultV1Schema = z.union([
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;
 
 /**
- * The sign-ins one Session on another person's Machine has from its own person, and the installation they are sealed
- * to: what that person's own device needs to seal them again. `null` when there is nothing they may renew.
+ * The sign-ins and the Project one Session on another person's Machine has from its own person, and the installation they
+ * are sealed to: what that person's own device needs to seal them again. `null` when there is nothing they may renew.
  */
 export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictObject({
     lent: z.nullable(z.strictObject({

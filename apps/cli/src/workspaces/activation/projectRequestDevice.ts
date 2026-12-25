@@ -1,5 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -7,10 +8,23 @@ import { createProjectAccountSnapshotMutation, mutateProjectAccountOrganization,
 type Device = Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string; signal?: AbortSignal }>;
 
 /** This computer holds the person's keys, so it opens their rows for work on another person's computer. */
-export async function readProjectRequestRowsOnDevice({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device) {
+async function readRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device) {
   const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({ credentials, serverId,
     ...(signal ? { signal } : {}), selection: { kinds: ['workspace-ref', 'project-organization'] } }));
   return selectProjectRequestRowsV1(rows, machineId);
+}
+const readArtifactOf = ({ credentials, serverHttpBaseUrl, signal }: Device) => (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl,
+  () => createCredentialedAccountArtifactStore(credentials).read(artifactId, { ...(signal ? { signal } : {}) }));
+
+export async function readProjectRequestRowsOnDevice(device: Device, actionId: string) {
+  return await openProjectRequestSetupsV1(actionId, await readRows(device), readArtifactOf(device), device.signal);
+}
+
+/** The person's own Project in the folder where their Session on another person's computer starts. */
+export async function readStartProjectOnDevice(device: Device, directory: string,
+  readSavedSecrets: Parameters<typeof prepareStartProjectV1>[0]['readSavedSecrets']): Promise<PreparedStartProjectV1> {
+  return await prepareStartProjectV1({ rows: await readRows(device), directory, machineId: device.machineId, readSavedSecrets,
+    readArtifact: readArtifactOf(device), signal: device.signal });
 }
 
 /** A started save finishes even when the caller stops waiting: the folder already exists on that computer. */

@@ -1,10 +1,11 @@
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { SessionLentAccountsResponseV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -21,7 +22,20 @@ type StoppedSession = Readonly<{ sessionId: string; encryptionMode?: 'plain' | '
 function readSealedStart({ sessionId, start }: StoppedSession) {
     if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
     const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
-    return named?.length ? { named, machineId: start.ownerMetadata.workspace?.machineId } : null;
+    return { named: named ?? [], machineId: start.ownerMetadata.workspace?.machineId };
+}
+
+/** The person's Project in the Session's folder as it is now, whole: what they removed since is gone. One that can't be read, or has a secret that can't, stays as it was. */
+async function readProjectNow(account: LazyActionAccountContext, { sessionId, start }: StoppedSession, machineId: string, signal?: AbortSignal) {
+    const directory = start?.ownerMetadata.sessionId === sessionId ? start.ownerMetadata.workspace?.path : undefined;
+    if (!directory) return undefined;
+    try {
+        const { project, missingSecrets } = await readStartProjectOnDevice(account, machineId, directory, signal);
+        return missingSecrets.some(({ reason }) => reason === 'unavailable') ? undefined : project;
+    } catch {
+        throwIfAborted(signal);
+        return undefined;
+    }
 }
 
 async function renew(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
@@ -42,8 +56,10 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     const accounts = lent.subjects.flatMap(({ credential }) => credential.kind === 'connectedService'
         && (!sealed || sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential)))
         ? [{ service: credential.service, accountId: credential.accountId }] : []);
-    if (accounts.length === 0) return;
     const { machineId, installationId } = target;
+    const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
+        ? await readProjectNow(account, session, machineId, signal) : undefined;
+    if (accounts.length === 0 && !project) return;
     const readEncryptedSessionRecipient = async () => {
         const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
             accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
@@ -60,13 +76,15 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     if (encrypted === null) return;
     const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? lent.installation.installationXWingPublicKey, 'base64url');
     const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+    const seal = (credential: (typeof lent.subjects)[number]['credential'], content: MachineSessionSecretGrantContentV1) =>
+        sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content,
+            subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential },
+            installationXWingPublicKey, randomBytes: getRandomBytes });
     const grants = [];
-    for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal)) {
-        if (!result.ok) continue;
-        grants.push(await sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content: result.content,
-            subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'connectedService', ...lentAccount } },
-            installationXWingPublicKey, randomBytes: getRandomBytes }));
+    if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal)) {
+        if (result.ok) grants.push(await seal({ kind: 'connectedService', ...lentAccount }, result.content));
     }
+    if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
     if (grants.length === 0) return;
     account.assertCurrent();
     await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
@@ -74,8 +92,8 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
 }
 
 /**
- * A Session on another person's Machine has this person's AI accounts only for as long as their sign-ins last. Before
- * its next start this device reads the accounts it lent at the first one again and seals them for the Session anew.
+ * A Session on another person's Machine has this person's AI accounts only for as long as their sign-ins last, and their
+ * Project as it was. Before its next start this device reads what the first one brought again and seals it for the Session anew.
  * The start itself says what is missing, so a renewal that fails doesn't hold it up.
  */
 export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {

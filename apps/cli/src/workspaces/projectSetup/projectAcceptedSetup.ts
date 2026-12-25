@@ -61,6 +61,10 @@ export async function readAcceptedProjectSetupForProject(input: Readonly<{
     serverHttpBaseUrl: string; signal?: AbortSignal;
     organization?: ProjectAccountOrganizationV1 | null;
 }>): Promise<AcceptedProjectSetupResult> {
+    // An encrypted guest's own device opened it for this request: this computer can't.
+    const sent = input.account.authorization?.requesterAccountProjection?.projectRequestRows?.sent.setups?.find(({ key }) =>
+        key.serverId === input.project.serverId && key.projectKey === input.project.projectId);
+    if (sent?.value.openedSetup) return { ...sent.value.openedSetup, kind: 'ready' };
     const organization = input.organization === undefined ? (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectAccountRows({ ...input.account,
         serverId: input.project.serverId, selection: { key: { kind: 'project-organization', serverId: input.project.serverId,
             projectKey: input.project.projectId } }, signal: input.signal }))).organizations[0]?.value ?? null : input.organization;

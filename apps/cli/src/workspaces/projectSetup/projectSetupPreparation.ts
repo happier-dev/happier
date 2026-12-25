@@ -95,6 +95,8 @@ export type ProjectSetupPreparationInput = Readonly<{
     approvalContext?: ActionExecutorContext;
     /** Unattended checkout destruction consumes remembered lifecycle consent only. */
     requireRememberedConsent?: boolean;
+    /** Nobody asked the person yet about this repository's tools and setup steps: their variables apply, and nothing of it runs. */
+    withoutSetup?: boolean;
     /** The accepted checkout's requester Trust fact for this teardown operation. */
     checkoutTeardownConsent?: ProjectCheckoutTeardownConsent;
     signal?: AbortSignal;
@@ -282,7 +284,7 @@ export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupP
 /** Current-byte review with registered read-only SCM metadata; no environment evaluation, native effects, installation or grant. */
 export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInput,
     presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
-    return reviewProjectEffect(input, presentation, true);
+    return reviewProjectEffect(input, presentation, !input.withoutSetup);
 }
 
 /** A terminal admits its native environment, without setup commands, inputs or consent. */
@@ -308,9 +310,9 @@ async function reviewProjectEffect(input: ProjectSetupPreparationInput,
             project: input.projectAssociation.project, serverHttpBaseUrl: requester.serverHttpBaseUrl,
             signal: input.signal, ...(input.acceptedSetup ? { acceptedSetup: input.acceptedSetup } : {}) });
         const manifest = effectiveDefinition.effectiveManifest;
-        const namespaceRefusal = await readProjectSetupNamespaceRefusal(input, manifest);
+        const namespaceRefusal = input.withoutSetup ? null : await readProjectSetupNamespaceRefusal(input, manifest);
         if (namespaceRefusal) return namespaceRefusal;
-        const toolchainSelection = manifest?.toolchain ?? { kind: 'host' as const };
+        const toolchainSelection = !input.withoutSetup && manifest?.toolchain || { kind: 'host' as const };
         const selectedToolchain = await resolveProjectToolchainSelection({ root, selection: toolchainSelection });
         if (selectedToolchain.kind === 'refused') return refuse(selectedToolchain.code);
         // Unevaluated Nix is a passive inspection fact, not an unsupported

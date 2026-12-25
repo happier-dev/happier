@@ -39,6 +39,7 @@ import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.
 
 import {
     accessSessionSecretGrantsInTx,
+    deleteLeftMachineSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
 } from "./sessionSecretGrants";
 
@@ -413,6 +414,41 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await lent()).toEqual(answer);
         await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
         expect(await lent()).toBeNull();
+    });
+
+    it("lets only the Session's owner renew the Project its start brought, and only where one came along", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const brought = (kind: "startProject" | "startEnvironment", sealedContent: string): MachineSessionSecretGrantV1 =>
+            ({ v: 1, kind: "session", ...target, credential: { kind }, sealedContent });
+        const project = brought("startProject", "sealed-project");
+        const environment = brought("startEnvironment", "sealed-environment");
+        const renewed = { ...project, sealedContent: "sealed-project-renewed" };
+        const lent = (accountId = f.account.id) => inTx(tx => readSessionLentAccountsInTx(tx, { accountId, sessionId: target.sessionId }));
+        const renew = (grants: MachineSessionSecretGrantV1[], accountId = f.account.id, presentUserIssuer = true) => inTx(tx =>
+            accessSessionSecretGrantsInTx(tx, { accountId, presentUserIssuer }, { operation: "set", ...target, grants }));
+        const refused = { ok: false, error: "machine_unavailable" };
+        await seedGrant(environment);
+        expect(await lent()).toBeNull();
+        expect(await renew([renewed])).toEqual(refused);
+
+        await seedGrant(project);
+        const { sealedContent: _sealed, ...subject } = project;
+        expect((await lent())?.subjects).toEqual([subject]);
+        expect(await lent(f.custodian.id)).toBeNull();
+        expect(await renew([renewed], f.custodian.id)).toEqual({ ok: false, error: "session_unavailable" });
+        expect(await renew([renewed], f.account.id, false)).toEqual(refused);
+        // Typed values stay as the start brought them.
+        expect(await renew([renewed, environment])).toEqual(refused);
+        expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
+        // The computer reads the new one whole, beside what else the start brought.
+        expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: expect.arrayContaining([environment, renewed]) });
+
+        await inTx(tx => deleteLeftMachineSessionSecretGrantsInTx(tx, { sessionId: target.sessionId, machineId: "machine-next" }));
+        expect(await lent()).toBeNull();
+        expect(await renew([renewed])).toEqual(refused);
     });
 
     it("refuses a correctly signed read after the Session placement is removed", async () => {

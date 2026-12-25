@@ -40,6 +40,8 @@ import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedSe
 import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { legacyPidSessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { readScopedSessionRequester } from './scopedSessionLaunch';
+import { readScopedSessionStartProject } from './readScopedSessionStartProject';
+import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { createCodexAppServerTurnFailure } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -454,7 +456,16 @@ describe('commitDaemonLaunchSession', () => {
         // The Skills chosen for the Session: the start names all of them, a grant of its own carries the files that could be read.
         const chosenSkills = [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }];
         const startSkill = { skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: 'cHJpdmF0ZS1za2lsbC10ZXh0' }] };
-        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const } : undefined;
+        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
+        // The person's own Project in the folder: the start says that it comes, a grant of its own carries it.
+        const sealProject = (project: StartProjectV1) => sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId }, sessionCipher,
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startProject' } },
+          installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+          content: { kind: 'startProject', project }, randomBytes,
+        });
+        const ownProject = { rows: { workspaceRefs: [] }, secrets: { PROJECT_TOKEN: 'own-project-value', OLD_TOKEN: 'old-project-value' } };
+        let projectGrant = startSecret && await sealProject(ownProject);
         const startSkillsGrant = startSecret && await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startSkills' } },
@@ -586,7 +597,7 @@ describe('commitDaemonLaunchSession', () => {
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : [])] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : [])] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -727,6 +738,7 @@ describe('commitDaemonLaunchSession', () => {
               if (!requester) throw new Error('Expected the kept start');
               expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
               expect(JSON.stringify(requester)).not.toContain(startSkill.files[0]!.contentBase64);
+              expect(JSON.stringify([requester, result.session])).not.toContain('project-value');
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
                 respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });
@@ -748,6 +760,22 @@ describe('commitDaemonLaunchSession', () => {
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
+                if (startSecret) {
+                  // Every launch reads the Project as the person's device sealed it last: what they removed is gone.
+                  const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
+                  const read = async () => (await readScopedSessionStartProject(home, sessionId, requester)).project;
+                  expect(await read()).toEqual(ownProject);
+                  const renewed = { rows: { workspaceRefs: [] }, secrets: { PROJECT_TOKEN: 'changed-project-value' } };
+                  projectGrant = await sealProject(renewed);
+                  expect(await read()).toEqual(renewed);
+                  // Without it nothing starts, and the person learns what to do.
+                  projectGrant = undefined;
+                  const missing = { code: 'project_account_rows_unavailable', message: expect.stringContaining('Open the Session in the App') };
+                  await expect(read()).rejects.toMatchObject(missing);
+                  expect(await reopen(seal(ownKey))).toMatchObject({ ok: false, result: { errorDetail: missing } });
+                  projectGrant = await sealProject(renewed);
+                  failedStarts.pop();
+                }
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
                 expect(failedStarts).toHaveLength(5);

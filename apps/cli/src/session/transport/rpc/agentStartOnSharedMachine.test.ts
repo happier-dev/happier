@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -81,6 +82,8 @@ it.each([
   const sent: unknown[] = [];
   const births: unknown[] = [];
   home.post.mockImplementation(async (address: string, body: unknown) => {
+    // Bob has no Project in that folder.
+    if (new URL(address).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (address.endsWith('/execution-authorization')) {
       asked.push(body);

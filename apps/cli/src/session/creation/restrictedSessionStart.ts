@@ -1,6 +1,7 @@
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -13,6 +14,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 export async function prepareRestrictedSessionStart(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  serverIdentityId: string;
   /** The Machine this start is addressed to. */
   machineId?: string;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
@@ -55,6 +57,19 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     signal?.throwIfAborted();
     return projectRequesterRolesV1({ ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
       ...(inventory.status === 'fulfilled' ? { inventory: inventory.value } : {}) });
+  };
+  const readSecrets = async (refs: readonly string[]) => {
+    const operationContext = await readOperation();
+    const [{ readSavedSecretMaterializerForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+      import('@/settings/secrets/savedSecretCatalogRead'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+    const { materializer, snapshot } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
+      expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal,
+      references: refs.map(ref => ({ ref, required: false })) }));
+    const own = new Set(snapshot.savedSecretResources?.flatMap(resource => resource.relationship === 'owner' ? [formatSharedSavedSecretRefV1(resource.resourceId)] : []));
+    return new Map(refs.flatMap(ref => {
+      const resolved = materializer.resolve(ref);
+      return resolved.status === 'ready' ? [[ref, { value: resolved.value, own: own.has(ref) }] as const] : [];
+    }));
   };
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
@@ -112,18 +127,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
         resourceIds, signal, isCurrent: input.isCurrent });
     },
-    readSavedSecretValues: async refs => {
-      const operationContext = await readOperation();
-      const [{ readSavedSecretMaterializerForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([
-        import('@/settings/secrets/savedSecretCatalogRead'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
-      const { materializer } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
-        expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal,
-        references: refs.map(ref => ({ ref, required: false })) }));
-      return new Map(refs.flatMap(ref => {
-        const resolved = materializer.resolve(ref);
-        return resolved.status === 'ready' ? [[ref, resolved.value] as const] : [];
-      }));
-    },
+    readSavedSecretValues: async refs => new Map([...await readSecrets(refs)].map(([ref, { value }]) => [ref, value])),
     readSkillArtifact: async skillId => {
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));
@@ -163,6 +167,11 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         resolveCliPromptStackSystemAppendBlocks({ ...layers, credentials, operationContext, signal }));
     },
     readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
+    readStartProject: async directory => {
+      const { readStartProjectOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
+      return await readStartProjectOnDevice({ credentials, serverId: input.serverIdentityId, serverHttpBaseUrl, machineId: input.machineId ?? '',
+        ...(signal ? { signal } : {}) }, directory, readSecrets);
+    },
     readPoolAccount: async group => {
       const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
       const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({

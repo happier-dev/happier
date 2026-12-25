@@ -39,6 +39,7 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
         manifest: import('@happier-dev/protocol/workspaces/projectSetup/projectManifestV1').ProjectManifestV1 | null) => Promise<Readonly<Record<string, string>>>;
     approvalContext?: ProjectSetupPreparationInput['approvalContext'];
     successHomeDir?: string;
+    withoutSetup?: ProjectSetupPreparationInput['withoutSetup'];
     platform?: ProjectSetupPreparationInput['platform'];
     signal?: AbortSignal;
 }>;
@@ -117,6 +118,7 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
                 ...(secretInputs.environmentBindings ? { environmentBindings: secretInputs.environmentBindings } : {}),
                 ...(input.configEnvironment ? { configEnvironment: input.configEnvironment } : {}),
                 ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
+                ...(input.withoutSetup ? { withoutSetup: true } : {}),
                 ...(input.signal ? { signal: input.signal } : {}),
             };
             input.onPhase?.('setup_preparation');

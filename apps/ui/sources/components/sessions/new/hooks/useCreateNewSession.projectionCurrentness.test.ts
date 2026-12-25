@@ -19,6 +19,7 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { createNewSessionPromptStore } from './screenModel/newSessionPromptStore';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -248,6 +249,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             if (managedDeleteSettings) return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: managedDeleteSettings } }, version: 1 });
             return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
         }
+        if (requestUrl.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
         if (requestUrl.pathname === '/v1/account/entity-rows/connected-accounts/purposes') {
             if (init?.method !== 'POST') purposeRowReadCount += 1;
             if (purposeRowForbidden) return Response.json({ error: 'forbidden' }, { status: 403 });

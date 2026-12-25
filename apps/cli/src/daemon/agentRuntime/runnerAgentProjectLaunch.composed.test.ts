@@ -50,7 +50,8 @@ import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
-import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema, type StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -403,15 +404,28 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
-    async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>) {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest', gitIdentity },
+    async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>> }>) {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest', gitIdentity,
+        ...(brought ? { startNames: brought.startNames, readProject: async () => {
+          // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
+          const host = await factory({ operationRuntime, terminalSessions }, { signal });
+          if (!host) throw new Error('Missing installed runtime');
+          const http = { accountId: 'guest', serverId: 'session-home', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
+            serverIdentityId: 'session-home-identity', serverHttpBaseUrl: 'https://session-home.test', createRequestHeaders: async () => ({}) };
+          return { host, project: brought.project, authorization: { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root',
+            binding: { accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'session-home-identity', machineId: 'machine',
+              custodianAccountId: 'custodian', installationId: f.installation.installationId, actionId: 'session.spawn_new', requestId: 'guest-start',
+              requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'e2ee' } }),
+            requesterHttpProjection: http } };
+        } } : {}) },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
         resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
       onTestFinished(() => admitted.disposeProjectAgentLaunch());
       const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
         resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
         prepareAgentNativeLaunch: admitted.prepareAgentNativeLaunch });
-      return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd, ...(brought?.env ? { env: brought.env } : {}) },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     projectLaunchContext: { requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent }, isCurrent: () => true,
@@ -1082,6 +1096,39 @@ it("starts a background Run of a person whose Account stays closed here without 
   expect(authorized.env).not.toHaveProperty('NATIVE');
   expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
   expect(h.nativeEffects()).toBe(0);
+});
+
+it("gives another person's scoped Session their own Project of the folder, and none of its owner's", async () => {
+  const h = await harness({ projectSecret: 'saved', setup: true });
+  const readsBefore = h.accountReadTokens().length;
+  const guestProject = (secrets?: Record<string, string>): StartProjectV1 => ({ rows: {
+    workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }],
+    setups: [{ key: { kind: 'project-organization', serverId: 'session-home', projectKey: 'guest-project' }, value: {} }] },
+    ...(secrets ? { secrets } : {}) });
+  const guest = await h.launchScopedSession({ name: 'Guest Person', email: 'guest@example.test' }, { project: guestProject({ TOKEN: 'guest-value' }) });
+  onTestFinished(() => guest.release());
+  expect(guest.env).toMatchObject({ TOKEN: 'guest-value', GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test' });
+  // Nobody asked the guest about this repository's tools and setup steps yet, so nothing of it runs.
+  expect(guest.env).not.toHaveProperty('NATIVE');
+  expect(h.nativeEffects()).toBe(0);
+  expect(h.spawned).toEqual([]);
+
+  // What this start sets for a variable wins over the Project's secret, also when that one didn't come along.
+  const chosen = await h.launchScopedSession(undefined, { project: guestProject({ TOKEN: 'guest-value' }), startNames: ['TOKEN'], env: { TOKEN: 'start-value' } });
+  onTestFinished(() => chosen.release());
+  expect(chosen.env.TOKEN).toBe('start-value');
+  const onlyStart = await h.launchScopedSession(undefined, { project: guestProject(), startNames: ['TOKEN'], env: { TOKEN: 'start-value' } });
+  onTestFinished(() => onlyStart.release());
+  expect(onlyStart.env.TOKEN).toBe('start-value');
+
+  // A required one that didn't come along is never filled from the computer owner's Project.
+  await expect(h.launchScopedSession(undefined, { project: guestProject() })).rejects.toMatchObject({ code: 'project_environment_binding_unavailable' });
+  expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
+
+  // The guest's folder is another one: the Session starts without a Project.
+  const elsewhere = await h.launchScopedSession(undefined, { project: { rows: { workspaceRefs: [{ ...guestProject().rows.workspaceRefs[0]!, rootPath: '/elsewhere' }] } } });
+  onTestFinished(() => elsewhere.release());
+  expect(elsewhere.env).not.toHaveProperty('TOKEN');
 });
 
 it('refuses missing private Session custody before resolving a custodian Project runtime', async () => {

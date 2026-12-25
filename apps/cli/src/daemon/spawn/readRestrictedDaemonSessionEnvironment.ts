@@ -1,6 +1,7 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -38,14 +39,19 @@ export type RestrictedDaemonSessionTeamModel = Readonly<{
   material?: TeamGrantContent['payload'];
 }>;
 
-/** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, and the Skills chosen for the Session. */
+/** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, the Skills chosen for the Session, and the person's Project. */
 export type RestrictedDaemonSessionGrants = Readonly<{
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
   teamModel?: RestrictedDaemonSessionTeamModel;
   startSkills?: StartSkills;
+  startProject?: StartProjectV1;
 }>;
+
+/** The start says that the person's Project comes along, and it isn't there. Their App brings it when they open the Session. */
+export const startProjectMissing = { code: 'project_account_rows_unavailable',
+  message: "The settings of your Project aren't on this computer. Open the Session in the App to bring them." } as const;
 
 /** One read of the new Session's grants: every selected Saved Secret and connected account, or `null` when any is missing. */
 export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
@@ -64,22 +70,27 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   suppliedSecretNames: readonly string[];
   /** The Skills the start names; those with a version bring their files in one grant. */
   chosenSkills: StartSkills['chosen'];
+  /** The start brought the person's own Project, delivered as this Session's own grant. */
+  bringsProject: boolean;
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
-}>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
+}>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
+  | Readonly<{ projectMissing: true }> | null> {
   const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
   const startEnvironment = { kind: 'startEnvironment' as const };
   const startSkills = { kind: 'startSkills' as const };
+  const startProject = { kind: 'startProject' as const };
   const bringsSkills = chosenSkills.some(skill => skill.digest !== undefined);
   const purposePicks = teamSelection.filter((entry): entry is TeamPurposeSelection => entry.pick.slot.kind === 'connected_service_purpose');
   const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
   const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
-    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : [])];
+    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
+    ...(input.bringsProject ? [startProject] : [])];
   const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
@@ -115,7 +126,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     if (teamModel?.direct && modelMaterial?.kind !== 'teamCredential') return null;
     const skills = bringsSkills ? open(startSkills) : undefined;
     if (bringsSkills && skills?.kind !== 'startSkills') return null;
+    const project = input.bringsProject ? open(startProject) : undefined;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
+      ...(project?.kind === 'startProject' ? { startProject: project.project } : {}),
       ...(teamModel ? { teamModel: { binding: teamModel.pick,
         ...(modelMaterial?.kind === 'teamCredential' ? { material: modelMaterial.payload } : {}) } } : {}),
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
@@ -171,9 +184,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
       if (grants && 'withheld' in grants) return grants;
-      const opened = grants && readSelectedGrants(grants);
-      const selected = opened && await readRecordedModel(opened, readSignal);
-      if (selected || publicationBeforeRead || !canAwaitPublication) return selected;
+      const opened = grants && ('projectMissing' in grants ? grants : readSelectedGrants(grants));
+      const selected = opened && !('projectMissing' in opened) ? await readRecordedModel(opened, readSignal) : opened;
+      if (selected && !('projectMissing' in selected) || publicationBeforeRead || !canAwaitPublication) return selected;
       if (observed !== reading) continue;
       await new Promise<void>(resolve => {
         const resume = () => {

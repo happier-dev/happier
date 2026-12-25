@@ -20,6 +20,9 @@ import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environ
 import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import type { StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
+import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
+import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
@@ -90,6 +93,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   prompts: z.optional(RestrictedStartPromptsV1Schema),
   /** The person's own name for commits. A name set in the repository still wins. */
   gitIdentity: z.optional(ScmGitIdentitySchema),
+  /** The Session's `startProject` grant brings the person's own Project in its folder. */
+  project: z.optional(z.literal(true)),
   /** For a Session that moves here: what its person's own computer would know when it writes the Agent's recap. */
   recap: z.optional(z.strictObject({
     maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
@@ -111,6 +116,8 @@ export type PreparedRestrictedSessionStartV1 = Readonly<{
   secretEnvironment?: Readonly<Record<string, string>>;
   /** The files of the Skills in `startValues.skills` that have a version. They leave this device only as the Session's `startSkills` grant. */
   startSkills?: readonly StartSkillV1[];
+  /** The person's own Project in the start's folder. It leaves this device only as the Session's `startProject` grant. */
+  startProject?: StartProjectV1;
   /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool, or no
    *  account and the person has a default for this Agent. */
   connectedServices?: ConnectedServiceBindingsV2;
@@ -233,6 +240,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
   readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
   readGitIdentity(): Promise<ScmGitIdentity | null>;
+  /** This person's own Project in this folder of the addressed Machine. */
+  readStartProject(directory: string): Promise<PreparedStartProjectV1>;
 } & RestrictedStartPromptPortsV1>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -419,18 +428,36 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
   // Without it the Session starts all the same, and Git asks for a name at the first commit.
   const gitIdentity = await input.readGitIdentity().catch(() => null);
+  let startProject: StartProjectV1 | undefined;
+  if (spawnInput.directory?.kind === 'path') {
+    let prepared: PreparedStartProjectV1;
+    try {
+      prepared = await input.readStartProject(spawnInput.directory.path);
+    } catch (error) {
+      const unopened = error instanceof Error && 'code' in error && error.code === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1;
+      return refuse(unopened ? PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 : 'project_account_rows_unavailable',
+        "Your Project in this folder can't be read now, so the Session wasn't started.", {});
+    }
+    // What this start selects for a variable goes before the Project's own secret.
+    const undelivered = prepared.missingSecrets.find(({ name }) => readSelectedRef(name) === undefined
+      && !Object.hasOwn(secretEnvironment, name) && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name));
+    if (undelivered) return refuseSavedSecret(undelivered.name, undelivered.reason);
+    if (prepared.project.rows.setups) startProject = prepared.project;
+  }
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 
   return { ok: true,
     ...(startSkills.length > 0 ? { startSkills } : {}),
+    ...(startProject ? { startProject } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity || startProject ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
       ...(prompts ? { prompts } : {}),
       ...(gitIdentity ? { gitIdentity } : {}),
+      ...(startProject ? { project: true } : {}),
       ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, rule, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}), ...(rule ? { rule } : {}) })) } : {}),
       ...(skillsIncomplete ? { skillsIncomplete } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };

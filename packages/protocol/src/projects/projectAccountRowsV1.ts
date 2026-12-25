@@ -8,7 +8,7 @@ import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { ProjectAtmosphereSchema } from '../account/settings/homeAtmosphere.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
-import { ProjectSetupSelectionV1Schema, ProjectSetupContentRefV1Schema } from './projectSetupV1.js';
+import { ProjectSetupSelectionV1Schema, ProjectSetupContentRefV1Schema, ProjectSetupContentV1Schema } from './projectSetupV1.js';
 import { ProjectSessionDefaultsV1Schema } from './projectSessionDefaultsV1.js';
 export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 
@@ -85,9 +85,18 @@ export type ProjectAccountWorkspaceRefV1 = z.infer<typeof ProjectAccountWorkspac
 export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
     workspaceRefs: z.array(ProjectAccountWorkspaceRefV1Schema),
     setups: z.optional(z.array(z.strictObject({ key: ProjectAccountOrganizationKeyV1Schema,
-        value: z.pick(ProjectAccountOrganizationV1Schema, { setupSelection: true, setupContent: true, environmentBindings: true }) }))),
+        value: z.extend(z.pick(ProjectAccountOrganizationV1Schema, { setupSelection: true, setupContent: true, environmentBindings: true }), {
+            /** What `setupContent` points to. That computer can't open the document, so the person's device did. */
+            openedSetup: z.optional(z.omit(ProjectSetupContentV1Schema, { kind: true })),
+        }) }))),
 }));
 export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;
+/** The one Project a Session on another person's computer works in, as its person has it, with the values of the secrets it names by variable. */
+export const StartProjectV1Schema = lazyDefinition(() => z.strictObject({
+    rows: ProjectRequestRowsV1Schema,
+    secrets: z.optional(z.record(z.string().check(z.minLength(1)), z.string())),
+}));
+export type StartProjectV1 = z.infer<typeof StartProjectV1Schema>;
 export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ key: ProjectAccountWorkspaceRefKeyV1Schema, value: ProjectAccountWorkspaceRefV1Schema })
         .check(z.refine(payload => payload.key.id === payload.value.id && payload.key.serverId === payload.value.serverId, 'Workspace row identity mismatch')),

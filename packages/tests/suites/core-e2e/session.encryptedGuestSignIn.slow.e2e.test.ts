@@ -1,11 +1,13 @@
 // @happier-test-preparation host-native
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -14,6 +16,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -24,6 +27,7 @@ import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -71,6 +75,31 @@ async function connectAccount(baseUrl: string, person: Person) {
   expect(saved.status, JSON.stringify(saved.data)).toBe(200);
   return { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(SERVICE)]:
     { source: 'connected', selection: 'profile', profileId: ref.accountId } } };
+}
+
+/** One person's own Project in a folder of the computer: the variables it names, each filled from a secret of theirs unless it has no value. */
+async function giveProject(baseUrl: string, person: Person, target: Readonly<{ serverId: string; machineId: string }>, path: string, variables: Readonly<Record<string, string | null>>) {
+  const opened = OpenProjectResultV1Schema.parse(await accept(person, 'projects.open', { ...target,
+    source: { kind: 'folder', path }, materialization: { kind: 'attach' } }));
+  if (opened.kind !== 'opened' || !opened.facts?.projectKey) throw new Error(`Project open: ${opened.kind}`);
+  const projectRef = { serverId: opened.workspace.serverId, projectKey: opened.facts.projectKey };
+  const change = async (actionId: ActionId, input: Readonly<Record<string, unknown>>) => {
+    const changed = await accept(person, actionId, { projectRef, expectedRevision: await person.readProjectOrganizationRevision(projectRef), ...input });
+    expect(changed, `${actionId}: ${JSON.stringify(changed)}`).toMatchObject({ ok: true });
+  };
+  const bind = (name: string, reference: Readonly<{ ref: string; revision: number }> | null) =>
+    change('projects.organization.update', { environmentBinding: { name, reference } });
+  await change('projects.setup.set', { workspace: opened.workspace, intent: { kind: 'personal', setupOverrides: { version: 1,
+    environmentVariables: Object.keys(variables).map(name => ({ name, kind: 'secret', required: name !== 'SHOP_LATER_GONE' })) } } });
+  for (const [name, value] of Object.entries(variables)) {
+    if (value === null) continue;
+    const resourceId = randomUUID();
+    const secret = SharedSavedSecretMutationOutputV1Schema.parse(await accept(person, 'secrets.shared.create',
+      await prepareSavedSecretResourceCreateForOperation({ credentials: person.credentials, accountId: accountIdOf(person), accountMode: 'e2ee',
+        resourceId, displayName: name, kind: 'token', value, serverHttpBaseUrl: baseUrl })));
+    await bind(name, { ref: formatSharedSavedSecretRefV1(resourceId), revision: secret.revision });
+  }
+  return { remove: (name: string) => bind(name, null) };
 }
 
 async function filesContaining(directory: string, values: readonly string[]) {
@@ -128,10 +157,10 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
     if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
     return settled.result;
   };
-  const start = async () => {
+  const start = async (input: Readonly<Record<string, unknown>> = {}) => {
     const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, await execute('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
-      approvalProfileId: null, connectedServices, terminal: { mode: 'plain' } }));
+      approvalProfileId: null, connectedServices, terminal: { mode: 'plain' }, ...input }));
     const session = started.ok ? SessionSpawnNewActionResultV1Schema.safeParse(started.result).data : undefined;
     if (session?.type !== 'success') throw new Error(`Session start: ${JSON.stringify(started)}`);
     return session.sessionId;
@@ -143,6 +172,14 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
   const shared = await shareComputer('echo-user-text');
   const { fixture, owner, guest, agent, machine } = shared;
   const answered = async (text: string) => fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+
+  // Both have a Project for the same folder of that computer, each with secrets of their own.
+  const shop = join(machine.workspaceDir, 'shop');
+  await mkdir(shop);
+  const { baseUrl } = fixture.server;
+  const own = { SHOP_TOKEN: `guest-shop-${randomUUID()}`, SHOP_LATER_GONE: `guest-gone-${randomUUID()}` };
+  const guestProject = await giveProject(baseUrl, guest, machine.target, shop, { ...own, SHOP_FROM_START: null });
+  await giveProject(baseUrl, owner, machine.target, shop, { SHOP_TOKEN: `owner-shop-${randomUUID()}`, SHOP_OWNER_ONLY: `owner-only-${randomUUID()}` });
 
   await guest.withPersonActionClient(async execute => {
     const { act, start } = guestCalls(execute, shared);
@@ -163,12 +200,30 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
       });
     };
 
+    // What the Agent of a Session was started with, in its own words.
+    const agentHas = async (sessionId: string, name: string, value: string | undefined) => {
+      const said = async () => JSON.stringify(await act('session.transcript.get', { sessionId })).split(`said ${value}`).length;
+      const before = await said();
+      await act('session.message.send', { sessionId, message: `say environment ${name}`, reply: 'none' });
+      await waitFor(async () => await said() > before, { timeoutMs: 60_000, context: `${name} of the Agent` });
+    };
+    const inShop = await start({ directory: { kind: 'path', path: shop }, environmentVariables: { SHOP_FROM_START: 'typed-for-this-start' } });
+    await agentHas(inShop, 'SHOP_TOKEN', own.SHOP_TOKEN);
+    await agentHas(inShop, 'SHOP_LATER_GONE', own.SHOP_LATER_GONE);
+    await agentHas(inShop, 'SHOP_FROM_START', 'typed-for-this-start');
+    await agentHas(inShop, 'SHOP_OWNER_ONLY', undefined);
+    await guestProject.remove('SHOP_LATER_GONE');
+
     const sessionId = await start();
     await say(sessionId, `guest-first-${randomUUID()}`);
     await delegate(sessionId);
 
     await machine.restart();
     await say(sessionId, `guest-later-${randomUUID()}`);
+    // The App brought their Project as it is now, so the variable they removed is gone and the others are there.
+    await agentHas(inShop, 'SHOP_LATER_GONE', undefined);
+    await agentHas(inShop, 'SHOP_TOKEN', own.SHOP_TOKEN);
+    await agentHas(inShop, 'SHOP_FROM_START', 'typed-for-this-start');
     // Their message opened the Session again with the account they lent, so its background Agents work again too.
     await delegate(sessionId);
 

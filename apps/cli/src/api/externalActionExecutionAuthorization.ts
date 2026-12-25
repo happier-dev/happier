@@ -1860,7 +1860,7 @@ async function prepareOriginalAccountAction(
     try {
       const { prepareRestrictedSessionStart } = await import('@/session/creation/restrictedSessionStart');
       const prepared = await phase('restricted_session_start', () => prepareRestrictedSessionStart({ credentials: input.credentials,
-        serverHttpBaseUrl: homeUrl, machineId: receiverMachineId, spawnInput: sessionInput.data,
+        serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId!, machineId: receiverMachineId, spawnInput: sessionInput.data,
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent, ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
@@ -1978,7 +1978,8 @@ async function prepareOriginalAccountAction(
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
       const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(approvedAsk?.actionId ?? actionId)
         ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
-          serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
+          serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
+          approvedAsk?.actionId ?? actionId) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
@@ -2555,6 +2556,7 @@ async function prepareOriginalAccountAction(
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
             const startSecrets = restrictedStart?.secretEnvironment;
             const startSkills = restrictedStart?.startSkills;
+            const startProject = restrictedStart?.startProject;
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourcesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
             const readSelectedMaterials = () => withExactSavedSecretResourcesForOperation({
@@ -2579,6 +2581,8 @@ async function prepareOriginalAccountAction(
                 open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets }) }] : []),
               ...(startSkills ? [{ credential: { kind: 'startSkills' as const },
                 open: async () => ({ kind: 'startSkills' as const, skills: [...startSkills] }) }] : []),
+              ...(startProject ? [{ credential: { kind: 'startProject' as const },
+                open: async () => ({ kind: 'startProject' as const, project: startProject }) }] : []),
               ...lentConnectedServices, ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
                 await checkCurrent();
                 const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');

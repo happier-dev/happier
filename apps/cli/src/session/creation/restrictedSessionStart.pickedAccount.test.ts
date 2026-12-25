@@ -46,7 +46,7 @@ it('prepares a start on another person\'s Machine with the pool\'s current accou
       endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }] }] });
 
   const second = { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'second' } } };
-  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, machineId: 'alice-machine', isCurrent: async () => true,
+  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'alice-machine', isCurrent: async () => true,
     spawnInput: { modelSelection: { v: 2, updatedAt: 1, ref }, connectedServices: { v: 2, bindingsByServiceId: {
       'happier.agent.muse/muse-account': { source: 'connected', selection: 'group', groupId: 'pool' } } } },
   })).resolves.toMatchObject({ ok: true, connectedServices: second,

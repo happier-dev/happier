@@ -34,6 +34,7 @@ const start = ({ selectedProviderConnection: selected }: ReturnType<typeof selec
   selectProviderConnection: async () => ({ ok: true, selectedProviderConnection: selected }),
   readSavedSecretRevisions: async ids => new Map(ids.map(id => [id, 3])), readSavedSecretValues: async () => new Map(),
   readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readGitIdentity: async () => null,
+  readStartProject: async () => ({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] }),
   readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
 });
 

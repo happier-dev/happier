@@ -88,7 +88,7 @@ import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/a
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
-import { readProjectRequestRowsOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import { readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -963,6 +963,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
+    let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
@@ -991,6 +992,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             },
             ...createUiStartPromptPorts(account, params.signal),
             readGitIdentity: async () => (await account.readSettings()).scmGitIdentity,
+            readStartProject: directory => readStartProjectOnDevice(account, spawnMachineId, directory, params.signal),
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });
@@ -1000,6 +1002,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         restrictedStartValues = params.movesSession ? { ...prepared.startValues, recap: params.movesSession.recap } : prepared.startValues;
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
+        startProject = prepared.startProject;
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const published = { observeSessionCommit: true as const,
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
@@ -1088,7 +1091,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const settings = resolveExecutorActionsSettingsV1(requesterSettings);
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 && readsProjectRequestRowsV1(params.approvedAsk?.actionId ?? binding.actionId)
-                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, params.signal) : undefined;
+                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, params.approvedAsk?.actionId ?? binding.actionId, params.signal) : undefined;
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
                 authentication: binding.authentication, context: params.requesterContext ?? {
@@ -1619,6 +1622,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
                 const values = startSecrets;
                 const skills = startSkills;
+                const project = startProject;
                 await publishRestrictedSpawnSessionV1({
                     authorization, installation, sessionId,
                     dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes: getRandomBytes,
@@ -1633,6 +1637,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         open: async () => ({ kind: 'startEnvironment' as const, values }) }] : []),
                     ...(skills ? [{ credential: { kind: 'startSkills' as const },
                         open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
+                    ...(project ? [{ credential: { kind: 'startProject' as const },
+                        open: async () => ({ kind: 'startProject' as const, project }) }] : []),
                     ...lentConnectedServices, ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
                         const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
                             (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority')).material });

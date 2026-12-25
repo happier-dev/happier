@@ -101,6 +101,11 @@ details; this list is the overview.
   uses there.** Your own device opens them and sends their text with the start, sealed
   to that computer. The Home can't read it. Memory stays out when it is off for the
   Session.
+- **The owner of somebody else's computer can also read the settings and secrets of the Project
+  your Session works in there.** Your device sends that one Project's setup, with the values of your
+  own secrets it uses, sealed to that computer in the Session's `startProject` grant. A secret
+  somebody else shared with you stays out. The App sends the newest state at each reopening;
+  a wake from the CLI uses the state of the last App opening.
 - **The services a Project declares, on somebody else's computer.** The Home can see their
   names and whether they run, not their commands.
 - **Which triggers are renewed after you replace a cloud key is the Home's answer.** With

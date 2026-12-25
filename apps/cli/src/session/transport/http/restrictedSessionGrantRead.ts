@@ -24,7 +24,8 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
-}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
+}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
+  | Readonly<{ projectMissing: true }> | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -55,7 +56,9 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
   const opened = new Map<string, MachineSessionSecretGrantContentV1>();
   if (asked.size === 0) return opened;
-  if ([...asked].some(key => grants.get(key)?.length !== 1)) return null;
+  const missing = input.credentials.filter(credential => grants.get(subjectKey(credential))?.length !== 1);
+  // The person's device can bring their Project again, so the caller learns when it is all that is missing.
+  if (missing.length > 0) return missing.every(({ kind }) => kind === 'startProject') ? { projectMissing: true } : null;
   const sessionCipher = await input.readSessionCipher();
   if (sessionCipher === undefined) return null;
   for (const credential of input.credentials) {

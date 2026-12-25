@@ -6,8 +6,10 @@ import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKey
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
 import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProjectV1.js';
-import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1 } from './projectAccountRowsV1.js';
+import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
 
 /**
  * Another person's computer can't open an encrypted person's Project rows. Their own device sends the
@@ -32,6 +34,68 @@ export function selectProjectRequestRowsV1(rows: Readonly<{
         ...(environmentBindings ? { environmentBindings } : {}) } }] : []);
   return { workspaceRefs: here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref)),
     ...(setups.length ? { setups } : {}) };
+}
+
+type SetupPorts = Readonly<{ readArtifact(artifactId: string): Promise<ProjectSetupArtifactV1 | null>; signal?: AbortSignal | undefined }>;
+type RequestSetup = NonNullable<ProjectRequestRowsV1['setups']>[number];
+
+async function openSetup(setup: RequestSetup, ports: SetupPorts): Promise<RequestSetup> {
+  if (!setup.value.setupContent) return setup;
+  const read = await readAcceptedProjectSetupV1({ ...setup.value, ...ports });
+  if (read.kind !== 'ready') return setup;
+  const { kind: _kind, ...openedSetup } = read;
+  return { ...setup, value: { ...setup.value, openedSetup } };
+}
+
+/** Adds the setup the person saved for each Project, which only their own device can open. One it can't read stays closed, and that computer says so. */
+export async function openProjectRequestSetupsV1(actionId: string, rows: ProjectRequestRowsV1, readArtifact: SetupPorts['readArtifact'],
+  signal?: AbortSignal): Promise<ProjectRequestRowsV1> {
+  // A list of terminals starts nothing.
+  if (!rows.setups || actionId === 'machines.terminal.list') return rows;
+  return { ...rows, setups: await Promise.all(rows.setups.map(setup => openSetup(setup, { readArtifact, signal }))) };
+}
+
+export type PreparedStartProjectV1 = Readonly<{
+  /** For the Session's `startProject` grant. Without `rows.setups` the Project brings nothing of the person's own. */
+  project: StartProjectV1;
+  /** The variables whose saved secret doesn't come along: it can't be read now, or it isn't one the person may give to another person's computer. */
+  missingSecrets: readonly Readonly<{ name: string; reason: 'unavailable' | 'not_shareable' }>[];
+}>;
+
+/** What a Session in this folder gets of its person's own Project there, read by their device: the opened setup and the values of the secrets it names. */
+export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
+  /** The person's folders on that computer. */
+  rows: ProjectRequestRowsV1;
+  directory: string;
+  machineId: string;
+  /** One that somebody else shared with the person (`own: false`) stays where it is, as in a Preset. */
+  readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; own: boolean }>>>;
+}>): Promise<PreparedStartProjectV1> {
+  const { rows, machineId, directory: rootPath } = input;
+  // All of these rows are of one Home, whatever name each has for it.
+  const folder = resolveWorkspaceRefV1(rows.workspaceRefs, { serverId: 'home', machineId, rootPath }, { normalizeServerId: () => 'home' });
+  if (folder.kind !== 'resolved') return { project: { rows: { workspaceRefs: [] } }, missingSecrets: [] };
+  const project = projectWorkspaceRefV1(folder.ref);
+  const saved = rows.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey);
+  if (!saved) return { project: { rows: { workspaceRefs: [folder.ref] } }, missingSecrets: [] };
+  const { key, value: { environmentBindings, ...value } } = await openSetup(saved, input);
+  if (value.setupSelection && !value.setupContent || value.setupContent && !value.openedSetup) {
+    throw Object.assign(new Error('The Project setup is unavailable'), { code: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 });
+  }
+  // The names of the secrets stay on this device: that computer gets the values by variable.
+  const bindings = Object.entries(environmentBindings?.bindings ?? {});
+  const shareable = (ref: string) => parseSavedSecretRefV1(ref).kind === 'shared_resource';
+  const refs = new Set(bindings.map(([, { ref }]) => ref).filter(shareable));
+  const read = refs.size > 0 ? await input.readSavedSecrets([...refs]) : new Map<string, never>();
+  const secrets: Record<string, string> = {};
+  const missingSecrets: PreparedStartProjectV1['missingSecrets'][number][] = [];
+  for (const [name, { ref }] of bindings) {
+    const secret = read.get(ref);
+    if (secret?.own) secrets[name] = secret.value;
+    else missingSecrets.push({ name, reason: secret || !shareable(ref) ? 'not_shareable' : 'unavailable' });
+  }
+  return { project: { rows: { workspaceRefs: [folder.ref], setups: [{ key, value }] }, ...(Object.keys(secrets).length > 0 ? { secrets } : {}) },
+    missingSecrets };
 }
 
 type Opened = Extract<OpenProjectResultV1, { kind: 'opened' }>;

@@ -660,6 +660,34 @@ async function answerChangedReviewer(secret: Uint8Array) {
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), record: key === 'role-overrides'
                 ? { key, value: { v: 1, overrides: { reviewer: changedReviewer } } } : emptyPromptLibraryRecordV1(key) }) })) } });
 }
+const projectSecretId = '7ca9503c-838a-4a46-9228-000000000001';
+/** This person's Project in one folder of a computer: its secrets by variable, each their own, with its value. */
+async function answerOwnProject(machineId: string, rootPath: string, secrets: Readonly<Record<string, string>>, encryptedWith?: Uint8Array,
+    relationship: 'owner' | 'recipient' = 'owner') {
+    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const cipher = createProjectAccountRowCipherV1(encryptedWith ? { mode: 'e2ee', randomBytes: getRandomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(encryptedWith) } } : { mode: 'plain' });
+    const home = binding.serverIdentityId;
+    const own = Object.entries(secrets).map(([name, value], index) => ({ name, value, resourceId: projectSecretId.slice(0, -1) + String(index + 1) }));
+    const folder = { id: 'own-folder', serverId: home, machineId, rootPath, projectKey: 'own-project', createdAtMs: 1 };
+    const project = { kind: 'project-organization' as const, serverId: home, projectKey: 'own-project' };
+    const rows = [
+        { key: { kind: 'workspace-ref' as const, serverId: home, id: folder.id }, value: folder },
+        { key: project, value: { environmentBindings: { v: 1 as const, bindings: Object.fromEntries(own.map(({ name, resourceId }) =>
+            [name, { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 }])) } } }];
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+        rows: rows.map(row => ({ key: row.key, revision: 0, content: cipher.seal(row) })) } });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: SavedSecretResourceMaterialsResponseV1Schema.parse({
+        resources: own.map(({ resourceId, name, value }) => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship, ownerAccountId: relationship === 'owner' ? binding.accountId : 'colleague', name,
+                kind: 'token', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            storedContent: { t: 'plain', v: { v: 1, name, kind: 'token', value } } })) }) });
+    return { rows: { workspaceRefs: [folder], setups: [{ key: project, value: {} }] }, secrets };
+}
 
 describe('captured Account Action response decoding', () => {
     it('records requester disclosure on the first Full spawn after a Restricted spawn on the same Machine', async () => {
@@ -1038,6 +1066,7 @@ describe('captured Account Action response decoding', () => {
         } });
         const sessionId = 'accepted-encrypted-birth';
         let rolesInBox: unknown;
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
         let sessionDataKey: Uint8Array | undefined;
@@ -1322,6 +1351,43 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(3);
         expect(await lastGrants()).toEqual(lent);
 
+        // Their own Project in that folder comes along with the secrets it names, and only in the sealed grant.
+        const projectSubject = { ...subject, credential: { kind: 'startProject' as const } };
+        const project = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'own-project-value', OLD_TOKEN: 'old-project-value' });
+        // The app holds the rows it has read until the Home says that one changed.
+        const { createUiProjectAccountRowsClient } = await import('@/sync/api/projects/projectAccountRowsClient');
+        const hearsOfChange = () => createUiProjectAccountRowsClient(guest).readProjectReference({ serverId: binding.serverIdentityId, projectKey: 'own-project' });
+        await hearsOfChange();
+        await expect(run('own-project')).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project }]]);
+        expect(JSON.stringify(homes.requests)).not.toMatch(/own-project-value|old-project-value/u);
+        // When the stopped Session continues, what they removed since is gone.
+        const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId, workspace: { machineId: target.machineId, path: '/tmp' } });
+        homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId: binding.serverIdentityId, custodianAccountId: custodian.accountId,
+            subjects: [projectSubject], installation: sessionSpawnInstallation } } });
+        const renewed = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'changed-project-value' });
+        await hearsOfChange();
+        const stopped = { sessionId, encryptionMode: 'plain' as const, start: { kind: 'owner' as const, ownerMetadata, ownerMetadataEnvelope: { t: 'plain' as const, v: ownerMetadata } } };
+        await renewLentConnectedAccountsInContext(guest, stopped);
+        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: renewed }]]);
+        // A secret that can't be read just now leaves what is there. One that isn't theirs any more goes.
+        const sentGrants = () => homes.requestsFor(grantPath).filter(({ method }) => method === 'POST').length;
+        const sentBefore = sentGrants();
+        await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'newer-project-value' });
+        homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { status: 503, body: { error: 'unavailable' } });
+        await hearsOfChange();
+        await renewLentConnectedAccountsInContext(guest, stopped);
+        expect(sentGrants()).toBe(sentBefore);
+        const withoutSecret = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'somebody-elses-value' }, undefined, 'recipient');
+        await hearsOfChange();
+        await renewLentConnectedAccountsInContext(guest, stopped);
+        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: { rows: withoutSecret.rows } }]]);
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        await hearsOfChange();
+        await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: { t: 'plain', v: ownerMetadata } } });
+        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: { rows: { workspaceRefs: [] } } }]]);
+
         // The account chosen on the Agent's page counts for a start that names none: that computer can't read the choice.
         const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
         const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
@@ -1421,12 +1487,14 @@ describe('captured Account Action response decoding', () => {
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
     });
 
-    it.each(['full', 'full after a new recovery key', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
+    it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
         'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
         'a Session key from elsewhere', 'a Home that calls the Session plain'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
         const requesterSecret = new Uint8Array(32).fill(71);
-        const renews = kind === 'full' || kind === 'full after a new recovery key';
+        const renewsAccount = kind.startsWith('full');
+        const renewsProject = kind === 'full with a Project' || kind === 'only a Project';
+        const renews = renewsAccount || renewsProject;
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createRotatedRecoveryAccountFixture } = await import('@/dev/testkit/fixtures/rotatedRecoveryAccount');
         const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
@@ -1444,9 +1512,12 @@ describe('captured Account Action response decoding', () => {
         const subject = { v: 1 as const, kind: 'session' as const, sessionId, ...target,
             credential: { kind: 'connectedService' as const, service: ownCodex.service,
                 accountId: kind === 'an account the start doesn’t name' ? 'other-account' : 'own-account' } };
+        const projectSubject = { ...subject, credential: { kind: 'startProject' as const } };
+        const project = renewsProject ? await answerOwnProject(target.machineId, '/work', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
         const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `GET ${path}/lent`, { body: { lent: kind === 'nothing lent' ? null : { homeId, custodianAccountId: 'custodian',
-            subjects: [subject], installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
+            subjects: [...(kind === 'only a Project' ? [] : [subject]), ...(kind.includes('Project') ? [projectSubject] : [])],
+            installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
                 installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
                 installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } });
         homes.answer(serverId, `POST ${path}`, { body: { ok: true, grants: [] } });
@@ -1456,8 +1527,8 @@ describe('captured Account Action response decoding', () => {
         const sessionDataKey = new Uint8Array(32).fill(76);
         const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId: kind === 'another Session’s start' ? 'another-session' : sessionId,
-            workspace: { machineId: kind === 'a computer the start doesn’t name' ? 'machine-2' : target.machineId },
-            ...(kind === 'a start without accounts' ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
+            workspace: { machineId: kind === 'a computer the start doesn’t name' ? 'machine-2' : target.machineId, path: '/work' },
+            ...(kind === 'a start without accounts' || kind === 'only a Project' ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
         const sealedStart = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: sessionDataKey }, ownerMetadata, randomBytes: getRandomBytes });
         const dataEncryptionKey = encodeBase64(kind === 'a Session key from elsewhere'
@@ -1479,13 +1550,14 @@ describe('captured Account Action response decoding', () => {
         }
         const renewal = SessionSecretGrantRequestV1Schema.parse(renewals[0]?.input);
         if (renewal.operation !== 'set') throw new Error('Expected a renewal');
-        expect(renewal).toMatchObject({ sessionId, ...target, grants: [subject] });
-        expect(JSON.stringify(renewal)).not.toContain('own-access');
-        const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: renewal.grants[0]!, sessionCipher,
+        expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []), ...(renewsProject ? [projectSubject] : [])] });
+        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value/u);
+        const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null, grant = renewal.grants[0]!) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant, sessionCipher,
             ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) });
         // The Session's own key is the second lock: the computer that runs the Session has it.
         await expect(open(null)).resolves.toBeNull();
-        await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toMatchObject({ kind: 'connectedService',
+        if (renewsProject) await expect(open(createSessionDataKeyCipher(sessionDataKey), renewal.grants.at(-1))).resolves.toEqual({ kind: 'startProject', project });
+        if (renewsAccount) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toMatchObject({ kind: 'connectedService',
             credentialRevision: ownCodex.revision, payload: { values: { accessToken: 'own-access' } } });
     });
 

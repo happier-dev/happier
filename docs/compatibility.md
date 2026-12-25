@@ -340,6 +340,14 @@ text with the other start values, and the Session gets it also when the start ca
 name set in the repository wins. No field means that their device found none or couldn't read it, and
 Git then refuses to commit in a repository without a name.
 
+`startValues.project` says that the Session has a `startProject` grant: the requester's own Project for
+the start's folder on that Machine, with its opened setup and the values of their own secrets it binds,
+by variable name. Rows and values are never in the start values. The App replaces the grant whole when it
+renews the Session's lent accounts, so a removed variable is gone at the next start. A start that names the
+grant and doesn't find it is refused. The repository's tools and setup steps don't run in such a Session yet,
+because the requester's answer to them doesn't travel. Load the Home first, then daemons, then Apps: an older
+Home refuses the grant, and an older daemon the field.
+
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
 skills from the requester's own library travel from there in the Session's `startSkills` grant.

@@ -8,6 +8,7 @@ import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } fro
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -50,6 +51,14 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
       content: { v: 1, name: resourceId, kind: 'token', value: `synthetic-value:${resourceId}` } }),
   })) });
+  // This person's own Project on the Machine. One variable is a secret of theirs, the other one somebody shared with them.
+  const ownResourceId = '7ca9503c-838a-4a46-9228-ffffffffffff';
+  const ownMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: ownResourceId, encryptionMode: 'plain', recipientEnvelope: null,
+    entry: { ref: formatSharedSavedSecretRefV1(ownResourceId), source: 'shared_resource', relationship: 'owner', ownerAccountId: 'requester', name: 'shop', kind: 'token',
+      revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: ownResourceId, mode: 'plain', content: { v: 1, name: 'shop', kind: 'token', value: 'shop-value' } }) }] });
+  const projectKey = { kind: 'project-organization', serverId: 'requester-home', projectKey: 'shop' };
+  let projectBindings: Record<string, { ref: string; revision: number }> = {};
   // A prompt this person's coding Sessions always start with.
   const promptRow = { id: 'style', ownerAccountId: 'requester', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -61,6 +70,10 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     const url = new URL(String(input));
     if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => id === promptRow.id ? promptRow : null);
+    if (url.origin === serverHttpBaseUrl && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', coverage: 'complete',
+      rows: [[{ kind: 'workspace-ref', serverId: 'requester-home', id: 'shop-folder' }, { id: 'shop-folder', serverId: 'requester-home', machineId: 'other-machine',
+        rootPath: '/work/shop', projectKey: 'shop', createdAtMs: 1 }], [projectKey, { environmentBindings: { v: 1, bindings: projectBindings } }]]
+        .map(([key, value]) => ({ key, revision: 1, content: { t: 'plain', v: { key, value } } })) } };
     throw new Error(`Unexpected requester Home request: ${url.pathname}`);
   });
   const scmGitIdentity = { name: 'Guest Person', email: 'guest@example.test' };
@@ -94,14 +107,14 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       materialRequests.push(selected);
       if (`GET ${target.pathname}${target.search} HTTP/1.1`.length > 8190) return { status: 431 };
       if (failResourceId && selected.includes(failResourceId)) return { status: 503 };
-      return { status: 200, data: { resources: materials.resources.filter(row => 'resourceId' in row
+      return { status: 200, data: { resources: [...materials.resources, ...ownMaterials.resources].filter(row => 'resourceId' in row
         && selected.includes(row.resourceId) && row.resourceId !== removedResourceId).map(row => 'resourceId' in row && row.resourceId === linkedResourceId
         ? { ...row, storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: row.resourceId, mode: 'plain', content: { v: 2, name: row.resourceId, kind: 'token',
           source: { kind: 'external', contribution: { pluginId: 'example.vault', localId: 'vault' }, account: 'account', reference: 'vault://item/db' } } }) } : row) } };
     }
     throw new Error(`Unexpected requester Home read: ${url.pathname}`);
   });
-  const prepare = () => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl,
+  const prepare = () => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home',
     spawnInput: { profileId }, isCurrent: async () => true });
   const prepared = await prepare();
   expect(prepared).toMatchObject({ ok: true, secretReferenceOverlay: { v: 1,
@@ -112,7 +125,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   const last = selections.at(-1)!;
   materialRequests.length = 0;
   // Read here, on this person's device: a secret their Agent uses inside a longer value, and the account a Pool uses now.
-  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, isCurrent: async () => true, spawnInput: {
+  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
   } })).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
@@ -121,6 +134,13 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } }));
   expect(materialRequests).toEqual([[selections[0]!.resourceId]]);
+  materialRequests.length = 0;
+  const startInShop = () => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
+    isCurrent: async () => true, spawnInput: { directory: { kind: 'path', path: '/work/shop' } } });
+  projectBindings = { SHOP_TOKEN: { ref: formatSharedSavedSecretRefV1(ownResourceId), revision: 1 } };
+  await expect(startInShop()).resolves.toMatchObject({ ok: true, startValues: { project: true }, startProject: { rows: { setups: [{ key: projectKey }] }, secrets: { SHOP_TOKEN: 'shop-value' } } });
+  projectBindings = { ...projectBindings, SHARED_TOKEN: { ref: selections[0]!.ref, revision: selections[0]!.revision } };
+  await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
   materialRequests.length = 0;
   removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',

@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
-import { saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { ProjectRequestRowsV1Schema } from './projectAccountRowsV1.js';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
 
 const folder = (id: string, machineId: string, rootPath: string, extra: Partial<WorkspaceRefV1> = {}) => ({
   id, serverId: 'home', machineId, rootPath, projectKey: id, createdAtMs: 1, ...extra }) as WorkspaceRefV1;
@@ -30,6 +33,47 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     'machine')).toEqual({ workspaceRefs: [folder('a', 'machine', '/a')], setups: [{ key: key('a'), value: { environmentBindings } }] });
     expect(selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a')],
       organizations: [{ key: key('a'), value: { pinned: true } }] }, 'machine')).toEqual({ workspaceRefs: [folder('a', 'machine', '/a')] });
+  });
+
+  it('brings the setup the person saved for a Project, opened, and says nothing about one that can\'t be read', async () => {
+    const key = (projectKey: string) => ({ kind: 'project-organization' as const, serverId: 'home', projectKey });
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    const setupOverrides = { version: 1 as const, environmentVariables: [{ name: 'TOKEN', kind: 'secret' as const, required: true }] };
+    const stored: Record<string, ProjectSetupArtifactV1> = { mine: { artifactId: 'mine', header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }, revision,
+      body: JSON.stringify({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, setupOverrides }) } };
+    const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b')],
+      organizations: [{ key: key('a'), value: { setupContent: { artifactId: 'mine', ...revision } } },
+        { key: key('b'), value: { setupContent: { artifactId: 'gone', ...revision } } }] }, 'machine');
+    const read: string[] = [];
+    const readArtifact = async (artifactId: string) => { read.push(artifactId); return stored[artifactId] ?? null; };
+    const opened = await openProjectRequestSetupsV1('machines.terminal.open', rows, readArtifact);
+    expect(ProjectRequestRowsV1Schema.parse(opened).setups).toEqual([
+      { key: key('a'), value: { setupContent: { artifactId: 'mine', ...revision }, openedSetup: { setupOverrides } } },
+      { key: key('b'), value: { setupContent: { artifactId: 'gone', ...revision } } }]);
+    // A list of terminals starts nothing, so it needs no setup.
+    read.length = 0;
+    expect(await openProjectRequestSetupsV1('machines.terminal.list', rows, readArtifact)).toEqual(rows);
+    expect(read).toEqual([]);
+  });
+
+  it("gives a Session its folder's own Project, with the secrets it names by variable and never by reference", async () => {
+    const key = (projectKey: string) => ({ kind: 'project-organization' as const, serverId: 'home', projectKey });
+    const [own, theirs, gone, elsewhere] = ['own', 'theirs', 'gone', 'elsewhere'].map(formatSharedSavedSecretRefV1) as [string, string, string, string];
+    const bind = (bindings: Record<string, string>) => ({ environmentBindings: { v: 1 as const,
+      bindings: Object.fromEntries(Object.entries(bindings).map(([name, ref]) => [name, { ref }])) } });
+    const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b'), folder('c', 'machine', '/c')],
+      organizations: [{ key: key('a'), value: bind({ TOKEN: own, TEAM: theirs, OLD: gone, PRIVATE: 'personal-secret' }) },
+        { key: key('b'), value: bind({ OTHER: elsewhere }) }] }, 'machine');
+    const asked: string[][] = [];
+    const prepare = (directory: string) => prepareStartProjectV1({ rows, directory, machineId: 'machine', readArtifact: async () => null,
+      readSavedSecrets: async refs => { asked.push([...refs]); return new Map([[own, { value: 'own-value', own: true }], [theirs, { value: 'their-value', own: false }]]); } });
+    const prepared = await prepare('/a');
+    expect(prepared).toEqual({ project: { rows: { workspaceRefs: [folder('a', 'machine', '/a')], setups: [{ key: key('a'), value: {} }] }, secrets: { TOKEN: 'own-value' } },
+      missingSecrets: [{ name: 'TEAM', reason: 'not_shareable' }, { name: 'OLD', reason: 'unavailable' }, { name: 'PRIVATE', reason: 'not_shareable' }] });
+    expect(asked).toEqual([[own, theirs, gone]]);
+    expect(JSON.stringify(prepared)).not.toMatch(new RegExp([own, theirs, gone, elsewhere, 'personal-secret', 'their-value'].join('|')));
+    expect(await prepare('/c')).toEqual({ project: { rows: { workspaceRefs: [folder('c', 'machine', '/c')] } }, missingSecrets: [] });
+    expect(await prepare('/a/inside')).toEqual({ project: { rows: { workspaceRefs: [] } }, missingSecrets: [] });
   });
 
   it.each([false, true])('saves and lists the opened folder in the Project its repository already has (approved: %s)', async approved => {

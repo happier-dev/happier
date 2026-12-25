@@ -30,6 +30,7 @@ import { isUnapprovedWorkForAnotherPersonV1, type ActionRequestAttributionV1 } f
 import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
 import { readGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { createScopedSessionProjectLaunchOwner, type ScopedSessionProject } from './scopedSessionProjectLaunch';
 
 /** The retained producer owns review; its runner controller owns lifecycle and Stop. */
 function retainRunSetup(input: Readonly<{
@@ -101,8 +102,9 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     readRunRequest?: () => ActionRequestAttributionV1 | undefined | Promise<ActionRequestAttributionV1 | undefined>;
     prepareNativeOperation?: (cwd: string, signal: AbortSignal, correlationId: string) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     disposeNativeOperation?: () => Promise<void>;
-    /** Another person's scoped Session. Its start gave it no Project, and no Account here may prepare one for it. */
-    scopedSession?: Readonly<{ accountId: string; /** The person's own Git name, when the start brought one. */ gitIdentity?: ScmGitIdentity }>;
+    /** Another person's scoped Session. No Account here may prepare a Project for it: it has the one its start brought, or none. */
+    scopedSession?: Readonly<{ accountId: string; /** The person's own Git name, when the start brought one. */ gitIdentity?: ScmGitIdentity;
+        startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject> }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -162,6 +164,14 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     };
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
+        if (input.scopedSession?.readProject) {
+            const { gitIdentity, startNames = [], readProject } = input.scopedSession;
+            owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
+                cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
+            const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
+            return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };
+        }
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
         if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
         if (!owner) {
