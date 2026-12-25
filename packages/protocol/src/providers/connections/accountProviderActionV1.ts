@@ -166,6 +166,16 @@ function resolveAccountConnectionGrant(connection: ProviderConnectionV1,
   });
 }
 
+/** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */
+function accountConsentCoversMachine(connection: ProviderConnectionV1, source: ReturnType<typeof sourceFor>,
+  accountGrant: ProviderAccountGrantV1 | undefined, machineId: string): boolean {
+  return connection.deployment.kind === 'external' && source !== null
+    && resolveAccountConnectionGrant(connection, source, accountGrant).state === 'valid'
+    && !readOwnRecordValue(connection.endpointOverridesByMachineId, machineId)?.length
+    && accountEndpoints(connection, source).every(endpoint => endpoint.baseUrl === null
+      || classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'account');
+}
+
 function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
   accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol):
   Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string } | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
@@ -683,6 +693,10 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           if (input.scope === 'machine') {
             const machineId = input.machineId ?? refuse('provider_connection_invalid', connection.id);
             const removed = removeProviderMachineGrantV1(settings, connection.id, machineId);
+            if (!input.enabled && removed === settings && accountConsentCoversMachine(connection, sourceFor(connection, definitions),
+              settings.accountGrants.find(grant => grant.connectionId === connection.id), machineId)) {
+              throw createProviderErrorV1('provider_account_scope_required', { connectionId: connection.id, machineId });
+            }
             if (machineGrant && (machineGrant.connectionId !== connection.id || machineGrant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
             const next = machineGrant ? { ...removed, machineGrants: [...removed.machineGrants, machineGrant] } : removed;
             mutation = next !== settings;

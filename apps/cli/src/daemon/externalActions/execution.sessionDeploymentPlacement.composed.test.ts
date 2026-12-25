@@ -449,12 +449,14 @@ it('retains returned targeted Session Action refusal through a successful transp
   expect(JSON.stringify(run.outcome)).not.toContain('private inaccessible Machine description');
 }, 120_000);
 
-it('tells the Agent how to turn on a Provider that the target Machine refused a Session start for', async () => {
+it.each([
+  { code: 'provider_not_enabled_on_machine', action: 'enable_on_machine', says: `happier providers enable pc_example --machine ${controllerMachineId}` },
+  { code: 'provider_connection_disabled', action: 'enable_connection', says: 'happier providers enable pc_example"' },
+] as const)('tells the Agent what to turn on when the target Machine refuses a Session start with $code', async ({ code, action, says }) => {
   // The target Machine's Session RPC answers a refused start with its typed refusal, not with an Action failure.
   const refusal = { type: 'error', code: 'spawn_failed', retryable: false,
-    providerError: { v: 1, code: 'provider_not_enabled_on_machine', connectionId: 'pc_example', machineId: controllerMachineId,
-      retryable: false, action: 'enable_on_machine' },
-    launchError: { kind: 'launch_error', code: 'provider_not_enabled_on_machine', message: 'provider_not_enabled_on_machine' } };
+    providerError: { v: 1, code, connectionId: 'pc_example', machineId: controllerMachineId, retryable: false, action },
+    launchError: { kind: 'launch_error', code, message: code } };
   const run = await runSessionDomainAdd({ actionId: 'session.spawn_new', input: spawnRpcInput,
     rpcReply: { ok: true, result: refusal } });
   expect(run.published, run.diagnostic).toHaveLength(1);
@@ -462,7 +464,7 @@ it('tells the Agent how to turn on a Provider that the target Machine refused a 
   expect(run.outcome).toMatchObject({ errorCode: 'spawn_failed', details: refusal });
   const answer = formatHappierMcpToolFailure(run.outcome);
   expect(answer.isError).toBe(true);
-  expect(JSON.stringify(answer.content)).toContain(`happier providers enable pc_example --machine ${controllerMachineId}`);
+  expect(answer.content.map(block => block.type === 'text' ? JSON.parse(block.text).error : '').join()).toContain(says);
 }, 120_000);
 
 it('retains targeted Session RPC success', async () => {

@@ -129,6 +129,24 @@ describe('shared Provider Account Action producer', () => {
     expect(row.writes).toBe(1);
   });
 
+  it.each([
+    ['a public address that is on for all Machines', 'https://gateway.example.test/v1', true],
+    ['a local address, whose consent for all Machines covers nothing', 'http://127.0.0.1:8080/v1', false],
+  ])('turning off one Machine without its own grant: %s', async (_case, baseUrl, refused) => {
+    const row = accountRow();
+    const template = normalizeCustomProviderTemplateV1({ name: 'Gateway', protocol: 'openai-chat', baseUrl, catalog: 'manual' });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.create_custom', {
+      action: 'createCustom', connectionId: 'pc_one', template, savedSecretId: null, enable: true,
+    }), {})).toMatchObject({ ok: true });
+    const before = row.catalog;
+    const result = await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', enabled: false, scope: 'machine', machineId: 'machine-a', connectionId: 'pc_one',
+    }), {});
+    expect(result).toMatchObject(refused ? { ok: false, errorCode: 'provider_account_scope_required',
+      details: { connectionId: 'pc_one', machineId: 'machine-a' } } : { ok: true });
+    expect(row.catalog).toEqual(before);
+  });
+
   describe.each(['createContribution', 'createCustom'] as const)('saved %s credential verification', action => {
     it.each(['unauthorized', 'network', 'success', 'no_machine'] as const)('retains the saved connection and canonical %s outcome', async scenario => {
       const row = accountRow();

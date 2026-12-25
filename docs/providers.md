@@ -2592,6 +2592,8 @@ do not establish an endpoint outage or invalid saved configuration.
 
 Public provider connections can be enabled account-wide. Loopback and private-network endpoints are machine-scoped by default because `localhost` and RFC1918 addresses identify different services on different machines.
 
+There is no saved "off for one machine" beside an account-wide grant. `providers.connections.enabled.set` with scope `machine` therefore changes only that machine's own grant; where the account-wide grant is what covers the machine, it changes nothing and refuses with `provider_account_scope_required`. The command line, Agents and the app read that refusal or the machine view's `scope`; none of them decides it again.
+
 Locality is derived by the endpoint-safety owner, not selected by the user. A machine grant binds:
 
 - `providerConnectionId`;

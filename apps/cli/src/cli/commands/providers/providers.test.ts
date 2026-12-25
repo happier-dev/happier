@@ -26,6 +26,7 @@ import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { routeProviderCliActions } from './actionDependencies';
+import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { createProviderConnectionRpcAdapter } from '@/providers/connections/rpcAdapter';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -864,8 +865,8 @@ describe('happier providers command domain', () => {
   it('disables the whole connection atomically when account and machine grants coexist', async () => {
     const h = harness();
     await executeProvidersCommand(['add', contributionKey], h.deps);
-    expect(await executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], h.deps)).toMatchObject({
-      ok: true, data: { connectionId: 'pc_1', machineId: 'machine-a', scope: 'account' },
+    expect(await executeProvidersCommand(['enable', 'pc_1'], h.deps)).toMatchObject({
+      ok: true, data: { connectionId: 'pc_1', scope: 'account', message: expect.stringMatching(/pc_1.* on for all computers/) },
     });
     expect(settings(h.getRaw()).accountGrants).toHaveLength(1);
     await h.deps.connections.setEndpointOverride({
@@ -877,10 +878,53 @@ describe('happier providers command domain', () => {
       scope: 'machine',
     });
     expect(settings(h.getRaw()).machineGrants).toHaveLength(1);
-    expect(await executeProvidersCommand(['disable', 'pc_1', '--machine', 'machine-a'], h.deps))
-      .toMatchObject({ ok: true, data: { scope: 'connection' } });
+    expect(await executeProvidersCommand(['disable', 'pc_1'], h.deps))
+      .toMatchObject({ ok: true, data: { scope: 'connection', message: expect.stringMatching(/pc_1.* off for all computers/) } });
     expect(settings(h.getRaw()).accountGrants).toEqual([]);
     expect(settings(h.getRaw()).machineGrants).toEqual([]);
+  });
+
+  it('turns a local connection off only on the named computer, also when that computer cannot be reached', async () => {
+    const h = harness();
+    await executeProvidersCommand(['add', '--custom', '--name', 'Local', '--protocol', 'openai-chat',
+      '--base-url', 'http://127.0.0.1:8080/v1', '--catalog', 'manual'], h.deps);
+    await executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], h.deps);
+    const grant = settings(h.getRaw()).machineGrants[0]!;
+    // Another computer's own yes, saved the way its daemon returns it.
+    await h.persistence.updateProviderSettings(value => ({ ...value, machineGrants: [grant, { ...grant, machineId: 'machine-b' }] }));
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'providers.connections.enabled.set': ['cli'] } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => actionsSettings,
+      providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account: accountActionHost(h.persistence),
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        rpc: async () => { throw new Error('machine-b is offline'); } }) });
+    const deps = routeProviderCliActions(h.deps, (id, input) => executor.execute(id, input, { surface: 'cli', actionsSettings }));
+    expect(await executeProvidersCommand(['disable', 'pc_1', '--machine', 'machine-b'], deps)).toMatchObject({ ok: true,
+      data: { machineId: 'machine-b', scope: 'machine', message: expect.stringMatching(/pc_1.* off on the computer "machine-b"/) } });
+    expect(settings(h.getRaw()).machineGrants).toEqual([grant]);
+    expect(await executeProvidersCommand(['disable', 'pc_1', '--machine', 'machine-b'], deps))
+      .toMatchObject({ data: { message: expect.stringMatching(/already off.*Nothing was changed/) } });
+    expect(settings(h.getRaw()).machineGrants).toEqual([grant]);
+  });
+
+  it('never switches a public connection everywhere when one computer was named', async () => {
+    const h = harness();
+    await executeProvidersCommand(['add', contributionKey], h.deps);
+    const run = (word: string) => executeProvidersCommand([word, 'pc_1', '--machine', 'machine-a'], h.deps);
+    await expect(run('enable')).rejects.toMatchObject({ code: 'provider_account_scope_required' });
+    expect(settings(h.getRaw()).accountGrants).toEqual([]);
+    await executeProvidersCommand(['enable', 'pc_1'], h.deps);
+    const on = settings(h.getRaw());
+    expect(await run('enable')).toMatchObject({ ok: true,
+      data: { scope: 'account', message: expect.stringMatching(/already on for all computers/) } });
+    await expect(run('disable')).rejects.toMatchObject({ code: 'provider_account_scope_required' });
+    // An Agent asks the same owner through the Action and reads the same sentence.
+    const asked = await createInMemoryAccountProviderActions(h.persistence)(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: false, connectionId: 'pc_1', machineId: 'machine-a',
+    }));
+    if (asked.ok) throw new Error('The Action claimed to turn it off');
+    expect(formatHappierMcpToolFailure(asked).content).toEqual([{ type: 'text',
+      text: expect.stringMatching(/all computers together.*Nothing was changed.*providers disable pc_1.*without --machine/) }]);
+    expect(settings(h.getRaw())).toEqual(on);
   });
 
   it('enables a local Provider on its resolved machine rather than authoring an ineffective Account grant', async () => {
@@ -1254,7 +1298,7 @@ describe('happier providers command domain', () => {
     expect(h.deps.mutateModelSettings).not.toHaveBeenCalled();
   });
 
-  it('shows and enables a connection on another selected Machine through canonical Actions', async () => {
+  it('shows a connection on another selected Machine and carries its refusal through canonical Actions', async () => {
     // The CLI runs on its own daemon Machine; the selected Machine is reached only through the Action executor.
     const local = harness({ loadSnapshot: async () => ({ accountSettings: {}, machineId: 'machine-local', registry: { providersByContributionKey: new Map() } }) });
     const remote = harness();
@@ -1272,8 +1316,11 @@ describe('happier providers command domain', () => {
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
         account: accountActionHost(remote.persistence),
         rpc: async ({ machineId, method, request }) => {
-          if (method !== 'daemon.providers.connections.describe') throw new Error('Unexpected machine operation');
           describedMachineIds.push(machineId);
+          if (method === 'daemon.providers.connection.mutate') {
+            return rpc.mutateConnection(DaemonProviderConnectionMutationRequestV1Schema.parse(request.input));
+          }
+          if (method !== 'daemon.providers.connections.describe') throw new Error('Unexpected machine operation');
           return rpc.describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input));
         },
       }),
@@ -1284,12 +1331,12 @@ describe('happier providers command domain', () => {
     await expect(executeProvidersCommand(['show', 'pc_1', '--machine', 'machine-a'], deps)).resolves.toMatchObject({
       data: { connectionId: 'pc_1', name: 'Remote connection' },
     });
-    await expect(executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], deps)).resolves.toMatchObject({
-      data: { connectionId: 'pc_1', machineId: 'machine-a', scope: 'account' },
-    });
+    // Its address is public: a yes for one Machine never becomes a yes for all.
+    await expect(executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], deps))
+      .rejects.toMatchObject({ code: 'provider_account_scope_required', details: { connectionId: 'pc_1', machineId: 'machine-a' } });
     expect(describedMachineIds.length).toBeGreaterThan(0);
     expect(new Set(describedMachineIds)).toEqual(new Set(['machine-a']));
-    expect(settings(remote.getRaw()).accountGrants.map(grant => grant.connectionId)).toEqual(['pc_1']);
+    expect(settings(remote.getRaw()).accountGrants).toEqual([]);
     expect(settings(local.getRaw()).connections).toEqual([]);
   });
 

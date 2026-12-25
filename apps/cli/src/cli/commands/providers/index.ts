@@ -105,17 +105,17 @@ function describeAuthoringCandidates(
   ].join('\n');
 }
 
-async function resolveTarget(args: readonly string[], deps: ProviderCliDependencies, machineFacts = false) {
+async function resolveTarget(args: readonly string[], deps: ProviderCliDependencies, facts: 'selected' | 'machine' | 'account' = 'selected') {
   assertPositionalArity(args, 1);
   const snapshot = await deps.loadSnapshot();
   const identity = positionalArgs(args)[0];
   const selectedMachineId = readFlag(args, '--machine');
   // A selected Machine is reached through the canonical Action executor, which owns its access decision.
   const machineId = selectedMachineId ?? snapshot.machineId;
-  const described = await deps.connections.describe(selectedMachineId || machineFacts ? { machineId } : {});
+  const described = await deps.connections.describe(facts === 'machine' || (facts === 'selected' && selectedMachineId) ? { machineId } : {});
   if (described.status === 'error') throwServiceError(described);
   const connection = resolveConnectionIdentity(requireValue(identity, 'connection id'), described.connections);
-  return { snapshot, connection, machineId };
+  return { snapshot, connection, machineId, selectedMachineId };
 }
 
 async function addCustom(args: readonly string[], deps: ProviderCliDependencies): Promise<ProviderCliResult> {
@@ -290,31 +290,27 @@ export async function executeProvidersCommand(
   }
   if (subcommand === 'enable' || subcommand === 'disable') {
     assertOnlyAllowedFlags(args.slice(1), MACHINE_FLAGS);
-    const target = await resolveTarget(args.slice(1), deps, subcommand === 'enable');
-    if (subcommand === 'disable') {
-      const disabledScope = 'connection' as const;
-      const result = await deps.connections.setEnabled({
-        action: 'setEnabled', machineId: target.machineId, connectionId: target.connection.connectionId,
-        enabled: false, scope: disabledScope,
-      });
-      if (result.status === 'error') throwServiceError(result);
-      return { ok: true, kind: 'providers_disable', data: {
-        connectionId: target.connection.connectionId,
-        contributionKey: target.connection.contributionKey,
-        machineId: target.machineId,
-        scope: disabledScope,
-      } };
+    // Turning off needs only the saved connection, so it also works for a computer that is offline.
+    const enable = subcommand === 'enable';
+    const { connection, machineId, selectedMachineId } = await resolveTarget(args.slice(1), deps, enable ? 'machine' : 'account');
+    const scope = selectedMachineId ? 'machine' as const : enable ? connection.scope ?? 'account' : 'connection' as const;
+    const name = `The Provider connection ${JSON.stringify(connection.connectionId)} (${connection.displayName})`;
+    const answer = (message: string, at = scope): ProviderCliResult => ({ ok: true, kind: `providers_${subcommand}`, data: {
+      connectionId: connection.connectionId, contributionKey: connection.contributionKey,
+      ...(at === 'machine' ? { machineId } : {}), scope: at, message,
+    } });
+    if (enable && selectedMachineId && connection.scope === 'account' && connection.authorized && !connection.authorizationError) {
+      return answer(`${name} is already on for all computers, so also on the computer ${JSON.stringify(machineId)}. Nothing was changed.`, 'account');
     }
-    const enabledScope = target.connection.scope ?? 'account';
-    const enabled = await deps.connections.setEnabled({
-      action: 'setEnabled', machineId: target.machineId,
-      connectionId: target.connection.connectionId, enabled: true, scope: enabledScope,
+    const result = await deps.connections.setEnabled({
+      action: 'setEnabled', machineId, connectionId: connection.connectionId, enabled: enable, scope,
     });
-    if (enabled.status === 'error') throwServiceError(enabled);
-    return { ok: true, kind: `providers_${subcommand}`, data: {
-      connectionId: target.connection.connectionId, contributionKey: target.connection.contributionKey,
-      machineId: target.machineId, scope: enabledScope,
-    } };
+    if (result.status === 'error') throwServiceError(result);
+    if (scope !== 'machine') return answer(`${name} is now ${enable ? 'on' : 'off'} for all computers.`);
+    if (!enable && !connection.grants.enabledMachineIds.includes(machineId)) {
+      return answer(`${name} was already off on the computer ${JSON.stringify(machineId)}. Nothing was changed.`);
+    }
+    return answer(`${name} is now ${enable ? 'on' : 'off'} on the computer ${JSON.stringify(machineId)}. Other computers stay as they were.`);
   }
   if (subcommand === 'edit') {
     assertOnlyAllowedFlags(args.slice(1), EDIT_FLAGS);

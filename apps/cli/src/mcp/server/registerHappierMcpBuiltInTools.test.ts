@@ -112,6 +112,8 @@ describe('registerHappierMcpBuiltInTools', () => {
 
   it.each([
     ['provider_not_enabled_on_machine', [/"pc_gateway"/, /"machine-a"/, /Settings > Providers/, /happier providers enable pc_gateway --machine machine-a/]],
+    ['provider_connection_disabled', [/"pc_gateway"/, /Settings > Providers/, /happier providers enable pc_gateway"/]],
+    ['provider_account_scope_required', [/all computers together/, /Nothing was changed/, /happier providers disable pc_gateway" without --machine/]],
     ['provider_secret_missing', [/credential is missing/, /Add a Saved Secret/]],
   ] as const)('tells the Agent what a start refused with %s needs', (code, expected) => {
     const providerError = createProviderErrorV1(code, { connectionId: 'pc_gateway', machineId: 'machine-a' });

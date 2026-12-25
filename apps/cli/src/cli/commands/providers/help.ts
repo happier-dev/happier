@@ -11,6 +11,8 @@ Manage model-provider connections.
   happier providers edit <connection-id> (--name <name>|--automatic-name)
   happier providers edit <connection-id> --scope account|machine --endpoint-template <id> (--base-url <url>|--clear-endpoint)
   happier providers enable|disable <connection-id> [--machine <machine-id>]
+    disable turns the connection off everywhere; with --machine only on that computer.
+    A connection with a public address is on or off for all computers together, so --machine is refused there.
   happier providers bind-secret <connection-id> --scope account|machine --saved-secret-id <id>
   happier providers unbind-secret|replace-secret <connection-id> --scope account|machine
   happier providers add-model <connection-id> --models <newline-separated-ids> [--reasoning-effort-levels <comma-separated-tiers>]
