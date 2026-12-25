@@ -334,6 +334,36 @@ it.each(['may share', 'may not share'])('says who runs a colleague\'s Session an
   } finally { await screen.unmount(); }
 });
 
+it('names the person who gets to read the Session, not the reviewer who already can', async () => {
+  const { screen, serverId, previewPath } = await mount({ pane: true });
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  // A colleague reads the reviewer's Session too, so they join the Discussion and need the source as well.
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: unknown }>; participants?: Array<{ accountId: string }> };
+    const audience = [viewer, ...(request.participants ?? []).map(person => person.accountId)];
+    const added = audience.includes('session-reader');
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: audience, missingDiscussionSourceAccountIds: added ? ['session-reader'] : [],
+      discussionDisclosure: added ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
+      canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: viewer,
+        audienceAccountIds: [viewer, 'session-reader'], missingSourceAccountIds: ['session-reader'], canGrantSource: true,
+        disclosure: { ok: false, reason: added ? 'destination_audience_broader' : 'destination_runtime_not_allowed' } })) }) } };
+  } });
+  const grantTitle = (name: string) => t('session.collaboration.discussion.secondOpinion.grantTitle', { name });
+  const [beforeName, afterName] = grantTitle('|').split('|') as [string, string];
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.add-people')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.add-people');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    const text = screen.getTextContent();
+    expect(text).toContain(grantTitle(t('accountDisplay.unnamed')));
+    expect(text.split(beforeName).slice(1).filter(rest => rest.includes(afterName))).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
 it('says in Discuss, too, what a chosen reviewer can read', async () => {
   const { screen } = await mount({ intent: 'discuss' });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());

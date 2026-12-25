@@ -546,7 +546,7 @@ function ReadsSheet(
       }
     : canGrantSource && missing.length > 0
       ? sourceGrantRow(joinList(props.people.flatMap(person => person.ref.kind === 'account' && missing.includes(person.ref.accountId) ? [person.displayName] : [])),
-          props.sourceTitle, true)
+          props.sourceTitle)
     : {
         icon: 'warning',
         warning: true,
@@ -584,7 +584,6 @@ function ReadsSheet(
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
-            sourceTitle={props.sourceTitle}
           />;
         })}
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
@@ -593,15 +592,13 @@ function ReadsSheet(
   );
 }
 
-/** What sharing the source lets a person or a reviewer read, and until when. */
-function sourceGrantRow(name: string, sourceTitle: string | null, canGrant: boolean): ReadRowModel {
+/** What sharing the source lets people read. */
+function sourceGrantRow(name: string, sourceTitle: string | null): ReadRowModel {
   return {
     icon: 'eye',
     title: t('session.collaboration.discussion.secondOpinion.grantTitle', { name }),
-    body: canGrant
-      ? t('session.collaboration.discussion.secondOpinion.grantBody', { name,
-          session: sourceTitle ?? t('session.collaboration.discussion.secondOpinion.thisSession') })
-      : t('session.collaboration.discussion.secondOpinion.grantUnavailable', { name }),
+    body: t('session.collaboration.discussion.secondOpinion.grantBody', { name,
+      session: sourceTitle ?? t('session.collaboration.discussion.secondOpinion.thisSession') }),
   };
 }
 
@@ -618,7 +615,6 @@ function ReviewerReadRow(
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
-    sourceTitle: string | null;
   }>,
 ) {
   const { reviewer } = props;
@@ -655,16 +651,15 @@ function ReviewerReadRow(
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: disclosureReason(reviewer.disclosure.reason),
         }
-      : reviewer.missingSourceAccountIds.length > 0
-        ? sourceGrantRow(name, props.sourceTitle, reviewer.canGrantSource)
-        : {
-            icon: 'eye',
-            title:
-              reviewer.runtimeAccountId === props.viewerAccountId
-                ? t('session.collaboration.discussion.secondOpinion.readsAsYouTitle', { name })
-                : t('session.collaboration.discussion.secondOpinion.readsTitle', { name }),
-            body: t('session.collaboration.discussion.secondOpinion.readsAsYouBody'),
-          };
+      // People in the Discussion who can't read the source yet are named on the Discussion's own row.
+      : {
+          icon: 'eye',
+          title:
+            reviewer.runtimeAccountId === props.viewerAccountId
+              ? t('session.collaboration.discussion.secondOpinion.readsAsYouTitle', { name })
+              : t('session.collaboration.discussion.secondOpinion.readsTitle', { name }),
+          body: t('session.collaboration.discussion.secondOpinion.readsAsYouBody'),
+        };
   return <ReadRow row={row} divider={props.divider} />;
 }
 
