@@ -342,7 +342,8 @@ function createAccountSecurityActionSpecs() {
     },
     {
       id: 'account.password.remove', executionPlacement: 'account', approval: {result: 'required'},
-      irreversible: true,
+      // The App's form names what goes and takes the proof: its button is the person's confirmation.
+      irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
       titleKey: "settingsAccount.nativePassword.removePassword",
       title: 'Remove password',
       description: 'Remove email and password authentication after verifying another viable sign-in route.',

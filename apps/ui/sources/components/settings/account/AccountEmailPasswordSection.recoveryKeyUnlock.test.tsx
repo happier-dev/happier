@@ -212,9 +212,6 @@ it('asks for the recovery key only once for consecutive mutations in the same mo
     expect(Modal.confirm).not.toHaveBeenCalled();
     expect(screen!.getTextContent()).toContain(nativePasswordTranslations.en.removePasswordConsequence);
     await screen!.pressByTestIdAsync('settings-account-remove-password-submit');
-    await vi.waitFor(() => expect(screen?.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-    await screen!.pressByTestIdAsync('actions.confirmation-review.decision-approve');
-
     await vi.waitFor(() => expect(screen?.getTextContent()).toContain(nativePasswordTranslations.en.passwordRemoved));
     expect(homes.requestsFor(ACCOUNT_PASSWORD_REMOVE_PATH_V1)).toHaveLength(1);
     expect(vi.mocked(Modal.show).mock.calls.filter(([config]) => 'onEntered' in (config.props ?? {}))).toHaveLength(promptsAfterChange);

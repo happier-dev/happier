@@ -62,6 +62,8 @@ describe('accountSecurityActionClient', () => {
         await expect(client.removePlainPassword({ expectedCredentialRevision: 3, currentPassword: change.currentPassword }))
             .resolves.toEqual({ v: 1, status: 'removed' });
         await expect(client.requestEmailChange({ email: 'next@example.test' })).resolves.toEqual({ v: 1, status: 'verification_sent' });
+        // Each form names what it does and takes the proof, so its own button is the only question.
+        expect(confirmNative).not.toHaveBeenCalled();
         expect(homes.requestsFor('/v1/account/password/change')[0]?.input).toEqual({ v: 1, kind: 'plain', ...change });
         expect(homes.requestsFor('/v1/account/password/enroll')[0]?.input).toEqual(enrollment);
         expect(homes.requestsFor('/v1/account/email/change/request')[0]?.input).toEqual({ v: 1, email: 'next@example.test' });

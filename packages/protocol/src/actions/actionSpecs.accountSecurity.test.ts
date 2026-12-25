@@ -98,6 +98,21 @@ describe('Account Security Action admission', () => {
     }
   });
 
+  it('asks no second question after the form that removes the password, and still asks for every other caller', () => {
+    const actionId = 'account.password.remove';
+    const spec = getActionSpec(actionId);
+    const input = { v: 1, kind: 'plain', expectedCredentialRevision: 7, currentPassword: 'current highly secret password' };
+    const settings = normalizeActionsSettingsV1({ v: 1 });
+    const route = (context: Parameters<typeof resolveActionApprovalRouting>[0]['context']) =>
+      resolveActionApprovalRouting({ actionId, spec, input, settings, context });
+    const ownForm = route({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(ownForm.required || ownForm.uiConfirmationRequired === true).toBe(false);
+    expect(spec.irreversible).toBe(true);
+    for (const surface of ['agent', 'mcp', 'plugin'] as const) {
+      expect(route({ surface, authority: 'account_automation' }).required, surface).toBe(true);
+    }
+  });
+
   it('projects human-secret inputs out of Action observations', () => {
     const spec = getActionSpec('account.password.change');
     const input = {
