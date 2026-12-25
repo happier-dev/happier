@@ -15762,6 +15762,11 @@ The scoped-clean `../0.2` frontier at
 requirements declaration. No persisted format, migration, wire epoch or adapter
 is added.
 
+Unreleased 0.3 Agent Provider requirements also add optional
+`sendsUnlistedReasoningEffort` to that closed declaration, under the same
+development direct cut. Omission refuses a new start with an effort for a
+Provider model that lists none.
+
 Unreleased 0.3 deployment declarations add the closed data role
 `projects.delete` and read-only `projects.observe`; runtime `teardown` already
 belongs to the role grammar.

@@ -406,6 +406,7 @@ export const CODEX_PLUGIN = definePlugin({
           applyPolicy: 'restart_session',
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,
+          sendsUnlistedReasoningEffort: 'any_model',
         },
         surfaces: { externalSession: {
           sources: [{

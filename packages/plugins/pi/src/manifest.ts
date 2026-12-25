@@ -115,6 +115,7 @@ export const PI_PLUGIN = definePlugin({
         })),
         providerRequirements: {
           supportsReasoningEffort: true,
+          sendsUnlistedReasoningEffort: 'reasoning_models',
           acceptsProtocols: ['openai-responses', 'anthropic', 'openai-chat'],
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {

@@ -46,6 +46,7 @@ export const CODEBUDDY_PLUGIN = definePlugin({
           ownedEnvKeys: [...CODEBUDDY_PROVIDER_OWNED_ENV_KEYS],
         },
         materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true, supportsReasoningEffort: true,
+        sendsUnlistedReasoningEffort: 'reasoning_models',
       },
       cli: {
         displayName: 'CodeBuddy Code CLI',

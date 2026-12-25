@@ -121,6 +121,7 @@ describe('Codex provider-binding adapter V1', () => {
       applyPolicy: 'restart_session',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
+      sendsUnlistedReasoningEffort: 'any_model',
     });
     expect(CODEX_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput())).toMatchObject({
       materialization: requirements?.materialization,

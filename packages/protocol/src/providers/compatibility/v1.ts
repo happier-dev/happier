@@ -112,6 +112,11 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
   supportsFreeformModelIds: z.boolean(),
   /** Applies the selected Provider model's canonical reasoning_effort option. */
   supportsReasoningEffort: z.optional(z.literal(true)),
+  /**
+   * Which Provider models without an effort list still get the chosen effort: any, or only those known to reason.
+   * Absent means a new start with one is refused.
+   */
+  sendsUnlistedReasoningEffort: z.optional(z.enum(['any_model', 'reasoning_models'])),
   /** Applies a model's binary thinking choice on supported wire protocols. */
   supportsThinkingControl: z.optional(z.literal(true)),
   /** Native effort values the Agent can apply; omitted accepts the Provider's declared values. */

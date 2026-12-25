@@ -303,6 +303,7 @@ describe('Claude provider-binding adapter V1', () => {
       applyPolicy: 'live',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
+      sendsUnlistedReasoningEffort: 'any_model',
       reasoningEffortValues: ANTHROPIC_EFFORT_LEVELS,
     });
     expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput())).toEqual({

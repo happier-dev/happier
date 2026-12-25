@@ -484,6 +484,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           modelRoles: CLAUDE_PROVIDER_MODEL_ROLES,
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,
+          sendsUnlistedReasoningEffort: 'any_model',
           reasoningEffortValues: [...ANTHROPIC_EFFORT_LEVELS],
         },
         surfaces: { externalSession: {
