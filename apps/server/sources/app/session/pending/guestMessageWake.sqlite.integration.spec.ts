@@ -154,6 +154,30 @@ describe('a message from a person who may steer a stopped Session', () => {
         expect(await askedByOwner()).toBeUndefined();
     });
 
+    it('delivers a re-queued message after the refused one that was sent again', async () => {
+        const chat = await shared();
+        const one = await chat.send(chat.owner.id, undefined, requested);
+        const first = await take(chat);
+        expect(await blockPendingDelivery({ ...first, reason: 'provider_unavailable_before_acceptance' })).toMatchObject({ ok: true });
+        expect((await chat.request(chat.owner.id, 'POST', `/${one.localId}/discard`, { reason: 'resume_failed' })).status).toBe(200);
+        const two = await chat.send(chat.owner.id, undefined, requested);
+        const second = await take(chat);
+        expect(second.localId).toBe(two.localId);
+        expect(await blockPendingDelivery({ ...second, reason: 'provider_unavailable_before_acceptance' })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: chat.session.id }, data: { active: false } });
+        expect((await chat.request(chat.owner.id, 'POST', `/${one.localId}/restore`, {})).status).toBe(200);
+        for (const refused of [true, false]) {
+            const pressed = await chat.request(chat.owner.id, 'PATCH', `/${two.localId}/action`,
+                { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true });
+            expect(pressed.status, pressed.body).toBe(200);
+            const again = await take(chat);
+            expect(again.localId).toBe(two.localId);
+            if (refused) expect(await blockPendingDelivery({ ...again, reason: 'provider_rejected_before_acceptance' })).toMatchObject({ ok: true });
+            else expect(await resolveAcceptedPendingDelivery(again)).toMatchObject({ ok: true, didResolve: true, pendingCount: 1, pendingBlockedCount: 0 });
+        }
+        expect(await take(chat)).toMatchObject({ localId: one.localId, settled: { ok: true, result: { status: 'alreadyAccepted' } } });
+    });
+
     it('delivers a guest\'s refused message once when the owner sends it again, and then the next one', async () => {
         const chat = await shared();
         const [refused, next] = [await chat.send(chat.guest.id, undefined, requested), await chat.send(chat.guest.id, undefined, requested)];

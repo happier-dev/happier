@@ -5762,6 +5762,8 @@ export async function restorePendingMessage(params: {
                     data: {
                         ...persisted,
                         discardedAt: null,
+                        // A computer may have claimed it before; only an unclaimed message is handed out.
+                        providerAction: null,
                         deliveryFailure: getActivePrismaRuntime().DbNull,
                         position,
                     },
