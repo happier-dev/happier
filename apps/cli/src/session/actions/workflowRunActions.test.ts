@@ -138,7 +138,15 @@ describe('workflow Run Actions', () => {
     { startedBy: 'user', person: true },
     { startedBy: 'agent', person: false },
     { startedBy: undefined, person: false },
-  ] as const)('lets a plugin Run begun by $startedBy on another Account’s Machine ask its requester for a save: $person', async ({ startedBy, person }) => {
+    // The App sent the plugin's Action that the person pressed on a page; its code starts the Run.
+    { startedBy: 'user', person: true, page: 'pressed' },
+    { startedBy: undefined, person: false, page: 'pressed' },
+    // An Action that the pressed Action calls is not what the person pressed.
+    { startedBy: 'user', person: false, page: 'called by the pressed Action' },
+  ] as const)('lets a plugin Run begun by $startedBy ($page) on another Account’s Machine ask its requester for a save: $person', async row => {
+    const { startedBy, person } = row;
+    const page = 'page' in row ? row.page : undefined;
+    const pageCaller = { kind: 'plugin' as const, pluginId: 'acme.panel', contributionLocalId: 'page', ...(startedBy ? { startedBy } : {}) };
     const runId = '77777777-7777-4777-8777-777777777790';
     const target = { kind: 'machine' as const, machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } };
     let acceptedEnvelope: unknown;
@@ -166,9 +174,11 @@ describe('workflow Run Actions', () => {
       surface: 'plugin', authority: 'account_automation', callerPermissionMode: 'default', serverId: 'home', serverIdentityId: 'home',
       runtimeAccountId: 'account-1', actionRequestId: 'plugin-start', externalActionTarget: target,
       actionCaller: { kind: 'plugin', pluginId: 'acme.panel', contributionLocalId: 'start',
-        sourceCustody: { kind: 'development', registeredRootId: 'panel' }, ...(startedBy ? { startedBy } : {}) },
+        sourceCustody: { kind: 'development', registeredRootId: 'panel' },
+        ...(page === undefined ? startedBy ? { startedBy } : {} : { initiatingCaller: page === 'pressed' ? pageCaller
+          : { kind: 'plugin', pluginId: 'acme.panel', contributionLocalId: 'outer', initiatingCaller: pageCaller } }) },
       externalActionExecutionAuthorization: { v: 1, token: 'home-receipt', binding: {
-        actionId: 'workflow.run.start', requestId: 'plugin-start', accountId: 'account-1', custodianAccountId: 'machine-owner',
+        actionId: page === undefined ? 'workflow.run.start' : 'action.invoke', requestId: 'plugin-start', accountId: 'account-1', custodianAccountId: 'machine-owner',
         authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installed',
         accountEncryptionMode: 'plain', admittedMachineRole: 'use', requestEnvelopeDigest: 'a'.repeat(43), target,
       }, requesterAccountProjection: { accountId: 'account-1', accountEncryptionMode: 'plain', isCurrent: async () => true } as never },

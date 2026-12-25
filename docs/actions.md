@@ -11967,7 +11967,11 @@ started itself keeps that question, and so does a triggered `deployments.deploy`
 A start that an Agent asked for and the Run's owner approved counts like their own start: the Run
 keeps it in `origin.startApprovedBy`. An automatic yes, another Agent's or another person's doesn't
 count, and a repeated Run doesn't inherit it. In a person's own Run a plugin Action's own question
-goes too. Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`). An
+goes too. A person's press on a plugin's page, when the pressed Action starts the Run, and a plugin
+command they type count as their own start too: the call says `startedBy: 'user'`. A press in a page
+from another person's computer doesn't, nor does an Action the pressed one calls in turn. Limit: a
+plugin is trusted code, so one on the person's own page could say it without a press.
+Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`). An
 explicit Ask first, an approval profile and person-only Actions hold in every Run.
 One rule at the trigger covers every event source. A source only declares whether
 people the owner never let in can write to it: `automation.source.strangersCanWrite`

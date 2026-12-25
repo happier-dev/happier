@@ -16,7 +16,7 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
@@ -26,8 +26,8 @@ const runId = '1283b2cc-47fb-4324-b19a-3053514b5002';
 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'call', actionId: 'webhooks.call',
     input: { url: { kind: 'literal', value: 'https://hooks.example.test/run' }, body: { kind: 'literal', value: null } } }] });
 
-/** An Agent asks for a plugin Action that starts a Workflow; `decider` answers the Action's question. */
-async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: string; authority: 'present_user' | 'account_automation' }>) {
+/** Runs a plugin Action whose own code starts a Workflow, and opens what the Run was accepted with. */
+async function acceptPluginWorkflowStart(surface: 'agent' | 'ui', start: (executor: ReturnType<typeof createActionExecutor>) => Promise<unknown>) {
     let acceptedEnvelope: string | undefined;
     const runs = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => owner,
@@ -53,20 +53,23 @@ async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: s
     const workflows = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs });
     const services = createProductionPluginInvocationServiceOwners({
         invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
-        actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(), actionAutomations: createEmptyActionAutomationPort(owner),
             // The Session's folder comes from its host.
             workflowAction: async args => await workflows({ ...args, context: { ...args.context,
                 workflowStartProject: { machineId: 'machine-local', directory: '/repo' } } }) }),
     });
     const runtime = createExternalActionRuntime('global', 'acme.external', async context => {
         await context.services.actions.execute('workflow.run.start', { runId, source: { kind: 'inline', definition } });
-    }, undefined, undefined, undefined, services, 'writesRemote', undefined, { surfaces: ['agent'] });
+    }, undefined, undefined, undefined, services, 'writesRemote', undefined,
+        // As Design's own page: the person's press is the yes.
+        { surfaces: [surface], ...(surface === 'ui' ? { placementBindings: [], confirmationWhen: { presentUserUi: false } } : {}) });
     const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
         registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
     });
     let stored: TargetActionApprovalRequestV1 | null = null;
     const read = async () => stored;
     const executor = createActionExecutor({
+        actionAutomations: createEmptyActionAutomationPort(owner),
         invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
             requestCurrentIntent: createTargetActionCurrentIntentAdapter({ create: async request => { stored = request; return { artifactId: 'panel-start' }; }, read }) }),
         approvalsGet: read,
@@ -79,15 +82,8 @@ async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: s
         }),
     });
     try {
-        const asked = await executor.execute('action.invoke', { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} }, {
-            surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
-            serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner, executionRunTargetMachineId: 'machine-local',
-            callerPermissionMode: 'default',
-        });
-        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'panel-start' } });
-        const decided = await executor.execute('approval.request.decide', { artifactId: 'panel-start', decision: 'approve' },
-            { surface: 'ui', authority: decider.authority, actionCaller: { kind: 'host' }, runtimeAccountId: decider.accountId });
-        if (!acceptedEnvelope) throw new Error(JSON.stringify({ decided, stored }));
+        const settled = await start(executor);
+        if (!acceptedEnvelope) throw new Error(JSON.stringify({ settled, stored }));
     } finally {
         await runtime.dispose();
         await services.dispose();
@@ -96,6 +92,39 @@ async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: s
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner, runId } });
     if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
     return opened.content;
+}
+
+/** An Agent asks for a plugin Action that starts a Workflow; `decider` answers the Action's question. */
+async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: string; authority: 'present_user' | 'account_automation' }>) {
+    return acceptPluginWorkflowStart('agent', async executor => {
+        const asked = await executor.execute('action.invoke', { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} }, {
+            surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+            serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner, executionRunTargetMachineId: 'machine-local',
+            callerPermissionMode: 'default',
+        });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'panel-start' } });
+        const decided = await executor.execute('approval.request.decide', { artifactId: 'panel-start', decision: 'approve' },
+            { surface: 'ui', authority: decider.authority, actionCaller: { kind: 'host' }, runtimeAccountId: decider.accountId });
+        return decided;
+    });
+}
+
+/** The App sends the Action that ran from a plugin page to the person's own computer; `caller` is what it says about it. */
+async function startFromPluginPage(caller: Readonly<{ startedBy?: 'user' }>) {
+    const target = { kind: 'machine' as const, machineId: 'machine-local' };
+    return acceptPluginWorkflowStart('ui', async executor => await executor.execute('action.invoke',
+        { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} }, {
+            surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'acme.external', contributionLocalId: 'page', ...caller },
+            mountedHostedUiAction: true,
+            serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner, executionRunTargetMachineId: 'machine-local',
+            externalActionTarget: target, actionRequestId: 'page-press', callerPermissionMode: 'default', signExternalActionApprovalInput: () => 'home-signature',
+            // Home verified this request for the person.
+            externalActionExecutionAuthorization: { v: 1, token: 'home-receipt', binding: {
+                actionId: 'action.invoke', requestId: 'page-press', accountId: owner, custodianAccountId: owner,
+                authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_home', machineId: 'machine-local', installationId: 'installed',
+                accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43), target,
+            }, requesterAccountProjection: { accountId: owner, accountEncryptionMode: 'plain', isCurrent: async () => true } as never },
+        }));
 }
 
 /** A step of a triggered Run calls a plugin Action, whose own code calls a webhook. */
@@ -174,4 +203,21 @@ it.each([
         origin: { kind: 'direct', ...(row.triggerAsks ? { triggerAsks: row.triggerAsks } : {}),
             authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: owner } } } });
     expect(result.called, String(result.nested)).toBe(row.called);
+});
+
+it('counts the person\'s press on a plugin page as their own start of the Workflow it starts', async () => {
+    const accepted = await startFromPluginPage({ startedBy: 'user' });
+    expect({ webhook: asks(accepted, 'webhook'), document: asks(accepted, 'pluginSavesDocument'), question: asks(accepted, 'pluginQuestion') })
+        .toEqual({ webhook: false, document: false, question: false });
+    // Steps that another person saved, and an Ask the person chose, still ask.
+    const saved = { kind: 'saved', definitionId: 'shared', revision: 1, savedBy: { accountId: 'somebody-else' } };
+    expect(asks({ ...accepted, source: saved } as unknown as WorkflowAcceptedSnapshotV1, 'webhook')).toBe(true);
+    expect({ webhook: asks(accepted, 'webhook', true), document: asks(accepted, 'pluginSavesDocument', true), question: asks(accepted, 'pluginQuestion', true) })
+        .toEqual({ webhook: true, document: true, question: true });
+});
+
+it('keeps asking in the Run when the plugin page started it without a press', async () => {
+    const accepted = await startFromPluginPage({});
+    expect({ webhook: asks(accepted, 'webhook'), document: asks(accepted, 'pluginSavesDocument'), question: asks(accepted, 'pluginQuestion') })
+        .toEqual({ webhook: true, document: true, question: true });
 });

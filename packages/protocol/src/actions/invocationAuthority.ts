@@ -30,7 +30,7 @@ export function readInitiatingActionCallerV1(caller: ActionExecutorContext['acti
   return caller;
 }
 
-/** The owner started this Run themselves, or said yes when their Agent asked to start it. */
+/** The owner started this Run themselves, also through a plugin's Action, or said yes when their Agent asked to start it. */
 export function isOwnWorkflowStartV1(run: Readonly<{ kind: 'workflowRun'; authenticatedStarterPolicySurface?: unknown; startApprovedByOwner?: true }>): boolean {
   return run.authenticatedStarterPolicySurface !== undefined || run.startApprovedByOwner === true;
 }

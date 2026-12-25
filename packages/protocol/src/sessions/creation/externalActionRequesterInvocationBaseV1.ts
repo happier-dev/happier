@@ -15,7 +15,10 @@ export const ExternalActionRequesterInvocationBaseV1Schema = lazyZodSchema(() =>
     z.strictObject({ kind: z.literal('plugin'), pluginId: asProtocolZod(PluginIdSchema),
       contributionLocalId: asProtocolZod(PluginContributionLocalIdSchema), occurrenceId: z.optional(z.string().check(z.minLength(1))),
       sourceCustody: z.optional(PluginSourceCustodyV1Schema), materialization: z.optional(PluginMachineMaterializationRefV1Schema),
-      /** Display fact of a plugin's Workflow Start. The person is always the verified request's Account. */
+      /**
+       * Who began the plugin's call, as its host saw it. With `user`, a Workflow it starts is that person's own start.
+       * It never names the person: that is always the verified request's Account.
+       */
       startedBy: z.optional(WorkflowRunStartedByV1Schema),
     }),
   ]),

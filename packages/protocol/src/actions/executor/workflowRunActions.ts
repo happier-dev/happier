@@ -2092,11 +2092,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const personPluginStart = args.context.surface === 'plugin' && args.context.actionCaller?.kind === 'plugin'
         && resolveWorkflowRunStartedByForActionCallerV1(args.context.actionCaller) === 'user'
         && !args.context.sessionInputSource && !args.context.causalPermissionAuthority && !args.context.rpcSessionAuthorization;
+      // The App sends the Action pressed on a plugin's page as one call; its page alone names the press, never an Action called in turn.
+      const pageCaller = personPluginStart && args.context.actionCaller?.kind === 'plugin' ? args.context.actionCaller.initiatingCaller : undefined;
+      const requestedActionId = pageCaller?.kind === 'plugin' && pageCaller.startedBy === 'user'
+        ? ACTION_INVOKE_ACTION_ID_V1 : 'workflow.run.start';
       const directPerson = !args.context.actionRequestAttributionV1
         && (directPersonSurface && args.context.actionCaller?.kind === 'host' || personPluginStart);
       const authenticatedStarter = directPerson
         ? callerBinding?.actionId === (combined?.parent.actionId
-          ?? readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId ?? 'workflow.run.start')
+          ?? readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId ?? requestedActionId)
         && 'authentication' in callerBinding
         && requesterAccountId
         && !callerBinding.sessionActionOrigin && !callerBinding.workflowActionOrigin

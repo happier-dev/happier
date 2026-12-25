@@ -2143,6 +2143,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                         })]);
                         expect(receivedCaller).toMatchObject({ kind: 'plugin', pluginId });
                         expect(receivedAuthority).toBe('account_automation');
+                        // Nobody pressed this, so what it starts on the computer is nobody's own start.
+                        expect(receivedCaller).not.toHaveProperty('startedBy');
                         expect(request).toMatchObject({ status: 'open', requestedSurface: 'ui' });
                         expect(request.executionOriginV1).toBeUndefined();
                         expect({ confirmations, effects, secondArtifacts }).toEqual({ confirmations: 0, effects: 0, secondArtifacts: 1 });
@@ -2162,6 +2164,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 expect({ effects, dispatches, secondArtifacts }).toEqual({ effects: 1, dispatches: 1, secondArtifacts: 0 });
                 if (!hostedSession) expect(confirmations).toBe(0);
                 expect(receivedAuthority).toBe('account_automation');
+                // The computer runs this Action: a Workflow that it starts there is the person's own start.
+                if (change === 'hosted-web') expect(receivedCaller).toMatchObject({ kind: 'plugin', pluginId, startedBy: 'user' });
             } finally {
                 await carrier.dispose();
                 unregisterSessionPort();
@@ -16919,5 +16923,48 @@ describe('an Action that the pressed plugin Action starts', () => {
             storage.setState(previous);
             await run.composition.unload();
         }
+    });
+});
+
+describe('a Workflow that a plugin Action starts from the App', () => {
+    it.each([
+        { from: 'the plugin page', startedBy: 'user' },
+        { from: 'a host control', startedBy: 'user' },
+        { from: 'the plugin page on another person\'s computer', startedBy: undefined },
+        { from: 'the plugin page while it is not in front', startedBy: undefined },
+        { from: 'an Agent', startedBy: undefined },
+        { from: 'an Automation', startedBy: undefined },
+    ] as const)('says that a person started it only after their press: $from', async ({ from, startedBy }) => {
+        const accountLifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+        const started: ActionExecutorContext[] = [];
+        const run = createClientActionActivation({ accountPlacement: true, invokingUi: true, accountLifetime,
+            surfaces: ['ui', 'agent', 'plugin'], accountHandler: async (_input, context) => context.services.actions.execute('workflow.run.start', {
+                runId: '1283b2cc-47fb-4324-b19a-3053514b5002', source: { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [
+                    { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } } }) });
+        const program = from === 'an Agent' || from === 'an Automation';
+        await run.composition.reconcile([run.activation]);
+        try {
+            await dispatchPluginSurfaceAction({
+                action: { pluginId: run.action.pluginId, localId: run.action.id }, input: {}, clientAction: {},
+                pluginUiProjection: run.projection, actionAccountLifetime: accountLifetime,
+                invocationSurface: from === 'an Agent' ? 'agent' : 'ui',
+                ...(from === 'the plugin page' ? { activeMountedUi: true as const, callerPageOrigin: { kind: 'account' as const } } : {}),
+                ...(from === 'the plugin page on another person\'s computer' ? { activeMountedUi: true as const } : {}),
+                ...(from.startsWith('the plugin page') ? { callerPluginId: CALLER_PLUGIN_ID,
+                    callerContributionLocalId: 'inspector-app', callerBinding: mountedCallerBinding() } : {}),
+                resolveContributedAction: resolveExactClientAction(run.action),
+                hostAction: { execute: async (_actionId, _input, context) => {
+                    started.push(context!);
+                    return { ok: true, result: null };
+                }, context: { serverId: accountLifetime.scope.serverId,
+                    ...(program ? { authority: 'account_automation', surface: from === 'an Agent' ? 'agent' : 'ui' }
+                        : { authority: 'present_user', surface: 'ui' }) } },
+                requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
+            });
+            expect(started).toHaveLength(1);
+            // It stays the plugin's call; only who began it is added.
+            expect(started[0]).toMatchObject({ surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: run.action.pluginId } });
+            expect(started[0]!.actionCaller).toEqual(startedBy ? expect.objectContaining({ startedBy }) : expect.not.objectContaining({ startedBy: expect.anything() }));
+        } finally { await run.composition.unload(); }
     });
 });

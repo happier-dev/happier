@@ -33,7 +33,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -2522,7 +2522,8 @@ async function executeClientContributedAction(
                 if (!accountLifetime) throw new PluginError({ code: 'plugin_surface_account_action_unavailable' });
                 const caller = resolveMountedPluginActionCaller(input);
                 const clientCaller = input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null;
-                const context = mountedHostActionContext(input, caller, clientCaller, 'action.invoke');
+                // The computer runs the whole Action, so the call itself carries the press for a Workflow it starts there.
+                const context = mountedHostActionContext(input, caller, clientCaller, 'action.invoke', undefined, pressedOnOwnPage);
                 return executeContributedActionAtRuntimeHost({ accountScope: accountLifetime.scope,
                     action: identity, execution: current.action.execution, input: actionInput, signal,
                     activeOwnHostedUi: activeOwnMountedUi,
@@ -2924,7 +2925,9 @@ function projectHostActionFailure(result: ActionExecuteFailure, actionRequestId?
 /** Execution and Resource admission stamp exactly the same mounted caller. */
 function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, caller: MountedPluginActionCaller | null,
     clientCaller: Extract<NonNullable<DispatchPluginSurfaceActionInput['invocation']>, { kind: 'clientPluginAction' }>['clientActionBinding'] | null,
-    actionId: ActionId, originSurface?: ReturnType<typeof readActionOriginSurface>): ActionExecutorContext {
+    actionId: ActionId, originSurface?: ReturnType<typeof readActionOriginSurface>,
+    /** A person's press began this call. A Workflow Start says so, as the CLI's does. */
+    personBegan = input[startedByPersonPress] === true && actionId === WORKFLOW_RUN_START_ACTION_ID_V1): ActionExecutorContext {
     const declarationBinding = caller?.mountedBinding ?? clientCaller;
     const sourceCustody = input.callerSourceCustody ?? declarationBinding?.sourceCustody;
     const { sessionListAccess, resourceActionInvocation: _resourceActionInvocation,
@@ -2950,6 +2953,7 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
         ...((caller?.materialization ?? clientCaller?.materializationRef) === undefined
             ? {}
             : { materialization: caller?.materialization ?? clientCaller?.materializationRef }),
+        ...(personBegan ? { startedBy: 'user' as const } : {}),
     } : undefined;
     const foreignPage = caller ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
     const context: ActionExecutorContext = {

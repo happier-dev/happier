@@ -109,7 +109,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,
       ...(stepSavedByOwner ? { stepSavedByOwner: true as const } : {}),
-      ...(startApprovedBy ? { startApprovedByOwner: true as const } : {}),
+      // A person's press or command can start the Run through a plugin's Action; only then does a plugin's start name a starter.
+      ...(startApprovedBy || personStarted && starterSurface === 'plugin' ? { startApprovedByOwner: true as const } : {}),
       ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
         authenticatedStarterV1: starter,
         ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')
