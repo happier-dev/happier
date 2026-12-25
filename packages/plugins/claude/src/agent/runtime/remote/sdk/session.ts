@@ -2542,6 +2542,24 @@ export function createClaudeAgentSdkTurnOperations(
                     ? { code: 'claude_authentication_failed', source: 'auth_error', preview: null, failureCause: providerRetryAuthCause }
                     : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
+                if (isSdkSystemMessage(message) && !isReplayClaudeAgentSdkMessage(message)) {
+                    let warning: string | null = null;
+                    if (message.subtype === 'informational' && message.level === 'warning') {
+                        warning = sanitizeProviderErrorPreview(message.content);
+                    } else if (message.subtype === 'session_writes_lost' && Array.isArray(message.lost) && message.lost.includes('transcript')) {
+                        warning = 'Claude could not save this conversation.';
+                        if (message.error_code === 'EDQUOT') warning = 'Claude could not save this conversation because the disk quota was exceeded.';
+                        if (message.error_code === 'ENOSPC') warning = 'Claude could not save this conversation because the disk is full.';
+                    }
+                    const turnId = readForegroundTurnId();
+                    if (warning) publishRuntimeEvent(ClaudeProviderEventSchema.parse({
+                        kind: 'transcript-agent-message-committed', sessionId: readRuntimeEventSessionId(),
+                        emittedAtMs: Date.now(), agentId: 'claude',
+                        localId: `claude-sdk-notice-${readString(message.uuid) ?? randomUUID()}`,
+                        ...(turnId ? { turnId } : {}),
+                        body: { type: 'message', message: warning }, meta: { source: 'claude-agent-sdk' },
+                    }));
+                }
                 if (isSdkSystemMessage(message) && message.subtype === 'compact_boundary'
                     && !isReplayClaudeAgentSdkMessage(message)) {
                     const compactMetadata = isRecord(message.compact_metadata) ? message.compact_metadata : null;
