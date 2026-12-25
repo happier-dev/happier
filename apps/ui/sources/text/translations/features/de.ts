@@ -5787,6 +5787,7 @@ const computerUseTranslations = { de: {
             displayUnavailable: 'Der gesamte Bildschirm dieses Computers kann nicht geteilt werden.',
             voiceShareTitle: ({ source }) => `„${source}“ mit Voice teilen?`,
             voiceShareScreenshots: ({ agent }) => `Screenshots gehen an ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} erhält Text daraus, aber keine Bilder.`,
             voiceShareUse: 'Klicken und Tippen ist in dem, was du teilst, auch möglich.',
             wholeDisplayBody: ({ display }) => `Alles, was auf ${display} sichtbar ist, kann gesehen werden, auch andere Apps und Mitteilungen.`,
             policyBoth: ({ agent }) => `${agent} fragt vor jedem Screenshot, Klick und Tastendruck.`,

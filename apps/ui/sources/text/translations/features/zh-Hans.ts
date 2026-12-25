@@ -5674,6 +5674,7 @@ const computerUseTranslations = { 'zh-Hans': {
             displayUnavailable: '此电脑无法共享整个显示屏。',
             voiceShareTitle: ({ source }) => `要与 Voice 共享“${source}”吗？`,
             voiceShareScreenshots: ({ agent }) => `截图会发送给 ${agent}。`,
+            voiceShareTextOnly: ({ agent }) => `${agent} 会收到其中的文字，但收不到图片。`,
             voiceShareUse: '它还可以在你共享的内容中点击和输入。',
             wholeDisplayBody: ({ display }) => `${display} 上可见的一切都能被看到，包括其他应用和通知。`,
             policyBoth: ({ agent }) => `${agent} 每次截图、点按和按键前都会询问。`,

@@ -5670,6 +5670,7 @@ const computerUseTranslations = { es: {
             displayUnavailable: 'No se puede compartir toda la pantalla de este equipo.',
             voiceShareTitle: ({ source }) => `¿Compartir «${source}» con Voice?`,
             voiceShareScreenshots: ({ agent }) => `Las capturas van a ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} recibe el texto, pero ninguna imagen.`,
             voiceShareUse: 'También puede hacer clic y escribir en lo que compartas.',
             wholeDisplayBody: ({ display }) => `Todo lo visible en ${display} se puede ver, incluidas otras apps y notificaciones.`,
             policyBoth: ({ agent }) => `${agent} pregunta antes de cada captura, clic y pulsación.`,

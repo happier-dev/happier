@@ -41,6 +41,7 @@ const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('./handle
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
+const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
 const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
 const { createSdkHandleConnection } = await import('../runtime/connection/VoiceRealtimeConnection');
 const { createOpenAiRealtimeProtocolAdapter } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
@@ -60,7 +61,7 @@ const SESSION = 'blue-notes';
 const MACHINE = 'desk-machine';
 const SETTING = 'voiceConversations.minSpeechMs';
 const SCREEN = { sourceId: 'shared-display', target: { kind: 'display', displayId: 'primary' }, provider: 'cua' } as const;
-const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: 'connecting', mode: 'idle', canStop: true } as const;
+const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, status: 'connecting', mode: 'idle', canStop: true } as const;
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
 async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,

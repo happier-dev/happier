@@ -89,8 +89,8 @@ describe('voiceSessionStore', () => {
     const store = await import('./voiceSessionStore');
     const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('./voiceAdapterRegistry');
     const accountScope = { serverId: 'home-a', accountId: 'account-a' };
-    const readShareable = (adapterId: string) => {
-      store.setVoiceSessionSnapshot({ adapterId, sessionId: 'coding-session', status: 'connected', mode: 'idle', canStop: true },
+    const readShareable = (adapterId: string, sessionId = 'coding-session') => {
+      store.setVoiceSessionSnapshot({ adapterId, sessionId, status: 'connected', mode: 'idle', canStop: true },
         null, { accountScope, conversationScope: null });
       return store.getGlobalVoiceVisualAttemptId(accountScope);
     };
@@ -99,10 +99,21 @@ describe('voiceSessionStore', () => {
       interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {}, resolveContextChannel: () => null,
       getSnapshot: () => ({ adapterId: id, sessionId: null, status: 'disconnected' as const, mode: 'idle' as const, canStop: false }),
     });
-    registerVoiceAdapters([adapter('own-model', 'route_target'), adapter('run-by-agent', 'bound_conversation')]);
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
+    registerVoiceAdapters([
+      { ...adapter('own-model', 'route_target'), resolveVisualTurn: () => ({ nativeDestination: 'Own model' }) },
+      adapter('run-by-agent', 'bound_conversation'), createLocalConversationVoiceAdapter(),
+    ]);
     try {
       expect(readShareable('own-model')).not.toBeNull();
+      expect(store.canVoiceSeePictures()).toBe(true);
       expect(readShareable('run-by-agent')).toBeNull();
+      // Words that go to the Session itself reach an Agent without the tools of Voice.
+      expect(readShareable('local_conversation')).toBeNull();
+      // A Voice agent has them: it reads what is shared, and gets no picture of it.
+      expect(readShareable('local_conversation', VOICE_AGENT_GLOBAL_SESSION_ID)).not.toBeNull();
+      expect(store.canVoiceSeePictures()).toBe(false);
     } finally {
       resetVoiceAdapterRegistryForTests();
     }

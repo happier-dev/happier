@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { randomUUID } from '@/platform/randomUUID';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionLifecycleController } from './voiceSessionLifecycleControllerStore';
 import { getVoiceAdapterRegistry } from './voiceAdapterRegistry';
@@ -434,11 +435,21 @@ export function getVoiceSessionAttemptId(): string | null {
 
 /** The call this Account can show something to. What it shares belongs to the call, whichever Session Voice works with. */
 export function getGlobalVoiceVisualAttemptId(scope: ServerAccountScope | null): string | null {
-  // A call an Agent runs in its own Session has no tools to look at what the person shares.
-  const { adapterId } = lastAttemptSnapshot;
-  if (adapterId && getVoiceAdapterRegistry().get(adapterId)?.conversationTargeting === 'bound_conversation') return null;
+  // An Agent in its own Session has no tools to look at what the person shares, whether it runs the call or
+  // local Voice only brings it the person's words.
+  const { adapterId, sessionId } = lastAttemptSnapshot;
+  const adapter = adapterId ? getVoiceAdapterRegistry().get(adapterId) : null;
+  if (adapter?.conversationTargeting === 'bound_conversation'
+    || (adapter?.engineKind === 'local' && sessionId !== VOICE_AGENT_GLOBAL_SESSION_ID)) return null;
   return !scope || lastAttemptSnapshot.status !== 'connected' || activeAttemptLifetime?.signal.aborted
     || !areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, scope) ? null : activeAttemptId;
+}
+
+/** Whether this call takes pictures of what the person shares. Without that, Voice still reads its text through tools. */
+export function canVoiceSeePictures(): boolean {
+  const { adapterId, sessionId } = lastAttemptSnapshot;
+  const visual = adapterId && sessionId ? getVoiceAdapterRegistry().get(adapterId)?.resolveVisualTurn?.(sessionId) : null;
+  return !!(visual?.nativeDestination || visual?.helper);
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */

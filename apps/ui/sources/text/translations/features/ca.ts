@@ -5775,6 +5775,7 @@ const computerUseTranslations = { ca: {
             displayUnavailable: 'No es pot compartir tota la pantalla d’aquest ordinador.',
             voiceShareTitle: ({ source }) => `Vols compartir «${source}» amb Voice?`,
             voiceShareScreenshots: ({ agent }) => `Les captures van a ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} en rep el text, però cap imatge.`,
             voiceShareUse: 'També pot fer clic i escriure en el que comparteixis.',
             wholeDisplayBody: ({ display }) => `Tot el que es veu a ${display} es pot veure, incloses altres apps i notificacions.`,
             policyBoth: ({ agent }) => `${agent} pregunta abans de cada captura, clic i tecla.`,

@@ -61,6 +61,7 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 const { t } = await import('@/text');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
+const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
 const { Platform } = await import('react-native');
 const initial = storage.getState();
 const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(process.cwd(), 'packages/voice-visual')].some(existsSync);
@@ -233,7 +234,7 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
             } });
     }
 
-    const snapshot = { adapterId: 'local_conversation', sessionId: 'held', status: 'connecting', mode: 'idle', canStop: true } as const;
+    const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, status: 'connecting', mode: 'idle', canStop: true } as const;
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
     const feature = await preparation.visualFeature;
     if (!feature?.available) throw new Error('Expected the installed visual feature');

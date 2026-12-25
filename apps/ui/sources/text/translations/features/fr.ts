@@ -5810,6 +5810,7 @@ const computerUseTranslations = { fr: {
             displayUnavailable: 'Le partage de l’écran entier n’est pas disponible sur cet ordinateur.',
             voiceShareTitle: ({ source }) => `Partager « ${source} » avec Voice ?`,
             voiceShareScreenshots: ({ agent }) => `Les captures vont à ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} reçoit le texte, mais aucune image.`,
             voiceShareUse: 'Il peut aussi cliquer et taper dans ce que vous partagez.',
             wholeDisplayBody: ({ display }) => `Tout ce qui est visible sur ${display} peut être vu, y compris les autres apps et les notifications.`,
             policyBoth: ({ agent }) => `${agent} demande avant chaque capture, clic et frappe.`,

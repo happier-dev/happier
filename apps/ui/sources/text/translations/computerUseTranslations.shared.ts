@@ -118,6 +118,8 @@ export type ComputerUseTranslations = Readonly<{
         /** What sharing a whole display exposes, said before it is shared. */
         voiceShareTitle: (params: Readonly<{ source: string }>) => string;
         voiceShareScreenshots: (params: Readonly<{ agent: string }>) => string;
+        /** Instead of the screenshots, when the chosen Voice takes no pictures. */
+        voiceShareTextOnly: (params: Readonly<{ agent: string }>) => string;
         voiceShareUse: string;
         wholeDisplayBody: (params: Readonly<{ display: string }>) => string;
         policyBoth: (params: Readonly<{ agent: string }>) => string;
@@ -342,6 +344,7 @@ export const computerUseTranslationsEnglish = { en: {
             displayUnavailable: 'Whole-display sharing is unavailable on this machine.',
             voiceShareTitle: ({ source }) => `Share “${source}” with Voice?`,
             voiceShareScreenshots: ({ agent }) => `Screenshots go to ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} gets text from it, but no pictures.`,
             voiceShareUse: 'It can also click and type in what you share.',
             wholeDisplayBody: ({ display }) => `Everything visible on ${display} can be seen, including other apps and notifications.`,
             policyBoth: ({ agent }) => `${agent} asks before each screenshot, click and keystroke.`,

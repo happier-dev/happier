@@ -24,7 +24,7 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
-    getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot,
+    canVoiceSeePictures, getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot,
 } from '@/voice/session/voiceSessionStore';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
@@ -201,7 +201,9 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                     try {
                         // The same question as sharing a window: it starts with looking, and the person can also let Voice use the tab.
                         const question = t('computerUse.picker.voiceShareTitle', { source: title });
-                        const details = t('voicePresence.browser.shareDetails', { processor: review.disclosure.processingDestination });
+                        const destination = review.disclosure.processingDestination;
+                        const details = canVoiceSeePictures() ? t('voicePresence.browser.shareDetails', { processor: destination })
+                            : t('computerUse.picker.voiceShareTextOnly', { agent: destination });
                         const use = t('computerUse.picker.voiceShareUse');
                         const dialog = { signal, confirmText: t('voicePresence.browser.chooseTab') };
                         const { confirmed, checked } = preferred === 'see'

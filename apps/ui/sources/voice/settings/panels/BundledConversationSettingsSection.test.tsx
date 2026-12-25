@@ -269,12 +269,25 @@ describe('BundledConversationSettingsSection', () => {
     }));
     await screen.unmount();
   });
+  async function connectVoiceForSharing(seesPictures: boolean) {
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { VOICE_AGENT_GLOBAL_SESSION_ID: sessionId } = await import('@/voice/agent/voiceAgentGlobalSessionId');
+    const local = createLocalConversationVoiceAdapter();
+    const adapter = seesPictures ? { ...local, resolveVisualTurn: () => ({ nativeDestination: 'Voice' }) } : local;
+    registerVoiceAdapters([adapter]);
+    disposals.push(resetVoiceSessionStoreForTests, resetVoiceAdapterRegistryForTests);
+    setVoiceSessionSnapshot({ adapterId: adapter.id, sessionId, status: 'connected', mode: 'idle', canStop: true },
+      null, { accountScope: account.scope, conversationScope: null });
+  }
+
   it('stages the Browser share at summon with one row per tab and asks how Voice may use it before sharing', async ({ skip }) => {
     const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
     const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
     const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
-    const { setVoiceSessionSnapshot, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, resetVoiceSessionStoreForTests } =
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } =
       await import('@/voice/session/voiceSessionStore');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the mounted Home');
@@ -297,10 +310,8 @@ describe('BundledConversationSettingsSection', () => {
     disposals.push(registerBrowserRuntimeControlAdapter({
       browserSessionId, managedAutomationMachineId: 'machine',
       control: { accountLifetime: lifetime, readState: () => state, applyDispatchResult: () => {} },
-    }), resetVoiceSessionStoreForTests);
-    setVoiceSessionSnapshot({
-      adapterId: 'local_conversation', sessionId: 'browser-voice', status: 'connected', mode: 'idle', canStop: true,
-    }, null, { accountScope: account.scope, conversationScope: null });
+    }));
+    await connectVoiceForSharing(false);
     const feature = await getRegisteredVoiceVisualFeature();
     if (!feature?.available) return skip();
     const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools onStop={() => {}} />);
@@ -323,6 +334,9 @@ describe('BundledConversationSettingsSection', () => {
       await act(async () => { list().onSelect(list().items[0].id); });
       await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeTruthy());
       expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTitle', { source: 'example.test/voice' }));
+      // A Voice agent of local Voice gets no picture of the tab, so nothing promises one.
+      expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTextOnly', { agent: 'Voice' }));
+      expect(screen.getTextContent()).not.toContain(t('voicePresence.browser.shareDetails', { processor: 'Voice' }));
       if (access === 'use') await screen.pressByTestIdAsync('web-modal-confirm-toggle');
       await screen.pressByTestIdAsync('web-modal-confirm');
       await vi.waitFor(() => expect(feature.readVoiceVisualSelection(attemptId)).toMatchObject({ access }));
@@ -359,10 +373,19 @@ describe('BundledConversationSettingsSection', () => {
     const mountPane = () => render(account.settings.voice,
       <InjectedAuthProvider credentials={account.credentials}><MachineShare /></InjectedAuthProvider>);
     const screen = await mountPane();
-    await screen.pressByTestIdAsync('computer-voice-share');
     const confirmId = 'web-modal-confirm';
+    const agent = t('settingsVoice.mode.local');
+    await act(() => connectVoiceForSharing(false));
+    await screen.pressByTestIdAsync('computer-voice-share');
     await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
-    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent: 'Voice' }));
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTextOnly', { agent }));
+    expect(screen.getTextContent()).not.toContain(t('computerUse.picker.voiceShareScreenshots', { agent }));
+    await screen.pressByTestIdAsync('web-modal-cancel');
+    await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeFalsy());
+    await act(() => connectVoiceForSharing(true));
+    await screen.pressByTestIdAsync('computer-voice-share');
+    await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent }));
     // Voice only looks unless the person turns this on.
     expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareUse'));
     expect(feature.readComputerShare()).toBeNull();

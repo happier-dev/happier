@@ -5734,6 +5734,7 @@ const computerUseTranslations = { ja: {
             displayUnavailable: 'このコンピュータでは画面全体を共有できません。',
             voiceShareTitle: ({ source }) => `「${source}」を Voice と共有しますか？`,
             voiceShareScreenshots: ({ agent }) => `スクリーンショットは ${agent} に送られます。`,
+            voiceShareTextOnly: ({ agent }) => `${agent} にはテキストが送られますが、画像は送られません。`,
             voiceShareUse: '共有したものの中でクリックや入力もできます。',
             wholeDisplayBody: ({ display }) => `${display} に表示されているものはすべて見えます。ほかのアプリや通知も含まれます。`,
             policyBoth: ({ agent }) => `${agent} はスクリーンショット、クリック、キー入力のたびに確認します。`,

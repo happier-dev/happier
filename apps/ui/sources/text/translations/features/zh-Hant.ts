@@ -5695,6 +5695,7 @@ const computerUseTranslations = { 'zh-Hant': {
             displayUnavailable: '此電腦無法分享整個顯示器。',
             voiceShareTitle: ({ source }) => `要與 Voice 分享「${source}」嗎？`,
             voiceShareScreenshots: ({ agent }) => `截圖會傳送給 ${agent}。`,
+            voiceShareTextOnly: ({ agent }) => `${agent} 會收到其中的文字，但收不到圖片。`,
             voiceShareUse: '它也可以在你分享的內容中點擊和輸入。',
             wholeDisplayBody: ({ display }) => `${display} 上可見的一切都能被看到，包括其他 App 和通知。`,
             policyBoth: ({ agent }) => `${agent} 每次擷取畫面、點按和按鍵前都會詢問。`,

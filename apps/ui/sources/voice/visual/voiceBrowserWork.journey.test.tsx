@@ -39,6 +39,7 @@ const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = a
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
+const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
 const { VoiceBrowserWorkCard } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
 const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -146,7 +147,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         });
     }
 
-    const snapshot = { adapterId: 'local_conversation', sessionId: 'mail', status: 'connecting', mode: 'idle', canStop: true } as const;
+    const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, status: 'connecting', mode: 'idle', canStop: true } as const;
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
     const feature = await preparation.visualFeature;
     if (!feature?.available) throw new Error('Expected the installed visual feature');

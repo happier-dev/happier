@@ -5809,6 +5809,7 @@ const computerUseTranslations = { ru: {
             displayUnavailable: 'На этом компьютере нельзя предоставить доступ ко всему экрану.',
             voiceShareTitle: ({ source }) => `Поделиться «${source}» с Voice?`,
             voiceShareScreenshots: ({ agent }) => `Снимки экрана получает ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} получает текст, но не изображения.`,
             voiceShareUse: 'Он также может нажимать и вводить текст в том, чем вы поделились.',
             wholeDisplayBody: ({ display }) => `Всё, что видно на ${display}, будет видно, включая другие приложения и уведомления.`,
             policyBoth: ({ agent }) => `${agent} спрашивает перед каждым снимком, нажатием и вводом.`,

@@ -5799,6 +5799,7 @@ const computerUseTranslations = { pl: {
             displayUnavailable: 'Udostępnianie całego ekranu tego komputera jest niedostępne.',
             voiceShareTitle: ({ source }) => `Udostępnić „${source}” Voice?`,
             voiceShareScreenshots: ({ agent }) => `Zrzuty ekranu trafiają do ${agent}.`,
+            voiceShareTextOnly: ({ agent }) => `${agent} dostaje tekst, ale żadnych obrazów.`,
             voiceShareUse: 'Może też klikać i pisać w tym, co udostępnisz.',
             wholeDisplayBody: ({ display }) => `Wszystko, co widać na ${display}, będzie widoczne, także inne aplikacje i powiadomienia.`,
             policyBoth: ({ agent }) => `${agent} pyta przed każdym zrzutem, kliknięciem i naciśnięciem klawisza.`,
