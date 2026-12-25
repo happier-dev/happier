@@ -2519,6 +2519,9 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          # Without the postinstalls that compile packages: one landed type error failed the whole install and no
+          # test ran. The packages are built in their own step below.
+          HAPPIER_INSTALL_SCOPE: cli,ui,docs
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
@@ -2531,8 +2534,12 @@ jobs:
             sed -i 's/^DEBUG=.*/DEBUG=/' apps/cli/.env.integration-test
           fi
 
-      - name: Generate the App files the tests import
-        run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
+      - name: Generate the source files the tests import
+        run: |
+          node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+          pnpm --dir apps/server run test:prepare
+          pnpm --dir apps/server run generate:providers
+          node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
       - name: Build the packages and plugin pages a few tests load
         # If this fails, only the tests that load built files turn red; all others run from source.
