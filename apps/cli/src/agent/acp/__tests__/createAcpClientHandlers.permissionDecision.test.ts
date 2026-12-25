@@ -143,6 +143,35 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
     expect(asked).toEqual(['distinct']);
   });
 
+  it('names the session grant for what it does when the Agent sent only the bare kind', async () => {
+    const handlerContext = createLegacyHandlerContextFixture();
+    let offered: unknown;
+    const transport = Object.assign(new DefaultTransport('test'), { pickPermissionOptionId: () => 'allow_once' });
+    const client = createAcpClientHandlers({
+      onSessionUpdate: () => undefined, transport, emit: () => undefined,
+      permissionHandler: { handleToolCall: async (_id, _name, _input, context) => {
+        offered = context!.nativeChoices!.choices.map(({ label, scope }) => ({ label, scope }));
+        return { decision: 'denied' };
+      } },
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => 'session-1',
+      capturePermissionRequest: () => ({ scope: 'turn', isCurrent: () => true, cancel: async () => undefined }),
+      emitPermissionResponse: async () => undefined, clearTrackedToolCall: () => undefined,
+      incrementToolCallCountSincePrompt: () => undefined, toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    await client.requestPermission({ sessionId: 'session-1', toolCall: {
+      toolCallId: 'call', kind: 'other', title: 'Read', rawInput: {},
+    }, options: [
+      { optionId: 'allow_always', kind: 'allow_always', name: 'allow_always' },
+      { optionId: 'allow_once', kind: 'allow_once', name: 'allow_once' },
+    ] });
+    expect(offered).toEqual([
+      { label: 'Allow for this session', scope: 'session' }, { label: 'Allow once', scope: 'once' },
+    ]);
+  });
+
   it('provides standard ACP permission title metadata to the leaf resolver without changing operands', async () => {
     let observed: Readonly<Record<string, unknown>> | undefined;
     const transport = createAcpTransportHandlerFromDefinition({

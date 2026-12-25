@@ -18,7 +18,7 @@ import {
   type HandlerContext,
 } from './sessionUpdateHandlers';
 import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
-import { createAcpNativePermissionChoices } from './permissions/permissionMapping';
+import { acpPermissionOptionLabel, createAcpNativePermissionChoices } from './permissions/permissionMapping';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AcpClientConnectionHandlers } from './connection/types';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -242,7 +242,8 @@ export function createAcpClientHandlers(params: Readonly<{
         const hostSessionGrant = request.options[index]?.kind === 'allow_always'
           && sessionOption && sessionOption.optionId !== choice.id;
         choices.push(hostSessionGrant ? {
-          ...choice, decision: 'approved_for_session', scope: 'session',
+          ...choice, label: acpPermissionOptionLabel(request.options[index]!, true),
+          decision: 'approved_for_session', scope: 'session',
           response: { approved: true, decision: 'approved_for_session' },
         } : choice);
         nativeOptionIdByChoiceId.set(choice.id, hostSessionGrant ? sessionOption.optionId : choice.id);

@@ -1,7 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { pickPermissionOutcome, pickPermissionOptionId } from '../permissionMapping';
+import { createAcpNativePermissionChoices, pickPermissionOutcome, pickPermissionOptionId } from '../permissionMapping';
 
 describe('ACP permission mapping', () => {
+  it('words an answer the Agent sent as a bare id or kind, and keeps a real label', () => {
+    const labels = (options: Parameters<typeof createAcpNativePermissionChoices>[1]) =>
+      createAcpNativePermissionChoices('ask', options).choices.map(({ id, label }) => [id, label]);
+    expect(labels([
+      { optionId: 'allow_once', kind: 'allow_once', name: 'allow_once' },
+      { optionId: 'a', kind: 'allow_always', name: 'Allow_always' },
+      { optionId: 'no-1', kind: 'reject_once', name: 'no-1' },
+      { optionId: 'n', kind: 'reject_always', name: 'reject_always' },
+    ])).toEqual([['allow_once', 'Allow once'], ['a', 'Always allow'], ['no-1', 'Deny'], ['n', 'Always deny']]);
+    expect(labels([
+      { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+      { optionId: 'edit', kind: 'allow_always', name: 'Allow all edits' },
+    ])).toEqual([['reject', 'Reject'], ['edit', 'Allow all edits']]);
+  });
+
   it('prefers allow_once by kind for approved', () => {
     const options = [
       { optionId: 'allow-once', kind: 'allow_once' },

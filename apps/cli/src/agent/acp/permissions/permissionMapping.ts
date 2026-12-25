@@ -1,6 +1,20 @@
 import type { PermissionOption } from '@agentclientprotocol/sdk/unstable';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
+const LABEL_BY_KIND: Readonly<Partial<Record<string, string>>> = {
+  allow_once: 'Allow once',
+  allow_always: 'Always allow',
+  reject_once: 'Deny',
+  reject_always: 'Always deny',
+};
+
+/** The Agent's own label, unless it sent only the option's bare id or kind (`reject_once`). */
+export function acpPermissionOptionLabel(option: PermissionOption, forSession = false): string {
+  const bare = option.name === option.optionId || option.name.trim().toLowerCase() === option.kind;
+  if (!bare) return option.name;
+  return forSession ? 'Allow for this session' : LABEL_BY_KIND[option.kind] ?? option.name;
+}
+
 /** ACP 1.2.1's "always" kinds are provider-owned lasting decisions, not host tool grants. */
 export function createAcpNativePermissionChoices(
   requirementId: string,
@@ -14,7 +28,7 @@ export function createAcpNativePermissionChoices(
       const decision = approved ? 'approved' as const : 'denied' as const;
       return {
         id: option.optionId,
-        label: option.name,
+        label: acpPermissionOptionLabel(option),
         scope: option.kind === 'allow_always' || option.kind === 'reject_always' ? 'localPersistent' : 'once',
         decision,
         response: { approved, decision },
