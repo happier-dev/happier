@@ -18,6 +18,7 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -283,13 +284,13 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         const updated = await accountArtifactStore.update({ artifactId,
           expectedRevision, header, body, savedBy, memoryDecisionSource, signal,
           ...(authorizationHeaders ? { authorizationHeaders } : {}) });
-        if (!updated.ok) throw Object.assign(new Error(updated.error), { code: updated.errorCode });
+        if (!updated.ok) throw createActionExecuteFailureError(updated);
         return { revision: updated.revision };
       },
       delete: async ({ artifactId, expectedRevision, signal }) => {
         const deleted = await accountArtifactStore.delete(artifactId, { expectedRevision, signal,
           ...(authorizationHeaders ? { authorizationHeaders } : {}) });
-        if (!deleted.ok) throw Object.assign(new Error(deleted.error), { code: deleted.errorCode });
+        if (!deleted.ok) throw createActionExecuteFailureError(deleted);
       },
     });
   const createSkillRules = (authorizationHeaders?: ArtifactRequestAuthorizationHeaders): SkillRulesActionPortV1 => ({

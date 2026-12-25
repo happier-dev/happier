@@ -1,5 +1,5 @@
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -315,7 +315,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 return;
             }
             const result = await account.updateArtifactDocument({ ...copy, expectedRevision });
-            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+            if (!result.ok) throw createActionExecuteFailureError(result);
         },
         commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
             if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
@@ -325,7 +325,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 acknowledgement = await publish(readWorkflowPublicShareCopyMutationFromArtifactUpdateV1(mutation));
                 return { success: true, ...acknowledgement.revision };
             } });
-            if (!updated.ok) throw Object.assign(new Error(updated.error), { code: updated.errorCode });
+            if (!updated.ok) throw createActionExecuteFailureError(updated);
             if (!acknowledgement) throw new Error('Workflow copy update was not sent');
             return acknowledgement.result;
         },

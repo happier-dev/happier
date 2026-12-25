@@ -2145,9 +2145,9 @@ export function createAccountArtifactStore(params: Readonly<{
     if (refusal) throw createActionExecuteFailureError(refusal);
     const sourceError = MemoryDecisionSourceErrorCodeV1Schema.safeParse(response.data?.error);
     if ((response.status < 200 || response.status >= 300) && sourceError.success)
-      throw Object.assign(new Error(sourceError.data), { code: sourceError.data });
+      throw createActionExecuteFailureError({ ok: false, errorCode: sourceError.data, error: sourceError.data, effectAttempted: false });
     if (response.status === 404 && input.memoryDecisionSource)
-      throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'memory_decision_source_unsupported', error: 'memory_decision_source_unsupported', effectAttempted: false });
     if (response.status < 200 || response.status >= 300) {
       if ((response.status === 401 || response.status === 403) && input.authorizationHeaders) {
         const failure = projectUnsignedHomeAuthorizationHttpFailure(response.status);
@@ -2455,7 +2455,7 @@ export function createAccountArtifactStore(params: Readonly<{
               return;
             }
             const result = await update({ ...copy, expectedRevision, authorizationHeaders });
-            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+            if (!result.ok) throw createActionExecuteFailureError(result);
           },
           commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
             if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
@@ -3072,7 +3072,7 @@ export function createAccountArtifactStore(params: Readonly<{
           signal: input.signal, beforeWrite: input.beforeWrite });
         if (updated.ok) return committed({ artifactId, revision: updated.revision });
         if (updated.errorCode === 'version_mismatch') continue;
-        throw Object.assign(new Error(updated.error), { code: updated.errorCode });
+        throw createActionExecuteFailureError(updated);
       }
     },
     /** Selected open service-health notices by deterministic artifact key; never pages unrelated notices. */

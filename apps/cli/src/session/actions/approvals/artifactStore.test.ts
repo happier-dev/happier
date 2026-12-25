@@ -22,6 +22,7 @@ import {
   listPromptLibrary,
 } from '@happier-dev/protocol';
 
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -426,10 +427,13 @@ describe('createCliApprovalsArtifactStore', () => {
       record = { ...record, header: input.header, body: input.body, headerVersion: 3, bodyVersion: 3 };
       return { status: 200, data: { success: true, headerVersion: 3, bodyVersion: 3 } };
     });
-    await expect(updatePromptDocInLibrary({ store: store.promptLibraryStore,
+    const refused = await updatePromptDocInLibrary({ store: store.promptLibraryStore,
       request: { artifactId: record.id, title: 'Stale', markdown: 'stale' },
       nowMs: () => { record = concurrent; return 3; },
-    })).rejects.toMatchObject({ code: 'version_mismatch' });
+    }).then(() => null, (error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'version_mismatch' });
+    // The Action that saved it reports this cause, not a general failure.
+    expect(normalizeActionExecutorThrownError(refused)).toMatchObject({ errorCode: 'version_mismatch' });
     expect(record).toEqual(concurrent);
   });
   beforeEach(() => {

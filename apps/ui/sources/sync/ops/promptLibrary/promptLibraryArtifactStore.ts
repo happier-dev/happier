@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { ArtifactContentRead, LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -284,16 +285,13 @@ export function createUiPromptLibraryArtifactStore(
     update: async (input) => {
       throwIfAborted(input.signal);
       const result = await artifacts.update(input);
-      if (!result.ok)
-        throw Object.assign(new Error(result.error), {
-          code: result.errorCode,
-        });
+      if (!result.ok) throw createActionExecuteFailureError(result);
       return { revision: result.revision };
     },
     delete: async ({ artifactId, expectedRevision, signal }) => {
       throwIfAborted(signal);
       const result = await artifacts.delete(artifactId, { expectedRevision, ...(signal ? { signal } : {}) });
-      if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+      if (!result.ok) throw createActionExecuteFailureError(result);
     },
     list: async (options) => {
       throwIfAborted(options?.signal);
