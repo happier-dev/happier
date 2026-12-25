@@ -9,6 +9,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { prepareAutomationArmingGrantV1, projectArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -41,6 +42,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { configuration } from '@/configuration';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -50,11 +52,13 @@ import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
 import { readScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
 import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
 import { bindRestrictedStartToCredentials } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { runInstalledRestrictedWorkflowFirstStart } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import type { WorkflowSessionStartup } from '@/daemon/workflows/sessionStepExecutor';
+import { runObservedWorkflowSessionStartup } from '@/daemon/workflows/workflowSessionStartup';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -62,13 +66,16 @@ import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invoc
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
+import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
@@ -114,6 +121,15 @@ const brokerId = 'private-broker';
 const brokerOrigin = 'https://broker.example.test';
 const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
 const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude-key' };
+const personsPhone = 'ExponentPushToken[the-persons-phone]';
+// Only the external push service is replaced.
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+  static isExpoPushToken() { return true; }
+  chunkPushNotifications(messages: unknown[]) { return [messages]; }
+  async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+  async getPushNotificationReceiptsAsync() { return {}; }
+} }));
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
 /** The daemon starts its plugins once, right after it signed in. A process can't start them twice. */
@@ -154,6 +170,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The fixture rotates the recovery seed by twelve before publishing its current key.
   const recoverySecret = new Uint8Array(32).fill(94);
   await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+  await db.accountPushToken.create({ data: { accountId, token: personsPhone } });
+  sendPush.mockClear();
+  /** The Home tells the person once: this computer may not read their devices. */
+  const expectPersonTold = async (title: string | null, updateKind?: string) => {
+    const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string }[]).filter(message => message.title);
+    if (title) await vi.waitFor(() => expect(told()).not.toEqual([]));
+    expect(told()).toEqual(title ? [expect.objectContaining({ to: personsPhone, title, data: expect.objectContaining({ runId, updateKind }) })] : []);
+  };
 
   // HTTP is the network boundary: every client reaches the Home's real routes.
   const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -162,16 +186,18 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   enableAuthentication(app);
   for (const register of [machinesRoutes, accountRoutes, registerAutomationV3Routes, registerWorkflowRunStorageRoutes, registerExternalActionRoutes,
     registerSessionCreateOrLoadRoute, registerSessionListingRoutes, accessKeysRoutes, registerSessionMessageRoutes, registerPluginAvailabilityRoutes,
-    homeGovernanceRoutes, registerSessionSecretGrantRoutes, registerSessionTurnMutationRoute, sessionPendingRoutes]) (register as (target: typeof app) => void)(app);
+    homeGovernanceRoutes, featuresRoutes, registerAutomationActionIndexRoutes, registerSessionSecretGrantRoutes, registerSessionTurnMutationRoute, sessionPendingRoutes]) (register as (target: typeof app) => void)(app);
   await app.ready();
   onTestFinished(() => app.close());
   const previousAdapter = axios.defaults.adapter;
   onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
+  const homeDefaultsAnswers: number[] = [];
   axios.defaults.adapter = async config => {
     const { pathname, search } = new URL(rawAxios.getUri(config));
     const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
       headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
       ...(config.data === undefined ? {} : { payload: String(config.data) }) });
+    if (pathname === '/v1/home/governance/get') homeDefaultsAnswers.push(response.statusCode);
     const result = { data: response.body ? response.json() : undefined, status: response.statusCode, statusText: '', headers: {}, config };
     if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
     return result;
@@ -237,7 +263,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const askBroker = async (path: string, payload: string) => await broker.app.inject({ method: 'POST', url: path, payload,
     headers: { authorization: `Bearer ${submitToken}`, 'content-type': 'application/json' } });
   const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    const { origin, pathname } = new URL(String(url));
+    const { origin, pathname, search } = new URL(String(url));
+    // The computer's own reads of the Home.
+    if (origin === 'http://localhost') {
+      const response = await app.inject({ method: 'GET', url: `${pathname}${search}`, headers: Object.fromEntries(new Headers(init?.headers)) });
+      return new Response(response.body, { status: response.statusCode });
+    }
     if (origin !== brokerOrigin) throw new Error(`The Home must ask only the Broker, not ${String(url)}`);
     const response = await askBroker(pathname, String(init?.body));
     return new Response(response.body, { status: response.statusCode });
@@ -334,29 +365,51 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   if (!enrolled?.hostedDelegation) throw new Error('Expected what the person signed for this computer');
   onTestFinished(installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: async () => { throw new Error('The Run sends its own tasks'); } }));
   // The daemon's own start of a step, up to the Agent's process.
-  const startStep: WorkflowSessionStartup = async ({ creationKey, request, actionAdmission, isAcceptedStep }) => {
+  const startStep: WorkflowSessionStartup = async request => {
+    const { creationKey, actionAdmission, isAcceptedStep } = request;
     if (!actionAdmission) throw new Error('Expected the admitted step');
-    const { authorization } = await prepareHeldWorkflowSessionStart({ credentials: request.credentials, runId, creationKey, workDepth: request.workDepth ?? 0,
+    const isCurrent = async () => true;
+    const held = await prepareHeldWorkflowSessionStart({ credentials: request.request.credentials, runId, creationKey, workDepth: request.request.workDepth ?? 0,
       admission: actionAdmission, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://localhost', machineId,
-      installation: guestIdentity, isCurrent: async () => true, isAcceptedStep: isAcceptedStep ?? (() => false) });
-    const options = { directory, spawnActionContext: { externalActionExecutionAuthorization: authorization } };
+      installation: guestIdentity, isCurrent, isAcceptedStep: isAcceptedStep ?? (() => false) });
+    const rpcContext = createRequesterAccountOperationContext({ machineId, custodianAccountId: accountId, installationIdentity: guestIdentity })(machineClient,
+      { authorization: held.authorization, isCurrent });
+    return await runObservedWorkflowSessionStartup({ ...request, actionAdmission: held.admission }, { serverId: configuration.activeServerId, machineId,
+      rpcContext, machineActionDirectTargetTransport, readMachineMetadataSnapshot: () => machineClient.getMachineMetadataSnapshot(),
+      sessionCreationInstallation: guestIdentity, observeExecution: observed => machineClient.observeActionExecution(observed),
+      transport: operation => ({
+        spawn: async (spawnRequest, options) => await launchAgent({ ...spawnRequest,
+          spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation }),
+        resolveSpawnSessionByNonce: async () => { throw new Error('The start answers itself'); },
+      }),
+      observeOperation: async (operation, options) => await machineActionDirectTargetTransport.invoke(ACTION_OPERATION_RPC_METHODS_V2.get, {
+        operationId: operation.operationId, ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+        ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
+      cancelOperation: async operation => await machineActionDirectTargetTransport.invoke(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),
+      cleanupOnFailure: async () => {} });
+  };
+  // Stand-in for the Agent's process: the Session and what the daemon keeps of it are real.
+  const launchAgent = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
     const launched = await commitDaemonLaunchSession({ api: { getOrCreateSession: async () => { throw new Error('Only the signed start creates this Session'); } },
       credentials: { token, encryption: null }, directory, options });
-    if (!launched.ok) throw new Error(JSON.stringify(launched.result));
-    const { sessionId } = launched.session;
+    if (!launched.ok) return launched.result;
+    const { sessionId, sessionCreationOutcome } = launched.session;
     await persistAcceptedSpawnMarker({ deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device-local-secret.json') }),
       trackedSession: { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
         spawnOptions: { directory, permissionMode: 'default' }, scopedSessionRequester: readScopedSessionRequester({ token, options }) } });
     const marker = (await listSessionMarkers()).find(({ happySessionId }) => happySessionId === sessionId)!;
     await writeSessionMarker({ ...marker, metadata: createSessionMetadata({ flavor: 'claude', machineId, directory, startedBy: 'daemon',
-      permissionMode: actionAdmission.input.permissionMode ?? 'default', launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
-    return { sessionId };
+      permissionMode: options.permissionMode ?? 'default', launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
+    return { type: 'success', sessionId, sessionCreationOutcome };
   };
-  expect(await atHome(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId,
-    capabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
-  const machineClient = new ApiMachineClient(token, { encryptionMode: 'plain', id: machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+  const machineClient = new ApiMachineClient(token, { encryptionMode: 'plain', id: machineId, metadata: {}, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 },
     undefined, { resolveCurrentServerIdentityId: () => homeId });
   Reflect.set(machineClient, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: atHome }));
+  const roles = await activateSessionsRoleForMachineClient(machineClient, machineClient.setRPCHandlers({
+    spawnSession: launchAgent, stopSession: async () => true, requestShutdown: () => {} }));
+  onTestFinished(() => roles.stop());
+  expect(await atHome(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId,
+    capabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
   await startPlugins();
   const claims = createAutomationClaimClient({ token });
   // A new computer has no Agent yet. Its own program says which Agents the person can use there.
@@ -386,6 +439,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     version: installed ? '1' : null, latestVersion: null, update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
     platform: { supported: true }, install: { available: true, mode: 'vendor_recipe', sizeBytes: null, guideUrl: null }, dependencies: [] } } } }));
   machineHandlers.set(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, installAgent);
+  const ownAdmission = { actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId: scope.installationId, role: 'manage' as const,
+    encryptionMode: 'e2ee' as const };
+  const machineActionDirectTargetTransport = { machineId, invoke: async (method: string, request: unknown, options?: Parameters<ApiMachineClient['invokeLocalMachineAction']>[2]) => {
+    const answer = machineHandlers.get(method);
+    // The daemon's own handlers, as its local calls reach them.
+    return answer ? await answer(request) : await machineClient.invokeLocalMachineAction(method, request, { ...options,
+      rpcContext: options?.rpcContext ?? { machineAdmission: ownAdmission, callerAuthority: 'account_automation', verifyMachineAdmissionCurrent: async () => true },
+      admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: ownAdmission } });
+  } };
   const heartbeatRun = vi.fn(claims.heartbeatRun);
   const working = runInstalledRestrictedWorkflowFirstStart({ serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
     managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
@@ -399,11 +461,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       credentials: bindRestrictedStartToCredentials({ token, encryption: null }, claim.runId, start) })
       .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep,
         machineAdmissionTransport: (...request) => machineClient.enqueueSessionPendingByMachine(...request),
-        machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
-          const answer = machineHandlers.get(method);
-          if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
-          return await answer(request);
-        } } })(claim);
+        machineActionDirectTargetTransport })(claim);
     } });
 
   if (course !== 'answers') {
@@ -417,6 +475,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     expect(await readRun()).toEqual(ended);
     expect(await db.session.count({ where: { accountId } })).toBe(0);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    await (course === 'filtered' ? expectPersonTold(null) : expectPersonTold('Workflow failed', 'failed'));
     expect(web.state.created).toBe(1);
     return;
   }
@@ -469,6 +528,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     installationXWingSeed: await readOrCreateInstallationXWingSeed(guestIdentity), grant: { v: 1, kind: 'session', ...recipient,
       credential: { kind: 'connectedService', ...account }, sealedContent: lent!.contentEnvelope } }))
     .toEqual({ kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { token: accountKey } } });
+  // The step's start asked the Home for its defaults, as on every other computer.
+  expect(homeDefaultsAnswers).toEqual([200]);
   // The task reached the Agent, and the person opens the task and the result with their own key only.
   const stored = SessionStoredMessageContentSchema.parse(waiting.content);
   expect(JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''))).toContain(task);
@@ -492,4 +553,5 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The Run is over, so the Home has the Broker delete the computer.
   await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
   expect(web.state.created).toBe(1);
+  await expectPersonTold('Workflow completed', 'completed');
 }

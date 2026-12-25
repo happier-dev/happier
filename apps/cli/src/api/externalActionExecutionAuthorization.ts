@@ -3887,7 +3887,7 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
     && !templateChild ? admittedChild : undefined;
   return {
     ok: true,
-    headers: createExternalActionAuthorizedRequestHeaders({
+    headers: { ...createExternalActionAuthorizedRequestHeaders({
       authorization,
       effectActionId,
       target,
@@ -3898,6 +3898,8 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
       ...(input.body === undefined ? {} : { body: input.body }),
       privateKey,
     }),
+    // The Home takes a step's signed start only together with the sign-in of the computer it made for that Run.
+    ...('authentication' in binding && binding.enrolledWorkflowRunStep ? { Authorization: `Bearer ${input.daemonToken}` } : {}) },
   };
 }
 

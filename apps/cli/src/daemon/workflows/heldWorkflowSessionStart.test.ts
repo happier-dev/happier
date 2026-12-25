@@ -48,6 +48,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
@@ -112,7 +113,8 @@ async function createFixture(homeNames: keyof typeof secrets,
       contentRoot: deriveAccountContentRootV2(secrets.guest), dataKey: runDataKey, randomBytes })),
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
   const order: string[] = [];
-  const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, servesKeyCopy: false, grants: new Array<SessionSecretGrantRequestV1>() };
+  const folderChecks: unknown[] = [];
+  const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, grants: new Array<SessionSecretGrantRequestV1>() };
   const births: z.infer<typeof SessionBirthSchema>[] = [];
   const bearers = new Set<string>();
   // The Home: it names one Session per tag and keeps what it was given.
@@ -140,6 +142,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     }
     if (path === '/v1/sessions') {
       if (home.recipientChanged) return { status: 409, data: { error: 'recipient_changed' } };
+      if (home.accessEnded) return { status: 403, data: { error: 'credential_scope_denied' } };
       const body = SessionBirthSchema.parse(sent);
       const existing = rows.get(body.tag);
       order.push(existing ? 'rejoin' : 'birth');
@@ -205,7 +208,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
     credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
     options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
-  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, births, bearers, post, prepare, launch };
+  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, bearers, post, prepare, launch };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -225,9 +228,11 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
     rpcContext,
     observeExecution: operations.observeExecution, readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
     sessionCreationInstallation: f.installation,
-    machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
-      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)
+    machineActionDirectTargetTransport: { machineId, invoke: async (method, request, options) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+        f.folderChecks.push(options?.rpcContext?.machineAdmission);
         return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
+      }
       if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
         ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
           update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
@@ -605,6 +610,22 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.order).toEqual(['mint', 'birth', 'key', 'receipt', 'attach']);
     });
   });
+
+  it.each([['starts', false], ['refuses, once their access ended,', true]] as const)(
+    '%s a guest\'s step on somebody else\'s computer as that guest when only the signed start names them', async (_name, accessEnded) => {
+      await withGuestRun('guest', async f => {
+        f.home.accessEnded = accessEnded;
+        const started = await f.prepare();
+        const { machineAdmission, verifyMachineAdmissionCurrent: _verify, runtimeAccountId: _person, ...context } = started.admission.context as RpcActionExecutorContext;
+        expect(machineAdmission).toEqual(f.admission);
+        const startup = runStartup(f, { ...started, admission: { ...started.admission, context } });
+        if (accessEnded) await expect(startup).rejects.toThrow();
+        else await startup;
+        // The folder is checked for Bob, never for Alice, who owns the computer.
+        expect(f.folderChecks).toEqual([f.admission]);
+        expect(f.births).toHaveLength(accessEnded ? 0 : 1);
+      });
+    });
 
   it('starts the step\'s Session once the guest\'s own check passed', async () => {
     await withGuestRun('guest', async f => {

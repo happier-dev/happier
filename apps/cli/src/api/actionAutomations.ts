@@ -49,8 +49,13 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   const isRunner = readAuthTokenProvenance(decodeJwtPayload(token), { allowLegacyHome: false })?.provenance.kind === 'ephemeral_session_runner';
   return {
     ...port,
-    select: args => {
+    select: async args => {
       const binding = args.context.externalActionExecutionAuthorization?.binding;
+      // The Home keeps the Account's index from a computer made for one Run. The signed step start names no Before
+      // automation, so it goes on like that Run's other Actions, with the notice that they weren't checked.
+      if (binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId) {
+        return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
+      }
       return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)
         || isRunner && args.context.authority === 'account_automation' && isOwnSessionTargetRootV1(binding))
         ? selectSignedSessionAutomations(input.serverHttpBaseUrl, args)
