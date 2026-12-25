@@ -224,6 +224,39 @@ async function observeOpeningScene(page: Page) {
     return () => page.evaluate(() => document.documentElement.dataset.openingSceneMounted === 'true');
 }
 
+/**
+ * Counts the different pictures the opening draws. A test browser without a graphics card would get the Still form, so
+ * its renderer is presented as an ordinary one.
+ */
+async function observeOpeningPictures(page: Page) {
+    await page.addInitScript(() => {
+        const pictures = new Set<number>();
+        Object.assign(window, { __openingPictures: pictures });
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, options?: Record<string, unknown>) {
+            return getContext.call(this, kind, kind === 'webgl2' ? { ...options, failIfMajorPerformanceCaveat: false } : options);
+        } as typeof getContext;
+        const gl = WebGL2RenderingContext.prototype;
+        const getParameter = gl.getParameter;
+        gl.getParameter = function (name) {
+            const value: unknown = getParameter.call(this, name);
+            return typeof value === 'string' ? value.replace(/SwiftShader/g, 'Graphics') : value;
+        };
+        const draw = gl.drawArraysInstanced;
+        gl.drawArraysInstanced = function (...args) {
+            draw.apply(this, args);
+            const canvas = this.canvas as HTMLCanvasElement;
+            if (pictures.size >= 3 || !canvas.closest?.('[data-testid="first-open.scene"]')) return;
+            const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+            this.readPixels(0, 0, canvas.width, canvas.height, this.RGBA, this.UNSIGNED_BYTE, pixels);
+            let picture = 0;
+            for (let at = 3; at < pixels.length; at += 4) if (pixels[at]) picture = (Math.imul(picture, 31) + at) | 0;
+            if (picture) pictures.add(picture);
+        };
+    });
+    return () => page.evaluate(() => (window as unknown as { __openingPictures: Set<number> }).__openingPictures.size);
+}
+
 test('firstOpen.02.F2 and firstOpen.02.F3 remember a first open across a second signed-out boot', async ({ page }) => {
     const sceneMounted = await observeOpeningScene(page);
     await openApp(page);
@@ -1400,10 +1433,13 @@ test('firstOpen.F14.returning | firstOpen.03.F14 reopens the recovery-key way af
     if (errors.length > 0) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
 });
 
-test('firstOpen.02.F6 | firstOpen.03.F12 | firstOpen.F12.inviteOutcomes remembers first open on the invitation route and preserves its invalid outcome', async ({ page }) => {
+test('firstOpen.02.F6 | firstOpen.03.F12 | firstOpen.F12.inviteOutcomes plays the first open on the invitation route and preserves its invalid outcome', async ({ page }) => {
+    const openingPictures = await observeOpeningPictures(page);
     await openApp(page, '/join/invalid');
     const invalid = page.getByTestId('team-join-invalid');
     await expect(invalid).toBeVisible({ timeout: 60_000 });
+    // The marker below is written before anything plays; an opening that plays draws several different pictures.
+    await expect.poll(openingPictures, { timeout: 30_000 }).toBeGreaterThanOrEqual(3);
     await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
     await expect(page.getByTestId('home-hub')).toBeHidden();
     await invalid.getByTestId('unauth-shell-leave').click();
