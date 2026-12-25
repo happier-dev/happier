@@ -9121,7 +9121,7 @@ const enErrors = {
   envelopeRefusal: {
       authorization: "This machine couldn’t confirm that your Home approved this request, so nothing ran.",
       requester: "This machine couldn’t prepare your account’s access for this request, so nothing ran.",
-      open: "This machine couldn’t open the encrypted request, so nothing ran.",
+      open: "This machine couldn’t open the encrypted request, so nothing ran. Update Happier on it, then try again.",
   },
   sessionHeldByPerson: "A person stopped this Session. The message waits until someone resumes it.",
   sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",

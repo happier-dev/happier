@@ -8752,7 +8752,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     envelopeRefusal: {
         authorization: "Esta máquina no pudo confirmar que tu Home aprobó esta solicitud, así que no se ejecutó nada.",
         requester: "Esta máquina no pudo preparar el acceso de tu cuenta para esta solicitud, así que no se ejecutó nada.",
-        open: "Esta máquina no pudo abrir la solicitud cifrada, así que no se ejecutó nada.",
+        open: "Esta máquina no pudo abrir la solicitud cifrada, así que no se ejecutó nada. Actualiza Happier en ella e inténtalo de nuevo.",
     },
     sessionHeldByPerson: "Una persona detuvo esta sesión. El mensaje espera hasta que alguien la reanude.",
     sessionHeldByManager: "La sesión que gestiona esta la detuvo. El mensaje espera hasta que esa sesión la reanude.",

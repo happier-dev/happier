@@ -7565,7 +7565,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         envelopeRefusal: {
             authorization: "這台機器無法確認你的 Home 已核准此請求，因此沒有執行任何內容。",
             requester: "這台機器無法為此請求準備你帳戶的存取權限，因此沒有執行任何內容。",
-            open: "這台機器無法開啟加密的請求，因此沒有執行任何內容。",
+            open: "這台機器無法開啟加密的請求，因此沒有執行任何內容。請更新那台機器上的 Happier，然後重試。",
         },
         sessionHeldByPerson: "有人停止了此工作階段。訊息會等待，直到有人繼續它。",
         sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",

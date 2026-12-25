@@ -8983,7 +8983,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     envelopeRefusal: {
         authorization: "Questa macchina non ha potuto confermare che il tuo Home abbia approvato questa richiesta, quindi non è stato eseguito nulla.",
         requester: "Questa macchina non ha potuto preparare l’accesso del tuo account per questa richiesta, quindi non è stato eseguito nulla.",
-        open: "Questa macchina non ha potuto aprire la richiesta cifrata, quindi non è stato eseguito nulla.",
+        open: "Questa macchina non ha potuto aprire la richiesta cifrata, quindi non è stato eseguito nulla. Aggiorna Happier lì, poi riprova.",
     },
     sessionHeldByPerson: "Una persona ha fermato questa sessione. Il messaggio attende finché qualcuno non la riprende.",
     sessionHeldByManager: "La sessione che gestisce questa l'ha fermata. Il messaggio attende finché quella sessione non la riprende.",

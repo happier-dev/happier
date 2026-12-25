@@ -8599,7 +8599,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     envelopeRefusal: {
         authorization: "Ta maszyna nie mogła potwierdzić, że Twój Home zatwierdził to żądanie, więc nic nie zostało uruchomione.",
         requester: "Ta maszyna nie mogła przygotować dostępu Twojego konta do tego żądania, więc nic nie zostało uruchomione.",
-        open: "Ta maszyna nie mogła otworzyć zaszyfrowanego żądania, więc nic nie zostało uruchomione.",
+        open: "Ta maszyna nie mogła otworzyć zaszyfrowanego żądania, więc nic nie zostało uruchomione. Zaktualizuj na niej Happier i spróbuj ponownie.",
     },
     sessionHeldByPerson: "Ktoś zatrzymał tę sesję. Wiadomość czeka, aż ktoś ją wznowi.",
     sessionHeldByManager: "Sesja zarządzająca zatrzymała tę sesję. Wiadomość czeka, aż tamta sesja ją wznowi.",

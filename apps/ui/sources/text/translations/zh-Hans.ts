@@ -8478,7 +8478,7 @@ export const zhHans: TranslationStructure = {
     envelopeRefusal: {
         authorization: "这台机器无法确认你的 Home 已批准此请求，因此没有运行任何内容。",
         requester: "这台机器无法为此请求准备你账户的访问权限，因此没有运行任何内容。",
-        open: "这台机器无法打开加密的请求，因此没有运行任何内容。",
+        open: "这台机器无法打开加密的请求，因此没有运行任何内容。请更新那台机器上的 Happier，然后重试。",
     },
     sessionHeldByPerson: "有人停止了此会话。消息会等待，直到有人恢复它。",
     sessionHeldByManager: "管理此会话的会话停止了它。消息会等待，直到该会话恢复它。",

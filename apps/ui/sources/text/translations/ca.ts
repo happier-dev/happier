@@ -8247,7 +8247,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         envelopeRefusal: {
             authorization: "Aquesta màquina no ha pogut confirmar que el teu Home hagi aprovat aquesta sol·licitud, així que no s’ha executat res.",
             requester: "Aquesta màquina no ha pogut preparar l’accés del teu compte per a aquesta sol·licitud, així que no s’ha executat res.",
-            open: "Aquesta màquina no ha pogut obrir la sol·licitud xifrada, així que no s’ha executat res.",
+            open: "Aquesta màquina no ha pogut obrir la sol·licitud xifrada, així que no s’ha executat res. Actualitza-hi Happier i torna-ho a provar.",
         },
         sessionHeldByPerson: "Una persona ha aturat aquesta sessió. El missatge espera fins que algú la reprengui.",
         sessionHeldByManager: "La sessió que gestiona aquesta l'ha aturada. El missatge espera fins que aquella sessió la reprengui.",

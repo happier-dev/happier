@@ -8855,7 +8855,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     envelopeRefusal: {
         authorization: "Esta máquina não conseguiu confirmar que seu Home aprovou esta solicitação, então nada foi executado.",
         requester: "Esta máquina não conseguiu preparar o acesso da sua conta para esta solicitação, então nada foi executado.",
-        open: "Esta máquina não conseguiu abrir a solicitação criptografada, então nada foi executado.",
+        open: "Esta máquina não conseguiu abrir a solicitação criptografada, então nada foi executado. Atualize o Happier nela e tente de novo.",
     },
     sessionHeldByPerson: "Uma pessoa parou esta sessão. A mensagem espera até alguém a retomar.",
     sessionHeldByManager: "A sessão que gerencia esta a parou. A mensagem espera até essa sessão a retomar.",

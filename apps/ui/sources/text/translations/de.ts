@@ -8744,7 +8744,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         envelopeRefusal: {
             authorization: "Dieser Rechner konnte nicht bestätigen, dass dein Home diese Anfrage freigegeben hat, deshalb wurde nichts ausgeführt.",
             requester: "Dieser Rechner konnte den Zugriff deines Kontos für diese Anfrage nicht vorbereiten, deshalb wurde nichts ausgeführt.",
-            open: "Dieser Rechner konnte die verschlüsselte Anfrage nicht öffnen, deshalb wurde nichts ausgeführt.",
+            open: "Dieser Rechner konnte die verschlüsselte Anfrage nicht öffnen, deshalb wurde nichts ausgeführt. Aktualisiere Happier dort und versuche es erneut.",
         },
         sessionHeldByPerson: "Eine Person hat diese Session gestoppt. Die Nachricht wartet, bis jemand sie fortsetzt.",
         sessionHeldByManager: "Die verwaltende Session hat diese Session gestoppt. Die Nachricht wartet, bis jene Session sie fortsetzt.",

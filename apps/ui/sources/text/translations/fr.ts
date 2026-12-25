@@ -8576,7 +8576,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     envelopeRefusal: {
         authorization: "Cette machine n’a pas pu confirmer que votre Home a approuvé cette demande, donc rien n’a été exécuté.",
         requester: "Cette machine n’a pas pu préparer l’accès de votre compte pour cette demande, donc rien n’a été exécuté.",
-        open: "Cette machine n’a pas pu ouvrir la demande chiffrée, donc rien n’a été exécuté.",
+        open: "Cette machine n’a pas pu ouvrir la demande chiffrée, donc rien n’a été exécuté. Mettez Happier à jour dessus, puis réessayez.",
     },
     sessionHeldByPerson: "Une personne a arrêté cette session. Le message attend que quelqu’un la reprenne.",
     sessionHeldByManager: "La session qui gère celle-ci l’a arrêtée. Le message attend que cette session la reprenne.",
