@@ -9,8 +9,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { createCliMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
-import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 
 const run = createRunDirs({ runLabel: 'released-link' });
 
@@ -43,10 +43,8 @@ describe('a conversation linked in release 0.2', () => {
       const db = new DatabaseSync(join(server.dataDir, databases[0]!), { readOnly, timeout: 30_000 });
       try { return use(db); } finally { db.close(); }
     };
-    // The product's own call finds the key this computer is reached with.
-    const call = async (method: string, request: unknown) => await callMachineRpc({ credentials: account.credentials, serverUrl: server.baseUrl,
-      machineId, method, request, timeoutMs: 300_000 })
-      .then(result => ({ ok: true as const, result }), (error: unknown) => ({ ok: false as const, error: String(error) }));
+    const rpc = createCliMachineRpcClient({ credentials: account.credentials, serverUrl: server.baseUrl });
+    const call = async (method: string, request: unknown) => await rpc.call(`${machineId}:${method}`, request, 300_000);
     const source = { kind: 'claudeConfig' as const, configDir };
     type Candidate = Readonly<{ remoteSessionId: string; linkData?: unknown }>;
     let candidate: Candidate | undefined;

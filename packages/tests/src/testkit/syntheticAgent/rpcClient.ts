@@ -1,4 +1,5 @@
 import type { SocketCollector } from '../socketClient';
+import type { StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { decryptLegacyBase64, encryptLegacyBase64 } from '../messageCrypto';
@@ -31,6 +32,25 @@ type RpcResponseEnvelope = {
   error?: unknown;
   errorCode?: unknown;
 };
+
+/** The product's own call. A computer has its own key, which only the product's reader finds. */
+export function createCliMachineRpcClient(params: Readonly<{ credentials: StoredCredentials; serverUrl: string }>): {
+  call: (method: string, payload: unknown, timeoutMs?: number) => Promise<MachineRpcResult>;
+} {
+  return {
+    call: async (method, payload, timeoutMs = 30_000) => {
+      const separator = method.indexOf(':');
+      if (separator < 1 || separator === method.length - 1) throw new Error('RPC method must include its target prefix');
+      const { callMachineRpc } = await import('../../../../../apps/cli/src/session/transport/rpc/machineRpc');
+      try {
+        return { ok: true, result: await callMachineRpc({ ...params, machineId: method.slice(0, separator),
+          method: method.slice(separator + 1), request: payload, timeoutMs }) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error), errorCode: readRpcErrorCode(error) };
+      }
+    },
+  };
+}
 
 export function createMachineRpcClient(
   socket: RpcSocket & Pick<SocketCollector, 'rpcCall'>,

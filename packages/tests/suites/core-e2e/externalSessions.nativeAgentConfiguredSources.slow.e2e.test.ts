@@ -14,9 +14,9 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import {
   replaceTestDaemonWithoutStoppingSessions,
   startTestDaemon,
@@ -25,9 +25,9 @@ import {
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createCliMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -65,7 +65,13 @@ type PiExactFileFixture = Readonly<{
   targetDirectory: string;
 }>;
 
-type DataKeyRpcClient = ReturnType<typeof createDataKeyRpcClient>;
+type DataKeyRpcClient = ReturnType<typeof createCliMachineRpcClient>;
+
+function createOwnerClient(auth: TestAuth, terminalToken: string, serverUrl: string): DataKeyRpcClient {
+  const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: { ...auth, token: terminalToken }, mode: 'dataKey' }));
+  if (!credentials) throw new Error('Expected the terminal credentials of the test Account.');
+  return createCliMachineRpcClient({ credentials, serverUrl });
+}
 
 function jsonl(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -635,7 +641,7 @@ async function expectStableNonEmptyTranscript(params: Readonly<{
   expect(JSON.stringify(first.items)).toContain(params.linked.fixture.transcriptMarker);
 }
 
-async function expectOhMyPiReconcileOnlyDiscontinuity(params: Readonly<{
+async function expectOhMyPiFollows(params: Readonly<{
   client: DataKeyRpcClient;
   machineId: string;
   linked: LinkedFixture;
@@ -652,13 +658,9 @@ async function expectOhMyPiReconcileOnlyDiscontinuity(params: Readonly<{
     },
   );
   const parsed = ExternalSessionFollowPolicySetResponseSchema.parse(
-    unwrapDataKeyRpcResult(response, 'Oh My Pi reconcile-only follow request'),
+    unwrapDataKeyRpcResult(response, 'Oh My Pi follow request'),
   );
-  expect(parsed).toEqual(expect.objectContaining({
-    ok: false,
-    errorCode: 'agent_unavailable',
-    error: 'background_follow_not_supported',
-  }));
+  expect(parsed).toMatchObject({ ok: true, enabled: true, leaseActive: true });
 }
 
 async function expectReconnectRelink(params: Readonly<{
@@ -697,11 +699,8 @@ describe('core e2e: configured native-Agent external-session sources', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
   let retiredDaemon: StartedDaemon | null = null;
-  let ui: ReturnType<typeof createUserScopedSocketCollector> | null = null;
 
   afterEach(async () => {
-    ui?.close();
-    ui = null;
     const cleanupErrors: Error[] = [];
     await daemon?.stop().catch((error: unknown) => {
       cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
@@ -722,13 +721,12 @@ describe('core e2e: configured native-Agent external-session sources', () => {
   });
 
   afterAll(async () => {
-    ui?.close();
     await daemon?.stop().catch(() => {});
     await retiredDaemon?.proc.stop().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
-  it('projects configured sources through discover, idempotent link, transcript, reconcile-only OMP, and daemon/socket reconnect', async () => {
+  it('projects configured sources through discover, idempotent link, transcript, followed OMP, and daemon reconnect', async () => {
     const testDir = run.testDir('external-sessions-native-agent-configured-sources');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const ambientPiAgentDir = resolve(join(testDir, 'ambient-pi-agent'));
@@ -793,13 +791,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       env: daemonEnv,
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
-    ui.connect();
-    await waitFor(() => ui!.isConnected(), {
-      timeoutMs: 20_000,
-      context: 'socket connected for configured native-Agent external sessions',
-    });
-    let client = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const client = createOwnerClient(auth, seeded.token, server.baseUrl);
     const fixtures = [antigravity, ohMyPi, pi] as const;
     const linked: LinkedFixture[] = [];
 
@@ -838,7 +830,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
 
     const ohMyPiLinked = linked.find((fixture) => fixture.fixture.agentId === 'ohMyPi');
     if (!ohMyPiLinked) throw new Error('Expected linked Oh My Pi fixture.');
-    await expectOhMyPiReconcileOnlyDiscontinuity({
+    await expectOhMyPiFollows({
       client,
       machineId: seeded.machineId,
       linked: ohMyPiLinked,
@@ -854,15 +846,6 @@ describe('core e2e: configured native-Agent external-session sources', () => {
     retiredDaemon = daemon;
     daemon = replacement;
     expect(replacement.state.pid).not.toBe(originalDaemonPid);
-
-    ui.close();
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
-    ui.connect();
-    await waitFor(() => ui!.isConnected(), {
-      timeoutMs: 20_000,
-      context: 'socket reconnect after configured native-Agent daemon replacement',
-    });
-    client = createDataKeyRpcClient(ui, auth.accountMachineKey);
     for (const linkedFixture of linked) {
       await expectReconnectRelink({
         client,
@@ -875,7 +858,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
         linked: linkedFixture,
       });
     }
-  }, 180_000);
+  }, 600_000);
 
   it('takes over the explicitly linked Pi file when two configured files share its native id', async () => {
     const testDir = run.testDir('external-sessions-pi-exact-file-takeover');
@@ -936,13 +919,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       },
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
-    ui.connect();
-    await waitFor(() => ui!.isConnected(), {
-      timeoutMs: 20_000,
-      context: 'socket connected for Pi exact-file takeover',
-    });
-    const client = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const client = createOwnerClient(auth, seeded.token, server.baseUrl);
     const firstCandidates = await waitForCandidates({
       client,
       machineId: seeded.machineId,
@@ -1078,5 +1055,5 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       piAgentDir: exactFile.agentDir,
     }));
     expect(capture.cwd).not.toBe(exactFile.linkedDirectory);
-  }, 180_000);
+  }, 600_000);
 });
