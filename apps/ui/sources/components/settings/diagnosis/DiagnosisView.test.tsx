@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -76,7 +78,8 @@ async function settle(): Promise<void> {
 
 beforeEach(async () => {
     await home.reset();
-    serverId = await home.addHome({ name: 'Diagnosis', serverUrl: 'https://home.example', accountId: 'account-1' });
+    serverId = await home.addHome({ name: 'Diagnosis', serverUrl: 'https://home.example', accountId: 'account-1',
+        credentials: createRenewableSignIn('account-1') });
     home.answer(serverId, probePath, { status: 200 });
     const { getStorage } = await import('@/sync/domains/state/storage');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -228,9 +231,14 @@ describe('DiagnosisView', () => {
         expect(probeRow()?.props.detail).toBe('diagnosis.machineRuns.ready');
         expect(machineRow()?.props.detail).toBe('diagnosis.machineRuns.ready');
 
+        // A Home that refuses the sign-in and its renewal signs the Account out, as every request does. The probe
+        // names the refusal while the renewal has no answer yet.
+        home.answer(serverId, `POST ${ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1}`, { status: 503 });
         home.answer(serverId, probePath, { status: 401 });
-        await runDiagnosis(screen);
-        expect(probeRow()?.props.detail).toBe('diagnosis.machineRuns.error');
+        const probes = home.requestsFor(probePath).length;
+        await act(async () => { screen.pressByTestId('diagnosis-run-button'); });
+        await waitForHomeGovernance(() => expect(home.requestsFor(probePath)).toHaveLength(probes + 1));
+        await waitForHomeGovernance(() => expect(probeRow()?.props.detail).toBe('diagnosis.machineRuns.error'));
         expect(probeRow()?.props.subtitle).toBe('diagnosis.findings.serverAuthError.title');
     });
     it('folds machines that all failed the same way into one counted row', async () => {

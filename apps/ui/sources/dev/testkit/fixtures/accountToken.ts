@@ -55,3 +55,11 @@ export function createAccountTokenForTests(
     }),
   )}.signature`;
 }
+
+/** A device sign-in with its separate refresh credential, so a refused bearer can be renewed. */
+export function createRenewableSignIn(accountId: string, signInId = 'test-sign-in') {
+  return {
+    token: createAccountTokenForTests(accountId, { currentAccount: true, signInId }),
+    refreshCredential: `hpr1.${signInId}.${'a'.repeat(43)}`,
+  };
+}

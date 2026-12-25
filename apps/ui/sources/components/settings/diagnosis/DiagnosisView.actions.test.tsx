@@ -8,6 +8,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createDeferred } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
 
 const home = createHomeGovernanceHarness();
 const clipboard = vi.hoisted(() => ({ write: vi.fn(async (_text: string) => true) }));
@@ -108,13 +110,15 @@ it.each(['diagnostics.daemons.check', 'diagnostics.diagnosis.run'] as const)('ex
 });
 
 it('runs diagnosis through the admitted mounted owner and returns findings without raw diagnostics', async () => {
-    const serverId = await home.addHome({ name: 'Diagnosis', serverUrl: 'https://diagnosis-action.test', accountId: 'alice' });
+    const serverId = await home.addHome({ name: 'Diagnosis', serverUrl: 'https://diagnosis-action.test', accountId: 'alice', credentials: createRenewableSignIn('alice') });
+    // The Home can't answer the renewal yet, so the Account stays signed in and the probe can say what the Home refused.
+    home.answer(serverId, `POST ${ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1}`, { status: 503 });
     home.answer(serverId, probePath, { status: 401, body: { privateLogs: 'secret' } });
     const screen = await renderScreen(<DiagnosisView />);
     const executor = createDefaultActionExecutor();
     let result: Awaited<ReturnType<typeof executor.execute>> | undefined;
     await act(async () => { result = await executor.execute('diagnostics.diagnosis.run', {}, { surface: 'ui', serverId }); });
-    expect(result).toMatchObject({ ok: true, result: { status: 'completed', report: { findings: expect.arrayContaining([
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'completed', report: { findings: expect.arrayContaining([
         expect.objectContaining({ code: 'machine.none_online' }), expect.objectContaining({ code: 'auth.server_401' }),
     ]) } } });
     expect(JSON.stringify(result)).not.toContain('secret');
