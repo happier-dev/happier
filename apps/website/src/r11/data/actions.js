@@ -1649,7 +1649,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'One catalog of Actions, wherever you work. Nothing risky without you.',
-    lede: `Happier has ${fmt(TOTAL)} Actions, from starting a session to restoring a backup. Each one is defined once and offered where it makes sense: a button, Search, chat, Voice, a Workflow, the CLI or another agent over MCP. Wherever it runs, it follows the approval rules you set.`,
+    lede: `Start a session, restore a backup, or run any of ${fmt(TOTAL)} Actions. Find them in the app, chat, Voice, Workflows, the CLI or MCP. Each Action follows the approval rules you set.`,
     stage: heroStageHTML(),
     mount: mountHero,
     cap: `A real search of the registry: ${fmt(HERO_SEARCH.total)} Actions match “${HERO_SEARCH.query}”. Pick one to see what an agent has to ask you first.`,

@@ -235,7 +235,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Choose a model and where it runs, in the agent you already use.',
-    lede: 'Connect OpenRouter, Vercel or Cloudflare AI Gateway, Ollama, LM Studio or your own subscriptions once, and every compatible agent can use them at your provider’s own price. Pool accounts to keep work moving, use your ChatGPT or Claude plan with compatible agents, and share access with your team without handing out keys.',
+    lede: 'Connect your model gateway, local models or ChatGPT and Claude plans for compatible agents. Pool accounts to keep work moving and share access with your team without handing out keys.',
     desk: {
       ...PROV_HOME_FOCUS,
       alt: 'Providers overview in Happier 0.3 showing OpenRouter, DeepSeek, custom gateway, and local Ollama.',
