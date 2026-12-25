@@ -250,7 +250,8 @@ function readSourceText(repoRoot, sourceSha, path) {
 const documentationPath = /^(?:docs|apps\/docs\/content\/docs)\/.+\.mdx?$/u;
 // Reuse proof only for known source trees. Workspace, build, generated and
 // policy inputs (including alongside source) keep the ordinary full lane set.
-const productSourcePath = /^(?:apps\/(?:ui\/sources|cli\/src|server\/sources)|packages\/[^/]+\/src)\/.+\.(?:tsx?|jsx?|mjs|cjs)$/u;
+// No unit suite imports an end-to-end suite file. Some import the shared helpers beside them (packages/tests/src).
+const productSourcePath = /^(?:apps\/(?:ui\/sources|cli\/src|server\/sources)|packages\/(?!tests\/)[^/]+\/src|packages\/tests\/suites)\/.+\.(?:tsx?|jsx?|mjs|cjs)$/u;
 const forcedSourceInput = /(?:^|\/)(?:[^/]*\.generated\.[^/]+|[^/]*[Cc]onfig\.[^/]+|AGENTS\.md|CLAUDE\.md)$/u;
 
 /**
@@ -262,7 +263,6 @@ export async function resolveAffectedSourceRange({ repoRoot, baseSha, sourceSha 
   if (!paths) return null;
   if (paths.some(path => forcedSourceInput.test(path) || generatedPaths.has(path)
     || path === RELEASE_NOTES_SOURCE_PATH || path === CHANGELOG_BUNDLE_PATH
-    || path.startsWith('packages/tests/')
     || !documentationPath.test(path) && !productSourcePath.test(path))) return null;
 
   const sources = paths.filter(path => !documentationPath.test(path));
