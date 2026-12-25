@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -87,6 +87,7 @@ import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProject
 import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncEntryExpectationV1, WorkspaceSyncRelationshipCreateRpcRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -518,7 +519,11 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             readTargetSessionDirectories: () => targetSessionDirectories,
             readHomeGet: async (url, config) => {
                 const path = new URL(url).pathname;
-                if (path === '/v2/account/settings' && requesterActionSettings) return { status: 200, data: { version: 100, content: { t: 'plain', v: { actionsSettingsV1: requesterActionSettings } } } };
+                if (path === '/v2/account/settings' && requesterActionSettings) return { status: 200, data: { version: 100, content: requesterSecret
+                    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: { actionsSettingsV1: requesterActionSettings },
+                        material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) }, randomBytes: tweetnacl.randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) }
+                    : { t: 'plain', v: { actionsSettingsV1: requesterActionSettings } } } };
                 if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
                     return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
                 }
@@ -827,6 +832,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'applied' }] } });
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             // An MCP client only proposes; nothing changes on the other computer until the person approves.
+            // "Ask" everywhere still means one question: what the person approved runs and isn't asked again.
+            requesterActionSettings = { v: 1, actions: { 'workspace.sync.conflict.resolve': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['mcp', 'ui'] } } };
             answerHomeIdentity();
             await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'before the approval');
             const proposal = await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true });
@@ -839,6 +846,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
                     result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }] } } } });
             expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            requesterActionSettings = undefined;
             // Keeping both puts the other computer's version beside the file here and the version of this one there.
             await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'their other version');
             const keptBoth = await settle(setup.sourceRef.id, setup.targetRef.id, { keepBoth: true });
@@ -849,17 +857,15 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, asideName[0]!), 'utf8')).toBe('their other version');
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
-            if (!encryptedRequester) {
-                // Switched off for tools, the shared computer refuses by name; allowed for them, it starts without asking.
-                requesterActionSettings = { v: 1, actions: { 'workspace.sync.conflict.resolve': { enabled: true, disabledSurfaces: ['mcp'], disabledPlacements: [], approvalRequiredSurfaces: [] } } };
-                expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
-                requesterActionSettings = { v: 1, approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] } };
-                await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'before the tool settles');
-                expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: true, result: { status: 'accepted', machineId: source.id } });
-                await vi.waitFor(async () => expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep'), { timeout: 15_000 });
-                await vi.waitFor(async () => expect((await readConflict()).versions).toHaveLength(1), { timeout: 15_000 });
-                requesterActionSettings = undefined;
-            }
+            // Switched off for tools, the shared computer refuses by name; allowed for them, it starts without asking.
+            requesterActionSettings = { v: 1, actions: { 'workspace.sync.conflict.resolve': { enabled: true, disabledSurfaces: ['mcp'], disabledPlacements: [], approvalRequiredSurfaces: [] } } };
+            expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            requesterActionSettings = { v: 1, approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] } };
+            await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'before the tool settles');
+            expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: true, result: { status: 'accepted', machineId: source.id } });
+            await vi.waitFor(async () => expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep'), { timeout: 15_000 });
+            await vi.waitFor(async () => expect((await readConflict()).versions).toHaveLength(1), { timeout: 15_000 });
+            requesterActionSettings = undefined;
             // Another content policy replaces the link; it needs what the link itself needed.
             await setup.prepareActionIngress();
             const replacementPolicy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };

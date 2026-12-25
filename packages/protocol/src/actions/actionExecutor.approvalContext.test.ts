@@ -377,4 +377,29 @@ describe('approval captured canonical context', () => {
     expect(consentReads).toBe(1);
     expect(profileReads).toBe(1);
   });
+
+  it.each([
+    { choice: 'allowed', approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] }, settles: true },
+    { choice: 'left as it is', approvalWaivedSurfaces: undefined, settles: false },
+  ])("follows what another person $choice for their tools, though their Account stays closed on this computer", async ({ approvalWaivedSurfaces, settles }) => {
+    let settled = 0;
+    const input = { strategy: 'use_source' as const, controllerMachineId: 'machine-1', hubWorkspaceRefId: 'alpha', path: 'README.md',
+      source: { workspaceRefId: 'alpha', expected: { kind: 'missing' as const } }, targets: [{ workspaceRefId: 'beta', expected: { kind: 'missing' as const } }],
+      relationshipIds: ['link'] };
+    const executor = createActionExecutor({
+      actionAutomations: createEmptyActionAutomationPortV1(),
+      // This computer's own choices are its owner's, never this person's.
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+      workspaceSyncConflictResolve: async () => { settled++; return { endpoints: [{ workspaceRefId: 'beta', status: 'applied' as const }] }; },
+    });
+    const result = await executor.execute('workspace.sync.conflict.resolve', input, {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
+      actionRequestId: 'request', runtimeAccountId: 'requester-account',
+      externalActionExecutionAuthorization: { binding: { v: 1, actionId: 'workspace.sync.conflict.resolve', requestId: 'request',
+        accountId: 'requester-account', custodianAccountId: 'custodian-account', targetKind: 'machine', targetId: 'machine-1' } } as never,
+      externalRequesterPolicy: { actionId: 'workspace.sync.conflict.resolve', requestId: 'request', approvalRequired: !settles,
+        actionChoices: { settingsVersion: 1, settings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces }) } },
+    });
+    expect({ ok: result.ok, settled }, JSON.stringify(result)).toEqual({ ok: settles, settled: settles ? 1 : 0 });
+  });
 });

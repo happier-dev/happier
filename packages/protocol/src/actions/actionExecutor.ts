@@ -3978,7 +3978,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ?? new Map<ActionExecutorContext['surface'], ReturnType<typeof readHostActionsSettings>>()
       : undefined;
     const readInvocationSettings = (caller: ActionExecutorContext) => {
-      if (admittedRequesterPolicy) return null;
+      // Never this computer's own settings: those are its owner's.
+      if (admittedRequesterPolicy) return admittedRequesterPolicy.actionChoices?.settings ?? null;
       if (discoverySettings) {
         if (!discoverySettings.has(caller.surface)) {
           discoverySettings.set(caller.surface, readHostActionsSettings(caller));

@@ -1454,6 +1454,8 @@ export type ActionExecutorContext = Readonly<{
    */
   /** Local projection of the requester's policy from an admitted installation box. */
   externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean;
+    /** This person's own Action settings, sent along because the receiving computer can't open their Account. */
+    actionChoices?: Readonly<{ settings: ActionsSettingsV1; settingsVersion: number }>;
     providerDescribe?: import('../../providers/connections/describeProjectionV1.js').ProviderDescribeProjectionV1;
     /** The calling Session's approval facts, sealed by the host that can read that Session. */
     sessionApproval?: Readonly<{
