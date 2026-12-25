@@ -152,9 +152,9 @@ describe('happier session create (integration)', () => {
           for await (const chunk of req) chunks.push(Buffer.from(chunk));
           const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
           const { envelope } = request;
+          if (envelope.v !== 2) throw new Error('Expected encrypted Session create');
           const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
             serverIdentityId, actionId, requestId: envelope.requestId, target: envelope.target };
-          if (envelope.v !== 2) throw new Error('Expected encrypted Session create');
           if (url.pathname.endsWith('/execution-authorization')) {
             res.end(JSON.stringify({ v: 1, token: 'fixture-authorization', binding: { ...binding,
               machineId, installationId, custodianAccountId: accountId, accountEncryptionMode: 'e2ee',
