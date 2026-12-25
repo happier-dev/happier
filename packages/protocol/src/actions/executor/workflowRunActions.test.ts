@@ -41,6 +41,7 @@ import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/review
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
+import { ApiTokenGrantV1Schema } from '../../auth/apiTokenGrantSchemaV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
@@ -2057,6 +2058,46 @@ definition:
     ];
     for (const [label, opts] of negativeCases) {
       await expect(runCase(opts), label).rejects.toMatchObject({ code: 'approval_required' });
+    }
+  });
+
+  it('takes a token that names the setup of a computer as its person\'s yes for that setup alone, and records the token', async () => {
+    const actionId = 'machines.setup.apply' as const;
+    const input = { homeId: 'home', machineId: 'machine-a', targets: [
+      { homeId: 'home', machineId: 'machine-a', desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct' as const, setup: {} }] },
+    ] };
+    const withApp = { ...input, targets: [{ ...input.targets[0]!, appChildren: [{ actionId: 'deployments.deploy', input: {} }] }] };
+    type Call = Parameters<typeof prepareWorkflowApprovedOperation>[0];
+    const prepare = async (options: { grant?: object; projectedAccountId?: string; current?: boolean; parent?: Call['parent']; steps?: Call['steps'] } = {}) => {
+      const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, approve: false,
+        actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: ['machine-a'] }, ...options.grant });
+      const principal = { accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1', grant };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'token-root', binding: {
+        serverIdentityId: 'home', custodianAccountId: 'account-1', ...principal, machineId: 'machine-a', installationId: 'installation-a',
+        requestId: 'token-request', requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'plain',
+        target: { kind: 'machine', machineId: 'machine-a' }, admittedMachineRole: 'manage', actionId } });
+      return await prepareWorkflowApprovedOperation({ parent: options.parent ?? { actionId, input }, steps: options.steps ?? [{ actionId, input }],
+        context: { surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, actionRequestId: 'token-request',
+          runtimeAccountId: 'account-1', serverId: 'home', externalActionCredential: { ...principal, authority: 'account_automation' },
+          externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+            accountId: options.projectedAccountId ?? 'account-1', serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
+            isCurrent: async () => options.current ?? true, readArtifact: async () => null } } } });
+    };
+    expect(await prepare()).toEqual({ parent: { actionId, input }, approvedBy: { accountId: 'account-1', tokenId: 'token-1' }, steps: [{ actionId, input }] });
+    const both = { grant: { actions: { families: [], ids: [actionId, 'workflow.trigger.add', 'workflow.run.start', 'deployments.deploy'] } } };
+    for (const [name, options] of [
+      ['a full token', { grant: { actions: null, targets: null } }],
+      ['a token that asks first', { grant: { actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['api'] } } } }],
+      ['a token without this Action', { grant: { actions: { families: [], ids: ['machines.setup.plan'] } } }],
+      ['another person\'s Account', { projectedAccountId: 'another-person' }],
+      ['a token that ended', { current: false }],
+      ['a saved trigger', { ...both, parent: { actionId: 'workflow.trigger.add', input: {} } }],
+      ['a started Workflow', { ...both, parent: { actionId: 'workflow.run.start', input: {} } }],
+      ['a setup with an app', { ...both, parent: { actionId, input: withApp } }],
+      ['another Action among the steps', { ...both, steps: [{ actionId, input }, { actionId: 'deployments.deploy', input: {} }] }],
+    ] satisfies readonly (readonly [string, NonNullable<Parameters<typeof prepare>[0]>])[]) {
+      await expect(prepare(options), name).rejects.toMatchObject({ code: 'approval_required' });
     }
   });
 

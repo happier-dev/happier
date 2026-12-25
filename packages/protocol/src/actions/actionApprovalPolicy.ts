@@ -16,6 +16,7 @@ const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 function asBuiltInActionId(actionId: ActionSettingsActionId): ActionId | null {
   return typeof actionId === 'string' && ACTION_ID_SET.has(actionId) ? (actionId as ActionId) : null;
 }
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { resolveUnattendedPresetPreparationPolicyV1, type UnattendedPresetPreparationEvidenceV1, type UnattendedPresetPreparationPolicyV1 } from './managedPresetPreparationApproval.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
@@ -120,7 +121,13 @@ export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefin
     || isExternalRestrictedApprovalProfileIdV1(ctx.approvalProfile?.profile?.id)) return null;
   // For a deploy the token's visible Automatic or Ask decides, on the Environments it names. Edits to them don't withdraw it.
   const environments = actionId === 'deployments.deploy' ? grant.targets && (grant.targets.environments ?? []) : null;
-  const covered = environments === null || environments.some(id => id === readRecord(input).environmentId);
+  // Apps in a setup are Actions of their own, so a setup with them keeps its question.
+  const setupTargets = actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? readRecord(input).targets : undefined;
+  const covered = Array.isArray(setupTargets) ? setupTargets.every(target => {
+      const apps = readRecord(target).appChildren;
+      return apps === undefined || Array.isArray(apps) && apps.length === 0;
+    })
+    : environments === null || environments.some(id => id === readRecord(input).environmentId);
   return covered && isApiTokenActionNamedV1(grant, actionId, ctx.surface)
     || parentActionId !== undefined && isApiTokenActionNamedV1(grant, parentActionId, ctx.surface)
       && !isApiTokenActionAskChosenV1(grant, actionId, ctx.surface) ? 'named_token' : null;

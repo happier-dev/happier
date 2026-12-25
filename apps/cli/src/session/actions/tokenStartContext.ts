@@ -36,6 +36,25 @@ function withoutToken(context: ActionExecutorContext): ActionExecutorContext {
   return { ...own, actionCaller: { ...actionCaller, authorization } };
 }
 
+/** Asks Home whether the token behind this signed request is still valid. Throws when Home can't answer. */
+export async function readEndedTokenRefusal(input: Readonly<{
+  authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
+  installation: NonNullable<TokenStartHost['installation']>;
+  serverHttpBaseUrl: string;
+  signal?: AbortSignal;
+}>): Promise<ActionExecuteFailure | null> {
+  const { authorization, installation, serverHttpBaseUrl, signal } = input;
+  const current = await verifyExternalActionExecutionAuthorizationCurrent({
+    authorization, effectActionId: authorization.binding.actionId, target: authorization.binding.target,
+    ...installation, serverHttpBaseUrl, ...(signal ? { signal } : {}),
+  }).catch((error: unknown) => {
+    if (error instanceof SignedHomeAuthorizationHttpError && error.code === 'invalid_token') return false;
+    throw error;
+  });
+  return current ? null : { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
+    error: 'This API token is no longer valid.', details: { reason: 'credential_not_current' satisfies ApiTokenGrantDenialReasonV1 } };
+}
+
 /**
  * Who carries a Session or background Run started with an API token, by a Workflow step or directly. A token with
  * full rights stands for the person, so on that person's own computer the computer's own sign-in carries the start,
@@ -72,17 +91,8 @@ export async function resolveTokenStartContext(
       error: "API tokens can't work on an encrypted Account yet. Use Happier while signed in.",
       details: { reason: 'encrypted_account_not_supported' satisfies ApiTokenGrantDenialReasonV1 } };
   }
-  const current = await verifyExternalActionExecutionAuthorizationCurrent({
-    authorization: root, effectActionId: binding.actionId, target: binding.target,
-    privateKey: host.installation.privateKey, installationId: host.installation.installationId,
-    serverHttpBaseUrl, ...(signal ? { signal } : {}),
-  }).catch((error: unknown) => {
-    if (error instanceof SignedHomeAuthorizationHttpError && error.code === 'invalid_token') return false;
-    throw error;
-  });
-  if (!current) {
-    return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
-      error: 'This API token is no longer valid.', details: { reason: 'credential_not_current' satisfies ApiTokenGrantDenialReasonV1 } };
-  }
+  const ended = await readEndedTokenRefusal({ authorization: root, installation: host.installation, serverHttpBaseUrl,
+    ...(signal ? { signal } : {}) });
+  if (ended) return ended;
   return { ok: true, context: withoutToken(context) };
 }

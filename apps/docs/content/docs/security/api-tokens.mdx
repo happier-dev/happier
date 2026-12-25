@@ -68,6 +68,10 @@ an Action on a computer it is granted. Those requests return
 `credential_scope_denied` with reason `target_not_granted`. A token limited only
 by Actions keeps Account-wide scope, so its allowed Actions can read that data.
 
+In 0.3 development builds, a token whose Actions include setting up computers can set up the
+computers it is limited to without asking. A setup that also installs apps still asks. If you
+revoke the token during a setup, the steps that haven't begun don't start.
+
 In 0.3 development builds, a token limited to a computer can use the computer
 form of a write Action that supports both Account and computer placement.
 Choosing the Account form returns `credential_scope_denied` with reason

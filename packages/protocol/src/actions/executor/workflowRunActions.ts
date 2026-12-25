@@ -44,6 +44,7 @@ import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpProofV1, readHostAdmittedReviewedChildV1,
   readHostAdmittedBackupReceiverSetupApplyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
@@ -52,7 +53,7 @@ import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
-import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
@@ -804,7 +805,8 @@ function readApprovingAccountId(context: ActionExecutorContext,
     && (!nativeAccount || nativeAccount.accountId === proof.decidingAccountId && nativeAccount.serverId === context.serverId)
     && proof.actionId === child.parent.actionId
     && proof.inputDigest === computeActionInputApprovalDigestV1(proof.actionId, child.parent.input)) return proof.decidingAccountId;
-  return child.approvedBy && child.approvedBy.accountId === context.runtimeAccountId
+  // A token's yes covers its own setup only, never what a step of it would save as the person's.
+  return child.approvedBy && child.approvedBy.tokenId === undefined && child.approvedBy.accountId === context.runtimeAccountId
     && child.approvedRequestId !== undefined && child.approvedRequestId === context.actionRequestId ? child.approvedBy.accountId : null;
 }
 
@@ -819,6 +821,7 @@ export async function prepareWorkflowApprovedOperation(params: Readonly<{
 }>): Promise<WorkflowApprovedOperationV1> {
   const { context, parent } = params;
   let accountId = readApprovingAccountId(context, parent, params.nativeAccount);
+  let tokenId: string | undefined;
   if (!accountId) {
     const authorization = context.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
@@ -839,6 +842,16 @@ export async function prepareWorkflowApprovedOperation(params: Readonly<{
     if ((directParent || admittedBackupReceiverSetup)
       && requesterAccountId && projection?.accountId === requesterAccountId && await projection.isCurrent()) {
       accountId = requesterAccountId;
+    }
+    // A token that names the setup of a computer is its person's yes for that setup, whose steps are the same Action for one
+    // computer each. What the token may set up was checked with the call. A trigger or Workflow it saves or starts keeps asking.
+    const token = context.externalActionCredential;
+    if (!accountId && token && parent.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+      && params.steps.every(step => step.actionId === parent.actionId && step.binding === undefined)
+      && readPersonsYesV1(context, parent.actionId, parent.input) === 'named_token'
+      && binding?.accountId === token.accountId && projection?.accountId === token.accountId && await projection.isCurrent()) {
+      accountId = token.accountId;
+      tokenId = token.credentialId;
     }
   }
   const nativeAccount = params.nativeAccount;
@@ -861,7 +874,7 @@ export async function prepareWorkflowApprovedOperation(params: Readonly<{
     throw workflowError('approval_required');
   }
   return structuredClone(WorkflowApprovedOperationV1Schema.parse({
-    parent, approvedBy: { accountId }, steps: params.steps,
+    parent, approvedBy: { accountId, ...(tokenId ? { tokenId } : {}) }, steps: params.steps,
   }));
 }
 

@@ -236,6 +236,26 @@ describe('deployment token standing approval', () => {
   });
 });
 
+describe('computer setup with a token that names it', () => {
+  const actionId = 'machines.setup.apply';
+  const target = { homeId: 'home', machineId: 'machine', desiredRevision: 0, recipePlans: [], sources: [] };
+  const required = (grant: Partial<ApiTokenGrantV1>, input: unknown = { homeId: 'home', machineId: 'machine', targets: [target] },
+    settings: Parameters<typeof normalizeActionsSettingsV1>[0] = { v: 1, actions: {} }) => resolveActionApprovalRouting({
+    actionId, spec: getActionSpec(actionId), input, settings: normalizeActionsSettingsV1(settings), defaultConfirmation: true,
+    context: { surface: 'api', authority: 'account_automation', externalActionCredential: { accountId: 'person', principalId: 'person',
+      credentialId: 'token', grant: { ...API_TOKEN_FULL_GRANT_V1, approve: false, ...grant } } } }).required;
+  const named = { actions: { ids: [actionId], families: [] }, targets: { sessions: [], machines: ['machine'] } } satisfies Partial<ApiTokenGrantV1>;
+
+  it('asks only for apps in the setup, which are Actions of their own, and leaves a full token to the settings', () => {
+    expect(required(named)).toBe(false);
+    expect(required(named, { homeId: 'home', machineId: 'machine',
+      targets: [{ ...target, appChildren: [{ actionId: 'deployments.deploy', input: {} }] }] })).toBe(true);
+    expect(required(named, { homeId: 'home', machineId: 'machine', targets: [{ ...target, appChildren: [] }] })).toBe(false);
+    expect(required({})).toBe(true);
+    expect(required({}, undefined, { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['api'] } })).toBe(false);
+  });
+});
+
 describe('saved deployment SHA matching', () => {
   const actionId = 'deployments.deploy';
   const sha = 'a'.repeat(40);

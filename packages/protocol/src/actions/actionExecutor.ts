@@ -148,7 +148,7 @@ import { ManagedServiceNativeLogResultV1Schema } from '../local/services/nativeL
 import { projectBuiltInEnvironmentApprovalScopeV1, readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
 import { isDeploymentActionIdV1, isDeploymentBackupActionIdV1, DeploymentActionInputSchemasV1 } from '../deployments/deploymentActionsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
-import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { continueManagedAgentAcquireApproval } from './executor/managedAgentAcquireApprovalContinuation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
@@ -1775,11 +1775,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // A child spends its root's ceiling, so the root's reach is judged on the root's own target.
       ...(rootInputAction && binding?.actionId === rootInputAction ? { admittedTarget: binding.target } : {}),
     });
+    // One setup can list several computers; the call's own target is only the one that runs it.
+    const setupTargets = actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? readRecord(input).targets : undefined;
+    const setupResult: typeof result = result.ok && Array.isArray(setupTargets) && !setupTargets.every(setupTarget =>
+      isApiTokenGrantTargetMemberV1(grant, { kind: 'machine', machineId: normalizeId(readRecord(setupTarget).machineId) }))
+      ? { ok: false, reason: 'target_not_granted' } : result;
     const boundSession = actionId === 'widgets.catalog.list' ? readWidgetCatalogBoundSessionV1(input) : null;
-    const boundResult = result.ok && boundSession ? evaluateScope({ grant, actionId,
+    const boundResult = setupResult.ok && boundSession ? evaluateScope({ grant, actionId,
       target: { kind: 'session', sessionId: boundSession.sessionId },
       targetMachineId: boundSession.sessionId === ctx.defaultSessionId ? ctx.defaultSessionMachineId : undefined,
-    }) : result;
+    }) : setupResult;
     const destination = actionId === 'widgets.item.move' ? readWidgetActionDestinationV1(input) : null;
     const destinationSession = destination?.owner.kind === 'sessionBoard' || destination?.owner.kind === 'companion' ? destination.owner.sessionId : null;
     const finalResult = boundResult.ok && destination ? evaluateScope({ grant, actionId,

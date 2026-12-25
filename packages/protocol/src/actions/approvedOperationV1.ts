@@ -90,7 +90,9 @@ export type HostReviewedParentV1 = z.infer<typeof HostReviewedParentV1Schema>;
 /** Exact person-approved effects, private to the existing operation owner. */
 export const WorkflowApprovedOperationV1Schema = lazyZodSchema(() => z.strictObject({
   parent: WorkflowApprovedOperationParentV1Schema,
-  approvedBy: z.strictObject({ accountId: preservedBoundedNfcString(191, 'Account ids') }),
+  approvedBy: z.strictObject({ accountId: preservedBoundedNfcString(191, 'Account ids'),
+    /** This API token said yes for the person, by naming the Action. They didn't approve this call themselves. */
+    tokenId: z.optional(preservedBoundedNfcString(191, 'API token ids')) }),
   steps: z.array(WorkflowApprovedOperationStepV1Schema),
 }));
 export type WorkflowApprovedOperationV1 = z.infer<typeof WorkflowApprovedOperationV1Schema>;

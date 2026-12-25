@@ -317,6 +317,7 @@ describe('managed catalog original Account transport', () => {
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'identity' },
     // Setting up a computer with a token.
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup' },
+    { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', namedYes: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', denied: 'account-key' },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', keylessPat: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', unrestrictedPat: true },
@@ -1427,7 +1428,7 @@ describe('managed catalog original Account transport', () => {
             ...(denied === 'missing-grant' || denied === 'missing-child-grant' ? [] : [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action]),
             ...(reviewedSetupChild ? ['session.spawn_new'] : [])] },
           targets: { sessions: [], machines: [machineId] }, approve: false,
-          actionPolicy: asksOnToken(reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action) });
+          ...('namedYes' in scenario ? {} : { actionPolicy: asksOnToken(reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action) }) });
         const patTokenId = crypto.randomUUID();
         const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
         if (denied === 'account-key') {
@@ -1490,6 +1491,24 @@ describe('managed catalog original Account transport', () => {
             .toMatchObject({ error: 'credential_scope_denied' });
           expect(installerStarts).toBe(0);
           expect(admittedRunIds).toEqual([]);
+          return;
+        }
+        if ('namedYes' in scenario) {
+          // The token names this Action, so it runs at once: nobody is asked.
+          const started = await post(SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action, applyInput);
+          expect(started, JSON.stringify(started)).toMatchObject({ execution: { ok: true,
+            result: { operationId: expect.any(String), runId: expect.any(String) } } });
+          await Promise.race([installerStarted, ...(workflowWake ? [workflowWake.then(async () => {
+            const settled = await software.waitForWorkflowCoordinator();
+            throw new Error(`Setup settled before the installer: ${JSON.stringify({ settled, workflow: software.workflowDiagnostic() })}`);
+          })] : [])]);
+          releaseInstaller();
+          await software.waitForWorkflowCoordinator();
+          expect(admittedRunIds).toHaveLength(1);
+          expect(claimedRunIds).toEqual(admittedRunIds);
+          expect(await software.readInstalled()).toMatchObject({ installed: true, effects: ['apt-get'] });
+          expect(nativeInvocationFacts.filter(value => value.actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action))
+            .toEqual([expect.objectContaining({ principalAccountId: recipient.id, credentialId: patTokenId })]);
           return;
         }
         const proposalActionId = reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action;

@@ -10,6 +10,7 @@ import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionId
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import { readEndedTokenRefusal } from '@/session/actions/tokenStartContext';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { prepareExternalActionRequesterAccountAuthorizationResult, deliverExternalActionRequest,
   type dispatchOriginalAccountAction,
@@ -107,6 +108,11 @@ export async function dispatchInstalledWorkflowNativeSetupAction(input: Paramete
     || binding.serverIdentityId !== input.serverIdentityId || !binding.accountEncryptionMode
     || input.target.kind !== 'machine'
     || context.executionRunWorkflowRunId !== caller.runId || context.actionRequestId !== input.requestId) return refused;
+  // As before every other step a token started, Home says whether that token still stands.
+  const ended = 'authentication' in binding ? null : await readEndedTokenRefusal({ authorization: parent,
+    installation: { installationId: installed.installationId, privateKey: installed.privateKey },
+    serverHttpBaseUrl: input.serverHttpBaseUrl, ...(input.signal ? { signal: input.signal } : {}) });
+  if (ended) return ended;
   // This is an invocation key, distinct from the requester's Account machine key.
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(randomBytes(32)) };
   const isCurrent = async () => !input.signal?.aborted && (!input.isCurrent || await input.isCurrent());

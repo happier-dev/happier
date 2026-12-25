@@ -4691,6 +4691,12 @@ returns `run_access_denied` with reason `run_agent_start_not_granted` before it 
 the Run. `workflow.trigger.run_now` takes no steps from the caller and starts the saved
 Workflow as its owner.
 
+A token that names `machines.setup.apply` is its person's yes for that setup, unless the
+setup contains apps, which are Actions of their own. Every computer in `targets` must be
+one the token may use. The Run records the token in `approvedBy.tokenId`, and Home is
+asked before each step whether the token still stands. A trigger, schedule or Workflow
+saved or started with the token gets no such yes.
+
 A named All period resolves to an end-only accounting request. Its calendar uses
 the first observed day of the selected population, while retaining every real
 accounting fact. Explicit epoch and custom ranges keep their requested bounds.
