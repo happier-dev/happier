@@ -19,6 +19,8 @@ it('inspects installed and draft policy offline and writes an overwrite-protecte
       ], { cwd: repo, env: {
         ...process.env, HAPPIER_HOME_DIR: home,
         HAPPIER_SERVER_URL: 'http://127.0.0.1:1', HAPPIER_CLI_RUNTIME_DISABLE: '1',
+        // Node's own compile cache would be the only thing in the Home folder; the policy commands must leave it empty.
+        NODE_DISABLE_COMPILE_CACHE: '1',
         HAPPIER_CLI_UPDATE_CHECK: '0', TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json'),
       } }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr }));
     });
