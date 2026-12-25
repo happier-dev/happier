@@ -922,6 +922,8 @@ export type AgentState = {
           sidechainId?: string
           /** Optional request source identifier for host-side correlation. */
           source?: string
+          /** The plugin whose Agent asked; an equivalent retry matches only the same owner. */
+          owner?: import('@/agent/permissions/permissionRequestOwner').PermissionRequestOwner
           /**
            * Timestamp (ms) when a push notification was sent for this permission request.
            * Used to avoid duplicate notifications across restarts/resumes.
@@ -965,6 +967,7 @@ export type AgentState = {
         subagentRef?: unknown
         sidechainId?: string
         source?: string
+        owner?: import('@/agent/permissions/permissionRequestOwner').PermissionRequestOwner
         permissionSuggestions?: unknown
         /**
          * Bounded host-stamped present-user settlement identity. The permission
