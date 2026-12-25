@@ -111,10 +111,11 @@ describe('Account public profile durable lifecycle', () => {
         const refreshBody = parseObserver(PublicProfileRefreshBodyV1Schema);
         const context = parseObserver(PublicProfileContextV1Schema);
         const record = parseObserver(PublicProfileOwnerRecordV1Schema);
-        const reads = { profile: 0, context: 0 };
+        const reads = { profile: 0, context: 0, storeListings: 0 };
         const stop = observeSqliteRequests({ before(request) {
             if (request.action === 'findUnique' && request.model === 'AccountPublicProfile') reads.profile++;
             if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('SupporterRecord')) reads.context++;
+            if (request.action === 'findMany' && request.model === 'CommunityIndexListing') reads.storeListings++;
         } });
         try {
             await withAuthenticatedTestApp(registerAccountPublicProfileRoutes, async app => {
@@ -122,7 +123,7 @@ describe('Account public profile durable lifecycle', () => {
                 const published = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish',
                     headers, payload: candidate });
                 expect(published.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
-                reads.profile = reads.context = 0;
+                reads.profile = reads.context = reads.storeListings = 0;
                 context.mockClear();
                 record.mockClear();
                 const embed = await app.inject({ method: 'GET', headers,
@@ -130,18 +131,24 @@ describe('Account public profile durable lifecycle', () => {
                 expect(embed.statusCode).toBe(200);
                 expect(embed.json()).toMatchObject({ kind: 'ready', url: 'https://profiles.example/prefix/@profile_cost' });
                 const embedCost = { ...reads, contextParses: context.mock.calls.length, recordParses: record.mock.calls.length };
+                expect(embedCost.storeListings).toBe(0);
                 const refreshed = await app.inject({ method: 'PUT', url: '/v1/account/public-profile/snapshot',
                     headers, payload: replacement });
                 expect(refreshed.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
                 const refreshParses = refreshBody.mock.calls.length;
                 await pausePublicProfile(account.id);
+                reads.storeListings = 0;
+                const pausedEmbed = await app.inject({ method: 'GET', headers,
+                    url: '/v1/account/public-profile/embed?kind=profile_link&theme=auto&syntax=url' });
+                expect(pausedEmbed.json()).toEqual({ kind: 'unavailable', reason: 'not_published' });
+                expect(reads.storeListings).toBe(0);
                 refreshBody.mockClear();
                 const resumed = await app.inject({ method: 'POST', url: '/v1/account/public-profile/resume',
                     headers, payload: replacement });
                 expect(resumed.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
                 expect({ ...embedCost, publishParses: publishBody.mock.calls.length,
                     refreshParses, resumeParses: refreshBody.mock.calls.length }).toEqual({
-                    profile: 1, context: 1, contextParses: 1, recordParses: 1, publishParses: 1, refreshParses: 1, resumeParses: 1,
+                    profile: 1, context: 1, storeListings: 0, contextParses: 1, recordParses: 1, publishParses: 1, refreshParses: 1, resumeParses: 1,
                 });
             });
         } finally {

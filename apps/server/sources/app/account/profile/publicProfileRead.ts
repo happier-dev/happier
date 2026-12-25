@@ -67,22 +67,28 @@ function representationEtag(result: PublicProfileReadResultV1, variant: PublicPr
 /** Owner recovery remains reachable even when public capability is unavailable. */
 export async function readPublicProfileOwner(accountId: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileOwnerReadV1> {
     return inReadSnapshot(async (tx): Promise<PublicProfileOwnerReadV1> => {
-        const context = await deps.readPublicationContext(tx, accountId, env);
-        const row = await tx.accountPublicProfile.findUnique({ where: { accountId } });
+        const owner = await readPublicProfileOwnerInTx(tx, accountId, env, deps);
         // The owner's preview draws the same Published in Store cards a visitor's page does.
-        const storePublished = context.urls ? (await readStorePublishedInTx(tx, accountId, env, context.urls.page)).items : undefined;
-        const shared = { context, ...(storePublished ? { storePublished: [...storePublished] } : {}) };
-        if (!row) return { kind: 'absent', ...shared };
-        const record = parsePublicProfileRecord(row);
-        if (!record) throw new Error('invalid_stored_content');
-        return { kind: 'ready', record, ...shared };
+        if (!owner.context.urls) return owner;
+        const store = await readStorePublishedInTx(tx, accountId, env, owner.context.urls.page);
+        return { ...owner, storePublished: [...store.items] };
     });
+}
+
+async function readPublicProfileOwnerInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv,
+    deps: PublicProfileServerDependencies): Promise<PublicProfileOwnerReadV1> {
+    const context = await deps.readPublicationContext(tx, accountId, env);
+    const row = await tx.accountPublicProfile.findUnique({ where: { accountId } });
+    if (!row) return { kind: 'absent', context };
+    const record = parsePublicProfileRecord(row);
+    if (!record) throw new Error('invalid_stored_content');
+    return { kind: 'ready', record, context };
 }
 
 /** The embed uses the current owner publication and identity from the same snapshot. */
 export async function readPublicProfileForEmbed(accountId: string, env: NodeJS.ProcessEnv,
     deps: PublicProfileServerDependencies): Promise<PublicProfileReadResultV1 | null> {
-    const owner = await readPublicProfileOwner(accountId, env, deps);
+    const owner = await inReadSnapshot(tx => readPublicProfileOwnerInTx(tx, accountId, env, deps));
     if (owner.kind !== 'ready' || owner.record.state !== 'published' || owner.record.restriction) return null;
     if (!isServerFeatureEnabledForRequest('account.publicProfiles', env) || !owner.context.handle) return { kind: 'unavailable' };
     return projectAdmittedPublicProfile(owner.context.handle, owner.record, owner.context);
