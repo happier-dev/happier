@@ -142,11 +142,11 @@ queue-only input, and terminal start failure. From it you can **Retry**,
 **Resume**, or **Process when online**, **Keep queued**, or open **Auto-resume options**. Terminal failure waits for an
 explicit retry rather than retrying forever after reconnects.
 
-Go to **Settings → Session → Message sending** to find **Automatic resume after
-sending**. Its default, **Only if machine is online**, tries once while the exact
+Go to **Settings → Sessions → Composer and sending** to find **Inactive
+sessions**. Its default, **If online**, tries once while the exact
 machine is reachable and otherwise keeps new input queued without a later start.
-Choose **Now or when machine returns** to park daemon activation, or **Never
-automatically** to keep all new input queued. Modern
+Choose **When possible** to park daemon activation, or **Never** to keep
+everything you send from the app queued until you resume the session. Modern
 unattended activation also requires Pending Input V2 on the server and activation
 capability from the exact target machine; older or mixed components keep the
 existing direct-wake fallback.

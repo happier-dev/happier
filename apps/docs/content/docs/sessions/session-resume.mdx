@@ -61,7 +61,7 @@ warning after 15 minutes of inactivity by default. When you send your next
 message, Happier applies the automatic-resume setting below to the same
 session.
 
-Under **Settings → Session → Message sending**, **Automatic resume after sending** controls future inactive/offline sends. The default, **Only if machine is online**, makes one immediate attempt when the exact machine is reachable but never parks authorization for a later restart. You can instead choose **Now or when machine returns** or **Never automatically**. Changing it does not rewrite an existing request.
+Under **Settings → Sessions → Composer and sending**, **Inactive sessions** controls future inactive/offline sends. The default, **If online**, makes one immediate attempt when the exact machine is reachable but never parks authorization for a later restart. You can instead choose **When possible** or **Never**. Changing it does not rewrite an existing request. The setting is for the app: a message you send with `happier session send` starts a stopped session whatever you chose.
 
 Modern unattended activation requires Pending Input V2 on the server and activation capability from the exact target machine. Older or mixed components keep the existing direct-wake fallback. Only the owning daemon performs unattended starts, and external or Direct sessions keep their existing takeover safeguards.
 
