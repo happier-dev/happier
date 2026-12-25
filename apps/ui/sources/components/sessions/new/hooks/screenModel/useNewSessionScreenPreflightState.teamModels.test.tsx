@@ -4,6 +4,7 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { installNewSessionPreflightHarness, type PreflightCapabilityResponder } from '@/dev/testkit/harness/newSessionPreflightHarness';
 
@@ -13,6 +14,7 @@ const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovern
 const { useNewSessionScreenPreflightState } = await import('./useNewSessionScreenPreflightState');
 const { buildSessionModelPickerSections } = await import('@/components/sessions/modelPicker/buildSessionModelPickerSections');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
+const { storage } = await import('@/sync/domains/state/storageStore');
 
 beforeEach(async () => {
     await preflight.reset();
@@ -59,6 +61,35 @@ describe('new Session model source authority', () => {
             expect(modelListRequests.map(request => request.params?.modelId)).toEqual([undefined]);
             expect(modelListRequests[0]?.params).toMatchObject({ profileId: 'work' });
             expect(hook.getCurrent().modelOptions.map(option => option.value)).toContain('native-model');
+        } finally { await hook.unmount(); }
+    });
+
+    it('reads models, modes and options with the picked account from the person\'s own computer', async () => {
+        const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+        act(() => {
+            storage.setState({ machines: {}, profileScope: { serverId: preflight.serverId, accountId: 'preflight-account' } });
+            storage.getState().applyMachines([shared, createMachineFixture({ id: 'own-machine', activeAt: Date.now() })], true);
+        });
+        const connectedServicesBindingsPayload = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+            'happier.agent.droid/factory-cloud': { source: 'connected', selection: 'profile', profileId: 'journey' },
+        } });
+        const hook = await renderHook(() => useNewSessionScreenPreflightState({
+            backendTarget: { kind: 'backend', backendId: 'droid' }, runtimeCarrierAgentId: 'droid',
+            selectedMachineId: shared.id, capabilityServerId: preflight.serverId, cwd: '/home/owner/repo',
+            connectedServicesBindingsPayload,
+        }));
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(new Set(capabilityRpc.mock.calls.map(([, request]) => request.method)))
+                    .toEqual(new Set(['probeModels', 'probeModes', 'probeConfigOptions']));
+            });
+            for (const [machineId, request] of capabilityRpc.mock.calls) {
+                expect({ method: request.method, machineId, connectedServices: request.params?.connectedServices })
+                    .toEqual({ method: request.method, machineId: 'own-machine', connectedServices: connectedServicesBindingsPayload });
+                expect(request.params).not.toHaveProperty('cwd');
+            }
         } finally { await hook.unmount(); }
     });
 

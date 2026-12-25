@@ -140,6 +140,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
     });
+    // Modes and options come from the same computer and account as the models.
+    const controlsProbeContext = usesNativeCatalog ? modelProbeContext : sharedCapabilityProbeContext;
     const { preflightModes: preflightSessionModes, modeOptions: acpSessionModeOptions, probe: acpSessionModeProbe } =
         useNewSessionPreflightSessionModesState({
             backendTarget: operationalBackendTarget,
@@ -147,7 +149,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             selectedMachineId: params.selectedMachineId,
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
-            probeContext: sharedCapabilityProbeContext,
+            probeContext: controlsProbeContext,
             enabled: machineProbesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
@@ -156,7 +158,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
-        probeContext: sharedCapabilityProbeContext,
+        probeContext: controlsProbeContext,
         enabled: machineProbesEnabled && usesNativeCatalog,
     });
     const acpSessionModeProbeState = React.useMemo<AcpSessionModeProbeState>(

@@ -30,6 +30,7 @@ import type {
 import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/credentials/TeamCredentialRecipientQuotaRows';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
@@ -876,9 +877,13 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     }, [nativeSourceLabel, props.canEnterCustomNativeValue, props.canEnterCustomValue, props.providerGroups, props.selected]);
     // A discovery failure already has its own line (what failed + retry). The generic "discovery
     // is unavailable" note would say the same thing a second time, so it yields to the error line.
-    const hasDiscoveryErrorLine = Boolean(props.projectionError)
-        || (props.projectionErrors?.length ?? 0) > 0
-        || (props.projectionFailures?.length ?? 0) > 0;
+    // One cause can fail both reads (none of the person's own computers is on): the list's own line then says it.
+    const discoveryFailures = [
+        ...(props.projectionError ? [{ connectionId: props.projectionError.connectionId, error: props.projectionError }] : []),
+        ...(props.projectionErrors ?? []).map(error => ({ connectionId: error.connectionId, error })),
+        ...(props.projectionFailures ?? []),
+    ].filter(({ error }) => !props.probe?.failed || props.probe.refreshErrorMessage !== t(presentProviderError(error).descriptionKey));
+    const hasDiscoveryErrorLine = discoveryFailures.length > 0;
     const unavailableNote = t('agentInput.model.unavailable');
     const notes = React.useMemo(() => {
         const ownNotes = [...(props.notes ?? []), ...(hostApplyTiming?.notes ?? [])];
@@ -1157,11 +1162,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // Sources failing the same way with the same source-independent recovery (retry) read as one line naming
     // them all; a recovery that opens one source keeps that source's own line.
     const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
-    for (const failure of [
-        ...(props.projectionError ? [{ connectionId: props.projectionError.connectionId, error: props.projectionError }] : []),
-        ...(props.projectionErrors ?? []).map(error => ({ connectionId: error.connectionId, error })),
-        ...(props.projectionFailures ?? []),
-    ]) {
+    for (const failure of discoveryFailures) {
         const subject = failureSubject(failure.connectionId);
         const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
         const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${failure.connectionId ?? ''}:${failure.error.code}`;

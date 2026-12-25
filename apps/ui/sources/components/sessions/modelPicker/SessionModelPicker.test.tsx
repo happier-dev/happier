@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 
 import { createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { renderScreen } from '@/dev/testkit';
@@ -519,6 +520,32 @@ describe('SessionModelPicker', () => {
         expect(screen.findByTestId('provider-error:provider_rpc_response_invalid')).toBeTruthy();
         expect(screen.findByTestId('provider-error-action:provider_rpc_response_invalid')).toBeTruthy();
         expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
+    });
+
+    it('says once that one of the person\'s own computers must be turned on', async () => {
+        const reason = t('settingsProviders.errors.ownComputerNeededDescription');
+        const error = { ...createProviderErrorV1('agent_error'), failureCause: { phase: 'requester.settings',
+            errorCode: 'requester_account_material_unavailable', errorClass: 'Error', httpStatus: null,
+            nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+        const render = async (probe: React.ComponentProps<typeof SessionModelPicker>['probe']) => await renderScreen(
+            <SessionModelPicker
+                agentTargetKey="agent:happier.agent.droid/droid"
+                nativeModels={[{ value: 'default', label: 'Automatic' }]}
+                providerGroups={[]}
+                providerProjectionAuthoritative={false}
+                projectionError={error}
+                probe={probe}
+                selected={null}
+                onSelect={vi.fn()}
+            />,
+        );
+        const failed = await render({ phase: 'idle', failed: true, refreshErrorMessage: reason });
+        expect(failed.getTextContent().split(reason)).toHaveLength(2);
+        expect(failed.findByTestId('provider-error:agent_error')).toBeNull();
+        await failed.unmount();
+
+        const listed = await render({ phase: 'idle' });
+        expect(listed.findByTestId('provider-error:agent_error')).toBeTruthy();
     });
 
     it('emits an exact native structured ref for native freeform entry', async () => {
