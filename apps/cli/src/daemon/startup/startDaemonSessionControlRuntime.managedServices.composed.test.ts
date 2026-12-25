@@ -186,7 +186,13 @@ it.each([
         'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("No inference at authorization"); } } }; }',
         'daemon.mjs': 'import { factory } from "./agent.mjs"; export function activate(api) { api.agents.register("agent", factory, { sessionRunnerFactory: { module: "./agent.mjs", export: "factory", runtimeApiVersion: 1 } }); }',
       },
-    } : undefined, createPluginReloadController());
+    } : undefined, createPluginReloadController(), {
+      // The person whose computer this is started the Session.
+      ordinaryAccountSession: true, externalActionAccountId: 'requester',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_session_home', machineId: 'machine' }),
+      agentIsolation: { managedHappierBinaryPath: process.execPath,
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    });
   phase = 'fixture_ready';
   let retainedAgent = h.retainedAgent;
   if (source === 'external-development') {
@@ -211,9 +217,10 @@ it.each([
         module, candidateScope, sourceAuthority, rootPath: localSource.pluginRootPath, entryPath,
       }]]),
     });
+    // It holds the Account's connection until it is released.
+    onTestFinished(() => registry.dispose());
     const binding = registry.agentRuntimesByAgentId.get(retainedAgent.agentId)?.sessionRunnerFactoryBinding;
     if (!binding || binding.sourceCustody.kind !== 'development') {
-      await registry.dispose();
       throw new Error(`External development activation failed: ${JSON.stringify(registry.pluginDiagnosticsByPluginId[retainedAgent.pluginId])}`);
     }
     await h.plugin.controller.adoptPreparedRuntimeRegistry({ registry, changedPluginIds: [retainedAgent.pluginId], runningSessionDisposition: 'retainRunningSessions' });
@@ -279,19 +286,29 @@ it.each([
   });
   if (spec.mode.kind !== 'spawn') throw new Error('Expected the native managed-server spawn specification');
   const launch = spec.mode.launch;
-  const request = async (token: string) => app.inject({
+  const invocationId = 'managed-server-invocation';
+  const post = async (token: string, operation: object) => app.inject({
     method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
     headers: { 'x-happier-daemon-token': token },
-    payload: { v: 1, context: { sessionId: h.sessionId, token }, operation: {
-      kind: 'managed_server.supervision.authorize', requestId: 'supervision-request',
+    payload: { v: 1, context: { sessionId: h.sessionId, token }, operation },
+  });
+  // The runner opens its plugin services first; a managed server starts inside that open invocation.
+  const open = async (token: string) => {
+    const opened = await post(token, { kind: 'plugin_services.prepare_v1', ...h.operationBase(invocationId) });
+    expect(opened.statusCode, opened.body).toBe(200);
+    expect(opened.json(), opened.body).toMatchObject({ ok: true });
+  };
+  const request = async (token: string) => post(token, {
+      kind: 'managed_server.supervision.authorize', requestId: 'supervision-request', operationClaimId: invocationId,
       contributionId: `${retainedAgent.pluginId}/agents/${retainedAgent.localAgentId}`,
       serverId: spec.id,
       executable: launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(spec),
-    } },
   });
   phase = 'stale_request';
   const stale = await request(predecessor.document.capability);
   expect(stale.statusCode, stale.body).toBe(403);
+  phase = 'open_invocation';
+  await open(successor.document.capability);
   phase = 'current_request';
   const current = await request(successor.document.capability);
   expect(current.statusCode, current.body).toBe(200);
@@ -347,8 +364,10 @@ it.each([
     });
     const foreign = await refresh();
     const refused = await request(foreign.document.capability);
-    expect(refused.statusCode).toBe(500);
-    expect(refused.json()).toMatchObject({ code: 'plugin_services_retained_generation_untrusted' });
+    // It neither inherits the open invocation nor opens one of its own.
+    expect(refused.json(), refused.body).toMatchObject({ ok: false, error: { code: 'plugin_services_invocation_unavailable' } });
+    const reopened = await post(foreign.document.capability, { kind: 'plugin_services.prepare_v1', ...h.operationBase('foreign-invocation') });
+    expect(reopened.json(), reopened.body).toMatchObject({ ok: false, error: { code: 'plugin_services_retained_managed_dependency_unavailable' } });
   }
   phase = 'complete';
 });
