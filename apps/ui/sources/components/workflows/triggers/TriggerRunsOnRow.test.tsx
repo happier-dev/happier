@@ -59,8 +59,8 @@ describe('trigger Runs on', () => {
         expect(screen.findAllByTestId('agent-input-machine-chip')).toHaveLength(0);
         expect(onChange).not.toHaveBeenCalled();
     });
-    it('discloses trigger credential retention at the shared placement review used by Workflow and guided saves', async () => {
-        const machine = createMachineFixture({ id: 'studio', access: {
+    it.each(['full', 'restricted', undefined] as const)('discloses trigger credential retention at the shared placement review used by Workflow and guided saves (%s access)', async accessClass => {
+        const machine = createMachineFixture({ id: 'studio', accessClass, access: {
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
             role: 'use', resourceMode: 'plain', accessState: 'ready',
         } });
@@ -69,8 +69,12 @@ describe('trigger Runs on', () => {
             { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
         const screen = await renderScreen(<TriggerRunsOnRow testID="shared-runs-on" target={{ machineId: machine.id, directory: '/repo' }}
             onChange={vi.fn()} description="Where this trigger runs" />);
-        expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'trigger' }));
-        expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
+        const shown = screen.getTextContent();
+        const goesAlong = [t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'trigger' }),
+            t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' })];
+        // A Restricted computer takes no Workflow, so nothing of the person goes there.
+        for (const line of goesAlong) expect(shown.includes(line)).toBe(accessClass !== 'restricted');
+        expect(shown.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(accessClass === 'restricted');
     });
     it('says when the copy kept on another person\'s Machine is older than the Workflow, until the trigger is off', async () => {
         if (!home) throw new Error('Expected a bound Home');

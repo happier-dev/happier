@@ -21,12 +21,20 @@ export type RequesterDisclosureModel = Readonly<{
   machine: string;
   /** The Machine this is about, where the first-use notice may be about it too. */
   machineKey?: RequesterMachineKey;
-  /** `scoped` only when the scoped sign-in route was proven; `full` is the documented fallback. */
-  signIn: 'scoped' | 'full';
+  /** From `readRequesterSignIn`. */
+  signIn: 'scoped' | 'full' | 'none';
   retention?: 'run' | 'trigger';
   /** Safe names from the resolved launch purpose projection, never credentials or Account ids. */
   signInPurposes?: readonly string[];
 }>;
+
+/**
+ * What another person's Machine gets of this person's sign-in, from the access the Home gives them there. A Restricted
+ * one gets a sign-in for that Session only and takes no Workflow at all. An unknown access reads as Full.
+ */
+export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'workflow'): RequesterDisclosureModel['signIn'] {
+  return accessClass !== 'restricted' ? 'full' : work === 'session' ? 'scoped' : 'none';
+}
 
 /** "Runs on Alice's devbox", or "someone else's devbox" when the owner has no display name: the badge, card and notice. */
 export function formatRequesterRunsOn(owner: string | null, machine: string): string {
@@ -47,6 +55,8 @@ function formatRequesterMachineCopy(owner: string | null, machine: string, nameO
 export function formatRequesterDisclosureCopy(
   model: RequesterDisclosureModel,
 ): Readonly<{ title: string; description: string }> {
+  const title = formatRequesterRunsOn(model.owner, model.machine);
+  if (model.signIn === 'none') return { title, description: t('errors.restrictedMachineOperationUnsupported') };
   const signIn =
     model.signIn === 'scoped'
       ? t('machineRequester.scopedSignIn', { machine: model.machine })
@@ -61,7 +71,7 @@ export function formatRequesterDisclosureCopy(
     ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', ') })}`
     : '';
   return {
-    title: formatRequesterRunsOn(model.owner, model.machine),
+    title,
     description: `${signIn} ${visibility}${purposes}`,
   };
 }

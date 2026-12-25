@@ -3,6 +3,7 @@ import {
     RequesterDisclosureContent,
     type RequesterDisclosureModel,
 } from '@/components/machines/managed/RequesterDisclosure';
+import { readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
@@ -18,6 +19,7 @@ type WorkflowRequesterDisclosureProps = Readonly<{
 }>;
 
 const selectCustodian = (machine: Machine | null) => machine?.access?.custodian ?? null;
+const selectAccessClass = (machine: Machine | null) => machine?.accessClass;
 
 /**
  * Presents the selected Machine's admitted ownership facts; admission remains with the Action owner.
@@ -30,13 +32,14 @@ export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosur
     const scope = lifetime === undefined ? activeScope : lifetime?.scope ?? null;
     const serverId = scope?.serverId ?? props.serverId;
     const custodian = useServerScopedMachine(serverId, props.machineId, selectCustodian);
+    const signIn = readRequesterSignIn(useServerScopedMachine(serverId, props.machineId, selectAccessClass), 'workflow');
     const machineLabel = useServerScopedMachine(serverId, props.machineId, readMachineNameBesideOwner);
     const serverIdentityId = resolvePortableServerIdentityForRoutingId(serverId);
     return React.useMemo<RequesterDisclosureModel | null>(() => scope && custodian && custodian.accountId !== scope.accountId && props.machineId
         ? { owner: custodian.displayName || null, machine: machineLabel || props.machineId,
             ...(serverIdentityId ? { machineKey: { serverIdentityId, machineId: props.machineId } } : {}),
-            signIn: 'full', retention: props.retention }
-        : null, [custodian, machineLabel, props.machineId, props.retention, scope, serverIdentityId]);
+            signIn, retention: props.retention }
+        : null, [custodian, machineLabel, props.machineId, props.retention, scope, serverIdentityId, signIn]);
 }
 
 export function WorkflowRequesterDisclosure(props: WorkflowRequesterDisclosureProps): React.ReactElement | null {

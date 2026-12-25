@@ -304,6 +304,42 @@ describe('remembered launch profile through real New Session state', () => {
         await projection.unmount();
     });
 
+    it('says which sign-in another person\'s computer gets from a new Session', async () => {
+        const savedHome = await network.addHome('https://requester-sign-in.test', 'guest');
+        network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'
+            ? Response.json({ mode: 'plain', updatedAt: 1 }) : null);
+        await upsertAndActivateServer({ serverUrl: savedHome.serverUrl });
+        await restoreConnectionToActiveServer({ token: savedHome.token });
+        const scope = { serverId: savedHome.id, accountId: 'guest' };
+        await vi.waitFor(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(storage.getState().settingsScope).toEqual(scope);
+        });
+        storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
+        const share = (accessClass: 'full' | 'restricted' | undefined) => storage.getState().applyMachines([createMachineFixture({
+            id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain', accessClass,
+            access: { custodian: { accountId: 'ada', displayName: 'Ada' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        })], false, { sourceServerId: savedHome.id });
+        share('full');
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'requester-sign-in' }));
+        const readBadge = async () => {
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            const badge = current.simpleProps.statusBadges?.find(item => item.key === 'machine-requester-disclosure');
+            const popover = await renderScreen(<>{badge?.renderPopover?.({ open: true, anchorRef: React.createRef<unknown>(), onRequestClose: () => undefined })}</>);
+            const shown = popover.getTextContent();
+            await popover.unmount();
+            return ['fullSignIn', 'scopedSignIn'].filter(key => shown.includes(`machineRequester.${key}(`));
+        };
+        expect(await readBadge()).toEqual(['fullSignIn']);
+        await act(async () => share('restricted'));
+        expect(await readBadge()).toEqual(['scopedSignIn']);
+        // A Home that doesn't say the access gets the careful sentence.
+        await act(async () => share(undefined));
+        expect(await readBadge()).toEqual(['fullSignIn']);
+        await model.unmount();
+    });
+
     it.each(['route', 'cold-home'] as const)('settles a draft whose Preset was deleted on %s', async surface => {
         const savedHome = await network.addHome(`https://profile-stability-${surface}.test`, 'owner');
         network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'

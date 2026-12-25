@@ -52,7 +52,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { formatRequesterDisclosureCopy } from '@/components/machines/managed/requesterDisclosureNotice';
+import { formatRequesterDisclosureCopy, readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
@@ -321,13 +321,14 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     const { target, caller } = input.executionOriginV1 ?? {};
     if (!caller || target?.kind !== 'machine'
         || !isRequesterAppWorkflowStartV1({ ...input, executionOriginV1: { ...input.executionOriginV1, caller } })) return null;
-    const { custodian } = readRecord(readRecord(input.preview).requesterCredentialDisclosure);
+    const { custodian, effectiveAccessClass } = readRecord(readRecord(input.preview).requesterCredentialDisclosure);
     const state = readRegisteredStorageState();
     const known = state && resolveServerScopedMachine(state, input.serverId ?? input.executionOriginV1?.serverId, target.machineId);
     const machine = readDisplayedMachineName(known) ?? target.machineId;
     const directory = target.project?.directory ?? null;
     return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
-        owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), signIn: 'full', retention: 'run', machine,
+        owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine,
+        signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'workflow'),
     }).description].join('\n\n');
 }
 

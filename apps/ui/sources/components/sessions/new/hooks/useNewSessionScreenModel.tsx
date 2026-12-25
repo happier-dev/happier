@@ -184,6 +184,7 @@ import { useServerScopedMachineOptions } from '@/components/sessions/new/hooks/m
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useNewSessionRepoScmSnapshot } from '@/components/sessions/new/hooks/screenModel/useNewSessionRepoScmSnapshot';
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -5375,7 +5376,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
         ? { owner: selectedMachine.access.custodian.displayName || null,
-            machine: readMachineNameBesideOwner(selectedMachine) ?? composerMachineName, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
+            machine: readMachineNameBesideOwner(selectedMachine) ?? composerMachineName, signIn: readRequesterSignIn(selectedMachine.accessClass, 'session'),
+            signInPurposes: requesterSignInPurposes }
         : undefined, [selectedMachine, composerMachineName, targetAccountScopeResolution, requesterSignInPurposes]);
     React.useEffect(() => {
         if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });

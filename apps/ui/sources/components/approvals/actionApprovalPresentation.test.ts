@@ -36,6 +36,14 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ ...input, preview: undefined }).title).toContain('Release notes');
         expect(presentActionApproval({ ...input, kind: undefined }).title).toContain('Release notes');
     });
+    it.each(['full', 'restricted'] as const)('says what a Workflow an Agent asked for brings to another person\'s computer (%s access)', access => {
+        const shown = readApprovalPreviewSummary({ summary: 'Start workflow', requesterCredentialDisclosure: {
+            custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass: access } }, {
+            actionId: 'workflow.run.start', actionArgs: {}, executionOriginV1: { caller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 },
+                target: { kind: 'machine', machineId: 'devbox' } } });
+        expect(shown?.includes(t('machineRequester.fullSignIn', { machine: 'devbox', retention: 'run' }))).toBe(access === 'full');
+        expect(shown?.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(access === 'restricted');
+    });
     it('names the package script a terminal will run, as the asking computer read it', () => {
         const actionArgs = { serverId: 'home', machineId: 'machine', terminalKey: 'key', cwd: '/work/hello-world',
             launch: { kind: 'package_script', runTargetId: `project-service:${'a'.repeat(64)}` } };
