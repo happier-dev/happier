@@ -1021,6 +1021,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "Verifique o backup de novo para iniciar outra restauração.",
     },
     fleetIngressTitle: "Rota pública",
+    productionEffect: "Enquanto está ativado, quem pode implantar aqui também pode promover versões para cá, e pull requests de forks não podem rodar nos servidores dele.",
     fleetIngressChoose: "Escolher uma rota",
     fleetIngressUnobserved: "Nenhuma zona do domínio ou rede privada compartilhada foi verificada aqui. Escolha uma rota; ela será verificada na configuração do domínio.",
     fleetIngressTunnel: "Cloudflare Tunnel",

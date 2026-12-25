@@ -811,7 +811,7 @@ describe('deployment UI Action callbacks', () => {
         expect(homes.artifacts(serverId).list()).toHaveLength(0);
     });
 
-    it('prepares protection facts without promising fork approval and saves one exact direct Action', async () => {
+    it('saves a Production mark as one exact direct Action without a second approval', async () => {
         const homeId = `srv_${'f'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Protection edit', serverUrl: 'https://protection-edit.test',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -820,10 +820,7 @@ describe('deployment UI Action callbacks', () => {
             onRetire: () => ({ dispose() {} }) };
         const header = createDeploymentEnvironmentHeaderV1({ serverId: homeId, protection: 'production', revision: 7 });
         const actions = createDeploymentActions(lifetime, header.projectSourceId);
-        const before = homes.requests.length;
-        const edit = actions.prepareProtectionEdit(header, 'nonProduction');
-        expect(edit).toEqual({ previousProtection: 'production', protection: 'nonProduction', save: expect.any(Function) });
-        expect(homes.requests.length, 'opening the direct edit uses admitted old/new facts only').toBe(before);
+        const save = () => actions.updateEnvironment(header, { protection: 'nonProduction' });
         homes.answer(serverId, `GET /v1/deployments/environments/${header.id}`, { body: {
             ok: true, environment: header, targetLinks: [],
         } });
@@ -836,14 +833,14 @@ describe('deployment UI Action callbacks', () => {
                 contentBodyVersion: header.contentBodyVersion, patch: { protection: 'nonProduction' } });
             return { ok: true, environmentId: header.id, revision: 8 };
         } });
-        expect(await edit.save()).toEqual({ ok: true, environmentId: header.id, revision: 8 });
+        expect(await save()).toEqual({ ok: true, environmentId: header.id, revision: 8 });
         expect(homes.requestsFor('/v1/actions/deployments.environments.update')).toHaveLength(1);
         expect(homes.requestsFor('/v1/deployments/environments')).toHaveLength(0);
         expect(homes.requestsFor('/v1/actions/approval.request.create')).toHaveLength(0);
         expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
         current = false;
         const issued = homes.requests.length;
-        await expect(edit.save()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+        await expect(save()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         expect(homes.requests.length).toBe(issued);
     });
 

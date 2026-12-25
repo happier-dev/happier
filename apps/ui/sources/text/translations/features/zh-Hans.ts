@@ -1013,6 +1013,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "请重新检查备份，以开始新的恢复。",
     },
     fleetIngressTitle: "公网路由",
+    productionEffect: "开启时，可以在此部署的人也可以将版本提升到这里，来自复刻仓库的拉取请求不能在其服务器上运行。",
     fleetIngressChoose: "选择路由",
     fleetIngressUnobserved: "此处尚未检查域名区域或共享私有网络。请选择路由；域名设置时会进行检查。",
     fleetIngressTunnel: "Cloudflare Tunnel",

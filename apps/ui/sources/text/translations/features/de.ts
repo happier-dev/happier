@@ -1017,6 +1017,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "Prüfe das Backup erneut, um eine neue Wiederherstellung zu starten.",
     },
     fleetIngressTitle: "Öffentliche Route",
+    productionEffect: "Solange es an ist, darf jeder, der hier deployen darf, auch hierher übernehmen, und Pull Requests aus Forks laufen nicht auf den Servern dieser Umgebung.",
     fleetIngressChoose: "Route wählen",
     fleetIngressUnobserved: "Hier wurde noch keine Domain-Zone und kein gemeinsames privates Netzwerk geprüft. Wähle eine Route; sie wird bei der Domain-Einrichtung geprüft.",
     fleetIngressTunnel: "Cloudflare Tunnel",

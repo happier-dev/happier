@@ -1027,6 +1027,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "Проверьте резервную копию ещё раз, чтобы начать новое восстановление.",
     },
     fleetIngressTitle: "Публичный маршрут",
+    productionEffect: "Пока включено, каждый, кто может развёртывать здесь, может и переносить сюда версии из других окружений, а pull request из форков не запускаются на его серверах.",
     fleetIngressChoose: "Выберите маршрут",
     fleetIngressUnobserved: "Зона домена и общая частная сеть здесь ещё не проверены. Выберите маршрут; он будет проверен при настройке домена.",
     fleetIngressTunnel: "Cloudflare Tunnel",

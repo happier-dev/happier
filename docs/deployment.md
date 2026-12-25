@@ -3187,15 +3187,14 @@ detail reads do not require membership in the rail's current page and remain
 available while that collection is pending, failed, or empty. Surface composition
 and Store activation are separate UI integration work.
 
-The unreleased Environment protection edit uses the same manager-owned update
-Action and Environment/content CAS as other reversible edits. Its UI Action data
-exposes the admitted previous and proposed protection plus a static fork-safety
-hint on a Production downgrade. Preparing that data reads no Environment
-associations or eligibility and adds no confirmation. Save preserves the current
-private content reference; an equal write publishes no change. This hint is not
-a permission-changing policy notice or evidence that a Machine is eligible for
-fork previews. P44's setup eligibility and exact-commit approval remain separate
-requirements; the page's visible editor/hint composition is still being connected.
+The Production row in an Environment's Settings changes `protection` both ways
+through the same manager-owned update Action and Environment/content CAS as other
+reversible edits. The person's press saves it without a confirmation; an Agent's
+request keeps its approval. The row states the effect: while the mark is on,
+anyone who may deploy to the Environment can also promote to it (otherwise that
+needs Manage), and fork previews can't run on its servers. Nothing already
+running changes. Save preserves the current private content reference; an equal
+write publishes no change.
 
 New own-server configurations authored by UI creation or template instantiation
 use the deployment-protocol Environment initializer once: recreate rollout,

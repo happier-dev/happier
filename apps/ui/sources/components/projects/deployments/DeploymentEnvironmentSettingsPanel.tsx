@@ -264,6 +264,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         copy="setting"
       />
     ) : null;
+    const production = detail.environment.protection === 'production';
+    const markProduction = editing ? (next: boolean) => {
+      void change.press(() => editing.actions.updateEnvironment(detail.environment, { protection: next ? 'production' : 'nonProduction' }));
+    } : null;
     const checkSetup = editing && props.lifetime && controllerMachineId !== null
       ? { lifetime: props.lifetime, machineId: controllerMachineId } : null;
     // An open Add check survives the page recomposing at another width (R11-D2): the sheet opens again on remount.
@@ -285,6 +289,16 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
             icon={<Icon name="sliders-horizontal" size={18} color={theme.colors.text.secondary} />}
             onPress={() => router.push({ pathname: SETTINGS_ROUTES.deployments,
               params: { serverId: props.detail.environment.serverId } })} />
+          {detail.environment.purpose === 'standard' ? (
+            <Item testID="project-deployments.environment.settings.production"
+              title={t('projects.deployments.production')}
+              subtitle={`${t('projects.deployments.productionHint')} ${t('projects.deployments.settingsSections.productionEffect')}`}
+              icon={<Icon name="seal-check" size={18} color={theme.colors.text.secondary} />}
+              {...(markProduction
+                ? { rightElement: <Switch value={production} disabled={change.running} onValueChange={markProduction} />,
+                  disabled: change.running, showChevron: false, onPress: () => markProduction(!production) }
+                : { detail: t(production ? 'common.yes' : 'common.no'), mode: 'info' as const })} />
+          ) : null}
         </ItemGroup>
         {changeOutcome(null)}
         {/* The kept order (dEnvSettings KEEP): the stored definition and Move to repository, then where it runs. */}

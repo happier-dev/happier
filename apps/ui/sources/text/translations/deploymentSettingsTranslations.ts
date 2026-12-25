@@ -248,6 +248,8 @@ export type DeploymentSettingsTranslations = Readonly<{
   pruned: (params: { count: number }) => string;
   prunedNothing: string;
   rolloutStrategy: string;
+  /** What the Production mark decides beyond the label. */
+  productionEffect: string;
   rolloutRecreateShort: string;
   rolloutStartFirstShort: string;
   previewsTitle: string;
@@ -358,6 +360,7 @@ export const deploymentSettingsTranslations = {
     previewEditor: previewEditorCopy,
     restoreExtended: restoreExtendedCopy,
     fleetIngressTitle: "Public route",
+    productionEffect: "While it’s on, anyone who may deploy here can also promote to it, and pull requests from forks can’t run on its servers.",
     fleetIngressChoose: "Choose a route",
     fleetIngressUnobserved: "No Domain zone or shared private network has been checked here. Choose a route; Domain setup will check it.",
     fleetIngressTunnel: "Cloudflare Tunnel",

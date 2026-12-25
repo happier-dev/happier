@@ -108,11 +108,6 @@ export type DeploymentUiDeployInput =
     | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
     | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
     | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>;
-export interface DeploymentUiPreparedProtectionEdit {
-    readonly previousProtection: DeploymentEnvironmentHeaderV1['protection'];
-    readonly protection: DeploymentEnvironmentHeaderV1['protection'];
-    save(operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.update'>>;
-}
 export interface DeploymentUiPreparedCreate {
     readonly input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1;
     readonly review: DeploymentEnvironmentCreationReviewV1 | null;
@@ -230,10 +225,6 @@ export interface DeploymentActions {
         controllerMachineId: string,
         operation?: UiActionOperation,
     ): Promise<DeploymentActionOutput<'deployments.environments.controller.set'>>;
-    prepareProtectionEdit(
-        environment: DeploymentEnvironmentHeaderV1,
-        protection: DeploymentEnvironmentHeaderV1['protection'],
-    ): DeploymentUiPreparedProtectionEdit;
     prepareCreate(
         input: DeploymentUiCreateInput,
         operation?: UiActionOperation,
@@ -700,24 +691,6 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentActionOutputSchemasV1['deployments.environments.controller.set'].parse(await invoke(
                 'deployments.environments.controller.set', { serverId: lifetime.scope.serverId, environmentId: environment.id,
                     expectedRevision: environment.revision, controllerMachineId }, operation));
-        },
-        /** The editor consumes admitted old/new facts; only Save crosses the Action front door. */
-        prepareProtectionEdit(environment: DeploymentEnvironmentHeaderV1, protection: DeploymentEnvironmentHeaderV1['protection']) {
-            assertCurrent();
-            const input: DeploymentEnvironmentUpdateInputV1 = {
-                serverId: lifetime.scope.serverId, environmentId: environment.id, expectedRevision: environment.revision,
-                contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-                contentBodyVersion: environment.contentBodyVersion, patch: { protection },
-            };
-            return {
-                previousProtection: environment.protection,
-                protection,
-                async save(operation?: UiActionOperation) {
-                    assertCurrent();
-                    return DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke(
-                        'deployments.environments.update', input, operation));
-                },
-            };
         },
         /**
          * Explicit authoring intent only; mounting a draft never calls this preparation. The review step is the

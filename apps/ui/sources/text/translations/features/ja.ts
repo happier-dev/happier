@@ -1018,6 +1018,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "新しく復元を始めるには、バックアップをもう一度確認してください。",
     },
     fleetIngressTitle: "公開ルート",
+    productionEffect: "オンの間は、ここにデプロイできる人が他の環境からここへ昇格することもでき、フォークからのプルリクエストはこの環境のサーバーでは実行されません。",
     fleetIngressChoose: "ルートを選択",
     fleetIngressUnobserved: "ここではドメインのゾーンや共有プライベートネットワークはまだ確認されていません。ルートを選択してください。ドメイン設定時に確認されます。",
     fleetIngressTunnel: "Cloudflare Tunnel",

@@ -23,6 +23,7 @@ import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { Item } from '@/components/ui/lists/Item';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
@@ -120,6 +121,63 @@ it('saves Environment database editing and agent access in one reviewed revision
     expect(field('editors').props.selectedId).toBe('managers');
     expect(agents().props.selectedId).toBe('none');
     expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
+  } finally { controller.retire(); context.dispose(); }
+});
+
+it('marks an existing Environment as production and takes the mark off again with one press each', async () => {
+  let boundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
+  let detail = createDeploymentEnvironmentDetailV1();
+  const patches: unknown[] = [];
+  // No waived surface: the person's own press is the yes, so nothing may ask a second time.
+  home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({}), token: authoringToken,
+    serverIdentityId: `srv_${'f1'.repeat(16)}`,
+    handleRequest: async (path, init) => path.startsWith('/v1/deployments/environments/')
+      ? Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) })
+      : boundary?.handle(new URL(path, context.endpointUrl), init) ?? null });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const { createDeploymentActions } = await import('./deploymentActions');
+  const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+  detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+    serverId: context.serverIdentityId!, protection: 'nonProduction',
+  }) });
+  boundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl,
+    serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
+    actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
+      const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+      patches.push(input.patch);
+      detail = { ...detail, environment: { ...detail.environment, revision: detail.environment.revision + 1,
+        protection: input.patch?.protection ?? detail.environment.protection } };
+      return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision };
+    } });
+  const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
+    transport: createDeploymentReadTransport(context.accountLifetime) });
+  const onChanged = vi.fn();
+  const request = vi.fn();
+  const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
+  const element = (editable: boolean) => <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
+    detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
+    controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+    demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
+    editing={editable ? { actions, serverId: home!.scope.serverId, review: { pendingId: null, request, open() {} }, onChanged } : null} />
+  </ListPresentationProvider>;
+  const row = 'project-deployments.environment.settings.production';
+  try {
+    const screen = await renderScreen(element(true));
+    const control = () => screen.findAllByType(Item).find(node => node.props.testID === row)!.props;
+    expect(control().rightElement.props.value).toBe(false);
+    await screen.pressByTestIdAsync(row);
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await screen.update(element(true));
+    expect(control().rightElement.props.value).toBe(true);
+    await screen.pressByTestIdAsync(row);
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+    expect(patches).toEqual([{ protection: 'production' }, { protection: 'nonProduction' }]);
+    expect(request).not.toHaveBeenCalled();
+    // Someone who can't manage it reads the mark and has no switch to press.
+    await screen.update(element(false));
+    expect(control()).toMatchObject({ mode: 'info' });
+    expect(control().rightElement).toBeUndefined();
   } finally { controller.retire(); context.dispose(); }
 });
 

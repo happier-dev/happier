@@ -1034,6 +1034,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "請重新檢查備份，以開始新的還原。",
     },
     fleetIngressTitle: "公網路由",
+    productionEffect: "開啟時，可以在此部署的人也可以將版本提升到這裡，來自分叉儲存庫的拉取請求不能在其伺服器上執行。",
     fleetIngressChoose: "選擇路由",
     fleetIngressUnobserved: "此處尚未檢查網域區域或共用私人網路。請選擇路由；設定網域時會進行檢查。",
     fleetIngressTunnel: "Cloudflare Tunnel",

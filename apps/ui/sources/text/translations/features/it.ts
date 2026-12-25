@@ -1019,6 +1019,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "Controlla di nuovo il backup per avviare un altro ripristino.",
     },
     fleetIngressTitle: "Percorso pubblico",
+    productionEffect: "Finché è attivo, chi può distribuire qui può anche promuovervi una versione e le pull request dai fork non possono essere eseguite sui suoi server.",
     fleetIngressChoose: "Scegli un percorso",
     fleetIngressUnobserved: "Qui non è ancora stata verificata una zona del dominio né una rete privata condivisa. Scegli un percorso; verrà verificato durante la configurazione del dominio.",
     fleetIngressTunnel: "Cloudflare Tunnel",

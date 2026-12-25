@@ -1160,12 +1160,12 @@ describe('Environment → manager edits', () => {
       // How it deploys (review/howitdeploys): rollout, restore-on-fail and kept-for-rollback save through the same Action.
       const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
       const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
-      const { Switch } = await import('@/components/ui/forms/Switch');
+      const { Item } = await import('@/components/ui/lists/Item');
       const rolloutId = 'project-deployments.environment.settings.rollout';
       const rollout = settings.screen.findAllByType(SegmentedChoiceItem).find((node) => node.props.testID === `${rolloutId}.rollout`);
       await act(async () => rollout!.props.onChange('startFirst'));
       expect(updateEnvironment).toHaveBeenLastCalledWith(detail.environment, { ownServer: { rollout: 'startFirst' } });
-      const restore = settings.screen.findAllByType(Switch)[0]!;
+      const restore = settings.screen.findAllByType(Item).find((node) => node.props.testID === `${rolloutId}.restore`)!.props.rightElement;
       await act(async () => restore.props.onValueChange(!restore.props.value));
       expect(updateEnvironment).toHaveBeenLastCalledWith(detail.environment,
         { ownServer: { autoRestorePreviousRelease: !restore.props.value } });

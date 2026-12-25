@@ -1018,6 +1018,7 @@ const deploymentSettingsTranslations = {
         freshRetry: "Sprawdź kopię zapasową ponownie, aby zacząć nowe przywracanie.",
     },
     fleetIngressTitle: "Trasa publiczna",
+    productionEffect: "Gdy jest włączone, każdy, kto może tu wdrażać, może też promować tu wersje, a pull requesty z forków nie mogą działać na jego serwerach.",
     fleetIngressChoose: "Wybierz trasę",
     fleetIngressUnobserved: "Nie sprawdzono tu jeszcze strefy domeny ani wspólnej sieci prywatnej. Wybierz trasę; zostanie sprawdzona podczas konfiguracji domeny.",
     fleetIngressTunnel: "Cloudflare Tunnel",
