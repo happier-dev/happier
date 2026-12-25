@@ -5,11 +5,12 @@ import { delimiter, dirname, join } from 'node:path';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { putSystemctlOnPath } from '@/testkit/process/serviceManagerCommand';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
@@ -198,6 +199,10 @@ describe('runDaemonServiceCliCommand', () => {
     }
     return fixtureDaemonOwner.pid;
   }
+
+  let systemctl: ReturnType<typeof putSystemctlOnPath>;
+  beforeEach(() => { systemctl = putSystemctlOnPath(); });
+  afterEach(() => systemctl.restore());
 
   afterEach(() => {
     fixtureDaemonOwner = null;
@@ -3359,18 +3364,17 @@ describe('runDaemonServiceCliCommand', () => {
   });
 
   it('uses the system service user home for system install working directories and log paths', async () => {
+    // A home that exists nowhere: a test computer can have a real, unreadable /home/happier.
     vi.doMock('node:child_process', async () => {
       const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
       return {
         ...actual,
-        spawnSync: vi.fn(() => ({
-          pid: 1,
-          output: ['', 'happier:x:1001:1001::/home/happier:/bin/bash\n', ''],
-          stdout: 'happier:x:1001:1001::/home/happier:/bin/bash\n',
-          stderr: '',
-          status: 0,
-          signal: null,
-        })),
+        spawnSync: vi.fn((command: string) => {
+          const stdout = command === 'systemctl'
+            ? 'LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'
+            : 'happier:x:1001:1001::/nonexistent-homes/happier:/bin/bash\n';
+          return { pid: 1, output: ['', stdout, ''], stdout, stderr: '', status: 0, signal: null };
+        }),
       };
     });
     vi.doMock('node:os', async () => {
@@ -3391,7 +3395,7 @@ describe('runDaemonServiceCliCommand', () => {
       HAPPIER_DAEMON_SERVICE_NODE_PATH: '/usr/local/bin/happier',
       HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
       HAPPIER_FIRST_PARTY_INSTALL_HOME: '/opt/happier',
-      PATH: '/usr/bin',
+      PATH: systemctl.directory,
     });
 
     const processWithGetuid = process as typeof process & { getuid: () => number };
@@ -3409,12 +3413,12 @@ describe('runDaemonServiceCliCommand', () => {
       expect(installPayload.ok).toBe(true);
       expect(installPayload.plan.files[0]?.path).toBe('/etc/systemd/system/happier-daemon.company.service');
       expect(installPayload.plan.files[0]?.content).toContain('User=happier');
-      expect(installPayload.plan.files[0]?.content).toContain('WorkingDirectory=/home/happier');
-      expect(installPayload.plan.files[0]?.content).toContain('Environment=HAPPIER_HOME_DIR=/home/happier/.happier');
+      expect(installPayload.plan.files[0]?.content).toContain('WorkingDirectory=/nonexistent-homes/happier');
+      expect(installPayload.plan.files[0]?.content).toContain('Environment=HAPPIER_HOME_DIR=/nonexistent-homes/happier/.happier');
       expect(installPayload.plan.files[0]?.content).toContain('Environment=HAPPIER_FIRST_PARTY_INSTALL_HOME=/opt/happier');
       expect(installPayload.plan.files[0]?.content).toContain('Environment=PATH=');
-      expect(installPayload.plan.files[0]?.content).toContain('/home/happier/.local/bin');
-      expect(installPayload.plan.files[0]?.content).toContain('/home/happier/bin');
+      expect(installPayload.plan.files[0]?.content).toContain('/nonexistent-homes/happier/.local/bin');
+      expect(installPayload.plan.files[0]?.content).toContain('/nonexistent-homes/happier/bin');
       expect(installPayload.plan.files[0]?.content).not.toContain('/root/.local/bin');
       expect(installPayload.plan.files[0]?.content).not.toContain('/root/.happier');
     } finally {
@@ -3430,8 +3434,8 @@ describe('runDaemonServiceCliCommand', () => {
 
       const pathsPayload = pathsOutput.json();
       expect(pathsPayload.ok).toBe(true);
-      expect(pathsPayload.paths.stdoutPath).toBe('/home/happier/.happier/logs/daemon-service.company.out.log');
-      expect(pathsPayload.paths.stderrPath).toBe('/home/happier/.happier/logs/daemon-service.company.err.log');
+      expect(pathsPayload.paths.stdoutPath).toBe('/nonexistent-homes/happier/.happier/logs/daemon-service.company.out.log');
+      expect(pathsPayload.paths.stderrPath).toBe('/nonexistent-homes/happier/.happier/logs/daemon-service.company.err.log');
     } finally {
       pathsOutput.restore();
     }
@@ -3442,14 +3446,12 @@ describe('runDaemonServiceCliCommand', () => {
       const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
       return {
         ...actual,
-        spawnSync: vi.fn(() => ({
-          pid: 1,
-          output: ['', 'happier:x:1001:1001::/home/happier:/bin/bash\n', ''],
-          stdout: 'happier:x:1001:1001::/home/happier:/bin/bash\n',
-          stderr: '',
-          status: 0,
-          signal: null,
-        })),
+        spawnSync: vi.fn((command: string) => {
+          const stdout = command === 'systemctl'
+            ? 'LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'
+            : 'happier:x:1001:1001::/home/happier:/bin/bash\n';
+          return { pid: 1, output: ['', stdout, ''], stdout, stderr: '', status: 0, signal: null };
+        }),
       };
     });
     vi.doMock('node:os', async () => {
@@ -4253,6 +4255,7 @@ describe('runDaemonServiceCliCommand', () => {
   });
 
   it('uninstalls every discovered service when --all --yes is provided', async () => {
+    doMockChildProcessSpawnSync(() => ({ status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') }));
     const {
       runDaemonServiceCliCommand,
       resolveDaemonServiceCliRuntimeFromEnv,

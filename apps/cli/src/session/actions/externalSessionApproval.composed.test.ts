@@ -10,6 +10,8 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -27,7 +29,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s live-only configuration approval through the real Artifact store and exact-daemon replay', async scenario => {
     const app = fastify();
@@ -85,10 +87,12 @@ it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s l
     const pending = runWithServerHttpBaseUrl(endpoint, () => daemon.execute('connectedServices.configuration.replace', {
         machineId, target: { kind: 'attempt', attemptId: 'attempt' }, expectedRevision: null, values: {}, secretValues: {},
     }, { ...context, signal: cancellation.signal }));
+    let settled = 'still pending';
+    void pending.then(result => { settled = JSON.stringify(result); });
     try {
         let artifactId = '';
         await vi.waitFor(() => {
-            expect(createdArtifactId.length).toBeGreaterThan(0);
+            expect(createdArtifactId.length, settled).toBeGreaterThan(0);
             artifactId = createdArtifactId;
             expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1);
         });
@@ -137,6 +141,10 @@ it.each(['policy', 'explicit', 'cli'] as const)('replays a %s native link approv
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
     const effects: unknown[] = [];
+    publishAccountActionSettings(credentials.token, { v: 1, actions: {
+        'sessions.external.link.ensure': { toolExposureModes: { mcp: 'direct' }, approvalRequiredSurfaces: ['cli', 'mcp'] },
+        'approval.request.create': { toolExposureModes: { mcp: 'direct' } },
+    } });
     // HTTP storage/features and the final Machine RPC are system boundaries.
     // MCP, catalog, approval construction/claim/currentness and replay stay real.
     vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
@@ -245,7 +253,9 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
         stopOwner: async root => { stopped.push(root.pid!); rows.delete(root.pid!); return true; },
     });
     const input = { serverId, machineId, targets: [{ ref: processRef(30, rows.get(30)!.start), expect: { level: 'proven', owner } }] };
-    const policy = { getActionsSettings: () => normalizeActionsSettingsV1({}), getAccountSettings: () => ({}) };
+    // The person chose Ask for this Action; without it, what they type is already their yes.
+    const policy = { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
+        'machines.processes.stop': { approvalRequiredSurfaces: ['cli'] } } }), getAccountSettings: () => ({}) };
     const daemonExecutor = (tokenCredentials: typeof credentials) => createCliActionExecutorHarness({
         token: tokenCredentials.token, credentials: tokenCredentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
         serverId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, actionsSettingsProvider: policy,
@@ -294,7 +304,7 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
         let decided = await caller.execute('approval.request.decide', { artifactId, decision: 'approve' },
             { ...context, actionRequestId: 'decide-process-stop' });
         const errorCode = accountId === 'bob' ? 'requester_account_material_unavailable' : 'target_unavailable';
-        expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
             ok: false, effectAttempted: false, errorCode,
         } } });
         expect(read()).toMatchObject({ status: 'failed', execution: { ok: false, effectAttempted: false, errorCode } });
