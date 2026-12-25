@@ -3,6 +3,7 @@ import { createProviderActionExecuteV1 } from './executeProviderActionV1.js';
 import { parseProviderActionRequestV1 } from './providerActionsV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../rpc/providers.js';
 import { RPC_METHODS } from '../rpc/methods.js';
+import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { createProviderErrorV1 } from './errors.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
@@ -270,6 +271,20 @@ describe('shared Provider Action recipient catalog admission', () => {
     }), { signal: controller.signal })).rejects.toMatchObject(scenario === 'cancelled'
       ? { name: 'AbortError' } : { code: 'scope-retired' });
   });
+});
+
+it.each([
+  // Nothing can have changed when a question goes unanswered, so there is no change to review.
+  ['providers.connections.describe', { machineId: 'machine-a', connectionId: 'pc_1' }, 'agent_timeout'],
+  ['providers.connections.enabled.set', { scope: 'machine', machineId: 'machine-a', connectionId: 'pc_1', action: 'setEnabled', enabled: true },
+    'provider_rpc_mutation_outcome_unknown'],
+] as const)('says what a computer that goes to sleep during %s leaves open', async (actionId, input, code) => {
+  const execute = createProviderActionExecuteV1({ assertCurrent() {},
+    rpc: async () => ({ error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN }),
+    setDefault: async () => ({ status: 'unchanged' }),
+  });
+  expect(await execute(parseProviderActionRequestV1(actionId, input), {})).toMatchObject({ ok: false, errorCode: code,
+    details: { code, machineId: 'machine-a', connectionId: 'pc_1' } });
 });
 
 it('settles a daemon handler failure through the Provider failure owner instead of an invalid response', async () => {

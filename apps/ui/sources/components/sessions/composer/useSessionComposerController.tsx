@@ -1030,7 +1030,8 @@ export function useSessionComposerController({
         declarationContext,
         completedTurnObservedAt: sessionRuntimeStatusSource.latestTurnStatus === 'completed' ? sessionRuntimeStatusSource.latestTurnStatusObservedAt : null,
         bindingRefusalObservedAt: session.lastRuntimeIssue?.code === 'provider_binding_changed' ? session.lastRuntimeIssue.occurredAt : null,
-        machineReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
+        // A created computer is connected before it has finished starting; the binding is read again once it is ready.
+        machineReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable' && !machinePower,
     });
     const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
     const boundConnectedServices = React.useMemo(() => agentId
@@ -6147,7 +6148,9 @@ export function useSessionComposerController({
             const bindingBanner = providerBindingPresentation?.banner ?? null;
             const banner = transitionBanner
                 // Only a running Session is still on the old connection; a stopped one starts on the changed one.
-                ?? (bindingBanner?.kind === 'changed' && session.active !== true ? null : bindingBanner)
+                // A created computer that sleeps, starts or stops can't answer: that is its own line, not a Provider problem.
+                ?? (bindingBanner?.kind === 'changed' && session.active !== true
+                    || bindingBanner?.kind === 'status-error' && machinePower ? null : bindingBanner)
                 ?? (requestedRouteSelection && session.active === true ? null : pendingProviderSwitchBanner);
             if (!banner) return null;
             const params = { provider: banner.providerName, connection: banner.connectionName };
@@ -6193,6 +6196,7 @@ export function useSessionComposerController({
             agentId,
             effectiveModelTransitionActionRequired,
             exactConnectedAccountRestart,
+            machinePower,
             modelPublicationRequiresRestart,
             pendingProviderSwitchBanner,
             providerBindingPresentation?.banner,

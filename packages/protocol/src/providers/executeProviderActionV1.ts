@@ -247,6 +247,9 @@ export function createProviderActionExecuteV1(host: Readonly<{
         || rpcCode === RPC_ERROR_CODES.METHOD_NOT_FOUND;
       const error = typed.success ? typed.data : mutation && !refusedBeforeEffect
         ? createProviderErrorV1('provider_rpc_mutation_outcome_unknown', errorContext)
+        // A question changes nothing. Losing its answer (the Machine went to sleep or offline) means only that it did not answer.
+        : isActionOutcomeUnknownErrorCodeV1(refusal?.errorCode ?? rpcCode) && !mutation
+        ? createProviderErrorV1('agent_timeout', errorContext, caught)
         : providerErrorFromRpcFailure(caught, errorContext);
       return failProviderActionV1(error);
     }

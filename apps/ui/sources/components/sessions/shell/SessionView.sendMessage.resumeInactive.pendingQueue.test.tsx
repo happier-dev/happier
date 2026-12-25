@@ -46,6 +46,9 @@ import { SessionMessageSendResultV1Schema, type SessionMessageSendResultV1 } fro
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import sodium from 'libsodium-wrappers';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SessionViewPresentation } from './embedded/embeddedSessionPresentation';
@@ -270,6 +273,7 @@ let sessionOpenDisabled = false;
 let sessionOpenAskFirst = false;
 let resetStartAskFirst = false;
 let pendingProtocolVersion = 5;
+let providerBindingAnswer: (() => unknown) | null = null;
 let resetQuotaSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
 let heldResetQuotaRead: Readonly<{ entered(): void; release: Promise<void> }> | null = null;
 let managedInspectAskFirst = false;
@@ -318,6 +322,7 @@ function configureSocket(socket: Socket) {
             return { ok: true, result: await resumeResponse(call) };
         }
         if (call.method === RPC_METHODS.STOP_SESSION) return { ok: true, result: { status: 'stopped' } };
+        if (call.method === RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS && providerBindingAnswer) return providerBindingAnswer();
         if (call.method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) {
             const request = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(call.payload);
             return { ok: true, result: { ok: true, text: request.text, structuredInput: request.structuredInput, stagedMediaHandles: [] } };
@@ -349,6 +354,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     features: () => {
         const response = createRootLayoutFeaturesResponse();
+        if (providerBindingAnswer) tryWriteServerEnabledBitInPlace(response, 'providers', true);
         return { ...response, capabilities: { ...response.capabilities, session: {
             ...response.capabilities.session, pendingInput: { protocolVersion: pendingProtocolVersion },
         } } };
@@ -687,6 +693,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         httpWrites.length = 0;
         pendingReads.length = 0;
         rpcCalls.length = 0;
+        providerBindingAnswer = null;
         sessionOpenDisabled = false;
         sessionOpenAskFirst = false;
         resetStartAskFirst = false;
@@ -1861,6 +1868,58 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             else expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued_offline.title');
             await act(async () => { setMachineOnline(true); });
             expect(queueLine(screen)?.text).not.toBe('session.pendingActivation.queued_offline.title');
+        } finally { await screen.unmount(); }
+    });
+
+    it('says that the Machine sleeps, not that its Provider has a problem, and still names a real one', async () => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_sleep');
+        const metadata = { path: '/repo', host: 'host', ...currentSession().metadata,
+            modelSelectionIntentV1: { v: 1 as const, updatedAt: 1, selection: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
+            providerBindingV1: { v: 1 as const, connectionId, contributionKey: null, connectionRevision: 1,
+                protocol: 'openai-responses' as const, materialization: 'engineConfig' as const,
+                compatibilityFingerprint: 'compatibility:v1:a', bindingSecurityFingerprint: 'binding-security:v1:a',
+                displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named' as const,
+                    connectionDisplayNameMode: 'custom' as const } } };
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online' as const, metadata,
+            latestTurnStatus: 'completed', latestTurnStatusObservedAt: 50 });
+        const reads = () => rpcCalls.filter(call => call.method === RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS).length;
+        let powerAt = Date.now();
+        const power = (on: boolean, state: 'asleep' | 'starting' | null = on ? null : 'asleep') => act(async () => { storage.getState().applyMachines([createMachineFixture({
+            id: 'm-target', storageMode: 'plain', presenceProtocolVersion: 1, active: on, activeAt: powerAt += 1,
+            ...(state ? { managedInputRuntime: { nativeReady: false, wakeState: null, state } } : {}),
+        })], true, { sourceServerId: runtime.serverId }); });
+        providerBindingAnswer = () => ({ ok: true, result: { status: 'current' } });
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+        storage.setState({ settings: { ...storage.getState().settings, featureToggles: { providers: true } } });
+        await power(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(reads()).toBe(1));
+            // The frozen Machine still holds its connection, so the Home sends the question and then loses the answer.
+            providerBindingAnswer = () => ({ ok: false, error: 'RPC target disconnected after request submission',
+                errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+            await power(false);
+            await vi.waitFor(() => expect(reads()).toBe(2));
+            await flushHookEffects();
+            expect(queueLine(screen)).toMatchObject({ text: expect.stringMatching(/ · managedPower\.asleep$/) });
+            expect(queueLine(screen)?.action).toBeUndefined();
+
+            // Connected again but still starting, it may not answer yet; once it is ready, nothing of that stays.
+            await power(true, 'starting');
+            await flushHookEffects();
+            expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding/);
+            providerBindingAnswer = () => ({ ok: true, result: { status: 'current' } });
+            await power(true);
+            await flushHookEffects();
+            expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding/);
+
+            providerBindingAnswer = () => ({ ok: true, result: { status: 'disabled',
+                error: createProviderErrorV1('provider_connection_disabled', { connectionId, machineId: 'm-target' }) } });
+            await power(false);
+            await power(true);
+            await vi.waitFor(() => expect(queueLine(screen)?.text).toBe('session.providerBinding.disabledTitle'));
         } finally { await screen.unmount(); }
     });
 
