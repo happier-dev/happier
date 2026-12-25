@@ -83,6 +83,8 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { ensurePublicProfileRenderer } from '@/testkit/publicProfileRenderer';
+import * as sharpRuntime from '@/storage/blob/sharpRuntime';
 import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { MachineRegistrationReplacementError } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import {
@@ -597,6 +599,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 return Response.json({ ok: true, result: { message_id: 123 } });
             };
             if (mode === 'plain') {
+                await ensurePublicProfileRenderer();
                 const bucketMs = 86_400_000;
                 const due = Date.now() - 1_000;
                 const seasonalCondition = {
@@ -832,6 +835,20 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     expect(html).toContain('data:image/png;base64,');
                     expect(html).not.toContain('Unique actors');
                     expect(html).not.toContain(String(undisplayedActorCount));
+
+                    // A report that can't be drawn never reached the chat, so its Run says "not delivered".
+                    const brokenDrawing = vi.spyOn(sharpRuntime, 'loadSharp').mockRejectedValue(new Error('No image library'));
+                    const undrawnId = randomUUID();
+                    const undrawn = await scheduleDigest(undrawnId, reportViewId);
+                    expect(undrawn.statusCode, undrawn.body).toBe(200);
+                    await enrollSchedule(undrawnId, reportViewId, { kind: 'digest' });
+                    await runAutomationScheduleWorkerPass({ now: new Date() });
+                    await vi.waitFor(async () => {
+                        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: undrawnId } }))
+                            .toMatchObject({ state: 'failed', errorCode: 'hosted_data_view_digest_not_delivered' });
+                    }, { timeout: 10_000 });
+                    brokenDrawing.mockRestore();
+                    expect(documentRequests).toHaveLength(1);
 
                     const intervalId = randomUUID();
                     const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;

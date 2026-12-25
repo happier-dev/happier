@@ -136,12 +136,12 @@ export async function runHostedTelegramStatusNotice(
     return { kind: result.kind };
 }
 
-class HostedTelegramCredentialRefusal extends Error {
+class HostedDeliveryNotStarted extends Error {
     constructor(readonly delivery:
         | Readonly<{ kind: 'suppressedBeforeProviderEffect'; reason: 'cancelled' | 'currentnessUnavailable' }>
-        | Readonly<{ kind: 'notDelivered'; retry: 'safe' }>,
+        | Readonly<{ kind: 'notDelivered'; retry: 'safe' | 'never' }>,
     ) {
-        super('The scheduled Telegram credential could not be opened');
+        super('The scheduled message was not handed to Telegram');
     }
 }
 
@@ -183,21 +183,30 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
                     credential = await openCredential();
                 } catch (error) {
                     if (effectSignal.aborted) {
-                        throw new HostedTelegramCredentialRefusal({ kind: 'suppressedBeforeProviderEffect', reason: 'cancelled' });
+                        throw new HostedDeliveryNotStarted({ kind: 'suppressedBeforeProviderEffect', reason: 'cancelled' });
                     }
                     if (isPluginError(error) && (error.code === custodyRequired.code
                         || error.code === 'offline_delivery_destination_mismatch')) {
-                        throw new HostedTelegramCredentialRefusal(currentnessUnavailable);
+                        throw new HostedDeliveryNotStarted(currentnessUnavailable);
                     }
                     warn({ module: 'hosted-data-view-alert', runId }, 'Could not open the scoped Telegram credential');
-                    throw new HostedTelegramCredentialRefusal({ kind: 'notDelivered', retry: 'safe' });
+                    throw new HostedDeliveryNotStarted({ kind: 'notDelivered', retry: 'safe' });
                 }
-                if (!credential) throw new HostedTelegramCredentialRefusal(currentnessUnavailable);
+                if (!credential) throw new HostedDeliveryNotStarted(currentnessUnavailable);
                 return credential;
+            }
+            async function drawReport(report: HostedDataViewReportSnapshotV1) {
+                try {
+                    return await renderHostedDataViewAttachment(report);
+                } catch (error) {
+                    // Nothing was sent. The next scheduled time draws a new report.
+                    warn({ module: 'hosted-data-view-digest', runId, error }, 'Could not draw the scheduled report');
+                    throw new HostedDeliveryNotStarted({ kind: 'notDelivered', retry: 'never' });
+                }
             }
             try {
                 const [report, credential] = await Promise.all([
-                    input.report ? renderHostedDataViewAttachment(input.report) : undefined,
+                    input.report ? drawReport(input.report) : undefined,
                     readCredential(),
                 ]);
                 return await telegram.deliverLeasedTelegramMessage({
@@ -221,7 +230,7 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
                     },
                 });
             } catch (error) {
-                if (error instanceof HostedTelegramCredentialRefusal) return error.delivery;
+                if (error instanceof HostedDeliveryNotStarted) return error.delivery;
                 throw error;
             }
         },

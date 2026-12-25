@@ -1,7 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +14,7 @@ import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { ensurePublicProfileRenderer } from '@/testkit/publicProfileRenderer';
 
 import { registerReportRoutes } from './registerReportRoutes';
 
@@ -100,15 +98,7 @@ describe('W6-4 — Report render route headers-first projection on oneTimeSnapsh
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
-        const serverProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-        const generatedProfileRendererPath = resolve(
-            serverProjectDir,
-            'sources/app/account/profile/render/publicProfileRenderer.generated.mjs',
-        );
-        if (!existsSync(generatedProfileRendererPath)) {
-            const { buildPublicProfileRenderer } = await import('../../../scripts/buildPublicProfileRenderer.mjs');
-            await buildPublicProfileRenderer({ projectDir: serverProjectDir });
-        }
+        await ensurePublicProfileRenderer();
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w6-report-headers-',
             initEncrypt: true,

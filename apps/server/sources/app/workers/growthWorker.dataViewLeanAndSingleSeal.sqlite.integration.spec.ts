@@ -1,7 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { KeyTree } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -35,6 +32,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { ensurePublicProfileRenderer } from '@/testkit/publicProfileRenderer';
 
 import { startGrowthWorker } from './growthWorker';
 
@@ -96,15 +94,7 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
     let recordedSql: ObservedSql[] = [];
 
     beforeAll(async () => {
-        const serverProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-        const generatedProfileRendererPath = resolve(
-            serverProjectDir,
-            'sources/app/account/profile/render/publicProfileRenderer.generated.mjs',
-        );
-        if (!existsSync(generatedProfileRendererPath)) {
-            const { buildPublicProfileRenderer } = await import('../../../scripts/buildPublicProfileRenderer.mjs');
-            await buildPublicProfileRenderer({ projectDir: serverProjectDir });
-        }
+        await ensurePublicProfileRenderer();
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w6-growth-dataview-lean-',
             initAuth: false,
