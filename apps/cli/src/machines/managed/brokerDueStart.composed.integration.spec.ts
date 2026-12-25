@@ -77,6 +77,7 @@ import { registerExternalActionRoutes } from '../../../../server/sources/app/api
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { emitHostedPresetWake } from '../../../../server/sources/app/automations/automationScheduleWake';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -160,7 +161,9 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
 
 it('runs a Workflow from the person\'s library there', () => runOnBrokerComputer('status first', 'from the library'), 300_000);
 
-it('ends the Run with the reason and deletes the computer when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', 'no Agent'), 300_000);
+it('takes the Run again by itself when the connection was lost during the start', () => runOnBrokerComputer('status first', 'connection lost'), 300_000);
+
+it('ends the Run with the reason, deletes the computer and makes one for the next due Run when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', 'no Agent'), 300_000);
 
 it('skips the Run without a failure and deletes the computer when the trigger\'s own filter leaves it out', () => runOnBrokerComputer('status first', 'filtered'), 300_000);
 
@@ -186,7 +189,7 @@ it('runs the steps for the end when the person stops a Run that is paused', () =
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'): Promise<void> {
   const libraryId = course === 'from the library' ? randomUUID() : null;
   const pauses = course === 'paused' || course === 'stopped while paused';
@@ -228,6 +231,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
   const homeDefaultsAnswers: number[] = [];
   let computerAnswers = true;
+  let lostConnection = course === 'connection lost';
   /** The computer's own request for the start, sent again with another Workflow or Team before the real one. */
   let refusedStarts: Promise<unknown[]> | undefined;
   const sendAlteredStarts = async (body: Record<string, unknown>) => {
@@ -246,6 +250,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   axios.defaults.adapter = async config => {
     const { pathname, search } = new URL(rawAxios.getUri(config));
     if (!computerAnswers && !String(config.headers.Authorization).endsWith(personToken)) throw new rawAxios.AxiosError('offline', 'ECONNREFUSED', config);
+    if (lostConnection && String(config.data).includes('"accepted-snapshot.resolve"')) throw new rawAxios.AxiosError('connection lost', 'ECONNRESET', config);
     // As on the network, a request ends when its program does.
     const ended = new Promise<never>((_, reject) => { config.signal?.addEventListener?.('abort', () => reject(new rawAxios.CanceledError('ended', undefined, config))); });
     // A start of a Run that was paused a moment ago is refused for that reason alone.
@@ -345,7 +350,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     { ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [] }));
   const sealedPreset = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content, recipientCensus: audience.recipients, randomBytes,
     actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey } });
-  const { revision, setupRevision } = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: 'My computer',
+  const { revision, setupRevision } = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: 'My computer', ...(agentInstalls ? {} : { simultaneousMaximum: 1 }),
     launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealedPreset.content, recipients: [...sealedPreset.recipients] }) } });
   const accountKey = 'made-up-claude-key';
   const automationId = 'auto_00000000000000000000000000', templateVersion = 4, armingGrantId = randomUUID();
@@ -383,14 +388,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);
-  const scheduledFor = Date.now() - 1_000;
+  // When the start will fail, the preset has one place only and the Workflow is due twice.
+  const scheduledFor = agentInstalls ? Date.now() - 1_000 : Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
   const signedAt = scheduledFor - 60_000;
   const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [{ kind: 'connectedService', ownerAccountId: accountId, ref: account }], requesterBinding,
     requesterXWingPublicKey: currentRecipient.publicKey, randomBytes: random, now: () => signedAt,
     signDelegation: scope => signRestrictedArmingDelegationV1({ scope, accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, recoverySecret, randomBytes: random }),
     signBrokerArm: async message => encodeBase64(await signInitialAccountMlDsa65Proof(message, recoverySecret, random), 'base64url'),
     privateBroker: { broker: { brokerId, keyId: 'wrap-key', publicKey: encodeBase64(wrapping.publicKey, 'base64url') }, triggerId,
-      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: scheduledFor } },
+      trigger: { kind: 'schedule', enabled: true, schedule: agentInstalls ? { kind: 'once', scheduledAt: scheduledFor } : { kind: 'cron', scheduleExpr: '* * * * *', everyMs: null, timezone: 'UTC' } },
       home: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(random(32)), 'base64url') } });
   if (grant?.issuerMode !== 'private_provision_broker') throw new Error('Expected the signed form');
@@ -404,11 +410,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   await db.automation.create({ data: { id: automationId, accountId, name: 'At night', enabled: true, templateVersion, templateCiphertext: recipe.serialized, workflowDefinitionId: libraryId,
     armedWorkflowGrant: { ...grant, accountId, tokenEpoch: 0, recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding) } } });
   const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
-  const at = new Date(scheduledFor);
-  await db.automationRun.create({ data: { id: runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
+  const addDueRun = async (id: string, scheduledFor: number) => {
+    const at = new Date(scheduledFor);
+    await db.automationRun.create({ data: { id, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
     causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at, workflowCustodyState: 'pending',
     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
     executionInputEnvelope: createCanonicalJsonSigningInput(workflow), sourceArtifactId: libraryId, admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion } } });
+  };
+  await addDueRun(runId, scheduledFor);
   await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
 
   // The Home's worker asks the Broker, which makes the computer. The computer enrolls with what the Broker signed.
@@ -442,6 +451,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     return row!.enrolledMachineId!;
   }, { timeout: 20_000, interval: 100 });
   expect(web.sandboxes.size).toBe(1);
+  const [sandboxId] = web.sandboxes.keys();
+  const nextDue = scheduledFor + 60_000, nextRunId = derivePrivateProvisionBrokerIdsV1(arm, nextDue).runId;
+  if (!agentInstalls) {
+    await addDueRun(nextRunId, nextDue);
+    emitHostedPresetWake({ kind: 'run', runId: nextRunId });
+  }
 
   // From here on the computer's daemon has only what it stored when it enrolled.
   const token = [...web.sandboxes.values()][0]!.guest.registration()!.token;
@@ -549,7 +564,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const startHappier = () => {
     const own = ++started;
     expectResult();
-    return createInstalledRestrictedWorkflowFirstStartWorker({ canStart: () => true, reportResult: result => settle(result), reportError: error => computerFailed(error), serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
+    return createInstalledRestrictedWorkflowFirstStartWorker({ canStart: () => true, reportResult: result => settle(result), reportError: error => { if (!lostConnection) computerFailed(error); lostConnection = false; }, serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
     managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
     hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun,
     // A program that ended renews nothing any more.
@@ -593,9 +608,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     expect(await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs: 6_000 })).toMatchObject({ run: null });
     expect(await readRun()).toEqual(ended);
     expect(await db.session.count({ where: { accountId } })).toBe(0);
-    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    await vi.waitFor(() => expect(web.sandboxes.has(sandboxId!), why()).toBe(false), { timeout: 45_000, interval: 100 });
     await (course === 'filtered' ? expectPersonTold(null) : expectPersonTold('Workflow failed', 'failed'));
-    expect(web.state.created).toBe(1);
+    // The place is free now, so the next due Run, which waited for it, gets a computer of its own.
+    await vi.waitFor(() => expect(web.state.created, why()).toBe(agentInstalls ? 1 : 2), { timeout: 45_000, interval: 100 });
     return;
   }
 
@@ -608,8 +624,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const early = working.then(async result => { throw new Error(`The Run ended before its task: ${JSON.stringify(result)} ${(await readRun()).errorCode}`); });
   const waiting = await Promise.race([early, vi.waitFor(async () =>
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
-  // The person paused this Run, so the computer took it a second time.
-  expect((await readRun()).attempt).toBe(course === 'paused while installing' ? 2 : 1);
+  // The Run was given back once: the connection was lost, or the person paused it.
+  expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' ? 2 : 1);
   // The start names the Workflow this Run was made for, and nobody else sees the Run.
   expect(await refusedStarts).toEqual([403, 403, 403]);
   expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: null });

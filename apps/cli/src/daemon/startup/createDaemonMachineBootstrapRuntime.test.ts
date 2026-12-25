@@ -40,6 +40,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { commitMachineContentRootToCredentials, readStoredCredentials, updateSettings, writeCredentialsDataKey, writeStoredCredentialsForServerId } from '@/persistence';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
 import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
@@ -1541,6 +1542,49 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     await runtime.recoverWorkflowRuns?.('resume');
     expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 2 });
   });
+
+  it('has a computer made for one Run take it once the Home runs Workflows again, without a reconnect', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflows-back-on-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_AUTOMATION_LEASE_MS']);
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_AUTOMATION_LEASE_MS: '5000' });
+    reloadConfiguration();
+    const claims = vi.fn();
+    vi.spyOn(axios, 'post').mockImplementation(async url => {
+      if (String(url).endsWith('/runs/claim')) claims();
+      return { status: 200, data: { run: null, automation: null, accountCurrentness: null } };
+    });
+    let worker: AutomationWorkerHandle | null | undefined;
+    onTestFinished(async () => {
+      await worker?.stop();
+      vi.restoreAllMocks();
+      env.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity();
+    const homeId = 'srv_cliFixture';
+    const claimsOfToken = { sub: 'account', sid: 'sign-in', provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId, machineId: 'machine_1', installationId, managedEnrollment: { managedId: 'managed', requestId: 'run' } } };
+    await updateMachineRegistration(current => ({ ...current, machineId: 'machine_1', accountId: 'account', confirmedByServer: true, restrictedRunGrant: {
+      v: 1, homeId, accountId: 'account', machineId: 'machine_1', installationId, managedId: 'managed', runId: 'run', automationRunId: 'run', automationId: 'automation',
+      templateVersion: 1, armingGrantId: 'arming', sealedContent: 'sealed', originProof: { v: 1, accountSignature: Buffer.alloc(3309).toString('base64url') } } }));
+    let enabled = false;
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      credentials: { token: `e30.${Buffer.from(JSON.stringify(claimsOfToken)).toString('base64url')}.fixture`, encryption: null },
+      api: { machineSyncClient: () => ({}) } as never, resolveCurrentServerIdentityId: () => homeId,
+      // The Home answered, and said no.
+      getServerFeaturesSnapshot: () => ({ status: 'ready' }) as never, isWorkflowFeatureEnabled: () => enabled,
+      createWorkflowRunCoordinatorForMachine: () => async () => ({ state: 'succeeded' }),
+    }));
+    await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    worker = await runtime.startAutomationWorkerForMachine('machine_1');
+    if (!worker) throw new Error('Expected the worker of a computer made for one Run');
+    await worker.catchUp();
+    await worker.liveWorkProducer?.read();
+    expect(claims).not.toHaveBeenCalled();
+    enabled = true;
+    await vi.waitFor(() => expect(claims).toHaveBeenCalled(), { timeout: 15_000, interval: 100 });
+  }, 30_000);
 
   it('cancels a pending recovery storage request when the daemon shuts down', async () => {
     let entered!: () => void;

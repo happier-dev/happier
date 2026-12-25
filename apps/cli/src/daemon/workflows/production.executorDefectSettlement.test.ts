@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { AxiosError, type AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ActionIdSchema,
@@ -254,6 +255,30 @@ describe('Workflow code/finish production execution and deterministic executor d
       acceptedEnvelope,
       accountCurrentness: encryption.witness,
     })).rejects.toThrow('simulated_transient_worker_crash');
+  });
+
+  it('fails a begun Run whose only computer the Home refuses, without the request\'s own words', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f003';
+    const { acceptedEnvelope } = await materializeWorkflow({ runId, blocks: [{ kind: 'action', id: 'refused', actionId: 'machines.list', input: {} }] });
+    const boundary = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const refused = new AxiosError('Request failed with status code 403', 'ERR_BAD_REQUEST', undefined, undefined,
+      { status: 403, data: { error: 'run_access_denied' } } as AxiosResponse);
+    const coordinate = makeCoordinator({
+      storage: {
+        observeChanges: boundary.observeChanges,
+        execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
+          if (op.operation === 'invocations.admit') throw refused;
+          return await boundary.execute(op, options);
+        },
+      },
+      executor: createActionExecutor({ machinesList: async () => ({ items: [] }) }),
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: encryption.witness,
+      endsRun: error => error === refused })).resolves.toMatchObject({ state: 'failed' });
+    expect(boundary.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+    const root = boundary.rows().find(row => row.index.parentRecordId === null)!;
+    expect(root.contentEnvelope).toContain('workflow_execution_failed');
+    expect(root.contentEnvelope).not.toMatch(/AxiosError|status code/);
   });
 
   it('settles a pre-start Automation Run via failRun when executeClaimedRun catches a deterministic TypeError', async () => {

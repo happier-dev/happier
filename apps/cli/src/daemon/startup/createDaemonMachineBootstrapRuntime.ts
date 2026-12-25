@@ -863,7 +863,7 @@ export function createDaemonMachineBootstrapRuntime(
           || scope.machineId !== runtimeMachineId || installation?.installationId !== scope.installationId
           || scope.homeId !== await params.resolveCurrentServerIdentityId?.()) return null;
         const [
-          { createInstalledRestrictedWorkflowFirstStartWorker },
+          { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError },
           { readInstalledRestrictedRunGrant },
           { readOrCreateInstallationXWingSeed },
           { createAutomationClaimClient },
@@ -883,7 +883,8 @@ export function createDaemonMachineBootstrapRuntime(
           && configuration.activeServerId === automationHomeId;
         const canStart = async () => {
           if (!isCurrent()) return false;
-          if (params.getServerFeaturesSnapshot?.()?.status !== 'ready') await params.refreshServerFeaturesSnapshot?.();
+          // Unknown, or off when this computer last asked. The Home may have changed since.
+          if (params.isWorkflowFeatureEnabled?.() !== true) await params.refreshServerFeaturesSnapshot?.();
           return isCurrent() && params.isWorkflowFeatureEnabled?.() === true;
         };
         const confirmedInstallation = await readConfirmedRestrictedMachineInstallation({
@@ -933,8 +934,8 @@ export function createDaemonMachineBootstrapRuntime(
             return await coordinate(claim);
           },
           reportResult: result => reportRestrictedWorkflowFirstStartResult(result, scope.managedEnrollment?.requestId),
-          reportError: () => logger.warnLocalFile('[Workflow] Restricted first Run transport failed', {
-            runId: scope.managedEnrollment?.requestId,
+          reportError: error => logger.warnLocalFile('[Workflow] The Run\'s start broke off on this computer', {
+            runId: scope.managedEnrollment?.requestId, ...describeRestrictedStartError(error),
           }),
         });
         params.onAutomationWorkerStarted?.(worker);

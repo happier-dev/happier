@@ -848,12 +848,12 @@ describe('own-controller cold Restricted enrollment', () => {
       run: { ...(answer.run as object), workflowAcceptedSnapshotEnvelope: JSON.stringify({ t: 'plain', v: openedSnapshot.content }) } }
       : operation === 'run-key.census' ? { ...answer, encryptionMode: 'plain', ownerAccountCurrentness: plainAccount,
         dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } : answer;
-    await expect(runHere()).rejects.toThrow('workflow_account_encryption_unavailable');
+    await expect(runHere()).rejects.toMatchObject({ cause: { message: 'workflow_account_encryption_unavailable' } });
     expect(operations.filter(operation => operation !== 'heartbeat')).toEqual(['claim', 'run-key.census']);
     homeAnswer = undefined;
     await leaseEnds();
     // The daemon takes the Run back and stops at once. While its lease lasts nobody else gets the Run.
-    await expect(runHere(async () => { throw new Error('daemon stopped'); })).rejects.toThrow('daemon stopped');
+    await expect(runHere(async () => { throw new Error('daemon stopped'); })).rejects.toMatchObject({ cause: { message: 'daemon stopped' } });
     expect(await runHere()).toBeNull();
     await leaseEnds();
     // The restarted daemon goes on from its stored start, and keeps the lease for as long as it works.
@@ -1027,7 +1027,7 @@ describe('own-controller cold Restricted enrollment', () => {
     await worker.stop();
     updates.mockRestore();
     // Stop while only the computer's connection is away: the Home ends the Run at once, so the computer's next read of it
-    // is refused. Once connected again it knows that nothing is left to do, and an unused computer can go to sleep.
+    // is refused. By that it knows that nothing is left to do, also once connected again, and an unused computer can go to sleep.
     await startOver();
     await runHere();
     await answerWait();
@@ -1042,10 +1042,10 @@ describe('own-controller cold Restricted enrollment', () => {
     await personStops();
     const endedByHome = { state: 'cancelled', errorCode: null, workflowCustodyState: 'settled' };
     expect(await readRunRow()).toMatchObject(endedByHome);
-    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'unknown', items: [] });
+    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
     await cutOff.catchUp();
     expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
-    expect(cutOffReports.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('present_user_required') })]]);
+    expect(cutOffReports).not.toHaveBeenCalled();
     expect(await readRunRow()).toMatchObject(endedByHome);
     await nothingLeftToRun(cutOffSession.id);
     await cutOff.stop();
@@ -1120,7 +1120,7 @@ describe('own-controller cold Restricted enrollment', () => {
       where: { id: placement.runId },
       data: {
         state: 'claimed', attempt: 1, claimedByMachineId: placement.machineId,
-        leaseExpiresAt: new Date(now.getTime() + 60_000),
+        leaseExpiresAt: new Date(Date.now() + 60_000),
       },
     });
     expect(await inTx(tx => verifyRestrictedWorkflowClaimGrantInTx(tx, {

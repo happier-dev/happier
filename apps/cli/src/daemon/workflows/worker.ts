@@ -47,6 +47,11 @@ export type WorkflowClaimForCoordination = Readonly<{
    * Run ends with this code, unless a step had begun, which proves that an earlier attempt did finish it.
    */
   creationSetupFailure?: string;
+  /**
+   * This computer was made for the Run, so nobody else goes on with it after an error. True when the error is the end of
+   * a Run that has begun, false when this computer takes it again.
+   */
+  endsRun?: (error: unknown) => boolean;
   /** Restricted computer, start already accepted: beginning the Run still needs the sealed start. */
   restrictedRunGrant?: AutomationV3WorkerClaimRequest['restrictedRunGrant'];
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */

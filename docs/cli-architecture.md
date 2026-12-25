@@ -6831,7 +6831,21 @@ Exceptions during accepted-snapshot resolution/storage and subsequent execution
 retain their existing recovery semantics; this classification adds no retry loop
 or lease change.
 
-A computer made for one Run may name only the saved Workflow stored on its own Run
+A computer made for one Run is that Run's only executor, so an exception there
+always leads somewhere (`runInstalledRestrictedWorkflowFirstStart.ts`). When the
+Home refuses the start, the computer reports the reason, the Run fails and the
+Home deletes the computer. After a lost connection or an unknown error it takes
+the Run again once its own lease has ended. If the second start breaks off too,
+the Run fails with a reason. A report that doesn't arrive is sent again with the
+next start. While Workflows are off on the Home, the computer looks again after
+each lease. When the Home refuses the report, because the Run was paused, stopped
+or taken over meanwhile, the computer lets go of it until the Home gives it out
+again. A Run whose steps have begun continues from its saved steps. Its
+coordinator fails it when the error can't pass; a lost connection never ends it.
+Errors outside the steps, such as a bill that can't be read yet, are tried again
+after each lease until they pass or a person stops the Run.
+
+Such a computer may name only the saved Workflow stored on its own Run
 (`sourceArtifactId`). Another Workflow, and one for a Run made without any, are
 refused with `run_access_denied`. A Team that the computer names is refused with
 `present_user_required`. Without one, the Home applies its usual rule for who

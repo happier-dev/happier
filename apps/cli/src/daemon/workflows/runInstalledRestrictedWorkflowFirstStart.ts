@@ -14,8 +14,11 @@ import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workf
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { logger } from '@/ui/logger';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
@@ -37,6 +40,22 @@ type RegisteredInstallation = Readonly<{
   installationId: string;
 }>;
 type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>;
+/** One time this computer has the Run. The Home may take it away meanwhile, or the lease ends. */
+type RunHold = { claim?: ClaimedRun; readonly lost: AbortController; readonly takenAway: AbortController };
+/** The start broke off without an answer about it, so this computer takes the Run again once its lease has ended. */
+class StartInterruptedError extends Error {}
+const readHomeError = (error: unknown) => classifyServerEndpointError(error, { allowMessageHeuristics: false });
+/** The Home answered no. Asking again gives the same answer. */
+const isHomeRefusal = (error: unknown) => ['auth_failed', 'client_error'].includes(readHomeError(error).kind);
+/** No answer from the Home, also when a step reports it as its own failure. */
+const isConnectionLost = (error: unknown) => readHomeError(error).retryable || parseActionExecuteFailure(error)?.errorCode === 'server_unreachable';
+/** What went wrong, for this computer's own log: no request content, no key and no task. */
+export function describeRestrictedStartError(error: unknown): Record<string, unknown> {
+  const cause = error instanceof StartInterruptedError ? error.cause : error;
+  const { workflowStorageOperation } = (typeof cause === 'object' && cause !== null ? cause : {}) as { workflowStorageOperation?: { operation?: unknown } };
+  return { ...serializeAxiosErrorForLog(cause),
+    ...(typeof workflowStorageOperation?.operation === 'string' ? { operation: workflowStorageOperation.operation } : {}) };
+}
 const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
 const rearmRequired = { state: 'failed', reason: 'automation_rearm_required', admission: 'refused' } as const;
 
@@ -59,6 +78,8 @@ type ManagedFirstStart = Readonly<{
   creationSetupRun?: { result?: Promise<string | null> };
   /** Hands over what a Stop or an answered Wait needs to reach the Run while its steps are working. */
   onActive?: (run: ActiveAutomationRun) => void;
+  /** An earlier start of this Run broke off here. If this one does too, the Run ends with the reason. */
+  interruptedBefore?: boolean;
 }> & (
   | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
     installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
@@ -74,21 +95,46 @@ type TeamFirstStart = Readonly<{
 export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & (ManagedFirstStart | TeamFirstStart)):
   Promise<WorkflowClaimCoordinationResult | null> {
   if ('teamArmedRunId' in input) return await runInstalledTeamArmedFirstStart(input);
-  let claimed: ClaimedRun | undefined;
-  const result = await runInstalledManagedFirstStart(input, claim => { claimed = claim; });
+  const hold: RunHold = { lost: new AbortController(), takenAway: new AbortController() };
+  let result: WorkflowClaimCoordinationResult | null;
+  let brokeOff: StartInterruptedError | undefined;
+  try {
+    result = await runInstalledManagedFirstStart(input, hold);
+  } catch (error) {
+    if (!hold.claim || input.signal?.aborted) throw error;
+    // Paused, stopped or given to another computer. The Home says when it is this one's again.
+    if (hold.takenAway.signal.aborted || (hold.lost.signal.aborted && isHomeRefusal(hold.lost.signal.reason))) return null;
+    const interrupted = new StartInterruptedError('restricted_start_interrupted', { cause: error });
+    if (hold.lost.signal.aborted || !(input.interruptedBefore || isHomeRefusal(error))) throw interrupted;
+    if (!isHomeRefusal(error)) brokeOff = interrupted;
+    logger.warnLocalFile('[Workflow] The Run\'s start failed on this computer', { runId: hold.claim.run.id, ...describeRestrictedStartError(error) });
+    const code = readAxiosResponseErrorCode(error);
+    // To the person that code says that they still have something to approve. Here only this computer's request was refused.
+    result = { state: 'failed', reason: code && code !== 'present_user_required' ? code : 'admission_unavailable', admission: 'refused' };
+  }
+  const claimed = hold.claim;
   if (!claimed || !result || !('admission' in result || 'preInitializationFailure' in result)) return result;
   // Only this computer knows that its start was refused. The Home ends the Run and deletes the computer made for it.
-  // A failed report throws, so this computer asks for the Run again when it reconnects or restarts.
+  // A report that doesn't reach the Home throws, and this computer takes the Run again.
   const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
     : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
   logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
   input.signal?.throwIfAborted();
-  await input.failRun({ protocol: 'v3', runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
-    accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome });
+  try {
+    await input.failRun({ protocol: 'v3', runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
+      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome });
+  } catch (error) {
+    if (!isHomeRefusal(error)) throw error;
+    // A Run that has begun can't end this way. It goes on from its saved steps once the connection is back.
+    if (brokeOff) throw brokeOff;
+    // The Run is no longer this computer's to end: paused, stopped or taken by another one meanwhile.
+    logger.warnLocalFile('[Workflow] The Home kept the Run', { runId: claimed.run.id, ...describeRestrictedStartError(error) });
+    return null;
+  }
   return result;
 }
 
-async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport & ManagedFirstStart, onClaimed: (claim: ClaimedRun) => void):
+async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport & ManagedFirstStart, hold: RunHold):
   Promise<WorkflowClaimCoordinationResult | null> {
   const { managedEnrollment, serverId, homeId, accountId, machineId, installationId, hostedDelegation, signal } = input;
   if (!managedEnrollment) return null;
@@ -113,7 +159,7 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
   if (!claim) return rearmRequired;
   const { run, automation } = claim;
   if (run === null && automation === null) return null;
-  if (run?.id === runId) onClaimed({ run, accountCurrentness: claim.accountCurrentness });
+  if (run?.id === runId) hold.claim = { run, accountCurrentness: claim.accountCurrentness };
   const hostedGrant = 'restrictedRunGrant' in claim ? claim.restrictedRunGrant : undefined;
   if (hostedDelegation) {
     if (!hostedGrant || !matchesInstallationAndRun(hostedGrant)) return rearmRequired;
@@ -148,9 +194,8 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
   plaintext.fill(0);
   // Only the person's own arm brings a setup, and only the Preset it names.
   if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;
-  const lease = new AbortController();
+  const { lost: lease, takenAway: stop } = hold;
   const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
-  const stop = new AbortController();
   const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId, attempt: run.attempt, controller: stop };
   const { heartbeatRun, leaseDurationMs } = input;
   const heartbeat = startAutomationLeaseHeartbeat({
@@ -185,6 +230,7 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
         automationEvidenceEnvelope: run.automationEvidenceEnvelope, triggerDefinitionEnvelope: run.triggerDefinitionEnvelope,
         ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
       }), signal: runSignal, storageSignal,
+        endsRun: error => isHomeRefusal(error) || (input.interruptedBefore === true && !isConnectionLost(error)),
       registerReviewHoldRefresh: refresh => { active.refreshReviewHolds = () => { void refresh().catch(error =>
         logger.warnLocalFile('[workflow] Refreshing the review holds failed', error)); }; } }, parsed);
   } finally {
@@ -270,6 +316,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   let cancelRetry: (() => void) | undefined;
   let transportUnknown = false;
   let settled = false;
+  let interruptedBefore = false;
   let paused = false;
   let active: ActiveAutomationRun | null = null;
   const creationSetupRun = {};
@@ -278,8 +325,14 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     dispatchPending = false;
     announcedInFlight = false;
     inFlight = Promise.resolve().then(async () => {
-      if (!await input.canStart() || paused || signal.aborted) return;
-      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, onActive: run => { active = run; } });
+      if (!await input.canStart()) {
+        // Nothing else looks again once the Home answers or runs Workflows again.
+        cancelRetry?.();
+        if (!signal.aborted) cancelRetry = armDeadlineTimer(Date.now() + input.leaseDurationMs, start);
+        return;
+      }
+      if (paused || signal.aborted) return;
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, interruptedBefore, onActive: run => { active = run; } });
       transportUnknown = false;
       if (result === null) {
         if (announcedInFlight) dispatchPending = true;
@@ -289,12 +342,20 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         return;
       }
       // The person's answer or Continue brings this Run back to this computer.
+      interruptedBefore = false;
       settled = result.state !== 'waiting_for_review' && result.state !== 'paused';
       input.reportResult(result);
     }).catch(error => {
       if (!signal.aborted) {
         transportUnknown = true;
         input.reportError(error);
+        interruptedBefore ||= error instanceof StartInterruptedError;
+        // Its own lease still holds the Run, at most this long. The next look may come just before it ends.
+        if (error instanceof StartInterruptedError || isConnectionLost(error)) {
+          retryAfterLease = true;
+          cancelRetry?.();
+          cancelRetry = armDeadlineTimer(Date.now() + input.leaseDurationMs, start);
+        }
       }
     }).finally(() => {
       active = null;

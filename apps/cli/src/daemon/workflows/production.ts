@@ -89,6 +89,7 @@ import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectRes
   type WorkflowDiscussionRoundBindingV1, type WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 
 import { getRandomBytes } from '@/api/encryption';
+import { isAxiosError } from 'axios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
@@ -3993,12 +3994,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           || error instanceof RangeError
           || error instanceof URIError
           || error instanceof EvalError;
-        if (!publicationUnavailable && storageFailure === null && !deterministicDefect) throw error;
-        if (deterministicDefect) {
+        const executorDefect = deterministicDefect || (!publicationUnavailable && storageFailure === null && claim.endsRun?.(error))
+          ? error instanceof Error ? error : new Error(String(error)) : null;
+        if (!publicationUnavailable && storageFailure === null && !executorDefect) throw error;
+        if (executorDefect) {
           logger.warnLocalFile('[WORKFLOW] Workflow coordinator failed with a deterministic executor defect; settling Run as failed', {
             runId: claim.runId,
-            errorName: error.name,
-            errorMessage: error.message,
+            errorName: executorDefect.name,
+            errorMessage: executorDefect.message,
           });
         }
         if (publicationUnavailable) {
@@ -4019,20 +4022,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // incumbent lease-reclaim owner remains responsible for recovery.
         const root = await durableStore.readByLogicalInvocation(rootRecordId);
         if (!root) throw error;
-        const terminalFailure = deterministicDefect || (publicationUnavailable && error.terminal);
-        const reason = deterministicDefect ? 'workflow_execution_failed'
+        const terminalFailure = executorDefect !== null || (publicationUnavailable && error.terminal);
+        const reason = executorDefect ? 'workflow_execution_failed'
           : publicationUnavailable && error.pending ? 'approval_required'
           : publicationUnavailable && error.failure ? error.failure.code
           : publicationUnavailable ? 'workflow_discussion_publication_unavailable' : 'storage_unavailable';
-        const defectMessage = deterministicDefect
-          ? (error.message.trim().length > 0 ? `${error.name}: ${error.message.trim()}` : error.name).slice(0, 500)
+        const defectMessage = executorDefect
+          ? (executorDefect.message.trim().length > 0 ? `${executorDefect.name}: ${executorDefect.message.trim()}` : executorDefect.name).slice(0, 500)
           : undefined;
         try {
           await durableStore.commitFact({ key: root.key, lifecycle: terminalFailure ? 'failed' : 'needs_attention',
             reason,
             ...(storageFailure ? { failureCause: storageFailure.failureCause } : {}),
-            reasonMessage: deterministicDefect
-              ? defectMessage!
+            // What a refused request says is for this computer's log.
+            reasonMessage: executorDefect
+              ? isAxiosError(error) ? undefined : defectMessage!
               : terminalFailure
               ? 'The accepted result is saved, but its Discussion return was refused. The native execution result is unchanged.'
               : publicationUnavailable && error.pending
