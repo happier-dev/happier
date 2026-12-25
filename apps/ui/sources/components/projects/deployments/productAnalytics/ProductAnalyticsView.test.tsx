@@ -372,6 +372,37 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it('marks retained Overview numbers as old until a refresh succeeds', async () => {
+    let failOverview = false;
+    const { reads } = productReads({
+      beforeRead: async (actionId) => {
+        if (failOverview && actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
+          throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
+        }
+      },
+    });
+    const root = 'project-deployments.telemetry.product';
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    try {
+      const pageviews = () => textIn(screen.findByTestId(`${root}.kpi.pageviews`));
+      const notice = () => screen.findByTestId(`${root}.offline`);
+      await vi.waitFor(() => expect(pageviews()).toContain('4'));
+      expect(notice()).toBeNull();
+
+      failOverview = true;
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 1_000));
+      await vi.waitFor(() => expect(notice()).not.toBeNull());
+      expect(pageviews()).toContain('4');
+
+      failOverview = false;
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 2_000));
+      await vi.waitFor(() => expect(notice()).toBeNull());
+      expect(pageviews()).toContain('4');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('uses one Machine overview and reads receipts and other dimensions on their own demand', async () => {
     const calls: { actionId: string; input: unknown }[] = [];
     let funnelRevision = 1;
@@ -770,6 +801,53 @@ describe('ProductAnalyticsView', () => {
         expect(screen.findByTestId(`${product}.filtered-empty`)).toBeNull();
       }
     } finally { await screen.unmount(); }
+  });
+
+  it.each([true, false])('distinguishes a reopened filter with no matches from first use (source has data: %s)', async (hasEvents) => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'product';
+      if (hasEvents) {
+        await store.ingest(partition, [{ id: 'page', name: '$pageview', path: '/home', at: Date.now() - 1_000 }]);
+      }
+      const { readAnalyticsOverview } = await import('../../../../../../../packages/plugins/telemetry/src/analytics/overview');
+      const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
+      const reads = createHostedAnalyticsReads({
+        scope: { serverId: 'server', accountId: 'account' },
+        serverIdentityId: 'server', environmentId: 'env', telemetryFunnel: null,
+      }, {
+        queryHostedAnalytics: async ({ operation, input }) => {
+          if (operation === 'overview') return readAnalyticsOverview(store, { ...schemas.overview.input.parse(input), partition });
+          if (operation === 'names') return store.listCatalog({ ...schemas.names.input.parse(input), partition, kind: 'names' });
+          if (operation === 'retention') return store.queryRetention({ ...schemas.retention.input.parse(input), partition });
+          throw new Error(`Unexpected analytics operation: ${operation}`);
+        },
+        readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+      });
+      router.module.router.setParams({
+        productFilters: JSON.stringify([{ dimension: 'page', operator: 'is', value: '/missing' }]),
+      });
+      const root = 'project-deployments.telemetry.product';
+      const screen = await renderScreen(productTab(reads));
+      try {
+        if (hasEvents) {
+          await vi.waitFor(() => expect(screen.findByTestId(`${root}.filtered-empty`)).not.toBeNull());
+          expect(textIn(screen.findByTestId(`${root}.filter-line`))).toContain('/missing');
+          await screen.pressByTestIdAsync(`${root}.clear-filters`);
+          expect(router.spies.setParams).toHaveBeenLastCalledWith({ productFilters: undefined });
+          await vi.waitFor(() => expect(textIn(screen.findByTestId(`${root}.kpi.pageviews`))).toContain('1'));
+        } else {
+          await vi.waitFor(() => expect(screen.findByTestId(`${root}.onboarding`)).not.toBeNull());
+          expect(screen.findByTestId(`${root}.filtered-empty`)).toBeNull();
+        }
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      fixture.close();
+    }
   });
 
   it('selects a Page filter from an All drawer row beyond the initial Analytics page', async () => {

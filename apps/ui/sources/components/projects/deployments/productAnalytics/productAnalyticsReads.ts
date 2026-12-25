@@ -102,12 +102,24 @@ const isDevice = (key: string): key is ProductDeviceKind =>
   key === 'desktop' || key === 'mobile' || key === 'tablet';
 
 function readiness(
-  trend: TelemetryAnalyticsResult<'trend'>,
-  lastEventAt: number | null,
-  collector: ProductReadiness | null,
-): ProductReadiness {
-  if (trend.totalEvents > 0 || lastEventAt !== null) return 'receiving';
-  return collector === 'redeploy_required' ? collector : 'waiting_for_first_data';
+  reads: TelemetryCaptureReads,
+  input: Readonly<{
+    now: number;
+    filters: readonly ProductFilter[];
+    lastEventAt: number | null;
+    collectorReadiness: ProductReadiness | null;
+    signal?: AbortSignal;
+  }>,
+  totalEvents: number,
+): ProductReadiness | Promise<ProductReadiness> {
+  if (totalEvents > 0 || input.lastEventAt !== null || input.collectorReadiness === 'receiving') return 'receiving';
+  if (input.collectorReadiness === 'redeploy_required') return 'redeploy_required';
+  if (!input.filters.length) return 'waiting_for_first_data';
+  // An empty filtered overview cannot establish first use. Check the source's event catalog
+  // when its status has not already told us that it has received data.
+  return reads.analytics('names', { since: 0, until: input.now, limit: 1 }, input.signal).then(
+    ({ events }) => events.length > 0 ? 'receiving' : 'waiting_for_first_data',
+  );
 }
 
 function funnelOf(
@@ -459,7 +471,7 @@ export async function readProductAnalytics(
   }));
   const deviceTotal = device.rows.reduce((sum, row) => sum + (row.uniqueActors ?? 0), 0);
   const data: Omit<ProductAnalyticsData, 'funnel' | 'offlineSince'> = {
-    readiness: readiness(trend, input.lastEventAt, input.collectorReadiness),
+    readiness: await readiness(reads, input, trend.totalEvents),
     totalEvents: trend.totalEvents,
     lastEventAt: input.lastEventAt,
     actorsAvailable: visitors !== null,

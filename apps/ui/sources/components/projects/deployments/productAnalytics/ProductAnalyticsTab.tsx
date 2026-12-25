@@ -258,7 +258,8 @@ export function ProductAnalyticsTab(
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
         setOverviewResult((current) => current?.selection === selection && current.kind === 'ready'
-          ? current : { selection, kind: 'failed', failure });
+          ? current.observationInterrupted ? current : { ...current, observationInterrupted: true }
+          : { selection, kind: 'failed', failure });
       }
     }
   }, [selection, attempt, collectorReadiness]));
@@ -445,11 +446,12 @@ export function ProductAnalyticsTab(
     }));
   }, [read, funnel, windowMs]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
+  const observedUntil = offlineSince ?? (overviewInterrupted ? read?.query.now ?? null : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
-    ? { ...read.data, offlineSince, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
+    ? { ...read.data, offlineSince: observedUntil, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
     : null,
-  [read, offlineSince, funnel, funnels, kpis, trend, activeFunnelId, markers, liveNow]);
+  [read, observedUntil, funnel, funnels, kpis, trend, activeFunnelId, markers, liveNow]);
   return (
     <ProductAnalyticsView
       data={data}
