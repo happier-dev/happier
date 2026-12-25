@@ -582,6 +582,7 @@ export type BundledPluginTranslationKey =
     | 'plugin.telemetry.description'
     | 'plugin.telemetry.name'
     | 'plugin.telemetry.workflows.regressionCheck.description'
+    | 'plugin.telemetry.workflows.regressionCheck.diagnosis'
     | 'plugin.telemetry.workflows.regressionCheck.title'
     | 'plugin.triage.description'
     | 'plugin.triage.name'
@@ -9350,15 +9351,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.approvalRequested'
     | 'plugins.social.compose.articleTitleRequired'
     | 'plugins.social.compose.attach.add'
-    | 'plugins.social.compose.attach.artifact'
-    | 'plugins.social.compose.attach.artifactField'
     | 'plugins.social.compose.attach.from'
     | 'plugins.social.compose.attach.noProject'
-    | 'plugins.social.compose.attach.path'
     | 'plugins.social.compose.attach.pathField'
     | 'plugins.social.compose.attach.project'
-    | 'plugins.social.compose.attach.source'
-    | 'plugins.social.compose.attachArtifact'
     | 'plugins.social.compose.campaign'
     | 'plugins.social.compose.close'
     | 'plugins.social.compose.cloud.credential'
@@ -9855,6 +9851,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.write.resolve.applied'
     | 'plugins.telemetry.exceptions.write.unignore'
     | 'plugins.telemetry.exceptions.write.unignore.applied'
+    | 'plugins.telemetry.insights.chooseEnvironment'
+    | 'plugins.telemetry.insights.emptySubtitle'
+    | 'plugins.telemetry.insights.emptyTitle'
+    | 'plugins.telemetry.insights.enableAction'
+    | 'plugins.telemetry.insights.errors'
+    | 'plugins.telemetry.insights.noEnabledEnvironments'
+    | 'plugins.telemetry.insights.noEnvironmentsToEnable'
+    | 'plugins.telemetry.insights.noEnvironmentsToEnableSubtitle'
+    | 'plugins.telemetry.insights.productCounts'
     | 'plugins.telemetry.insights.title'
     | 'plugins.telemetry.insights.unavailable'
     | 'plugins.telemetry.request.exactTimes'
@@ -12265,6 +12270,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugin.telemetry.description",
   "plugin.telemetry.name",
   "plugin.telemetry.workflows.regressionCheck.description",
+  "plugin.telemetry.workflows.regressionCheck.diagnosis",
   "plugin.telemetry.workflows.regressionCheck.title",
   "plugin.triage.description",
   "plugin.triage.name",
@@ -21033,15 +21039,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.approvalRequested",
   "plugins.social.compose.articleTitleRequired",
   "plugins.social.compose.attach.add",
-  "plugins.social.compose.attach.artifact",
-  "plugins.social.compose.attach.artifactField",
   "plugins.social.compose.attach.from",
   "plugins.social.compose.attach.noProject",
-  "plugins.social.compose.attach.path",
   "plugins.social.compose.attach.pathField",
   "plugins.social.compose.attach.project",
-  "plugins.social.compose.attach.source",
-  "plugins.social.compose.attachArtifact",
   "plugins.social.compose.campaign",
   "plugins.social.compose.close",
   "plugins.social.compose.cloud.credential",
@@ -21538,6 +21539,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.write.resolve.applied",
   "plugins.telemetry.exceptions.write.unignore",
   "plugins.telemetry.exceptions.write.unignore.applied",
+  "plugins.telemetry.insights.chooseEnvironment",
+  "plugins.telemetry.insights.emptySubtitle",
+  "plugins.telemetry.insights.emptyTitle",
+  "plugins.telemetry.insights.enableAction",
+  "plugins.telemetry.insights.errors",
+  "plugins.telemetry.insights.noEnabledEnvironments",
+  "plugins.telemetry.insights.noEnvironmentsToEnable",
+  "plugins.telemetry.insights.noEnvironmentsToEnableSubtitle",
+  "plugins.telemetry.insights.productCounts",
   "plugins.telemetry.insights.title",
   "plugins.telemetry.insights.unavailable",
   "plugins.telemetry.request.exactTimes",
