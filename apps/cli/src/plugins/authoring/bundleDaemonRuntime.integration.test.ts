@@ -138,6 +138,8 @@ export async function parse(text: string) { return (await import('./shape.js')).
       const daemonPath = join(projectRoot, 'dist', 'daemon.js');
       await execFileAsync(process.execPath, [
         '--test',
+        // Reads the UI artifacts, which only the author's UI build makes; this test bundles the daemon alone.
+        '--test-skip-pattern=retains the portable production reference package contract',
         'test/index.test.mjs',
       ], { cwd: projectRoot });
 

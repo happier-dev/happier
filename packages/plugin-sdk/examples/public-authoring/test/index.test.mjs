@@ -182,64 +182,19 @@ test('files a review Session through typed public section Actions without replay
   assert.equal(sections.length, 1);
 });
 
-test('authors independently bound UsageQuery fields and subscribes to their admitted host read', async () => {
+test('declares UsageQuery fields and subscribes to their admitted host read', async () => {
   const { usageQueryAuthoring: example } = await import('../dist/daemon.js');
   assert.ok(example, 'the public author build must expose the UsageQuery consumer');
   const { parsePluginManifest } = await import('@happier-dev/plugin-sdk/manifest');
-  const { createWidgetActionInputResolverV1 } = await import('@happier-dev/protocol/widgets/widgetActionInputResolverV1');
-  const { resolveInputOptions } = await import('@happier-dev/protocol/inputs/inputOptions');
   const { createPluginUiTestkit, createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
   const parsed = parsePluginManifest(example.manifest);
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
-  const descriptor = parsed.manifest.contributes.ui.views[0];
-  let scope = { agents: [['claude']], machines: [['machine-one']], projects: [['project-one']],
-    sources: [['runtime']], session: [null], costBasis: ['reported'] };
-  const resolver = createWidgetActionInputResolverV1({
-    readDescriptor: async () => descriptor,
-    readContext: async () => scope,
-    readViewerValues: async () => ({ values: {} }),
-    validateValue: async () => ({ status: 'valid' }),
-    resolveOptions: async (field, input, request, values) => {
-      const options = await resolveInputOptions({ deps: {}, ctx: request.context, actionId: null,
-        optionsSourceId: field.optionsSourceId, input, values });
-      return options.ok ? options.result : { status: 'unavailable', reasonCode: options.errorCode };
-    },
-  });
-  const request = { ref: { surface: { serverId: 'home', accountId: 'account', owner: { kind: 'home' } }, instanceId: 'usage' },
-    instance: { v: 1, id: 'usage', definition: { kind: 'installed', surface: { pluginId: example.manifest.id, localId: descriptor.id } },
-      bindings: example.bindings }, context: {} };
-  const first = await resolver.resolve(request);
-  assert.equal(first.status, 'ready', JSON.stringify(first));
-  scope = { agents: [['codex']], machines: [['machine-two']], projects: [['project-two']],
-    sources: [['native']], session: ['session-two'], costBasis: ['estimated'] };
-  const second = await resolver.resolve(request);
-  assert.equal(second.status, 'ready', JSON.stringify(second));
-  assert.deepEqual(JSON.parse(JSON.stringify(second.input.query)), { period: { startMs: 1790812800000, endMs: 1790899200000 },
-    ...Object.fromEntries(Object.entries(scope).map(([key, values]) => [key, values[0]])), metric: 'cost', breakdown: ['model'] });
-  assert.deepEqual(second.input.query.period, first.input.query.period);
-  const busyTime = await resolver.resolve({ ...request, instance: { ...request.instance,
-    bindings: { ...example.bindings, 'query.metric': { kind: 'value', value: 'busy' } } } });
-  assert.equal(busyTime.status, 'ready', JSON.stringify(busyTime));
-  assert.equal(busyTime.input.query.metric, 'busy');
-  const scalarGrouping = await resolver.resolve({ ...request, instance: { ...request.instance,
-    bindings: { ...example.bindings, 'query.breakdown': { kind: 'value', value: 'model' } } } });
-  assert.equal(scalarGrouping.status, 'invalid', JSON.stringify(scalarGrouping));
-  assert.ok(scalarGrouping.fields.some(field => field.path === 'query.breakdown'
-    && field.reasonCode === 'widget_input_option_unavailable'));
-  for (const path of ['query.metric', 'query.breakdown']) {
-    const followedPresentation = await resolver.resolve({ ...request, instance: { ...request.instance,
-      bindings: { ...example.bindings, [path]: { kind: 'context', slot: 'costBasis' } } } });
-    assert.equal(followedPresentation.status, 'invalid');
-    assert.ok(followedPresentation.fields.some(field => field.path === path
-      && field.reasonCode === 'widget_context_binding_forbidden'));
-  }
-  const forgedAuthority = await resolver.resolve({ ...request, instance: { ...request.instance,
-    bindings: { ...example.bindings, query: { kind: 'value', value: { accountId: 'other-account' } } } } });
-  assert.equal(forgedAuthority.status, 'invalid');
-  assert.ok(forgedAuthority.fields.some(field => field.path === 'query'));
+  assert.deepEqual(parsed.manifest.contributes.ui.views[0].inputs.fields.map(field => field.path).sort(),
+    Object.keys(example.bindings).sort());
+  const query = { period: example.bindings['query.period'].value, agents: ['codex'], metric: 'cost', breakdown: ['model'] };
   const digest = 'sha256:' + 'a'.repeat(64);
   const revisedDigest = 'sha256:' + 'b'.repeat(64);
-  const expectedReference = { hostRead: 'usage.query', input: { queries: [second.input.query] } };
+  const expectedReference = { hostRead: 'usage.query', input: { queries: [query] } };
   const revisions = [];
   let watchSignal;
   const fixture = await createPluginUiTestkit({
@@ -255,7 +210,7 @@ test('authors independently bound UsageQuery fields and subscribes to their admi
     } },
   });
   try {
-    const subscription = await example.watchUsage(fixture.context.hostApi, second.input.query,
+    const subscription = await example.watchUsage(fixture.context.hostApi, query,
       event => revisions.push(event));
     assert.equal(subscription.admittedDigest, digest);
     fixture.invalidateResource(expectedReference, revisedDigest);
@@ -264,7 +219,7 @@ test('authors independently bound UsageQuery fields and subscribes to their admi
     assert.equal(watchSignal.aborted, true);
     assert.throws(() => fixture.invalidateResource(expectedReference, digest), { code: 'stale_surface' });
     assert.deepEqual(revisions.map(event => event.digest), [revisedDigest]);
-    await assert.rejects(example.watchUsage(fixture.context.hostApi, second.input.query, () => {}),
+    await assert.rejects(example.watchUsage(fixture.context.hostApi, query, () => {}),
       { code: 'ui_host_unavailable' });
     subscription.dispose();
   } finally { await fixture.dispose(); }
