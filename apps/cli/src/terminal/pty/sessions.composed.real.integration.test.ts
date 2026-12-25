@@ -173,6 +173,7 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
         // fd1/2. The relay then correctly retains finite custody while draining;
         // release the child before awaiting that carrier, not the reverse.
         await expect.poll(() => isPidAlive(parentPid!)).toBe(false);
+        await expect.poll(() => probeProcessGroupLiveness(parentPid!)).toBe('absent');
         expect({ rootAlive: isPidAlive(parentPid!), childAlive: isPidAlive(descendantPid!),
           carrierAlive: carrierPids.map(isPidAlive), carrierExitReported,
           rootGroup: probeProcessGroupLiveness(parentPid!), finiteHeld: manager.isFiniteHeld(accepted.terminalId),
