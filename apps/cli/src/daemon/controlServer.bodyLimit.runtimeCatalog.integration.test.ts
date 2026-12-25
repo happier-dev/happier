@@ -57,7 +57,7 @@ describe('createDaemonControlApp /session-started body limit', () => {
 
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual({ status: 'ok' });
-            expect(onHappySessionWebhook).toHaveBeenCalledWith('test-session-large', metadata);
+            expect(onHappySessionWebhook).toHaveBeenCalledWith('test-session-large', metadata, undefined, undefined, null);
         } finally {
             await app.close();
         }
@@ -103,6 +103,7 @@ describe('createDaemonControlApp /session-started body limit', () => {
                 metadata,
                 undefined,
                 sessionCreationOutcome,
+                null,
             );
         } finally {
             await app.close();
@@ -236,7 +237,7 @@ describe('createDaemonControlApp /session-started body limit', () => {
                 signal: expect.any(AbortSignal),
             });
             expect(onHappySessionWebhook).toHaveBeenCalledOnce();
-            expect(onHappySessionWebhook).toHaveBeenCalledWith('session-takeover', metadata);
+            expect(onHappySessionWebhook).toHaveBeenCalledWith('session-takeover', metadata, undefined, undefined, null);
         } finally {
             await app.close();
         }

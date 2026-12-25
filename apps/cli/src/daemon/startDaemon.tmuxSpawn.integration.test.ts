@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Exercise direct launch on a host outside the finite jobs slice.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) =>
+      args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/user.slice/session.scope\n') : actual.readFile(...args),
+  };
+});
+
 vi.mock('@/utils/spawnHappyCLI', () => {
   return {
     buildHappyCliSubprocessLaunchSpec: vi.fn((args: string[], options?: {
@@ -38,8 +48,8 @@ describe('daemon tmux spawn config', () => {
   const originalPath = process.env.PATH;
 
   beforeEach(() => {
-    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/dev/null');
-    vi.stubEnv('XDG_RUNTIME_DIR', '');
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', undefined);
+    vi.stubEnv('XDG_RUNTIME_DIR', '/dev/null');
   });
 
   afterEach(() => {

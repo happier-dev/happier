@@ -9,7 +9,10 @@ import type { RuntimeAuthRecoveryScheduleResult } from './connectedServices/runt
 import { createDaemonControlApp } from './controlServer';
 import { authorizeConnectedServiceRuntimeAuthFailureSource } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from './connectedServices/connectedServiceChildEnvironment';
+import { buildRuntimeAuthRecoveryKey } from './connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+
+const codexServiceId = 'happier.agent.codex/openai-codex';
 
 function createScheduledRuntimeAuthRecoveryResult(
     overrides?: Partial<Extract<RuntimeAuthRecoveryScheduleResult, { status: 'scheduled' }>>,
@@ -153,7 +156,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
       }));
       expect(handleConnectedServiceRuntimeAuthFailure).toHaveBeenCalledWith(expect.objectContaining({
         classification: exactClassification,
-        interruptedOriginId: 'runtime-auth-report:live-binding',
+        interruptedOriginId: 'runtime-auth-attempt:live-binding',
         sourceAuthorization,
       }));
     } finally {
@@ -470,7 +473,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 refreshAttemptId: 'codex-refresh-attempt-route',
                 selection: {
                     kind: 'profile',
-                    serviceId: 'openai-codex',
+                    serviceId: codexServiceId,
                     profileId: 'work',
                 },
                 planType: 'plus',
@@ -537,11 +540,14 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             });
             expect(handleConnectedServiceRuntimeAuthFailure).toHaveBeenCalledWith({
                 sessionId: 'sess_1',
+                interruptedOriginId: buildRuntimeAuthRecoveryKey({
+                    sessionId: 'sess_1', serviceId: codexServiceId, profileId: 'primary', groupId: 'main',
+                }),
                 switchesThisTurn: 0,
                 resumePromptMode: 'custom',
                 classification: expect.objectContaining({
                     kind: 'usage_limit',
-                    serviceId: 'openai-codex',
+                    serviceId: codexServiceId,
                     groupId: 'main',
                 }),
             });
@@ -712,7 +718,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             expect(response.statusCode).toBe(200);
             const expectedClassification = expect.objectContaining({
                 kind: 'usage_limit',
-                serviceId: 'openai-codex',
+                serviceId: codexServiceId,
                 profileId: 'primary',
                 groupId: 'main',
                 providerLimitId: null,
@@ -729,6 +735,9 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             });
             expect(handleConnectedServiceRuntimeAuthFailure).toHaveBeenCalledWith({
                 sessionId: 'sess_sanitize',
+                interruptedOriginId: buildRuntimeAuthRecoveryKey({
+                    sessionId: 'sess_sanitize', serviceId: codexServiceId, profileId: 'primary', groupId: 'main',
+                }),
                 switchesThisTurn: 1,
                 classification: expectedClassification,
                 resumePromptMode: 'standard',
@@ -825,7 +834,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             expect(beginClassifiedFailure).toHaveBeenCalledWith({
                 sessionId: 'sess_claude_group',
                 switchesThisTurn: 0,
-                classification: expect.objectContaining(classification),
+                classification: expect.objectContaining({ ...classification, serviceId: 'happier.agent.claude/claude-subscription' }),
                 resumePromptMode: 'off',
             });
             expect(handleConnectedServiceRuntimeAuthFailure).toHaveBeenCalledOnce();
@@ -972,7 +981,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                     failurePhase: 'handler',
                     routedThroughFsm: false,
                     sessionId: 'sess_1',
-                    serviceId: 'openai-codex',
+                    serviceId: codexServiceId,
                     kind: 'usage_limit',
                 }),
             );
@@ -1062,7 +1071,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                         code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.recoveryRetryScheduled,
                         failurePhase: 'runtime_auth_recovery',
                         source: 'runtime_auth_recovery',
-                        serviceId: 'openai-codex',
+                        serviceId: codexServiceId,
                         profileId: 'primary',
                         groupId: 'main',
                         retryable: true,
@@ -1074,7 +1083,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                     transcriptEvent: expect.objectContaining({
                         type: 'connected-service-runtime-auth-recovery',
                         status: 'retry_scheduled',
-                        serviceId: 'openai-codex',
+                        serviceId: codexServiceId,
                         profileId: 'primary',
                         groupId: 'main',
                         nextRetryAtMs: 2_000,
@@ -1085,7 +1094,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             expect(runtimeAuthRecoveryScheduler.enqueueHandlerFailure).toHaveBeenCalledWith({
                 sessionId: 'sess_1',
                 switchesThisTurn: 2,
-                classification: expect.objectContaining({ kind: 'usage_limit', serviceId: 'openai-codex' }),
+                classification: expect.objectContaining({ kind: 'usage_limit', serviceId: codexServiceId }),
                 error: expect.any(Error),
             });
         } finally {
@@ -1196,25 +1205,27 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 payload,
             });
 
+            expect(applyResponse.statusCode).toBe(200);
+            expect(successResponse.statusCode).toBe(200);
             expect(applyResponse.json()).toMatchObject({
                 ok: true,
                 result: {
                     status: 'recovery_retry_scheduled',
                     recovery: { status: 'scheduled', retryable: true, nextRetryAtMs: 2_500 },
-                    uxDiagnostic: expect.objectContaining({
+                    uxDiagnostic: {
                         code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.recoveryRetryScheduled,
                         failurePhase: 'runtime_auth_recovery',
                         source: 'runtime_auth_recovery',
-                    }),
-                    transcriptEvent: expect.objectContaining({
+                    },
+                    transcriptEvent: {
                         type: 'connected-service-runtime-auth-recovery',
                         status: 'retry_scheduled',
-                        serviceId: 'openai-codex',
+                        serviceId: codexServiceId,
                         profileId: 'primary',
                         groupId: 'main',
                         nextRetryAtMs: 2_500,
                         terminal: false,
-                    }),
+                    },
                     originalResult: {
                         status: 'switch_attempted',
                         result: { status: 'apply_failed' },
@@ -1225,7 +1236,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 sessionId: 'sess_1',
                 switchesThisTurn: 0,
                 expectedAttemptId: 'runtime-auth-attempt:hot-apply',
-                classification: expect.objectContaining({ serviceId: 'openai-codex' }),
+                classification: expect.objectContaining({ serviceId: codexServiceId }),
                 result: expect.objectContaining({ status: 'switch_attempted' }),
             });
             expect(successResponse.json()).toMatchObject({
@@ -1237,10 +1248,11 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             });
             expect(runtimeAuthRecoveryScheduler.markAwaitingProviderOutcomeProofByKey).toHaveBeenCalledWith({
                 sessionId: 'sess_1',
-                serviceId: 'openai-codex',
+                serviceId: codexServiceId,
                 profileId: 'primary',
                 groupId: 'main',
-                expectedAttemptId: expect.any(String),
+                failingAccessTokenFingerprint: null,
+                expectedAttemptId: 'runtime-auth-attempt:hot-apply',
                 result: expect.objectContaining({
                     status: 'switch_attempted',
                     result: expect.objectContaining({ status: 'switched' }),
@@ -1254,7 +1266,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
     });
 
     it('preserves apply failure results when durable apply recovery scheduling fails', async () => {
-        const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const handleConnectedServiceRuntimeAuthFailure = vi.fn(async () => ({
             status: 'switch_attempted',
             result: {
@@ -1335,20 +1347,19 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                     },
                 },
             });
-            expect(debugSpy).toHaveBeenCalledWith(
+            expect(warnSpy).toHaveBeenCalledWith(
                 '[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after apply failure',
                 expect.objectContaining({ sessionId: 'sess_1' }),
             );
             expect(runtimeAuthRecoveryScheduler.enqueueHandlerFailure).not.toHaveBeenCalled();
         } finally {
-            debugSpy.mockRestore();
+            warnSpy.mockRestore();
             await app.close();
         }
     });
 
     it('returns typed handler failures when durable handler recovery scheduling also fails', async () => {
         const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
         const handleConnectedServiceRuntimeAuthFailure = vi.fn(async () => {
             throw new Error('switch coordinator crashed');
         });
@@ -1415,7 +1426,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                     errorCode: 'unexpected_error',
                 },
             });
-            expect(debugSpy).toHaveBeenCalledWith(
+            expect(warnSpy).toHaveBeenCalledWith(
                 '[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after handler failure',
                 expect.objectContaining({ sessionId: 'sess_1' }),
             );
@@ -1424,7 +1435,6 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 expect.objectContaining({ resultStatus: 'recovery_handler_failed' }),
             );
         } finally {
-            debugSpy.mockRestore();
             warnSpy.mockRestore();
             await app.close();
         }
@@ -1505,10 +1515,11 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             expect(runtimeAuthRecoveryScheduler.markSucceededByKey).not.toHaveBeenCalled();
             expect(runtimeAuthRecoveryScheduler.markAwaitingProviderOutcomeProofByKey).toHaveBeenCalledWith({
                 sessionId: 'sess_1',
-                serviceId: 'openai-codex',
+                serviceId: codexServiceId,
                 profileId: 'primary',
                 groupId: 'main',
-                expectedAttemptId: expect.any(String),
+                failingAccessTokenFingerprint: null,
+                expectedAttemptId: 'runtime-auth-attempt:credential-refresh',
                 result: {
                     status: 'credential_refreshed',
                     serviceId: 'openai-codex',
@@ -1674,10 +1685,11 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
             });
             expect(runtimeAuthRecoveryScheduler.markAwaitingProviderOutcomeProofByKey).toHaveBeenCalledWith({
                 sessionId: 'sess_1',
-                serviceId: 'openai-codex',
+                serviceId: codexServiceId,
                 profileId: 'primary',
                 groupId: 'main',
-                expectedAttemptId: expect.any(String),
+                failingAccessTokenFingerprint: null,
+                expectedAttemptId: 'runtime-auth-attempt:restart-requested',
                 result: expect.objectContaining({
                     status: 'switch_attempted',
                     result: expect.objectContaining({ action: 'restart_requested' }),
@@ -1878,7 +1890,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 },
             });
             expect(handleConnectedServiceQuotaRecoveryCreditConsume).toHaveBeenCalledWith({
-                serviceId: 'openai-codex',
+                serviceId: codexServiceId,
                 profileId: 'primary',
                 idempotencyKey: 'consume:sess_1:credit-1',
                 providerCreditId: 'credit-1',
