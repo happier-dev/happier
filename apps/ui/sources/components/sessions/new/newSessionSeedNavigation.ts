@@ -11,8 +11,8 @@ export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'cre
     navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
     isCurrent?: () => boolean;
-    /** Waiting messages of the source Session the caller puts into the draft. */
-    carriedPendingMessages?: import('@/utils/sessions/tempDataStore').NewSessionData['carriedPendingMessages'];
+    /** The draft is the source Session going on: to the person it is the same Session. */
+    continuation?: Readonly<{ waiting?: NonNullable<NewSessionDraft['continuedSession']>['waiting'] }>;
 }>;
 
 type NewSessionSeedNavigationInput = Parameters<SeedAndOpenNewSessionInput['navigateToNewSession']>[0];
@@ -53,7 +53,6 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     seed: unknown;
     configurationDraft?: NewSessionDraft;
     teamModelSeed?: NewSessionTeamModelSeed;
-    sourceContextHandoff?: Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0]['sourceContextHandoff'];
     presentation?: SessionAuthoringPresentation;
     afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
@@ -75,7 +74,6 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
         ]);
         const outcome = seedAndOpenNewSession({
             seed: params.seed,
-            ...(params.sourceContextHandoff ? { sourceContextHandoff: params.sourceContextHandoff } : {}),
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),

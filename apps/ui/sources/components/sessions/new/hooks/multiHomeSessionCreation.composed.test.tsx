@@ -4132,7 +4132,6 @@ describe('multi-Home Session creation composition', () => {
         const { createSessionFixture } = await import('@/dev/testkit');
         const { openSessionForkStrategyFlow } = await import('@/components/sessions/fork/openSessionForkStrategyFlow');
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-        const { peekTempData } = await import('@/utils/sessions/tempDataStore');
         const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         retirePresentationNotice();
@@ -4192,11 +4191,9 @@ describe('multi-Home Session creation composition', () => {
         if (!draftId) throw new Error('Configure did not open a durable draft');
         expect(readNewSessionDraftFromRepository({ scope: { serverId: homeBScopeId, accountId: 'account-b' }, draftId }))
             .toMatchObject({ selectedPath: '/source/home-b', selectedMachineId: 'machine-b' });
-        const { dataId } = routeBoundary.params;
-        if (typeof dataId !== 'string') throw new Error('Configure did not carry its source-context recipe');
-        expect(peekTempData(dataId)).toMatchObject({ sourceContext: {
-            forkPoint: expectedCutoff === undefined ? { type: 'latest' } : { type: 'seq', upToSeqInclusive: expectedCutoff },
-        } });
+        expect(readNewSessionDraftFromRepository({ scope: { serverId: homeBScopeId, accountId: 'account-b' }, draftId })?.continuedSession)
+            .toEqual({ sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: source.id,
+                forkPoint: expectedCutoff === undefined ? { type: 'latest' } : { type: 'seq', upToSeqInclusive: expectedCutoff } } });
         if (sourceMessageRole === 'user') {
             expect(readNewSessionDraftFromRepository({ scope: { serverId: homeBScopeId, accountId: 'account-b' }, draftId }))
                 .toMatchObject({ input: 'Editable source prompt' });

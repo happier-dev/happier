@@ -1,4 +1,5 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
+import { SessionPendingWithdrawReasonV1Schema } from "@happier-dev/protocol/sessions/control/pendingWithdrawV1";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -1051,7 +1052,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                ...(withdraw ? { body: z.strictObject({}) } : {}),
+                ...(withdraw ? { body: z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) }) } : {}),
             },
             config: {
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
@@ -1061,7 +1062,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         handler: async (request, reply) => {
             const { sessionId, localId } = request.params;
             const res = await deletePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId,
-                ...(withdraw ? { withdraw: true } : {}) });
+                ...(withdraw ? { withdraw: true, withdrawReason: request.body?.reason } : {}) });
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });

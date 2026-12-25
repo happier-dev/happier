@@ -201,12 +201,13 @@ describe('source Session authoring Action', () => {
         if (opened.kind !== 'opened') throw new Error('Draft did not open');
         expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).toMatchObject({
             input: 'Restore this question', selectedProfileId: 'chosen-profile', selectedPath: '/repo',
+            continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'source', forkPoint: { type: 'latest' } } },
         });
         const { buildNewSessionAuthoringDraftFromPersistedDraft } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const persisted = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
         if (!persisted) throw new Error('Missing admitted draft');
         expect(buildNewSessionAuthoringDraftFromPersistedDraft(persisted).connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
-        expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: expect.objectContaining({ draftId: opened.draftId, dataId: expect.any(String) }) });
+        expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: expect.objectContaining({ draftId: opened.draftId }) });
         const managed = await createFrontDoorActionExecute()('session.authoring.open', {
             sourceSession: { serverId: scope.serverId, sessionId: 'source' },
             seed: { directoryIntent: { kind: 'managed' } },

@@ -54,6 +54,23 @@ describe('pending withdrawal custody', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
     });
 
+    it('says why it takes a message back, and still takes it back from a Home that knows no reason', async () => {
+        const bodies: unknown[] = [];
+        const withdraw = (olderHome: boolean) => deletePendingMessageV2({
+            sessionId, pendingId: 'pending-row', outboxScope, withdraw: true, withdrawReason: 'moved_to_new_session',
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+                bodies.push(body);
+                return olderHome && 'reason' in body ? Response.json({ error: 'invalid-params' }, { status: 400 })
+                    : Response.json({ ok: true, outcome: 'removed' });
+            },
+        });
+        expect(await withdraw(false)).toBe('removed');
+        expect(bodies.splice(0)).toEqual([{ reason: 'moved_to_new_session' }]);
+        expect(await withdraw(true)).toBe('removed');
+        expect(bodies).toEqual([{ reason: 'moved_to_new_session' }, {}]);
+    });
+
     it.each(['already_delivered', 'delivery_unknown', undefined] as const)(
         'does not turn %s custody into a removed message', async (outcome) => {
             const result = await deletePendingMessageV2({

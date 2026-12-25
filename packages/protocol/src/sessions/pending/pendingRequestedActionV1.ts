@@ -4,7 +4,7 @@ import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
-import { SessionPendingWithdrawInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
+import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../messages/sessionStoredMessageContent.js';
 import type { PendingProviderAction } from './pendingProviderAction.js';
 
@@ -38,7 +38,7 @@ export const PendingRequestedActionV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const PendingRequestedActionV1StoredSchema = createStoredReadSchema(PendingRequestedActionV1Schema);
 
-export const PendingResetStartSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(SessionPendingWithdrawInputV1Schema, { targetExecutionRunId: true }), {
+export const PendingResetStartSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(SessionPendingMessageInputV1Schema, { targetExecutionRunId: true }), {
   reset: PendingResetStartBindingV1Schema,
   // Absence binds existing custody; presence admits one new input, already
   // sealed in the Session's canonical Pending envelope, with no ordinary-send state.
@@ -46,12 +46,12 @@ export const PendingResetStartSetInputV1Schema = lazyZodSchema(() => (<T extends
     usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
     targetMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))) })),
 })));
-export const PendingResetStartCancelInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionPendingWithdrawInputV1Schema, { targetExecutionRunId: true })));
+export const PendingResetStartCancelInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionPendingMessageInputV1Schema, { targetExecutionRunId: true })));
 /** Existing-row intent/rearm only; reset holds keep their witnessed admission Action. */
 export const SessionPendingActionSetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  sessionId: SessionPendingWithdrawInputV1Schema.shape.sessionId,
-  localId: SessionPendingWithdrawInputV1Schema.shape.localId,
-  serverId: SessionPendingWithdrawInputV1Schema.shape.serverId,
+  sessionId: SessionPendingMessageInputV1Schema.shape.sessionId,
+  localId: SessionPendingMessageInputV1Schema.shape.localId,
+  serverId: SessionPendingMessageInputV1Schema.shape.serverId,
   requestedAction: PendingOrdinaryRequestedActionV1Schema,
   resumeWhenAvailable: z.optional(z.boolean()),
 }));

@@ -108,7 +108,8 @@ import {
 } from '@/utils/errors/daemonUnavailableAlert';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { moveSessionApprovalConsentsOnContinue, removeCarriedPendingMessages } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
+import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
+import { takeOutWaitingMessages } from '@/components/sessions/new/sourceContext/takeOutWaitingMessages';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
@@ -633,10 +634,6 @@ export function useCreateNewSession(params: Readonly<{
      * The UI never retries without it.
      */
     sourceContext?: SessionSpawnSourceContextV1 | null;
-    /** Continue after a failed resume: the source Session whose approval rows move to the child. */
-    continuationSourceSessionId?: string | null;
-    /** The draft's first message was waiting in this Session; it leaves there once the new Session accepted it. */
-    carriedPendingMessages?: Readonly<{ sessionId: string; localIds: readonly string[] }> | null;
     /** Canonical Temporary-computer activation owner. Automation never reaches this callback. */
     temporaryComputerLaunch?: (
         submission: NonNullable<HandleCreateSessionOptions['temporaryComputerSubmission']>,
@@ -944,11 +941,13 @@ export function useCreateNewSession(params: Readonly<{
         const typedSessionName = current.getSessionName?.() ?? current.authoringDraft?.sessionName;
         const submittedSessionName = typedSessionName || (opts?.initialTitle ?? typedSessionName);
         const submittedPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
-        const settleCarriedPendingMessages = (): void => {
-            const scope = current.draftScope;
-            if (!current.carriedPendingMessages || !scope || !submittedPrompt.trim()) return;
-            fireAndForget(removeCarriedPendingMessages({ scope, ...current.carriedPendingMessages }),
-                { tag: 'newSession.continuation.waitingMessages' });
+        // The draft holds what it takes out of the Session it continues, so its latest words are saved first.
+        const waitingMessagesLeftSource = async (): Promise<boolean> => {
+            const { draftScope: scope, draftId } = current;
+            if (!scope || !draftId || !submittedPrompt.trim()) return true;
+            current.flushComposerInput?.();
+            current.flushAuthoringDraft?.();
+            return takeOutWaitingMessages({ scope, draftId });
         };
         const submittedInstructionsDraft = current.getInstructionsDraft
             ? current.getInstructionsDraft() : current.authoringDraft?.instructionsDraft;
@@ -1135,6 +1134,11 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 accountRetirement = account.accountLifetime.onRetire(() => cancellation.abort());
+                if (!createsMachineOnly && !cancelled.signal.aborted && !await waitingMessagesLeftSource()) {
+                    progress({ kind: 'idle' });
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
                 const prewarm = prewarmRef.current;
                 const warmed = prewarm ? await prewarm.resumeForSend() : null;
                 if (!isCurrent()) return;
@@ -1462,6 +1466,10 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 const capturedDraftId = current.draftId;
                 if (!capturedDraftId) throw new Error('runner_creator_draft_unavailable');
+                if (!await waitingMessagesLeftSource()) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
                 await prepareSubmittedInstructions();
                 if (!current.prepareTemporaryComputerLaunchDraft) {
                     if (!areServerAccountScopesEqual(sourceDraftScope, capturedTargetScope)) {
@@ -1581,7 +1589,6 @@ export function useCreateNewSession(params: Readonly<{
                             await completion.complete();
                             launchAttempt = markNewSessionLaunchAttemptComplete(launchAttempt);
                             submittedLaunch.attempt(null);
-                            settleCarriedPendingMessages();
                             reportAfterCreatedSettlement({ status: 'accepted', sessionId });
                         } catch (error) {
                             launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
@@ -1721,6 +1728,11 @@ export function useCreateNewSession(params: Readonly<{
             // Autosave may still hold a debounced selection snapshot. Commit
             // exactly what Send admitted before any asynchronous handoff or
             // capture, so reopening and clearing refer to that same authoring.
+            if (!await waitingMessagesLeftSource()) {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                current.setIsCreating(false);
+                return;
+            }
             current.flushComposerInput?.();
             current.flushAuthoringDraft?.();
             const submittedIntent = admitLaunchIntent();
@@ -1859,7 +1871,7 @@ export function useCreateNewSession(params: Readonly<{
                         });
                     const creationKey = buildManualSessionCreationKey(attempt.attemptId);
                     const input = (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
-                        && !current.authoringOrigin && !current.continuationSourceSessionId && !embeddedHost?.sideChatUiRouteV1
+                        && !current.authoringOrigin && !current.sourceContext?.continuation && !embeddedHost?.sideChatUiRouteV1
                         ? buildHomeCloudSessionSpawnFromAuthoringDraft({
                             draft: { ...homeCloudDraft, sessionName: submittedSessionName ?? undefined },
                             permissionMode: current.permissionMode,
@@ -2475,9 +2487,7 @@ export function useCreateNewSession(params: Readonly<{
                         initialMessage: initialMessageText || null,
                         initialStructuredInput: opts?.initialInputStructuredInput,
                         initialReviewComments: opts?.initialInputReviewComments,
-                        sourceContext: current.sourceContext ? { ...current.sourceContext,
-                            ...(current.continuationSourceSessionId ? { continuation: true as const } : {}),
-                        } : null,
+                        sourceContext: current.sourceContext ?? null,
                         agentInstallConsent,
                         secretReferenceOverlay,
                         managedCreation,
@@ -3076,9 +3086,10 @@ export function useCreateNewSession(params: Readonly<{
                             message: includeSummary,
                         });
                     }
-                    if (current.continuationSourceSessionId) {
+                    // Continue after a failed resume: to the person it is the same Session.
+                    if (current.sourceContext?.continuation) {
                         fireAndForget(moveSessionApprovalConsentsOnContinue({ scope: executionAccountScope,
-                            fromSessionId: current.continuationSourceSessionId, toSessionId: createdSessionId }),
+                            fromSessionId: current.sourceContext.sourceSessionId, toSessionId: createdSessionId }),
                             { tag: 'newSession.continuation.sessionApprovalConsents' });
                     }
                     const agentUpdate = actionResult.result.agentUpdate ?? managedAgentUpdate;
@@ -3461,7 +3472,6 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     launchedDraftCleared = isLaunchScopeStillCurrent();
                     await clearCompletedDraft(launchAttempt.attemptId);
-                    if (!initialInputWasNotAccepted) settleCarriedPendingMessages();
                     if (hasSeededPostCreateAction) handOffAdmittedLaunch();
                     if (opts?.onAfterCreatedSettled && isLaunchScopeStillActive()) {
                         reportAfterCreatedSettlement(initialInputWasNotAccepted

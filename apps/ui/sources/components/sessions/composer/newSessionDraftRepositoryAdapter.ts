@@ -156,6 +156,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(localState?.openedSetup === undefined ? {} : { openedSetup: localState.openedSetup }),
         ...(typeof sessionName === 'string' ? { sessionName } : {}),
         ...(initialSessionFacts ? { initialSessionFacts } : {}),
+        ...(authoring.continuedSession ? { continuedSession: authoring.continuedSession } : {}),
         ...(typeof memoryEnabled === 'boolean' ? { memoryEnabled } : {}),
         ...(localState?.isolationOverride === 'directly' ? { isolationOverride: localState.isolationOverride } : {}),
         ...(authoring.sessionPlacement === undefined ? {} : { sessionPlacement: authoring.sessionPlacement }),
@@ -350,6 +351,8 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         // Action name and launch edits are committed by their leaf control.
         actionDefault: live?.actionDefault ?? input.draft.actionDefault,
         creationReview: live?.creationReview,
+        // What a Send took out of the continued Session is written by it alone; an absent field is no write.
+        continuedSession: undefined,
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
         postCreateAction: live?.postCreateAction,
         // Removing the automation clears the saved one; a draft that never had one writes no automation field.
@@ -465,6 +468,18 @@ export function writeTemporaryComputerActivationRefToRepository(input: Readonly<
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
         { tag: 'newSessionDraftRepository.flush' },
     );
+}
+
+/** Writes only where the draft comes from, so a concurrent edit of anything else stays. */
+export function writeNewSessionContinuedSessionToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    continuedSession: NonNullable<NewSessionDraft['continuedSession']>;
+}>): void {
+    writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,
+        patch: { authoring: { continuedSession: input.continuedSession } }, materializationIntent: 'userEdit' });
+    fireAndForget(flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
+        { tag: 'newSessionDraftRepository.flush' });
 }
 
 /** Clear only the host-created pending Composer requests that were admitted. */

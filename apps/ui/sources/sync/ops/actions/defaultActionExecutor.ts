@@ -4239,14 +4239,14 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}), signal: context.signal,
       });
     },
-    sessionPendingWithdraw: async ({ sessionId, localId, serverId, targetExecutionRunId }) => {
+    sessionPendingWithdraw: async ({ sessionId, localId, serverId, targetExecutionRunId, reason }) => {
       accountContext?.assertCurrent();
       if (accountContext && serverId !== undefined
           && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
       }
       return { outcome: await sync.withdrawPendingMessage(sessionId, localId, {
-        serverId: accountContext?.serverId ?? serverId,
+        serverId: accountContext?.serverId ?? serverId, reason,
         ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}),
         ...(targetExecutionRunId ? { targetExecutionRunId } : {}),
       }) };

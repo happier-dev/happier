@@ -9870,6 +9870,17 @@ describe("pendingMessageService (shared sessions)", () => {
                 headers: { 'x-test-user-id': owner.id } });
             expect(legacy.statusCode).toBe(200);
             expect(legacy.json()).not.toHaveProperty('outcome');
+            // A message its sender took along into a new Session isn't a failed one here, whatever it had waited for.
+            const movedId = `moved-${randomUUID()}`;
+            await enqueuePendingMessage({ ...request, localId: movedId, ciphertext: 'moved-original' });
+            await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
+            await createCommittedTranscriptMessage({ sessionId: session.id, localId: movedId, seq: 5, messageRole: 'user', ciphertext: 'moved-original' });
+            await blockPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId: movedId, reason: 'provider_rejected_before_acceptance' });
+            const moved = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/${movedId}/withdraw`,
+                headers: { 'x-test-user-id': owner.id }, payload: { reason: 'moved_to_new_session' } });
+            expect(moved.json()).toMatchObject({ ok: true, outcome: 'removed' });
+            expect((await db.sessionMessage.findFirstOrThrow({ where: { sessionId: session.id, localId: movedId } })).deliveryResolution)
+                .toEqual({ notDelivered: { reason: 'moved_to_new_session' } });
         });
     });
 

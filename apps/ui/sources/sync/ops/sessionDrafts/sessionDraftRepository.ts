@@ -811,6 +811,9 @@ function hasNewSessionAuthoredContent(document: unknown): boolean {
     if (identity && typeof identity === 'object' && ('bot' in identity || 'createdAsBot' in identity)) return true;
     const promptStack = value('promptStack');
     if (Array.isArray(promptStack) && promptStack.length > 0) return true;
+    // The history of another Session comes along only because the person asked for it.
+    const continued = value('continuedSession');
+    if (isRecord(continued) && continued.historyRemoved !== true) return true;
     // A Runner package already exists for this draft; losing the reference would strand it.
     if (value('temporaryComputerActivationRef') != null) return true;
     // An Automation definition is authored content, not a resolved default.

@@ -183,6 +183,8 @@ export interface NewSessionDraft {
     input: string;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
+    /** The Session this one continues, and the waiting messages of it that this draft holds. */
+    continuedSession?: SessionAuthoringValueV1['continuedSession'];
     sessionPlacement?: SessionAuthoringValueV1['sessionPlacement'];
     memoryEnabled?: boolean;
     /** One-Session "run directly this time" override; device-local (see newSessionDraftLocalState). */

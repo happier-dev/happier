@@ -2441,25 +2441,19 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('includes the source-context recipe in the launch attempt identity', async () => {
-        searchParamsState.value = { dataId: 'source-context-seed' };
         const sourceContext = {
             v: 1,
             kind: 'session_replay',
             sourceSessionId: 'session-source',
             forkPoint: { type: 'seq', upToSeqInclusive: 12 },
         } as const;
-        tempSessionDataState.value = {
-            sourceContext,
-            sourceContextServerId: 'server-a',
-            carriedPendingMessages: { localIds: ['waiting-a'], someStay: false },
-        };
-
-        await renderNewSessionScreenModel(() => {});
+        const draft: { continuedSession?: unknown } = persistedDraft;
+        draft.continuedSession = { sourceContext };
+        try { await renderNewSessionScreenModel(() => {}); } finally { delete draft.continuedSession; }
 
         const signature = JSON.parse(String(useCreateNewSessionArgsRef.current?.launchIntentSignature));
         expect(signature.sourceContext).toEqual(sourceContext);
-        expect(useCreateNewSessionArgsRef.current).toMatchObject({
-            carriedPendingMessages: { sessionId: 'session-source', localIds: ['waiting-a'] } });
+        expect(useCreateNewSessionArgsRef.current).toMatchObject({ sourceContext });
     });
 
     it('retains launch identity through attempt persistence and reads live typed intent before another render', async () => {

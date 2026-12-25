@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -51,6 +52,8 @@ const SOURCE_CONTEXT = {
     forkPoint: { type: 'seq', upToSeqInclusive: 12 },
 } as const;
 
+const DRAFT = { scope: { serverId: 'server_1', accountId: 'account_1' }, draftId: 'draft_1' };
+
 let previousState: ReturnType<typeof storage.getState>;
 beforeEach(() => {
     previousState = storage.getState();
@@ -69,12 +72,15 @@ afterEach(async () => {
 
 describe('useNewSessionSourceContext', () => {
     it('says that messages which could not move stay in the source Session', async () => {
-        const seed = { sourceContext: SOURCE_CONTEXT, sourceContextServerId: 'server_1' };
-        const harness = await renderHook(({ someStay }: { someStay: boolean }) => useNewSessionSourceContext({
-            seed: { ...seed, carriedPendingMessages: { localIds: ['a'], someStay } }, targetServerId: 'server_1' }), { initialProps: { someStay: true } });
+        const harness = await renderHook(({ someStay, takenOut }: { someStay: boolean; takenOut?: true }) => useNewSessionSourceContext({
+            ...DRAFT, continued: { sourceContext: { ...SOURCE_CONTEXT, continuation: true }, waiting: { someStay, messages: [{ localId: 'a', text: 'a', takenOut }] } },
+            targetServerId: 'server_1' }), { initialProps: { someStay: true } });
         expect(harness.getCurrent().carriedOver).toContain('session.sourceContext.someWaitingStay:{"session":"Refactor the fork modal"}');
-        await harness.rerender({ someStay: false });
+        expect(harness.getCurrent().carriedOver).not.toContain('movedHere');
+        // A start that failed after the message left: the form says where it is now.
+        await harness.rerender({ someStay: false, takenOut: true });
         expect(harness.getCurrent().carriedOver).not.toContain('someWaitingStay');
+        expect(harness.getCurrent().carriedOver).toContain('session.sourceContext.movedHere:{"session":"Refactor the fork modal"}');
         await harness.unmount();
     });
 
@@ -86,7 +92,7 @@ describe('useNewSessionSourceContext', () => {
             sessionListRowsByServerId: { 'source-b': { parent_1: buildSessionListRenderableFromSession(sourceB) } },
         });
         const harness = await renderHook(({ serverId }: { serverId: string }) => useNewSessionSourceContext({
-            seed: { sourceContext: SOURCE_CONTEXT, sourceContextServerId: serverId },
+            ...DRAFT, scope: { ...DRAFT.scope, serverId }, continued: { sourceContext: SOURCE_CONTEXT },
             targetServerId: serverId,
         }), { initialProps: { serverId: 'source-b' } });
 
@@ -102,7 +108,7 @@ describe('useNewSessionSourceContext', () => {
 
     it('carries no continuation for an ordinary new Session', async () => {
         const harness = await renderHook(() => useNewSessionSourceContext({
-            seed: null,
+            ...DRAFT, continued: undefined,
             targetServerId: 'server_1',
         }));
         expect(harness.getCurrent().sourceContext).toBeNull();
@@ -110,9 +116,9 @@ describe('useNewSessionSourceContext', () => {
         expect(harness.getCurrent().serverMismatch).toBe(false);
     });
 
-    it('produces both halves of the removable chip from the one-shot seed', async () => {
+    it('produces both halves of the removable chip', async () => {
         const harness = await renderHook(() => useNewSessionSourceContext({
-            seed: { sourceContext: SOURCE_CONTEXT as any, sourceContextServerId: 'server_1' },
+            ...DRAFT, continued: { sourceContext: { ...SOURCE_CONTEXT, continuation: true } },
             targetServerId: 'server_1',
         }));
 
@@ -129,26 +135,27 @@ describe('useNewSessionSourceContext', () => {
             .toBe('session.sourceContext.removeA11y');
     });
 
-    it('removing the chip clears only the continuation, not any other authored option', async () => {
-        const harness = await renderHook(() => useNewSessionSourceContext({
-            seed: { sourceContext: SOURCE_CONTEXT as any, sourceContextServerId: 'server_1' },
-            targetServerId: 'server_1',
-        }));
+    it('removing the chip leaves only the history out, and a reopened draft remembers it', async () => {
+        const { readNewSessionDraftFromRepository, writeNewSessionContinuedSessionToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+        const waiting = { someStay: false, messages: [{ localId: 'a', text: 'a', takenOut: true as const }] };
+        writeNewSessionContinuedSessionToRepository({ ...DRAFT, continuedSession: { sourceContext: SOURCE_CONTEXT, waiting } });
+        const read = () => readNewSessionDraftFromRepository(DRAFT)?.continuedSession;
+        const harness = await renderHook(() => useNewSessionSourceContext({ ...DRAFT, continued: read(), targetServerId: 'server_1' }));
         expect(harness.getCurrent().sourceContext).toEqual(SOURCE_CONTEXT);
 
         await act(async () => { harness.getCurrent().presentation?.attachmentRowItem?.onRemove?.(); });
+        await harness.rerender();
 
         expect(harness.getCurrent().sourceContext).toBeNull();
-        expect(harness.getCurrent().carriedOver).toBeNull();
         expect(harness.getCurrent().presentation).toBeNull();
-        // The hook owns nothing but the continuation, so nothing else can be lost.
-        expect(Object.keys(harness.getCurrent()).sort())
-            .toEqual(['carriedOver', 'presentation', 'remove', 'serverMismatch', 'sourceContext']);
+        expect(read()).toEqual({ sourceContext: SOURCE_CONTEXT, waiting, historyRemoved: true });
     });
 
     it('reports a server mismatch instead of silently dropping the continuation', async () => {
         const harness = await renderHook(() => useNewSessionSourceContext({
-            seed: { sourceContext: SOURCE_CONTEXT as any, sourceContextServerId: 'server_1' },
+            ...DRAFT, continued: { sourceContext: SOURCE_CONTEXT },
             targetServerId: 'server_2',
         }));
         expect(harness.getCurrent().serverMismatch).toBe(true);
@@ -179,7 +186,7 @@ describe('useNewSessionSourceContext', () => {
                 },
             }));
             const harness = await renderHook(() => useNewSessionSourceContext({
-                seed: { sourceContext: SOURCE_CONTEXT as any, sourceContextServerId: profile.id },
+                ...DRAFT, scope: { ...DRAFT.scope, serverId: profile.id }, continued: { sourceContext: SOURCE_CONTEXT },
                 targetServerId: canonicalServerId,
             }));
 
@@ -189,27 +196,5 @@ describe('useNewSessionSourceContext', () => {
         } finally {
             await removeServerProfile(profile.id);
         }
-    });
-
-    it('accepts a fresh continuation intent after an earlier one was removed', async () => {
-        const seeds = {
-            first: { sourceContext: SOURCE_CONTEXT as any, sourceContextServerId: 'server_1' },
-            second: {
-                sourceContext: { ...SOURCE_CONTEXT, sourceSessionId: 'parent_2' } as any,
-                sourceContextServerId: 'server_1',
-            },
-        };
-        const harness = await renderHook(
-            (props: { seed: any }) => useNewSessionSourceContext({
-                seed: props.seed,
-                targetServerId: 'server_1',
-            }),
-            { initialProps: { seed: seeds.first } },
-        );
-        await act(async () => { harness.getCurrent().remove(); });
-        expect(harness.getCurrent().sourceContext).toBeNull();
-
-        await harness.rerender({ seed: seeds.second });
-        expect(harness.getCurrent().sourceContext?.sourceSessionId).toBe('parent_2');
     });
 });

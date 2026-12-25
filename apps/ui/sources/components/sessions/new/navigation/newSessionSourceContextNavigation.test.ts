@@ -6,7 +6,6 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { peekTempData } from '@/utils/sessions/tempDataStore';
 import { openNewSessionSourceContextNavigation } from './newSessionSourceContextNavigation';
 import { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
@@ -37,11 +36,10 @@ describe('openNewSessionSourceContextNavigation', () => {
             openMachinePicker: '1' });
         expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId }))
             .toMatchObject({ input: 'Continue from this edited message', selectedMachineId: 'machine-a' });
-        expect(peekTempData(route.params.dataId)).toEqual({ sourceContext: {
-            v: 1, kind: 'session_replay', sourceSessionId: session.id, forkPoint: { type: 'latest' },
-        }, sourceContextServerId: scope.serverId });
         // Fork and other source-context entries do not move "allow for this Session" rows.
-        expect(route.params.continuation).toBeUndefined();
+        expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId })?.continuedSession).toEqual({ sourceContext: {
+            v: 1, kind: 'session_replay', sourceSessionId: session.id, forkPoint: { type: 'latest' },
+        } });
     });
     it('marks only Continue after a failed resume, so its Session approval rows move to the child', async () => {
         const session = createSessionFixture({ id: 'continued-session', serverId: scope.serverId,
@@ -51,7 +49,30 @@ describe('openNewSessionSourceContextNavigation', () => {
         expect((await openNewSessionSourceContextNavigation({ sourceSessionId: session.id, forkPoint: { type: 'latest' },
             serverId: scope.serverId, createDraftId: () => 'continue-draft', continuation: true, navigateToNewSession: navigate })).kind)
             .toBe('opened');
-        expect(navigate.mock.calls[0]![0].params).toMatchObject({ draftId: 'continue-draft', continuation: '1' });
+        expect(readNewSessionDraftFromRepository({ scope, draftId: navigate.mock.calls[0]![0].params.draftId })?.continuedSession)
+            .toEqual({ sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: session.id, forkPoint: { type: 'latest' }, continuation: true } });
+    });
+    it('goes back to the unsent draft that already continues this Session, with the messages it took over', async () => {
+        const session = createSessionFixture({ id: 'continued-twice', serverId: scope.serverId,
+            metadata: { path: '/repo', host: 'dev', machineId: 'machine-a', flavor: 'codex' } });
+        storage.getState().applySessions([session]);
+        const open = async (draftId: string, waiting: readonly string[]) => {
+            const navigate = vi.fn();
+            await openNewSessionSourceContextNavigation({ sourceSessionId: session.id, forkPoint: { type: 'latest' }, serverId: scope.serverId,
+                createDraftId: () => draftId, continuation: true, navigateToNewSession: navigate, waitingMessages: { someStay: false,
+                    document: { text: waiting.join('\n\n'), structuredInputMentions: [], composerAttachments: [] },
+                    messages: waiting.map(text => ({ localId: text, text })) } });
+            return navigate.mock.calls[0]![0].params.draftId;
+        };
+        expect(await open('first-press', ['one', 'two'])).toBe('first-press');
+        const held = () => readNewSessionDraftFromRepository({ scope, draftId: 'first-press' });
+        expect(held()).toMatchObject({ input: 'one\n\ntwo', continuedSession: { waiting: { someStay: false, messages: [{ localId: 'one' }, { localId: 'two' }] } } });
+        // "one" already left the old Session, whose queue no longer names it.
+        expect(await open('second-press', ['two'])).toBe('first-press');
+        expect(held()).toMatchObject({ input: 'one\n\ntwo', continuedSession: { waiting: { someStay: false } } });
+        // One that came since isn't in the draft, and the form says so.
+        expect(await open('third-press', ['two', 'three'])).toBe('first-press');
+        expect(held()).toMatchObject({ input: 'one\n\ntwo', continuedSession: { waiting: { someStay: true, messages: [{ localId: 'one' }, { localId: 'two' }] } } });
     });
     it('takes the draft\'s files along unsent, and only when the draft itself is taken along', async () => {
         const session = createSessionFixture({ id: 'session-with-files', serverId: scope.serverId,

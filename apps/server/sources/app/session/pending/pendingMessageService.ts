@@ -1,3 +1,4 @@
+import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
@@ -4134,6 +4135,7 @@ export async function deletePendingMessage(params: {
     targetExecutionRunId?: string | null;
     localId: string;
     withdraw?: boolean;
+    withdrawReason?: SessionPendingWithdrawReasonV1;
     authentication: SessionAccessAuthentication;
 }): Promise<DeletePendingMessageResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
@@ -4157,7 +4159,8 @@ export async function deletePendingMessage(params: {
     try {
         return await inTx(tx => pendingPublicationResult<DeletePendingMessageResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
-            return deletePendingMessageInTx(tx, { sessionId, localId, targetExecutionRunId, withdraw: params.withdraw === true });
+            return deletePendingMessageInTx(tx, { sessionId, localId, targetExecutionRunId, withdraw: params.withdraw === true,
+                withdrawReason: params.withdrawReason });
         }));
     } catch {
         return { ok: false, error: "internal" };
@@ -4271,11 +4274,12 @@ async function markWithdrawnTranscriptInputInTx(tx: Tx, input: Readonly<{ sessio
     });
 }
 
-async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw }: Readonly<{
+async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw, withdrawReason }: Readonly<{
     sessionId: string;
     localId: string;
     targetExecutionRunId: string | null;
     withdraw: boolean;
+    withdrawReason?: SessionPendingWithdrawReasonV1;
 }>): Promise<PendingPublicationFields<DeletePendingMessageResult>> {
     const alreadyDelivered = withdraw
         ? await tx.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } }, select: { id: true, deliveryResolution: true } })
@@ -4355,7 +4359,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
     if (existing.replyProgress === null) {
         // The transcript has it since its first hand-over. Without its Pending row it would stand there as sent.
         const status = normalizePendingDeliveryStatusV1(existing);
-        await markWithdrawnTranscriptInputInTx(tx, { sessionId, localId }, { notDelivered: {
+        await markWithdrawnTranscriptInputInTx(tx, { sessionId, localId }, { notDelivered: withdrawReason ? { reason: withdrawReason } : {
             ...('reason' in status && status.reason ? { reason: status.reason } : {}),
             ...(status.status === 'blocked' && status.runtimeIssueV1 ? { runtimeIssueV1: status.runtimeIssueV1 } : {}),
         } });

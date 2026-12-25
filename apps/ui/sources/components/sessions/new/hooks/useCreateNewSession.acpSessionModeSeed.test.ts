@@ -67,7 +67,8 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
   return 'test-action-confirmation';
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
-const withdrawnPendingMessages: string[] = [];
+const withdrawals: ((path: string) => string)[] = [];
+const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
 
 vi.mock('@/utils/platform/tauri/transferFetch', async importOriginal => {
@@ -180,10 +181,12 @@ async function createHarness() {
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
+      if (path === '/v2/sessions/old/pending') return Response.json({ pendingVersion: 3, pending: sourceQueue.map((localId, position) => ({
+        localId, position, status: 'queued', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+        createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null })) });
       const withdrawal = /^\/v2\/sessions\/(.+)\/withdraw$/.exec(path);
       if (withdrawal) {
-        withdrawnPendingMessages.push(withdrawal[1]);
-        return Response.json({ ok: true, outcome: 'removed' });
+        return Response.json({ ok: true, outcome: withdrawals.shift()!(withdrawal[1]) });
       }
       const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
       if (sessionRead) {
@@ -1433,25 +1436,44 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   });
 
   it.each([
-    { name: 'accepted', outcome: { status: 'accepted', localId: 'first' }, prompt: 'one\n\ntwo', removed: ['old/pending/one', 'old/pending/two'] },
-    { name: 'refused', outcome: { status: 'rejected', errorCode: 'session_input_target_unavailable' }, prompt: 'one\n\ntwo', removed: [] },
-    { name: 'emptied by the person', outcome: { status: 'notRequested' }, prompt: '', removed: [] },
-    { name: 'never created', outcome: null, prompt: 'one\n\ntwo', removed: [] },
-  ] as const)('takes the messages a continued Session carried out of the old queue only once its first message is accepted ($name)', async ({ outcome, prompt, removed }) => {
+    { name: 'started', outcomes: ['removed', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+    { name: 'first one already with the Agent', outcomes: ['already_delivered', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
+    { name: 'answer for the first one lost, the Home no longer has it', outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+    { name: 'first one just being handed over', queued: ['one', 'two'], outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
+    { name: 'second one already with the Agent', outcomes: ['removed', 'already_delivered'], withdrawn: ['one', 'two'], starts: 0, left: ['one'], text: 'one\n\nmine' },
+  ] satisfies readonly { name: string; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
+  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, queued = [], outcomes, withdrawn, starts, left, text }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ storageState: { sessions: { sess_new: { id: 'sess_new' } } } });
-    sessionSpawnNewRpcSpy.mockImplementationOnce(async input => outcome === null
-      ? { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never
-      : { type: 'success', disposition: 'created', sessionId: 'sess_new', executionTarget: input.executionTarget,
-        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: outcome } as SessionSpawnNewResultV1);
-    withdrawnPendingMessages.length = 0;
+    const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const draftId = `continued-${name}`;
+    sourceQueue.splice(0, Infinity, ...queued);
+    writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+      input: 'one\n\ntwo\n\nmine', selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
+      selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+      continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
+        waiting: { someStay: false, messages: [{ localId: 'one', text: 'one' }, { localId: 'two', text: 'two' }] } },
+    } });
+    const order: string[] = [];
+    withdrawals.length = 0;
+    withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return outcome; }));
+    sessionSpawnNewRpcSpy.mockImplementation(async () => { order.push('start'); return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never; });
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
-      promptStore: createNewSessionPromptStore(prompt),
-      carriedPendingMessages: { sessionId: 'old', localIds: ['one', 'two'] },
+      draftScope: scope, draftId, promptStore: createNewSessionPromptStore('one\n\ntwo\n\nmine'),
     }) as never));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
-    if (removed.length > 0) await vi.waitFor(() => expect(withdrawnPendingMessages).toHaveLength(removed.length));
-    expect(withdrawnPendingMessages).toEqual(removed);
+    expect(order).toEqual([...withdrawn.map(id => `old/pending/${id}`), ...Array(starts).fill('start')]);
+    const kept = readNewSessionDraftFromRepository({ scope, draftId });
+    expect(kept?.input).toBe(text);
+    // What left the old Session is noted, so Send again doesn't ask for it twice.
+    expect(kept?.continuedSession?.waiting?.messages.map(message => [message.localId, message.takenOut === true]))
+      .toEqual(starts ? [['one', true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));
+    expect(modalAlertSpy).toHaveBeenCalledTimes(starts ? 0 : 1);
+    order.length = 0;
+    withdrawals.length = 0;
+    withdrawals.push(path => { order.push(path); return 'removed'; });
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(order).toEqual([...(withdrawn.length === 1 ? ['old/pending/two'] : []), 'start']);
     await hook.unmount();
   });
 

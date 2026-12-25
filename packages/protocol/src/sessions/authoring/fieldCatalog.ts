@@ -12,6 +12,7 @@ import { MultiProviderPoolIdV1Schema } from '../../connect/multiProviderPoolV1.j
 import {
   ConnectedServiceBindingsV2IngressSchema,
 } from '../../connect/connectedServiceBindings.js';
+import { SessionAuthoringContinuedSessionV1Schema } from './continuedSessionV1.js';
 import { defineSessionAuthoringFields } from './fieldDefinition.js';
 import { AutomationTriggerDefinitionSchema } from '../../automations/automationTriggerDefinition.js';
 import {
@@ -158,6 +159,12 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
   initialSessionFacts: {
     schema: z.optional(z.nullable(z.lazy(() => SessionIdentityAdditionsV1Schema))),
     description: 'Creation identity facts retained with the ordinary new-Session draft.',
+    storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
+    defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'inherited' },
+  },
+  continuedSession: {
+    schema: z.optional(z.nullable(SessionAuthoringContinuedSessionV1Schema)),
+    description: 'The Session this new Session continues, and the waiting messages of it that the draft holds.',
     storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
     defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'inherited' },
   },

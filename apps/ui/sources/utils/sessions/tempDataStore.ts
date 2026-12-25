@@ -14,8 +14,6 @@ import type {
 import type {
     SessionModelSelection} from '@happier-dev/protocol/providers/selection/v2';
 import type {
-    SessionSpawnSourceContextV1} from '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1';
-import type {
     SessionAuthoringExecutionTargetV2,
     TemporaryComputerActivationRefV1} from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import type {
@@ -92,22 +90,6 @@ export interface NewSessionData {
     backendNewSessionOptionStateByTargetKey?: BackendNewSessionOptionStateByTargetKey;
     agentNewSessionOptionStateByAgentId?: BackendNewSessionOptionStateByTargetKey;
     resumeSessionId?: string;
-    /**
-     * One-shot continuation recipe for a configurable Replay-seeded child.
-     *
-     * This is required semantics for the created Session, not an ignorable hint:
-     * the daemon resolves the source transcript before creating the child. It is
-     * semantically distinct from a Session mention — a mention says "this Session
-     * is available to inspect", this says "create this Session as a continuation".
-     */
-    sourceContext?: SessionSpawnSourceContextV1;
-    /**
-     * The server the source Session lives on. V1 requires source and target to
-     * match, and authoring must say so rather than silently dropping the recipe.
-     */
-    sourceContextServerId?: string | null;
-    /** Messages of the source Session the draft brought along; they leave it once the new Session accepted its first message. */
-    carriedPendingMessages?: Readonly<{ localIds: readonly string[]; someStay: boolean }>;
     /**
      * One-shot host → mounted New Session placement choice. Attachment requests
      * use the Account + draft keyed pre-admission owner instead, because route

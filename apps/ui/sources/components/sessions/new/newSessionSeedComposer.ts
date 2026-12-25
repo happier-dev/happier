@@ -16,7 +16,6 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
 import type { NewSessionComposerAttachmentSeedV1, NewSessionDraft } from '@/sync/domains/state/persistence';
-import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
@@ -110,8 +109,6 @@ export function seedAndOpenNewSession(params: Readonly<{
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
     browserTabAttachment?: Readonly<{ tab: BrowserBridgeTabReferenceV1; chip: PortableComposerAttachmentV1 }>;
-    /** Replay remains a one-shot continuation intent, not remembered configuration. */
-    sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId' | 'carriedPendingMessages'>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
     scope: ServerAccountScope;
     signal?: AbortSignal;
@@ -234,10 +231,9 @@ export function seedAndOpenNewSession(params: Readonly<{
     if (media) {
         writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);
     }
-    const dataId = params.sourceContextHandoff ? storeTempData(params.sourceContextHandoff) : null;
     try {
         params.navigateToNewSession({
-            dataId,
+            dataId: null,
             draftId,
             ...(checkoutSettlement.worktree === undefined ? {} : { worktree: checkoutSettlement.worktree }),
         });
@@ -247,5 +243,5 @@ export function seedAndOpenNewSession(params: Readonly<{
         // render-time handoff.
         return { kind: 'unavailable', reason: 'navigation_unavailable' };
     }
-    return { kind: 'opened', dataId, draftId };
+    return { kind: 'opened', dataId: null, draftId };
 }

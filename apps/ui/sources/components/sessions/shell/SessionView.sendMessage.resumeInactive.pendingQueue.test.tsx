@@ -787,8 +787,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
             // The child is this Session to the person: the continuation carries its "allow for this Session" rows.
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
-                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String), continuation: '1' }),
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
             })));
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId: routerPushSpy.mock.calls.at(-1)![0].params.draftId })?.continuedSession)
+                .toMatchObject({ sourceContext: { sourceSessionId: 's1', continuation: true } });
             expect(modalMockState.current?.spies.show).not.toHaveBeenCalled();
             expect(resumeCalls()).toHaveLength(0);
         } finally { await screen.unmount(); }
@@ -837,12 +840,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             httpWrites.length = 0;
             await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
-            const { draftId, dataId } = routerPushSpy.mock.calls.at(-1)![0].params;
+            const { draftId } = routerPushSpy.mock.calls.at(-1)![0].params;
             const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-            const { peekTempData } = await import('@/utils/sessions/tempDataStore');
-            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId })?.input).toBe('refused\n\nqueued\n\nnever-taken');
+            const draft = readNewSessionDraftFromRepository({ scope: scope(), draftId });
+            expect(draft?.input).toBe('refused\n\nqueued\n\nnever-taken');
             // The form says that the file and the message that may have arrived stay; another person's isn't theirs to send.
-            expect(peekTempData(dataId)).toMatchObject({ carriedPendingMessages: { localIds: ['refused', 'queued', 'never-taken'], someStay: true } });
+            expect(draft?.continuedSession?.waiting).toEqual({ someStay: true, messages: ['refused', 'queued', 'never-taken'].map(id => ({ localId: id, text: id })) });
             expect(storage.getState().sessionPending.s1.messages.map(message => message.localId)).toEqual(messages.map(message => message.localId));
             expect(httpWrites.filter(write => write.url.pathname.includes('/pending'))).toEqual([]);
         } finally { await screen.unmount(); }
@@ -2558,7 +2561,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 .toMatchObject({ code, phase: 'session.open', reasonCode: code });
             await act(async () => { buttons.find(button => button.text === 'common.continue')?.onPress?.(); });
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
-                pathname: '/new', params: expect.objectContaining({ continuation: '1', dataId: expect.any(String) }),
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
             })));
             expect(resumeCalls()).toHaveLength(1);
         } finally { await screen.unmount(); }
@@ -2607,7 +2610,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect({ confirmations: modalMockState.current?.spies.confirm.mock.calls.length,
             alerts: modalMockState.current?.spies.alert.mock.calls }).toMatchObject({ confirmations: 0, alerts: [] });
         expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new',
-            params: expect.objectContaining({ dataId: expect.any(String), continuation: '1' }) }));
+            params: expect.objectContaining({ draftId: expect.any(String) }) }));
         expect(resumeCalls()).toHaveLength(0);
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         // Opening the continuation did not resume this Session; an armed-continuation banner and its queued row stay.

@@ -14,6 +14,7 @@ type RawTranscriptRow = Readonly<{
   seq?: unknown;
   createdAt?: unknown;
   content?: unknown;
+  notDelivered?: unknown;
 }>;
 
 function isMemoryArtifactMeta(meta: unknown): boolean {
@@ -103,6 +104,8 @@ export function decryptTranscriptReplayCore(params: Readonly<{
   let unreadableRowCount = 0;
 
   for (const row of params.rows ?? []) {
+    // No Agent took this message, so it is not part of the conversation.
+    if (row?.notDelivered) continue;
     try {
       const seq =
         typeof (row as any)?.seq === 'number' && Number.isFinite((row as any).seq) ? Number((row as any).seq) : null;

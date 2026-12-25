@@ -29,6 +29,16 @@ describe('decryptTranscriptReplayCore', () => {
     expect(res.dialog[299]?.text).toBe('msg300');
   });
 
+  it('leaves out a message no Agent took, because its sender took it back', () => {
+    const row = (seq: number, text: string) => ({ seq, createdAt: seq,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+    const res = decryptTranscriptReplayCore({ crypto: { mode: 'plain' as const, ctx: null }, rows: [
+      row(1, 'answered'), { ...row(2, 'taken along into the new Session'), notDelivered: { reason: 'moved_to_new_session' } }, row(3, 'also answered'),
+    ] });
+    expect(res.dialog.map(item => item.text)).toEqual(['answered', 'also answered']);
+    expect(res.unreadableRowCount).toBe(0);
+  });
+
   it('caps dialog to maxDialogItems by dropping the oldest items', () => {
     const rows = Array.from({ length: 300 }, (_v, idx) => {
       const i = idx + 1;

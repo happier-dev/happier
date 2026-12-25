@@ -1,3 +1,4 @@
+import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -3638,6 +3639,7 @@ type PendingMessageDeletionParams = {
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
     targetExecutionRunId?: string;
+    withdrawReason?: SessionPendingWithdrawReasonV1;
     /** Captured owner currentness; the local projection is this Home's alone. */
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 };
@@ -3675,9 +3677,12 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             if (!await isProjectionOwnerCurrent()) return 'delivery_unknown';
             // Older servers may ignore an unknown DELETE query and still remove
             // the input. The distinct semantic endpoint refuses before mutation.
-            const response = await request(`${pendingMessagePath(sessionId, localId, withdrawalRecipient)}/withdraw`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-            });
+            const withdraw = (body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }>) => request(
+                `${pendingMessagePath(sessionId, localId, withdrawalRecipient)}/withdraw`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            let response = await withdraw(params.withdrawReason ? { reason: params.withdrawReason } : {});
+            // A Home from before the reason refuses the whole request; the message still has to leave.
+            if (response.status === 400 && params.withdrawReason) response = await withdraw({});
             if (response.status === 404) return 'delivery_unknown';
             await assertPendingResponseOk(response, 'Failed to withdraw pending message');
             const body: unknown = await response.json().catch(() => undefined);

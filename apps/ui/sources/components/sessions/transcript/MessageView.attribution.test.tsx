@@ -953,10 +953,14 @@ describe('MessageView Account attribution', () => {
         }
     });
 
-    it('says that a message taken back before its Agent took it was not sent, and why', async () => {
+    it.each([
+        { reason: 'payload_too_large', label: 'session.pendingMessages.discarded.failedTitle · session.pendingMessages.deliveryBlockedReasons.payloadTooLarge' },
+        // It went on in another Session, so nothing failed.
+        { reason: 'moved_to_new_session', label: 'session.sourceContext.movedAway' },
+    ])('says what became of a message taken back before its Agent took it ($reason)', async ({ reason, label }) => {
         const { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
         const message: UserTextMessage = { kind: 'user-text', id: 'taken-back', localId: 'taken-back', createdAt: 1, text: 'Third bird please',
-            notDelivered: { reason: 'payload_too_large' } };
+            notDelivered: { reason } };
         const screen = await renderWithSessionTranscriptSource(
             <MessageViewWithSessionCommon sessionId="session-a" metadata={null} message={message}
                 forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
@@ -965,7 +969,8 @@ describe('MessageView Account attribution', () => {
                 toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />,
             createTestSessionTranscriptSource({ sessionId: 'session-a', serverId: 'home-a', messages: [message], navigate: vi.fn() }),
         );
-        expect(screen.getTextContent()).toContain('session.pendingMessages.discarded.failedTitle · session.pendingMessages.deliveryBlockedReasons.payloadTooLarge');
+        expect(screen.getTextContent()).toContain(label);
+        if (reason === 'moved_to_new_session') expect(screen.getTextContent()).not.toContain('failedTitle');
     });
 
     it.each([false, true])('attributes a committed replacement in the compact notice (removed: %s)', async (removed) => {

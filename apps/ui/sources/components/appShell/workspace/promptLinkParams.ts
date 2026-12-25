@@ -3,7 +3,7 @@ import { normalizeImportedComposerText } from '@/components/sessions/composer/no
 const promptLinkKeys = ['prompt', 'engine', 'model', 'project', 'pr'] as const;
 const promptLinkEngineAliases = ['backendTarget', 'backendTargetKey', 'agentType', 'agent'] as const;
 export const newSessionRouteKeys = [
-    'automation', 'continuation', 'dataId', 'directory',
+    'automation', 'dataId', 'directory',
     'directoryKind', 'draftAccountId', 'draftAfterSend', 'draftId', 'draftOrigin', 'draftServerId', 'machineId',
     'machinePoolId', 'newSessionHostDraftId', 'openMachinePicker', 'path', 'previewMachineId', 'profileId', 'resumeSessionId',
     'secretId', 'secretRequirementResultId', 'secretSessionOnlyId', 'sectionId', 'spawnServerId', 'worktree',

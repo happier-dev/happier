@@ -11075,6 +11075,11 @@ const enSession = {
     unknownSession: 'another session',
     detailTitle: 'Continuing from another session',
     someWaitingStay: ({ session }: { session: string }) => `Waiting messages that can't move, for example with attachments, stay in ${session}.`,
+    movedHere: ({ session }: { session: string }) => `The messages that were waiting in ${session} are now here and no longer there.`,
+    movedAway: 'Moved to a new session',
+    mayHaveArrivedTitle: 'One message stays there',
+    mayHaveArrivedRemoved: ({ message }: { message: string }) => `“${message}” may already have reached the Agent in the earlier session, so it was taken out of this form. Check the form, then press Send again.`,
+    mayHaveArrivedEdited: ({ message }: { message: string }) => `“${message}” may already have reached the Agent in the earlier session. If it’s still in this form, remove it before you press Send again.`,
     detailBodyLatest: ({ session }: { session: string }) =>
       `The conversation in ${session} will be carried over as context for this new session.`,
     detailBodyAtMessage: ({ session }: { session: string }) =>

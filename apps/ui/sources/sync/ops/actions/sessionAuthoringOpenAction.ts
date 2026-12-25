@@ -76,10 +76,12 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
         const directory = configuration.directory;
         const outcome = await openOrdinaryNewSessionSeed({
             seed: { ...(machineId ? { placement: { kind: 'exactTarget', serverId: account.serverId, machineId, ...(directory ? { directory } : {}) } } : directory ? { placement: { kind: 'currentTarget', directory } } : {}), ...input.seed },
-            ...(input.replay ? { sourceContextHandoff: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: address.sessionId, forkPoint: input.replay }, sourceContextServerId: address.serverId,
-                ...(presentation?.carriedPendingMessages ? { carriedPendingMessages: presentation.carriedPendingMessages } : {}) } } : {}),
             ...(presentation ? { presentation } : {}),
-            configurationDraft: buildNewSessionConfigurationDraft(configuration),
+            configurationDraft: { ...buildNewSessionConfigurationDraft(configuration), ...(input.replay ? { continuedSession: {
+                sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: address.sessionId, forkPoint: input.replay,
+                    ...(presentation?.continuation ? { continuation: true } : {}) },
+                ...(presentation?.continuation?.waiting ? { waiting: presentation.continuation.waiting } : {}),
+            } } : {}) },
             scope: account.accountLifetime.scope, signal: context.signal, isCurrent: account.accountLifetime.isCurrent,
         });
         return outcome.kind === 'opened'

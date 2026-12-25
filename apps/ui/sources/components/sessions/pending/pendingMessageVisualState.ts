@@ -1,3 +1,4 @@
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
@@ -376,6 +377,7 @@ export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNo
 export function presentNotDeliveredMessage(message: Pick<UserTextMessage, 'id' | 'localId' | 'notDelivered'>): string | null {
     const facts = message.notDelivered;
     if (!facts) return null;
+    if (facts.reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1) return t('session.sourceContext.movedAway');
     const inputFailure = getSessionInputFailureLabelKey({ code: facts.reason });
     const blockedReason = normalizePendingDeliveryBlockedReason(facts.reason);
     const blocked = blockedReason ? getPendingDeliveryBlockedReasonPresentation({ id: message.id, localId: message.localId,

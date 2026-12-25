@@ -15060,7 +15060,16 @@ The replay recipe writer retains it in the existing owner `forkV1` lineage,
 and its owner display projection carries it to the divider. Omission keeps fork
 semantics. These closed development shapes load together; no migration or
 older-0.3 compatibility adapter is needed. The flag describes origin only and
-does not decide authorization or move Session approval consents.
+does not decide authorization. The App that starts such a Session moves the
+person's Session approval consents to it.
+
+The synced new-Session draft field `continuedSession` keeps that source context
+and the source Session's waiting messages the draft holds. On Send the App
+withdraws each of them before it starts anything and notes `takenOut`. The
+withdraw request carries the optional `reason: 'moved_to_new_session'`, which
+the Home stores as the message's `notDelivered` reason. A Home without that field
+answers 400; the App then repeats the withdraw without it, and that Session
+shows the message as not delivered. No column, route or wire epoch changes.
 
 In unreleased 0.3, the closed deployment target Role Result V1 optionally
 includes a closed `publicAddressFailure` with an HTTP URL and status. The host

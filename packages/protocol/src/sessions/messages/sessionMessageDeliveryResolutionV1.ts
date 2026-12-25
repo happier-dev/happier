@@ -28,6 +28,9 @@ export const SessionMessageDeliveryResolutionV1Schema = lazyZodSchema(() => z.di
     content: SessionMessageAcceptedDeliveryContentV1Schema }),
 ]));
 
+/** The sender took the message along into a new Session, so it is not a failed message here. */
+export const SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 = 'moved_to_new_session';
+
 /** The transcript keeps this message although its sender took it back before any Agent took it. */
 export const SessionMessageNotDeliveredV1Schema = lazyZodSchema(() => z.object({
   /** Why it had not been delivered: a blocked-delivery reason or an input rejection code. */

@@ -4,16 +4,18 @@ import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions
 
 import type { AgentInputExtraActionPresentation } from '@/components/sessions/agentInput/agentInputContracts';
 import { createSessionSourceContextActionChip } from '@/components/sessions/agentInput/definitions/createSessionSourceContextActionChip';
+import { readNewSessionDraftFromRepository, writeNewSessionContinuedSessionToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 
 export type NewSessionSourceContextState = Readonly<{
     /** The continuation recipe the spawn must carry, or null for an ordinary new Session. */
     sourceContext: SessionSpawnSourceContextV1 | null;
-    /** What comes along, in the chip's own words, or null when there is no source context. */
+    /** What a continued Session brings along and what of it stays, or null for any other draft. */
     carriedOver: string | null;
     /** The removable composer chip, or null when there is no source context. */
     presentation: AgentInputExtraActionPresentation | null;
@@ -33,45 +35,37 @@ function normalize(value: string | null | undefined): string | null {
 }
 
 /**
- * Owns the one-shot source-context intent for the New Session screen.
+ * The Session a New Session draft continues from, as the draft keeps it: a reopened draft is the same form.
  *
- * It is deliberately screen state rather than a field on the persisted authoring
- * draft: continuing from a specific Session is an authoring intent for this
- * attempt, not a configuration the user expects to find again next week. Removal
- * clears only this value, so the Agent, model, machine, folder, permissions and
+ * Removal clears only this, so the Agent, model, machine, folder, permissions and
  * MCP selections the user already made are untouched.
  */
 export function useNewSessionSourceContext(params: Readonly<{
-    /** The one-shot navigation payload; already read once by the screen model. */
-    seed: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId' | 'carriedPendingMessages'> | null | undefined;
+    continued: NewSessionDraft['continuedSession'];
+    /** The draft that keeps it; the source Session is on the same Home. */
+    scope: ServerAccountScope | null;
+    draftId: string;
     targetServerId: string | null;
 }>): NewSessionSourceContextState {
-    const seededSourceContext = params.seed?.sourceContext ?? null;
-    const seededServerId = normalize(params.seed?.sourceContextServerId);
+    const { continued, scope, draftId } = params;
+    const sourceServerId = normalize(scope?.serverId);
+    const remove = React.useCallback(() => {
+        const current = scope ? readNewSessionDraftFromRepository({ scope, draftId })?.continuedSession : undefined;
+        if (scope && current) writeNewSessionContinuedSessionToRepository({ scope, draftId, continuedSession: { ...current, historyRemoved: true } });
+    }, [draftId, scope]);
 
-    const [removed, setRemoved] = React.useState(false);
-    const remove = React.useCallback(() => { setRemoved(true); }, []);
-
-    // A new one-shot seed is a new authoring intent, so a previous removal must
-    // not suppress it.
-    const lastSeedRef = React.useRef(seededSourceContext);
-    if (lastSeedRef.current !== seededSourceContext) {
-        lastSeedRef.current = seededSourceContext;
-        if (removed) setRemoved(false);
-    }
-
-    const sourceContext = removed ? null : seededSourceContext;
-    const sourceSession = useSessionDisplayNameSource(sourceContext?.sourceSessionId ?? '', seededServerId);
+    const sourceContext = continued && !continued.historyRemoved ? continued.sourceContext : null;
+    const sourceSession = useSessionDisplayNameSource(continued?.sourceContext.sourceSessionId ?? '', sourceServerId);
     const sourceSessionTitle = React.useMemo(() => {
-        return sourceSession ? normalize(getSessionName(sourceSession, seededServerId)) : null;
-    }, [seededServerId, sourceSession]);
+        return sourceSession ? normalize(getSessionName(sourceSession, sourceServerId)) : null;
+    }, [sourceServerId, sourceSession]);
 
     const targetServerId = normalize(params.targetServerId);
     const serverMismatch = Boolean(
         sourceContext
-        && seededServerId
+        && sourceServerId
         && targetServerId
-        && !areServerProfileIdentifiersEquivalent(seededServerId, targetServerId),
+        && !areServerProfileIdentifiersEquivalent(sourceServerId, targetServerId),
     );
 
     const presentation = React.useMemo(() => {
@@ -86,10 +80,12 @@ export function useNewSessionSourceContext(params: Readonly<{
 
     // The words the chip's detail says; a continued Session states them on the page itself.
     const session = sourceSessionTitle ?? t('session.sourceContext.unknownSession');
-    const carriedOver = sourceContext ? [t(sourceContext.forkPoint.type === 'seq'
-        ? 'session.sourceContext.detailBodyAtMessage' : 'session.sourceContext.detailBodyLatest', { session }),
-    ...(params.seed?.carriedPendingMessages?.someStay ? [t('session.sourceContext.someWaitingStay', { session })] : []),
-    ].join(' ') : null;
+    const carriedOver = continued?.sourceContext.continuation ? [
+        ...(sourceContext ? [t(sourceContext.forkPoint.type === 'seq'
+            ? 'session.sourceContext.detailBodyAtMessage' : 'session.sourceContext.detailBodyLatest', { session })] : []),
+        ...(continued.waiting?.messages.some(message => message.takenOut) ? [t('session.sourceContext.movedHere', { session })] : []),
+        ...(continued.waiting?.someStay ? [t('session.sourceContext.someWaitingStay', { session })] : []),
+    ].join(' ') || null : null;
 
     return { sourceContext, presentation, carriedOver, serverMismatch, remove };
 }

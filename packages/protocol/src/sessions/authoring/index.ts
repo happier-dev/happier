@@ -45,6 +45,7 @@ export {
   SyncedSessionAuthoringTerminalV1Schema,
 } from './fieldCatalog.js';
 export type { SessionAuthoringExecutionTargetV2, TemporaryComputerActivationRefV1 } from './fieldCatalog.js';
+export type { SessionAuthoringContinuedSessionV1 } from './continuedSessionV1.js';
 export { TemporaryComputerWorkspaceV1Schema } from './temporaryComputerWorkspaceV1.js';
 export type { TemporaryComputerWorkspaceV1 } from './temporaryComputerWorkspaceV1.js';
 export { TemporaryComputerActivationRefV1Schema } from './fieldCatalog.js';

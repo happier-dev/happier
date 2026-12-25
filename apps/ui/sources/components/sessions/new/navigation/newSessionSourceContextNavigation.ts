@@ -13,6 +13,8 @@ import { writeNewSessionAttachmentDrafts } from '@/components/sessions/new/attac
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import type { WaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
+import { readNewSessionDraftFromRepository, writeNewSessionContinuedSessionToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { isNewSessionDraftListed, listNewSessionDraftProjections } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { interceptNewSessionEntry } from './newSessionEntry';
 
 export type NewSessionSourceContextNavigation = Readonly<{
@@ -37,13 +39,24 @@ async function readDraftFilesForNewSession(source: SessionAttachmentDraftScope):
     }
 }
 
+/** The person's newest unsent draft that continues this Session. It may hold messages that are no longer in there. */
+function findUnsentContinuation(scope: ServerAccountScopeLifetime['scope'], sourceSessionId: string) {
+    const listed = listNewSessionDraftProjections(scope).filter(isNewSessionDraftListed)
+        .sort((left, right) => right.updatedAt - left.updatedAt);
+    for (const { draftId } of listed) {
+        const continued = readNewSessionDraftFromRepository({ scope, draftId })?.continuedSession;
+        if (continued?.sourceContext.continuation && !continued.historyRemoved
+            && continued.sourceContext.sourceSessionId === sourceSessionId) return { draftId, continued };
+    }
+    return null;
+}
+
 /**
  * Opens the canonical durable New Session draft with a source Session
  * attached as a continuation recipe.
  *
- * Configuration is written before navigation through the seed settlement.
- * Only the continuation recipe rides the incumbent one-shot channel, so the child starts on the source
- * Session's Agent, model, machine and folder with every one of them editable.
+ * Configuration and the recipe are written before navigation through the seed settlement, so the child starts on the
+ * source Session's Agent, model, machine and folder with every one of them editable.
  */
 export async function openNewSessionSourceContextNavigation(params: Readonly<{
     sourceSessionId: string;
@@ -74,37 +87,50 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
         return { kind: 'stale', reason: 'host_retired' } as const;
     }
     const serverId = params.serverId;
+    const open = (draftId: string) => {
+        const href: NewSessionSourceContextNavigation = {
+            pathname: '/new', params: {
+                draftId, draftServerId: lifetime.scope.serverId, draftAccountId: lifetime.scope.accountId, spawnServerId: serverId,
+                ...(params.openMachinePicker ? { openMachinePicker: '1' } : {}),
+            },
+        };
+        if (!interceptNewSessionEntry(href)) params.navigateToNewSession(href);
+    };
+    const waiting = params.waitingMessages;
+    const unsent = params.continuation ? findUnsentContinuation(lifetime.scope, params.sourceSessionId) : null;
+    if (unsent) {
+        const held = unsent.continued.waiting;
+        // What waits there since then isn't in this draft.
+        if (waiting && !held?.someStay && (waiting.someStay || waiting.messages.some(message =>
+            !held?.messages.some(item => item.localId === message.localId)))) {
+            writeNewSessionContinuedSessionToRepository({ scope: lifetime.scope, draftId: unsent.draftId,
+                continuedSession: { ...unsent.continued, waiting: { messages: held?.messages ?? [], someStay: true } } });
+        }
+        open(unsent.draftId);
+        return { kind: 'opened', draftId: unsent.draftId, destination: 'newSession' } as const;
+    }
     const draftFiles = params.withDraftFiles
         ? await readDraftFilesForNewSession(resolveSessionAttachmentDraftScope({ serverId,
             accountId: lifetime.scope.accountId, sessionId: params.sourceSessionId }))
         : [];
-    const waiting = params.waitingMessages;
     return openSessionAuthoringSeed({
-        ...(waiting && (waiting.localIds.length > 0 || waiting.someStay)
-            ? { carriedPendingMessages: { localIds: waiting.localIds, someStay: waiting.someStay } } : {}),
+        ...(params.continuation ? { continuation: waiting && (waiting.messages.length > 0 || waiting.someStay)
+            ? { waiting: { messages: [...waiting.messages], someStay: waiting.someStay } } : {} } : {}),
         sourceSession: { serverId, sessionId: params.sourceSessionId },
         replay: params.forkPoint,
         // The seed carries words only, so a reference in them keeps its name.
         seed: params.restoredDraftText?.trim() ? { prompt: projectInlineReferenceLabelsV1(params.restoredDraftText) } : {},
         accountLifetime: lifetime,
         scope: lifetime.scope, isCurrent: lifetime.isCurrent, createDraftId: params.createDraftId,
-        navigateToNewSession: ({ draftId, dataId }) => {
-            if (waiting && waiting.localIds.length > 0) {
+        navigateToNewSession: ({ draftId }) => {
+            if (waiting && waiting.messages.length > 0) {
                 createNewSessionComposerDocumentOwner({ scope: lifetime.scope, ref: { kind: 'newSession', instanceId: draftId } })
                     .replaceDocument(waiting.document);
             }
             if (draftFiles.length > 0) {
                 writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), draftFiles, lifetime.scope);
             }
-            const href: NewSessionSourceContextNavigation = {
-                pathname: '/new', params: {
-                    draftId, draftServerId: lifetime.scope.serverId, draftAccountId: lifetime.scope.accountId,
-                    ...(dataId ? { dataId } : {}), ...(serverId ? { spawnServerId: serverId } : {}),
-                    ...(params.continuation ? { continuation: '1' } : {}),
-                    ...(params.openMachinePicker ? { openMachinePicker: '1' } : {}),
-                },
-            };
-            if (!interceptNewSessionEntry(href)) params.navigateToNewSession(href);
+            open(draftId);
         },
     });
 }

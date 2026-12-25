@@ -86,12 +86,12 @@ export function createCliPendingActionDeps(
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.pending.action.set', request),
       }));
     },
-    sessionPendingWithdraw: async ({ sessionId, localId, serverId, targetExecutionRunId, context }) => {
+    sessionPendingWithdraw: async ({ sessionId, localId, serverId, targetExecutionRunId, reason, context }) => {
       const denied = await projectHomeAdmission(serverId, context);
       if (denied) return denied;
       const { withdrawPendingQueueV2Message } = await import("@/api/session/pendingQueueV2Transport");
       return withProjectHome(() => withdrawPendingQueueV2Message({ token: params.token, sessionId, localId,
-        ...(targetExecutionRunId ? { targetExecutionRunId } : {}), ...(context.signal ? { signal: context.signal } : {}),
+        ...(targetExecutionRunId ? { targetExecutionRunId } : {}), ...(reason ? { reason } : {}), ...(context.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.pending.withdraw', request),
       }));
     },

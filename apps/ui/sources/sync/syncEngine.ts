@@ -7743,11 +7743,12 @@ class Sync {
     async withdrawPendingMessage(
         sessionId: string,
         pendingId: string,
-        options?: PendingQueueOwnerOptions & { accountLifetime?: ServerAccountScopeLifetime; targetExecutionRunId?: string },
+        options?: PendingQueueOwnerOptions & { accountLifetime?: ServerAccountScopeLifetime; targetExecutionRunId?: string;
+            reason?: import('@happier-dev/protocol/sessions/control/pendingWithdrawV1').SessionPendingWithdrawReasonV1 },
     ): Promise<import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingMessageWithdrawOutcomeV1> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent }) => (
             deletePendingMessageV2({
-                sessionId, pendingId, request, outboxScope, withdraw: true,
+                sessionId, pendingId, request, outboxScope, withdraw: true, withdrawReason: options?.reason,
                 targetExecutionRunId: options?.targetExecutionRunId,
                 isOutboxScopeCurrent: isCurrent,
             })

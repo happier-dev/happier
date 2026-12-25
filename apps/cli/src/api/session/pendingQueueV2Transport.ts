@@ -1,3 +1,4 @@
+import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -171,10 +172,11 @@ export async function restoreDiscardedPendingMessage(params: Readonly<{
 /** Semantic withdrawal reuses ordinary pending deletion, including its delivery fence. */
 export async function withdrawPendingQueueV2Message(params: Readonly<{
     token: string; sessionId: string; localId: string; targetExecutionRunId?: string; signal?: AbortSignal;
-    resolveAuthorizationHeaders: (request: Readonly<{ method: string; path: string; body: Readonly<Record<string, never>> }>) => Readonly<Record<string, string>> | null;
+    reason?: SessionPendingWithdrawReasonV1;
+    resolveAuthorizationHeaders: (request: Readonly<{ method: string; path: string; body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }> }>) => Readonly<Record<string, string>> | null;
 }>) {
     const requestPath = `${pendingMessageHttpPath(params)}/withdraw`;
-    const body = {};
+    const body = params.reason ? { reason: params.reason } : {};
     const authorization = params.resolveAuthorizationHeaders({ method: 'POST', path: requestPath, body });
     if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
     const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${requestPath}`, body, {

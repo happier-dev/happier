@@ -3191,6 +3191,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<unknown>;
   sessionPendingWithdraw?: (args: Readonly<{
     sessionId: string; localId: string; serverId?: string; targetExecutionRunId?: string;
+    reason?: import('../../sessions/control/pendingWithdrawV1.js').SessionPendingWithdrawReasonV1;
     context: ActionExecutorContext;
   }>) => Promise<unknown>;
   sessionPendingSendNow?: (args: Readonly<z.infer<typeof SessionPendingSendNowInputSchema> & {

@@ -684,7 +684,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftServerId: draftServerIdParam,
         draftAccountId: draftAccountIdParam,
         sectionId: sectionIdParam,
-        continuation: continuationParam,
     } = routeParams;
     const activeDraftScope = useActiveServerAccountScope();
     const requestedDraftScopeResolution = useServerCredentialAccountScopeResolution(draftServerIdParam);
@@ -957,10 +956,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? readNewSessionDraftFromRepository({ scope: temporaryComputerTargetScope, draftId })
             : null
     ), [draftId, temporaryComputerTargetScope, temporaryTargetDraftRevision, sameScopeDraft]);
-    // The continuation recipe rides the same one-shot temp-data channel as every
-    // other rich New Session handoff; removing the chip clears only this value.
     const sourceContextState = useNewSessionSourceContext({
-        seed: tempSessionData,
+        continued: scopedPersistedDraft?.continuedSession, scope: draftScope, draftId,
         targetServerId: targetServerId ?? null,
     });
     // New-session capability gating should be evaluated in spawn scope (target server),
@@ -1007,9 +1004,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const hydratedTempAuthoringDraft = React.useMemo(() => {
         if (!tempSessionData) return null;
-        // A continuation-only handoff has no configuration to hydrate. Its
-        // adapter defaults must not replace the durable draft's selections.
-        if (Object.keys(tempSessionData).every(key => key === 'sourceContext' || key === 'sourceContextServerId' || key === 'carriedPendingMessages')) return null;
         return buildNewSessionAuthoringDraftFromTempData(tempSessionData);
     }, [tempSessionData]);
     const hydratedPersistedAuthoringDraft = React.useMemo(() => {
@@ -5079,9 +5073,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onLaunchUserAttemptIdChange,
         onLaunchApprovalPending: launchApproval.request,
         sourceContext: sourceContextState.sourceContext,
-        continuationSourceSessionId: continuationParam === '1' ? sourceContextState.sourceContext?.sourceSessionId ?? null : null,
-        carriedPendingMessages: tempSessionData?.sourceContext && tempSessionData.carriedPendingMessages
-            ? { sessionId: tempSessionData.sourceContext.sourceSessionId, localIds: tempSessionData.carriedPendingMessages.localIds } : null,
         temporaryComputerLaunch: launchOnTemporaryComputer,
     });
     const {
@@ -6037,7 +6028,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : undefined,
         useEnhancedSessionWizard,
         popoverBoundaryRef,
-        carriedOver: continuationParam === '1' ? sourceContextState.carriedOver : null,
+        carriedOver: sourceContextState.carriedOver,
         temporaryComputerLaunch,
         managedMachineDraft: { selection: managedMachineSelection, acquisition: managedMachineAcquisition,
             onAcquisitionChange: onManagedMachineAcquisitionChange,
