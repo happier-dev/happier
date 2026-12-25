@@ -60,10 +60,10 @@ export type SessionSpawnNewInputV2 = {
         structuredInput?: undefined | {
             [x: string]: unknown;
             v: 1;
-            imageInputs?: ActionDtoShape_c7d967da9f167d31;
             mentions?: ActionDtoShape_8a6dd87f548ab095;
             vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
             skillMentions?: ActionDtoShape_0740d593ab133c2f;
+            imageInputs?: ActionDtoShape_c7d967da9f167d31;
             workflowImageInputCount?: number | undefined;
             browserContext?: ActionDtoShape_b8c53388921b4ad2;
             executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
@@ -129,36 +129,32 @@ export type SessionServerStartSpawnDraftV1 = {
     approvalProfileId?: null | string | undefined;
     permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
     manager?: ActionDtoShape_79a33c9da1502d9e;
-    modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
     capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
-    unlistedTools?: 'ask' | 'deny' | undefined;
-    roleId?: string | undefined;
-    crewId?: string | undefined;
-    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
-    promptStack?: ActionDtoShape_455403265fc74056;
-    discussionParticipant?: ActionDtoShape_5e01244afb866c77;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
     agentTarget: ActionDtoShape_b219889d3bedadb8;
+    roleId?: string | undefined;
+    modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
     secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
     agentModeId?: string | undefined;
+    unlistedTools?: 'ask' | 'deny' | undefined;
+    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     multiProviderPoolId?: null | string | undefined;
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
+    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     transcriptStorage?: 'direct' | 'persisted' | undefined;
     checkoutCreationDraft?: ActionDtoShape_cc0fb58e1e5db216;
     teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-    profileRevision?: ActionDtoShape_8d772d247f79ccb9;
-    initialTriggers?: ActionDtoShape_7b2b31bb43f7daf0;
-    managedCreation?: ActionDtoShape_abab25127a501f0b;
+    crewId?: string | undefined;
     crewRowId?: string | undefined;
     keepRunningAsBot?: boolean | undefined;
+    profileRevision?: ActionDtoShape_8d772d247f79ccb9;
     recordAssociationKey?: string | undefined;
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;
     managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
@@ -166,6 +162,10 @@ export type SessionServerStartSpawnDraftV1 = {
     agentInstallConsent?: undefined | {
         vendorRecipe: boolean;
     };
+    managedCreation?: ActionDtoShape_abab25127a501f0b;
+    discussionParticipant?: ActionDtoShape_5e01244afb866c77;
+    promptStack?: ActionDtoShape_455403265fc74056;
+    initialTriggers?: ActionDtoShape_7b2b31bb43f7daf0;
     initialAccess?: ActionDtoShape_b7855f48544cb6c4;
     agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
@@ -7523,8 +7523,8 @@ export type PluginDeclarativeDataNodeV1 = {
 };
 export type AccountCreationConfiguration = {
     deployment?: ActionDtoShape_8a38464082810d9b;
-    gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     roleModels?: Record<string, string> | null | undefined;
+    gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
 };
 export type BoardItemRefV1 = Readonly<{
     kind: 'machine' | 'session' | 'workflow' | 'workflow_run';
