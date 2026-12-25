@@ -1,3 +1,4 @@
+import { t } from '@/text';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -371,7 +372,7 @@ describe('focused-Home browser Iroh carrier selection', () => {
 
         const { switchConnectionToActiveServer } = await import('./connectionManager');
         await expect(switchConnectionToActiveServer())
-            .rejects.toThrow('No verified transport is available for the target Home');
+            .rejects.toThrow(t('pluginRuntime.homeUnreachableReason'));
         expect(publishSpy).not.toHaveBeenCalled();
     });
 
@@ -403,7 +404,7 @@ describe('focused-Home browser Iroh carrier selection', () => {
         const { switchConnectionToActiveServer, retryActiveServerConnection } = await import('./connectionManager');
         await switchConnectionToActiveServer();
         await expect(retryActiveServerConnection())
-            .rejects.toThrow('No verified transport is available for the target Home');
+            .rejects.toThrow(t('pluginRuntime.homeUnreachableReason'));
 
         expect(carrier.release).toHaveBeenCalledTimes(1);
         expect(publishSpy.mock.calls.map(([publication]) => publication.carrier)).toEqual(['iroh']);

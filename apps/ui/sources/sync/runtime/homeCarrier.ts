@@ -17,6 +17,7 @@
 
 import type { IrohHomeCarrierFailureClassification } from '@happier-dev/iroh-native';
 import type { PreparedHomeCertificateEndpoint } from './homeClientCertificates/runtime';
+import { t } from '@/text';
 
 /**
  * Engine.IO's `createSocket` contract, narrowed to what a carrier supplies:
@@ -32,7 +33,8 @@ export class ServerScopedTransportUnavailableError extends Error {
     readonly code = 'transport_unavailable';
 
     constructor() {
-        super('No verified transport is available for the target Home');
+        // Alerts and rows show this message as it is.
+        super(t('pluginRuntime.homeUnreachableReason'));
         this.name = 'ServerScopedTransportUnavailableError';
     }
 }
