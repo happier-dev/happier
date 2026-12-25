@@ -87,6 +87,7 @@ describe('presetSavedSecretPromotion W53-B bounded-concurrency cost contract', (
         presets: presets.filter((_, i) => i % 2 === 0).map(p => ({ presetId: p.id })),
         snapshots: snapshots.filter((_, i) => i % 3 === 0).map(s => ({ managedId: s.machine.id, presetId: s.machine.preset.id })),
       },
+      presetUses: presets.filter((_, i) => i % 2 === 0).map(p => ({ presetId: p.id, name: expect.any(String), cloudRuns: false, setup: true })),
     });
   });
 

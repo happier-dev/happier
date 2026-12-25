@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-common/machines/managed';
 import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
@@ -17,6 +16,7 @@ import { SavedSecretAutomationScopeSharing } from '@/components/secrets/SavedSec
 import { alertSavedSecretDeleteRefusal, alertSavedSecretOperationFailure } from '@/components/secrets/savedSecretFailureAlerts';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { Modal } from '@/modal';
+import { joinList } from '@/utils/text/joinList';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -30,6 +30,7 @@ import {
     type SavedSecretResourceDeleteResult,
     type SavedSecretResourceUpdateResult,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
+import type { SavedSecretDeletionFacts } from '@/sync/ops/settings/savedSecretDeletion';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { deleteUnreadableOlderSecret } from '@/sync/ops/settings/savedSecretDeletion';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -292,11 +293,12 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             const operation = {
                 scope, resourceId, expectedRevision,
                 // The deletion owner combines census warnings with the ordinary Action confirmation.
-                confirmDeletion: (warning?: SavedSecretUnreadableReferencesWarningV1) => Modal.confirm(
+                confirmDeletion: ({ warning, cloudRunsPresets }: SavedSecretDeletionFacts) => Modal.confirm(
                     t('secretsSettings.deleteConfirmTitle', { name: confirmation.name ?? t('secrets.catalog.unavailableName') }),
-                    warning ? t('secretsSettings.deleteUnreadableReferencesBody', { count: warning.count })
+                    [...(cloudRunsPresets.length ? [t('secretsSettings.deleteStopsCloudRuns', { presets: joinList(cloudRunsPresets.map(preset => preset.name)) })] : []),
+                        warning ? t('secretsSettings.deleteUnreadableReferencesBody', { count: warning.count })
                         // The one destructive wording; a shared Secret also says who else loses it, which the page note told before.
-                        : confirmation.shared ? t('secretsSettings.deleteNoteShared') : t('approvals.irreversibleNote'),
+                        : confirmation.shared ? t('secretsSettings.deleteNoteShared') : t('approvals.irreversibleNote')].join('\n\n'),
                     { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true },
                 ),
                 onApprovalSucceeded: () => {

@@ -8,6 +8,8 @@ import { parseSavedSecretCatalogReferenceV1, type SavedSecretResourceMaterialV1 
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SavedSecretResourceEnvelopeRepairInputV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -55,7 +57,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) =>
+    params && typeof params === 'object' && 'presets' in params ? `${key}:${String(params.presets)}` : key }));
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 await loadSyncSingletonForTests();
@@ -66,7 +69,7 @@ function entry(id: string): SavedSecretCatalogEntryV1 {
         ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner',
         name: id, kind: 'apiKey', encryptionMode: 'plain', owner: null, accessSources: [],
         audience: { accounts: [{ kind: 'account', accountId: 'recipient', name: 'Recipient', firstName: 'Recipient', lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] },
-        ownerAccountId: 'account-owner', revision: 3, materialStatus: 'ready',
+        ownerAccountId: 'account-owner', revision: 3, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
         capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true },
     };
 }
@@ -840,6 +843,41 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         // The deleted secret's page is gone, so the person lands on their secrets.
         await vi.waitFor(() => expect(screen.findByTestId('saved-secret-add')).not.toBeNull());
         expect(screen.findByTestId('saved-secret-unavailable')).toBeNull();
+    });
+    it('names the preset whose cloud runs use the secret on its page and before deleting it', async () => {
+        const preset = ManagedMachinePresetV1Schema.parse({ id: 'nightly', homeId: 'srv_secret_editor', revision: 1,
+            owner: { kind: 'account', accountId: 'account-owner' }, contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Nightly box', setup: {},
+                hostedProviderSecretRef: { resourceId: 'secret-a', resourceRevision: 3 } }) } });
+        const { screen, scope, entries } = await mount(false, true, async scope => {
+            harness.answer(scope.serverId, machinePresetActionEndpointPathV1('machines.presets.list'), {
+                body: MachinePresetActionOutputSchemasV1['machines.presets.list'].parse({ kind: 'listed', presets: [preset] }),
+            });
+            await initializeRemovalSettings(scope, false, false, true);
+        });
+        const secret = entries[0]!;
+        const path = '/v1/account/saved-secrets/resources/delete';
+        harness.answer(scope.serverId, path, { body: { resourceId: 'secret-a' } });
+        await openSecretPage(secret.ref);
+        // The two catalogs whose absent row this fixture's Home doesn't confirm hold nothing.
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { applyPromptLibraryCatalogSnapshot } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        await act(async () => {
+            applyConnectedAccountCatalogSnapshot(scope, 'configurations', { status: 'ready', revision: 1,
+                record: { key: 'configurations', value: { v: 1, entries: [] } } }, true);
+            applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready', rows: [{ revision: 1, record: {
+                key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+            } }], diagnostics: [], tombstones: [] }, rawSettings: {}, sourceSettingsVersion: 1 }, true);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Nightly box'));
+        confirm.mockResolvedValue(true);
+        await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
+        await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(confirm.mock.calls[0]?.[1]).toContain('secretsSettings.deleteStopsCloudRuns:Nightly box');
+        // Deleting stays the person's choice: the Home is told of no record that blocks it.
+        expect(harness.requestsFor(path)[0]?.input).toMatchObject({
+            referenceCensus: { opaquePresetReferences: { presets: [], snapshots: [] } } });
     });
     it('defers a former Connected Account reference to the Home deletion authority', async () => {
         const { screen, scope, entries } = await mount(false, true, scope => initializeRemovalSettings(scope, true));

@@ -25,6 +25,10 @@ import { observeConnectedMetadataCatalog } from '@/sync/engine/settings/connecte
 import { observeSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { readSavedSecretCatalogEntry, subscribeSavedSecretCatalogSnapshots } from './savedSecretCatalogSnapshot';
 import { projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { projectManagedMachinePresetSavedSecretReferenceV1, readManagedMachinePresetSavedSecretUseV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readMachinePresetsSnapshot, subscribeMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
+import { isOpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
 /**
  * While a surface shows the census, each catalog's own loader keeps its input present: a cold Account
@@ -38,9 +42,13 @@ export function observeSavedSecretUsedBySources(scope: ServerAccountScope): () =
     return () => { for (const release of releases) release(); };
 }
 
+/** Presets belong to a Home's identity, so a Home that has none has no presets either. */
+const NO_PRESETS: ReturnType<typeof readMachinePresetsSnapshot> = { value: [], loading: false, error: null };
+
 /** Retained census inputs only. This read never observes/loads a catalog. */
 export function readSavedSecretUsedBySources(scope: ServerAccountScope | null, ref?: string | null) {
     const state = getStorage().getState();
+    const homeId = scope ? getServerProfileById(scope.serverId)?.serverIdentityId : undefined;
     return {
         settingsScope: state.settingsScope, settings: state.savedSecretReferenceSettings,
         profileAccountId: state.profile.id, connectedAccounts: state.profile.connectedAccountsV4,
@@ -53,6 +61,7 @@ export function readSavedSecretUsedBySources(scope: ServerAccountScope | null, r
         notifications: getNotificationChannelCatalogValue(scope),
         registry: getPromptLibraryCatalogValue(scope, 'registry-sources'),
         remoteHosts: getRemoteHostCatalogSnapshot(scope),
+        machinePresets: scope && homeId ? readMachinePresetsSnapshot(scope.serverId, homeId, scope.accountId) : NO_PRESETS,
         deploymentReferenceState: ref ? readSavedSecretCatalogEntry(scope, ref)?.deploymentReferenceState : undefined,
     };
 }
@@ -67,11 +76,12 @@ export function projectSavedSecretUsedBy(scope: ServerAccountScope | null, ref: 
 ): SavedSecretUsedByProjection {
     if (!scope || !ref || !areServerAccountScopesEqual(scope, source.settingsScope)
         || source.profileAccountId !== scope.accountId) return { status: 'unavailable', references: null };
-    const { profiles, providers, mcp, acp, configurations, purposes, notifications, registry, remoteHosts } = source;
+    const { profiles, providers, mcp, acp, configurations, purposes, notifications, registry, remoteHosts, machinePresets } = source;
     if (!profiles?.dataComplete || profiles.catalog.status !== 'ready'
         || providers?.catalog.status !== 'ready' || mcp.status !== 'ready' || acp?.catalog.status !== 'ready'
         || configurations.status !== 'ready' || purposes.status !== 'ready' || notifications.status !== 'ready'
-        || registry.status !== 'ready' || remoteHosts?.catalog.status !== 'ready') return { status: 'loading', references: null };
+        || registry.status !== 'ready' || remoteHosts?.catalog.status !== 'ready'
+        || !machinePresets.value || machinePresets.error) return { status: 'loading', references: null };
     const catalogs: SavedSecretReferenceCatalogsV1 = {
         profileRecords: profiles.catalog.records.map(row => row.record),
         profileControl: profiles.catalog.control?.record ?? null, artifactsById: profiles.artifactsById,
@@ -86,8 +96,14 @@ export function projectSavedSecretUsedBy(scope: ServerAccountScope | null, ref: 
             })),
     };
     try {
-        const references = projectSavedSecretUsedByV1({ ref, deploymentReferenceState: source.deploymentReferenceState,
-            references: listAccountSettingsSavedSecretReferences(source.settings, ref, catalogs) });
+        const opened = machinePresets.value.filter(isOpenedManagedMachinePresetV1);
+        const known = [...listAccountSettingsSavedSecretReferences(source.settings, ref, catalogs), ...opened.flatMap(preset => {
+            const use = readManagedMachinePresetSavedSecretUseV1(preset, ref);
+            return use ? [projectManagedMachinePresetSavedSecretReferenceV1(use)] : [];
+        })];
+        // A preset this Account can't open never proves the secret unused.
+        if (known.length === 0 && opened.length < machinePresets.value.length) return { status: 'unavailable', references: null };
+        const references = projectSavedSecretUsedByV1({ ref, deploymentReferenceState: source.deploymentReferenceState, references: known });
         return references === null ? { status: 'unavailable', references: null } : { status: 'ready', references };
     } catch { return { status: 'unavailable', references: null }; } // Invalid carriers settle unknown, rather than retaining an unused claim.
 }
@@ -101,6 +117,7 @@ export function subscribeSavedSecretUsedBySources(listener: () => void, scope?: 
         subscribeProviderCatalogSnapshots(listener), subscribeMcpServerCatalogSnapshots(listener), subscribeAcpCatalogSnapshots(listener),
         subscribeConnectedAccountCatalogSnapshots(listener), subscribeNotificationChannelCatalogSnapshots(listener),
         subscribePromptLibraryCatalogSnapshots(listener), subscribeRemoteHostCatalogSnapshots(listener), subscribeConnectedMetadataCatalog(listener),
+        subscribeMachinePresets(scope ? [scope.serverId] : [], listener),
         subscribeSavedSecretCatalogSnapshots(listener, scope && ref ? { scope, refs: [ref] } : undefined)];
     return () => { for (const unsubscribe of subscriptions) unsubscribe(); };
 }

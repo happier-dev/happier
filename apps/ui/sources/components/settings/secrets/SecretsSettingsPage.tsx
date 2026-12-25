@@ -23,6 +23,7 @@ import { savedSecretAudienceSummary, savedSecretEntryKindLabel, savedSecretLinke
     sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretUsedBy, useSavedSecretUsedBySourcesDemand } from '@/components/secrets/useSavedSecretUsedBy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { MACHINE_PRESETS_ROUTE, machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -649,6 +650,7 @@ const USED_BY_KINDS: Readonly<Record<AccountSettingsSavedSecretReference['owner'
     notificationChannel: { icon: 'bell', route: SETTINGS_ROUTES.notifications },
     registrySource: { icon: 'books', route: SETTINGS_ROUTES.prompts },
     deploymentEnvironment: { icon: 'cube', route: null },
+    machinePreset: { icon: 'hard-drives', route: MACHINE_PRESETS_ROUTE },
     unknown: { icon: 'question', route: null },
 };
 
@@ -661,6 +663,8 @@ export const SecretUsedBySection = React.memo(function SecretUsedBySection(props
     usedBy: readonly AccountSettingsSavedSecretReference[] | null;
     /** Whether this viewer can delete the secret: only then does an unknown census promise Delete's own check. */
     deletable: boolean;
+    /** The Home the secret is on: a machine preset's page names it. */
+    serverId?: string;
     onOpen?: (route: string) => void;
 }>) {
     const empty = useSecretUsedByRows(props.usedBy).length === 0;
@@ -676,7 +680,7 @@ export const SecretUsedBySection = React.memo(function SecretUsedBySection(props
                     mode="info"
                     showChevron={false}
                 />
-            ) : <SecretUsedByRows testID={props.testID} usedBy={props.usedBy} onOpen={props.onOpen} />}
+            ) : <SecretUsedByRows testID={props.testID} usedBy={props.usedBy} serverId={props.serverId} onOpen={props.onOpen} />}
         </ItemGroup>
     );
 });
@@ -685,6 +689,7 @@ export const SecretUsedBySection = React.memo(function SecretUsedBySection(props
 function useSecretUsedByRows(
     usedBy: readonly AccountSettingsSavedSecretReference[] | null,
     exclude?: Readonly<{ kind: AccountSettingsSavedSecretReference['owner']; id: string }>,
+    serverId?: string,
 ) {
     const excludeKind = exclude?.kind;
     const excludeId = exclude?.id;
@@ -695,12 +700,13 @@ function useSecretUsedByRows(
             if (kind === excludeKind && reference.referrer?.id === excludeId) continue;
             const { title, subtitle } = savedSecretUsedByCopy(reference);
             const route = kind === 'provider' && reference.referrer ? providerConnectionDetailRoute(reference.referrer.id)
-                : kind === 'plugin' && reference.referrer ? `${SETTINGS_ROUTES.plugins}/${encodeURIComponent(reference.referrer.id)}` : USED_BY_KINDS[kind].route;
+                : kind === 'plugin' && reference.referrer ? `${SETTINGS_ROUTES.plugins}/${encodeURIComponent(reference.referrer.id)}`
+                : kind === 'machinePreset' && reference.referrer && serverId ? machinePresetCollectionHref({ serverId, presetId: reference.referrer.id }) : USED_BY_KINDS[kind].route;
             const key = JSON.stringify([kind, reference.referrer?.id ?? reference.path]);
             if (!unique.has(key)) unique.set(key, { key, title, subtitle, icon: USED_BY_KINDS[kind].icon, route });
         }
         return [...unique.values()];
-    }, [excludeId, excludeKind, usedBy]);
+    }, [excludeId, excludeKind, serverId, usedBy]);
 }
 
 /**
@@ -711,10 +717,11 @@ export const SecretUsedByRows = React.memo(function SecretUsedByRows(props: Read
     testID: string;
     usedBy: readonly AccountSettingsSavedSecretReference[] | null;
     exclude?: Readonly<{ kind: AccountSettingsSavedSecretReference['owner']; id: string }>;
+    serverId?: string;
     onOpen?: (route: string) => void;
 }>) {
     const { theme } = useUnistyles();
-    const rows = useSecretUsedByRows(props.usedBy, props.exclude);
+    const rows = useSecretUsedByRows(props.usedBy, props.exclude, props.serverId);
     return (
         <>
             {rows.map((row) => (
@@ -761,7 +768,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     const { theme } = useUnistyles();
     useSavedSecretUsedBySourcesDemand(props.scope);
     const usedBy = useSavedSecretUsedBy(props.scope, entry.ref);
-    const inUse = usedBy !== null && usedBy.length > 0;
+    const inUse = usedBy !== null && usedBy.some(reference => !reference.endsOnDeletion);
     const [editing, setEditing] = React.useState<'rename' | 'rotate' | null>(null);
     React.useEffect(() => { if (props.accessEditor) setEditing(null); }, [props.accessEditor]);
     const beginEdit = (mode: 'rename' | 'rotate') => { void runGuardedNavigation(() => { props.onBeginEdit?.(); setEditing(mode); }); };
@@ -899,7 +906,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                 ) : null}
             </ItemGroup>
 
-            <SecretUsedBySection testID={`${testID}:used-by`} usedBy={usedBy} deletable={canDelete} onOpen={props.onOpenUsedBy} />
+            <SecretUsedBySection testID={`${testID}:used-by`} usedBy={usedBy} serverId={props.scope?.serverId} deletable={canDelete} onOpen={props.onOpenUsedBy} />
 
             {canShare ? (
                 // The access editor says what the chosen people get; the page keeps one line, and only once it is shared.

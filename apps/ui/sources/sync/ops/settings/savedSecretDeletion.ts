@@ -1,5 +1,6 @@
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-common/machines/managed';
+import type { ManagedMachinePresetSavedSecretUseV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecretReference, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { SharedSavedSecretDeleteOutputV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -21,6 +22,12 @@ import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOp
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
 import { captureManagedMachinePresetSavedSecretReferencesInContext } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
+
+/** What the person should know before deleting: records that couldn't be checked, and the presets whose cloud runs stop. */
+export type SavedSecretDeletionFacts = Readonly<{
+    warning?: SavedSecretUnreadableReferencesWarningV1;
+    cloudRunsPresets: readonly ManagedMachinePresetSavedSecretUseV1[];
+}>;
 
 /** Deletion names current references rather than leaving their bindings dangling. */
 export type SavedSecretResourceDeleteResult =
@@ -65,7 +72,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     /** Presents required census warnings and ordinary Action-policy confirmation. */
-    confirmDeletion?: (warning?: SavedSecretUnreadableReferencesWarningV1) => Promise<boolean>;
+    confirmDeletion?: (facts: SavedSecretDeletionFacts) => Promise<boolean>;
     onApprovalSucceeded?: (value: SavedSecretDeleteOutput) => void | Promise<void>;
     /** The same owner-decoded result for immediate and Inbox-executed refusals. */
     onApprovalFailed?: (code: string, result: SavedSecretResourceDeleteFailure) => void;
@@ -75,7 +82,6 @@ export async function deleteSavedSecretResource(params: Readonly<{
         const remove = async (context: ProfileAccountContext, accountMode: 'plain' | 'e2ee'): Promise<SavedSecretResourceDeleteResult> => {
             const confirmDeletion = params.confirmDeletion;
             let confirmation: Promise<boolean> | undefined;
-            const presentUserActionConfirmation = confirmDeletion ? () => confirmation ??= confirmDeletion() : undefined;
             const attempt = async (expectedRevision: number, expectedSettingsVersion?: number): Promise<SavedSecretResourceDeleteResult> => {
                 const captured = await captureSavedSecretReferenceStateInContext(context, accountMode, { expectedSettingsVersion });
                 if (!captured.ok) return captured;
@@ -97,10 +103,12 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     : { kind: 'unavailable' as const };
                 if (opaquePresetReferences.kind === 'unavailable') return { ok: false, reason: 'unavailable' };
                 const warning = opaquePresetReferences.warning;
+                const cloudRunsPresets = opaquePresetReferences.presetUses.filter(use => use.cloudRuns);
+                const ask = confirmDeletion ? () => confirmation ??= confirmDeletion({ warning, cloudRunsPresets }) : undefined;
                 if (warning && !params.confirmedUnreadableReferences) {
                     // The census owns uncertainty. A present person explicitly accepts its
                     // consequence, even when their ordinary Action policy does not ask.
-                    if (!confirmDeletion || !await (confirmation ??= confirmDeletion(warning))) {
+                    if (!ask || !await ask()) {
                         return { ok: false, reason: 'unreadable_references',
                             failure: { code: warning.code, context: { count: warning.count, consequence: warning.consequence } } };
                     }
@@ -114,7 +122,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     },
                     parse: value => SharedSavedSecretDeleteOutputV1Schema.parse(value),
                     ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
-                    ...(presentUserActionConfirmation ? { executorOptions: { presentUserActionConfirmation } } : {}),
+                    ...(ask ? { executorOptions: { presentUserActionConfirmation: ask } } : {}),
                     onApprovalSucceeded: async receipt => {
                         await applySavedSecretCatalogDeletion(params.scope, receipt.resourceId, expectedRevision,
                             context.accountLifetime.isCurrent());

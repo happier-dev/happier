@@ -105,6 +105,7 @@ function BoundKeySection(
         testID={`${props.testID}:used-by`}
         usedBy={usedBy}
         exclude={self}
+        serverId={props.scope?.serverId}
         onOpen={(route) => router.push(route as never)}
       />
     </ItemGroup>

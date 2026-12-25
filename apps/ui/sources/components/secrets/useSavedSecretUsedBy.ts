@@ -3,6 +3,9 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useShallow } from 'zustand/react/shallow';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { retainMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { observeSavedSecretUsedBySources, projectSavedSecretUsedBy, readSavedSecretUsedBySources,
     subscribeSavedSecretUsedBySources } from '@/sync/store/settings/savedSecretUsedBy';
@@ -52,4 +55,10 @@ export function useSavedSecretUsedBySourcesDemand(scope: ServerAccountScope | nu
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     React.useEffect(() => presented && serverId && accountId ? observeSavedSecretUsedBySources({ serverId, accountId }) : undefined, [presented, serverId, accountId]);
+    // The presets' own resource is held by the Home's credential, which settles after the page does.
+    const { binding } = useServerCredentialAccountScopeBinding(presented ? serverId : null);
+    React.useEffect(() => {
+        const homeId = serverId ? getServerProfileById(serverId)?.serverIdentityId : undefined;
+        return binding && binding.scope.accountId === accountId && homeId ? retainMachinePresets(binding, homeId) : undefined;
+    }, [accountId, binding, serverId]);
 }

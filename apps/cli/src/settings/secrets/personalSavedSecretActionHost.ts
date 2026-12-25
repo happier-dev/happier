@@ -18,6 +18,7 @@ import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadRespo
     openConnectedPresentationContentV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1,
     resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
+import { projectManagedMachinePresetSavedSecretReferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -242,6 +243,12 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             });
             return { captured, references };
         };
+        const capturePresetReferences = async (secretId: string) => {
+            const { captureManagedMachinePresetSavedSecretReferencesForOperation } = await import('./managedPresetSavedSecretPromotion');
+            return captureManagedMachinePresetSavedSecretReferencesForOperation({ credentials: params.credentials,
+                accountId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), resourceRef: formatSharedSavedSecretRefV1(secretId),
+                signal: context.signal });
+        };
         let nativeRuntime: Awaited<ReturnType<NonNullable<typeof params.resolveNativeSecretSourceRuntime>>> | undefined;
         const mutate = async (value: unknown) => {
             await assertCurrent();
@@ -298,11 +305,17 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const { captured, references } = await captureReferences(secretId, true);
                 const ref = formatSharedSavedSecretRefV1(secretId);
                 const deploymentReferenceState = captured.resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState;
-                const coarse = projectSavedSecretUsedByV1({ ref, references, deploymentReferenceState });
+                // A received credential only authorizes its admitted Action. The installed Account cannot lend a Preset or Deployment read.
+                const received = Boolean(context.externalActionCredential
+                    || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization);
+                const presets = received ? null : await capturePresetReferences(secretId);
+                if (presets?.kind === 'unavailable') return null;
+                const known = [...references, ...(presets?.presetUses ?? []).map(projectManagedMachinePresetSavedSecretReferenceV1)];
+                // Presets that weren't or can't be read never prove the secret unused.
+                if ((!presets || presets.warning) && known.length === 0) return null;
+                const coarse = projectSavedSecretUsedByV1({ ref, references: known, deploymentReferenceState });
                 const serverId = params.serverIdentityId ?? context.serverIdentityId;
-                // A received credential only authorizes its admitted Action. The installed Account cannot lend a Deployment read.
-                if (deploymentReferenceState !== 'referenced' || !serverId || context.externalActionCredential
-                    || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) return coarse;
+                if (deploymentReferenceState !== 'referenced' || !serverId || received) return coarse;
                 const [{ resolveSavedSecretEnvironmentLabelsV1 }, { createCliDeploymentActionDeps }, { createCredentialedAccountArtifactStore }] = await Promise.all([
                     import('@happier-dev/deployments'), import('@/deployments/createCliDeploymentActionDeps'), import('@/api/artifacts/accountArtifactStore'),
                 ]);
@@ -430,10 +443,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 await findOwned(args.secretId, args.expectedUpdatedAt);
                 const { captured, references } = await captureReferences(args.secretId);
                 if (references.length) refusal('in_use', { references }, beforeEffect);
-                const { captureManagedMachinePresetSavedSecretReferencesForOperation } = await import('./managedPresetSavedSecretPromotion');
-                const opaque = await captureManagedMachinePresetSavedSecretReferencesForOperation({ credentials: params.credentials,
-                    accountId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), resourceRef: formatSharedSavedSecretRefV1(args.secretId),
-                    signal: context.signal });
+                const opaque = await capturePresetReferences(args.secretId);
                 if (opaque.kind !== 'ready') refusal('secret_unavailable', undefined, beforeEffect);
                 if (opaque.warning && args.confirmedUnreadableReferences !== true) refusal(opaque.warning.code, {
                     count: opaque.warning.count, consequence: opaque.warning.consequence,

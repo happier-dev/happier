@@ -9,6 +9,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ManagedMachinePresetV1Schema, ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedOpaquePresetReadV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -359,6 +360,18 @@ describe('personal Saved Secret key rotation', () => {
             throw new Error(`Unexpected boundary request ${path}`);
         });
         let deleted = false;
+        const usedBy = await createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: vi.fn() })(
+            { actionId: 'secrets.usedBy', input: { ref }, context: { surface: 'cli' } });
+        // One the Account can't read, or a Home that doesn't answer, never proves the secret unused.
+        expect(usedBy).toEqual({ references: target === 'source' ? [{ owner: 'machinePreset', path: 'machinePresets.preset',
+            referrer: { kind: 'machinePreset', id: 'preset', displayName: 'Saved computer' } }]
+            : target === 'unavailable' || target === 'unavailable-with-snapshot' ? null : [] });
+        vi.mocked(axios.post).mockClear();
+        // A received credential reads no presets here and gets no name, so its answer can't say "not used" either.
+        await expect(createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: vi.fn() })(
+            { actionId: 'secrets.usedBy', input: { ref }, context: { surface: 'cli', externalActionCredential: { accountId,
+                principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 } } })).resolves.toEqual({ references: null });
+        expect(axios.post).not.toHaveBeenCalled();
         const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
             // Home HTTP is the boundary: its existing delete contract refuses supplied opaque references.
             home: async ({ input }) => {
@@ -523,7 +536,8 @@ describe('personal Saved Secret key rotation', () => {
                 relationship: 'owner', ownerAccountId: accountId, name: 'Key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
                 deploymentReferenceState: 'referenced',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) };
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_describe_home' } } }))));
         const otherToken = `e30.${Buffer.from(JSON.stringify({ sub: 'other-account' })).toString('base64url')}.signature`;
         vi.mocked(axios.get).mockImplementation(async (rawUrl, config) => {
             const path = new URL(String(rawUrl)).pathname;
@@ -564,8 +578,12 @@ describe('personal Saved Secret key rotation', () => {
             const admitted = config.headers?.Authorization === `Bearer ${token}`;
             return { status: 200, data: { ok: true, items: admitted ? [environment] : [], nextCursor: null, coverage: 'complete' } };
         });
+        const artifactReads = () => vi.mocked(axios.post).mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/artifacts/read');
         vi.mocked(axios.post).mockImplementation(async (url, input, config) => {
-            expect(new URL(String(url)).pathname).toBe('/v1/artifacts/read');
+            const path = new URL(String(url)).pathname;
+            if (path === machinePresetActionEndpointPathV1('machines.presets.list')) return { status: 200, data: { kind: 'listed', presets: [] } };
+            if (path === managedMachineActionEndpointPathV1('machines.managed.list')) return { status: 200, data: { machines: [] } };
+            expect(path).toBe('/v1/artifacts/read');
             expect(input).toEqual({ artifactIds: [artifact.id] });
             expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
             return { status: 200, data: { items: [{ artifactId: artifact.id, ok: true, artifact, recipientCensus: null }] } };
@@ -576,7 +594,7 @@ describe('personal Saved Secret key rotation', () => {
         const agent = { surface: 'agent', authority: 'account_automation' } as const;
         const result = await executor.execute('secrets.usedBy', { ref }, agent);
         expect(vi.mocked(axios.request)).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1);
+        expect(artifactReads()).toHaveLength(1);
         expect(result).toMatchObject({ ok: true, result: { references: [{ owner: 'connectedAccountCredential',
             referrer: { id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work credential' } },
             { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings',
@@ -604,7 +622,7 @@ describe('personal Saved Secret key rotation', () => {
             await expect(otherExecutor.execute('secrets.usedBy', { ref, accountId }, agent))
                 .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         } finally { resetActiveAccountSettingsSnapshotForTests(); }
-        expect(axios.post).toHaveBeenCalledTimes(1);
+        expect(artifactReads()).toHaveLength(1);
         resource.entry.deploymentReferenceState = 'unavailable';
         await expect(executor.execute('secrets.usedBy', { ref }, agent)).resolves.toEqual({ ok: true, result: { references: null } });
         resource.entry.deploymentReferenceState = 'unreferenced';
@@ -617,7 +635,7 @@ describe('personal Saved Secret key rotation', () => {
         await expect(execute({ actionId: 'secrets.delete', input: { secretId: 'one', expectedUpdatedAt: 1 }, context: { surface: 'cli' } }))
             .resolves.toMatchObject({ ok: false, errorCode: 'in_use', details: { references: [{ owner: 'connectedAccountCredential',
                 referrer: { id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work credential' } }] } });
-        expect(axios.post).not.toHaveBeenCalled();
+        expect(artifactReads()).toHaveLength(0);
     });
     it('lists installed source declarations without acquiring native values', async () => {
         let reads = 0;

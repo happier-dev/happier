@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { SavedSecretCatalogEntryV1 } from './savedSecretCatalogV1.js';
 
 const savedSecretReferenceOwner = z.enum(['profile', 'provider', 'voice', 'mcp', 'acp', 'plugin',
-  'connectedAccountConfiguration', 'connectedAccountCredential', 'remoteHost', 'notificationChannel', 'registrySource', 'deploymentEnvironment', 'unknown']);
+  'connectedAccountConfiguration', 'connectedAccountCredential', 'remoteHost', 'notificationChannel', 'registrySource', 'deploymentEnvironment', 'machinePreset', 'unknown']);
 export type AccountSettingsSavedSecretReferenceOwner = z.infer<typeof savedSecretReferenceOwner>;
 
 export const AccountSettingsSavedSecretReferenceSchema = z.strictObject({
@@ -11,6 +11,8 @@ export const AccountSettingsSavedSecretReferenceSchema = z.strictObject({
   path: z.string(),
   /** Value-free identity supplied by the referencing resource's owner, never parsed from a path. */
   referrer: z.optional(z.strictObject({ kind: savedSecretReferenceOwner, id: z.string(), displayName: z.optional(z.string()) })),
+  /** The secret can still be deleted: this use then ends. Every other use has to switch to another secret first. */
+  endsOnDeletion: z.optional(z.literal(true)),
 });
 export type AccountSettingsSavedSecretReference = Readonly<z.infer<typeof AccountSettingsSavedSecretReferenceSchema>>;
 

@@ -170,6 +170,17 @@ describe('SecretUsedBySection', () => {
         expect(onOpen).toHaveBeenLastCalledWith('/settings/mcp');
     });
 
+    it('names a machine preset and opens its page', async () => {
+        const { t } = await import('@/text');
+        const onOpen = vi.fn();
+        const screen = await renderScreen(<SecretUsedBySection testID="used-by" serverId="home-a" deletable onOpen={onOpen} usedBy={[
+            { owner: 'machinePreset', path: 'machinePresets.nightly', referrer: { kind: 'machinePreset', id: 'nightly', displayName: 'Nightly box' } },
+        ]} />);
+        expect(rowsOf(screen).map(row => [row.props.title, row.props.subtitle])).toEqual([['Nightly box', t('machinePools.presetMember')]]);
+        await act(async () => { rowsOf(screen)[0]!.props.onPress(); });
+        expect(onOpen).toHaveBeenCalledExactlyOnceWith('/settings/machines/presets/nightly?serverId=home-a');
+    });
+
     it('shows one thing that reads the secret through two fields as one row', async () => {
         const provider = { kind: 'provider' as const, id: 'pc_work', displayName: 'Studio models' };
         const screen = await renderScreen(<SecretUsedBySection testID="used-by" deletable usedBy={[

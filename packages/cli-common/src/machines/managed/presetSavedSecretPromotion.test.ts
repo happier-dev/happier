@@ -86,6 +86,33 @@ describe('managed preset Saved Secret promotion capture', () => {
         presets: target === 'source' ? [{ presetId: source.id }] : [],
         snapshots: target === 'snapshot' ? [{ managedId: retained.machine.id, presetId: source.id }] : [],
       },
+      presetUses: target === 'source' ? [{ presetId: source.id, name: 'Saved source', cloudRuns: false, setup: true }] : [],
+    });
+  });
+
+  it('names the presets whose cloud runs use the deleted secret without counting them as records that block it', async () => {
+    const secretRef = 'happier:shared-secret:v1:deleted-secret';
+    const allowed = { ...presetContent('Nightly box', 'another-secret'),
+      hostedProviderSecretRef: { resourceId: 'deleted-secret', resourceRevision: 1 } };
+    const preset = { ...sourcePreset(), id: 'nightly', content: { t: 'plain' as const, v: allowed } };
+    // An archived preset makes no computers, so nothing of it stops.
+    const archived = { ...preset, id: 'archived', archivedAt: 5 };
+
+    const result = await captureManagedMachinePresetSavedSecretReferencesV1({
+      homeId: 'home',
+      resourceRef: secretRef,
+      reader: {
+        accountId: 'owner',
+        listPresets: async () => ({ presets: [preset, archived] }),
+        listManaged: async isArchived => isArchived ? [] : [snapshot('managed-retained', preset.id, allowed)],
+        open: ({ projection }) => projection.content.t === 'plain' ? ManagedMachinePresetContentV1Schema.parse(projection.content.v) : null,
+      },
+    });
+
+    expect(result).toEqual({
+      kind: 'ready',
+      opaquePresetReferences: { presets: [], snapshots: [] },
+      presetUses: [{ presetId: 'nightly', name: 'Nightly box', cloudRuns: true, setup: false }],
     });
   });
 
@@ -101,7 +128,7 @@ describe('managed preset Saved Secret promotion capture', () => {
         listManaged: async archived => target === 'snapshot' && !archived ? [retained] : [],
         open: input => openManagedMachinePresetRecipientProjectionV1({ ...input, mode: 'e2ee',
           accountId: 'owner', accountKey: new Uint8Array(32) }) },
-    })).toEqual({ kind: 'ready', opaquePresetReferences: { presets: [], snapshots: [] },
+    })).toEqual({ kind: 'ready', opaquePresetReferences: { presets: [], snapshots: [] }, presetUses: [],
       warning: { code: 'unreadable_references', count: 1, consequence: 'secret_unavailable' } });
   });
 
@@ -118,6 +145,7 @@ describe('managed preset Saved Secret promotion capture', () => {
         listManaged: async archived => archived ? [retained] : [],
         open: ({ projection }) => projection.content.t === 'plain' ? ManagedMachinePresetContentV1Schema.parse(projection.content.v) : null },
     })).toEqual({ kind: 'ready', opaquePresetReferences: { presets: [{ presetId: readable.id }], snapshots: [] },
+      presetUses: [{ presetId: readable.id, name: 'Known use', cloudRuns: false, setup: true }],
       warning: { code: 'unreadable_references', count: 2, consequence: 'secret_unavailable' } });
   });
 

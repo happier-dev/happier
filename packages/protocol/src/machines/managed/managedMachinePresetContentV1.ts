@@ -24,7 +24,8 @@ import {
   sealSavedSecretResourceRecipientEnvelopeV1,
   type AccountResourceSealActorV1,
 } from '../../account/settings/savedSecretResourceContentV1.js';
-import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+import { appendSavedSecretReferencePathV1, formatSharedSavedSecretRefV1, parseSavedSecretRefV1,
+  type AccountSettingsSavedSecretReference } from '../../account/settings/savedSecretReferenceV1.js';
 import {
   SavedSecretResourceEnvelopeCensusRecipientV1Schema,
   type SavedSecretResourceEnvelopeCensusRecipientV1,
@@ -102,6 +103,37 @@ function prepareManagedMachinePresetSavedSecretReferenceRewritesV1(
     prepared.set(personalSecretId, { ref, revision: rewrite.resourceRevision });
   }
   return prepared;
+}
+
+export type ManagedMachinePresetSavedSecretUseV1 = Readonly<{
+  presetId: string;
+  name: string;
+  /** The Home makes this Preset's computers with it while the person's devices are off. */
+  cloudRuns: boolean;
+  /** Its Machine Setup reads it. */
+  setup: boolean;
+}>;
+
+/**
+ * What one Preset uses a Saved Secret for, or null when it doesn't. "Used by", the deletion census and the deletion
+ * question all read it here. An archived Preset makes no computers, so no cloud runs of it can stop.
+ */
+export function readManagedMachinePresetSavedSecretUseV1(
+  preset: Pick<ManagedMachinePresetContentV1, 'name' | 'setup' | 'hostedProviderSecretRef'> & Readonly<{ id: string; archivedAt?: number }>,
+  ref: string,
+): ManagedMachinePresetSavedSecretUseV1 | null {
+  const cloudRuns = preset.archivedAt === undefined && preset.hostedProviderSecretRef !== undefined
+    && formatSharedSavedSecretRefV1(preset.hostedProviderSecretRef.resourceId) === ref;
+  const setup = Object.values(preset.setup?.secretRefs?.bindings ?? {}).some(binding => binding.ref === ref);
+  return cloudRuns || setup ? { presetId: preset.id, name: preset.name, cloudRuns, setup } : null;
+}
+
+/** One "Used by" entry for a Preset, whatever it uses the secret for. */
+export function projectManagedMachinePresetSavedSecretReferenceV1(use: ManagedMachinePresetSavedSecretUseV1): AccountSettingsSavedSecretReference {
+  return { owner: 'machinePreset', path: appendSavedSecretReferencePathV1('machinePresets', use.presetId),
+    referrer: { kind: 'machinePreset', id: use.presetId, displayName: use.name },
+    // Cloud runs just stop; a Machine Setup would be left with a key it can't read.
+    ...(use.setup ? {} : { endsOnDeletion: true as const }) };
 }
 
 /**

@@ -4194,6 +4194,16 @@ The Home Cloud credential chooser also reports an ambiguous legacy selection
 to the matching App. It retains the matching pins so their Cloud purposes can
 be withdrawn in place.
 
+## Machine presets in a Saved Secret's "Used by" (unreleased 0.3)
+
+`secrets.usedBy`, and `secrets.list` for one secret, name the Account's machine
+presets that use the secret, for their cloud runs or their setup, with the new
+closed owner kind `machinePreset`. `endsOnDeletion` marks a use that doesn't keep
+the secret from being deleted: its cloud runs then stop. An older 0.3 development reader refuses an
+answer that contains either as a whole, so matching Protocol, App and CLI
+readers load together under the 0.3 direct cut. The Home neither stores nor reads
+them. The inspected 0.2 frontier has no shared Saved Secret Action family.
+
 ## Explicit Saved Secret repair (unreleased 0.3)
 
 `secrets.shared.repair` adds a client-placed Action with closed resource-id and

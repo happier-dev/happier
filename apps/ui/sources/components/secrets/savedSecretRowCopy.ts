@@ -21,6 +21,7 @@ function savedSecretUsedByKindLabel(owner: AccountSettingsSavedSecretReference['
         case 'notificationChannel': return t('secretsSettings.usedByKindNotificationChannel');
         case 'registrySource': return t('secretsSettings.usedByKindRegistrySource');
         case 'deploymentEnvironment': return t('projects.deployments.review.environment');
+        case 'machinePreset': return t('machinePools.presetMember');
         case 'unknown': return t('common.unknown');
     }
 }
