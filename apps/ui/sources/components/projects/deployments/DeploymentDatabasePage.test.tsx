@@ -1757,7 +1757,9 @@ describe('Environment → Database → Move', () => {
       await view.screen.pressByTestIdAsync('project-deployments.move.copy');
       await view.settle('project-deployments.move.save');
       await view.screen.pressByTestIdAsync('project-deployments.move.save');
-      expect(await view.settle('project-deployments.move.review.refused')).not.toBeNull();
+      await waitForHomeGovernance(() => {
+        expect(view.screen.findHostByTestId('project-deployments.move.review.refused')).not.toBeNull();
+      });
       expect(view.effects.filter(effect => effect.actionId === 'workflow.run.start')).toHaveLength(1);
       const { WorkflowStartRefusal } = await import('@/components/workflows/run/WorkflowStartRefusal');
       const refusal = view.screen.findByType(WorkflowStartRefusal)?.props.refusal;
