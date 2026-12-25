@@ -19,6 +19,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -52,7 +53,7 @@ import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizati
 import { createAgentIsolationEffectsBoundary } from '../../../../../cli/src/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { executeClaimedRun } from '../../../../../cli/src/daemon/automation/automationRunExecutor';
 import { configuration } from '../../../../../cli/src/configuration';
-import { createDaemonExternalActionTargetResolver } from '../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { executeExternalAction } from '../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createMachineNativeEffectAdmission, machineNativeEffectAdmission } from '../../../../../cli/src/daemon/local/services/launch/machineNativeEffectAdmission';
 import * as installationStore from '../../../../../cli/src/daemon/identity/store';
@@ -120,6 +121,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         readMarker(): Promise<string>;
         dispatched: string[];
         asked: string[];
+        requestStatus(artifactId: string): Promise<unknown>;
         requests(): Promise<Array<{ id: string }>>;
         /** Whether this computer kept its credentials from the Agent when the Run started it. */
         isolationAtWork(): unknown;
@@ -136,6 +138,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        /** It was deleted. */
+        remove(): Promise<void>;
+        /** The person answers what is in their Inbox, in the App. */
+        answer(artifactId: string, decision: 'approve' | 'reject'): ReturnType<typeof dispatchOriginalAccountAction>;
         /** The same press with another sign-in than the person's App. */
         pressWith(token: string): Promise<number>;
         /** The computer names its creation for this start. */
@@ -171,8 +177,16 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             const asked: string[] = [];
             let receive: (request: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>) => ReturnType<typeof executeExternalAction>
                 = async () => { throw new Error('The guest is not enrolled yet'); };
+            /** The managed computer that is off. */
+            let asleep: string | undefined;
             registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: {} as Server, forwardRpc: async ({ callParams }) => {
                 const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+                if (asleep) {
+                    // The provider turns it on only for a Start that the Home wants.
+                    const guest = await db.managedMachine.findUniqueOrThrow({ where: { id: asleep } });
+                    if (guest.desired !== 'start') return { ok: false, error: 'The computer is off', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                    asleep = undefined;
+                }
                 dispatched.push(request.actionId);
                 const result = await receive(request);
                 if (result.kind !== 'response') throw new Error(`The guest refused its own setup: ${JSON.stringify(result)}`);
@@ -325,7 +339,12 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 invoke: async (method, request, options) => installedAgent[method] ?? await client.invokeLocalMachineAction(method, request, options),
                                 machineSetupApply: request => createMachineSetupAction(setup)({ ...request, input: request.input.targets[0]! }) },
                             receivingMachineSetupPlan: { machineId, plan: createMachineSetupPlanAction(setup) },
-                        }, { runActionOperation: request => client.runActionOperation(request) }).executor;
+                        }, { runActionOperation: request => client.runActionOperation(request),
+                            // As the installed daemon does before it carries out an answered request.
+                            isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials, machineId,
+                                serverId: configuration.activeServerId, serverApiUrl: serverHttpBaseUrl,
+                                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+                                resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token, projection: 'authenticated' }) }) }).executor;
                         ownExecutor = executor;
                         receive = request => executeExternalAction({ ...request, currentMachineId: machineId, currentAccountId: account.id,
                             currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -404,6 +423,17 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                         authority: 'present_user', defaultSessionId: String(options.press.originSessionId) } } : {}),
                                     credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
                             },
+                            requestStatus: async artifactId => (await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { approvalState: true } })).approvalState,
+                            remove: async () => {
+                                asleep = admitted.machine.id;
+                                await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { desired: 'delete', desiredWhen: 'now', allocation: 'confirmed-absent', archivedAt: new Date() } });
+                                await db.machine.update({ where: { id: machineId }, data: { active: false, revokedAt: new Date() } });
+                            },
+                            answer: async (artifactId, decision) => await dispatchOriginalAccountAction({ actionId: 'approval.request.decide', requestId: randomUUID(),
+                                input: { artifactId, decision, serverIdentityId: homeId, originServerId: configuration.activeServerId },
+                                target: { kind: 'machine', machineId }, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'present_user',
+                                credentials: { token: await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }),
+                                    encryption: null, credentialProvenance: 'stored_session' } }),
                             listed: async () => {
                                 const read = await app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.list'), payload: { homeId },
                                     headers: { authorization: `Bearer ${token}` } });
@@ -786,6 +816,36 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             expect(await runsOf(guest.accountId)).toEqual([]);
             expect(await guest.listed()).toMatchObject({ homeCreation: { errorCode: 'approval_required', run: { runId: run.workflowRun.runId } } });
         }, { press: run });
+    }, 120_000);
+
+    it.each([
+        { way: 'the Run itself', answer: 'yes' }, { way: 'one of its steps', answer: 'yes' },
+        { way: 'the Run itself', answer: 'no' }, { way: 'one of its steps', answer: 'no' },
+    ])('starts the Run once after a yes and never after a no: asked about $way, $answer', async ({ way, answer }) => {
+        const run = way === 'the Run itself' ? pressedRun() : commandRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await askFor(guest.accountId, way === 'the Run itself' ? 'workflow.run.start' : 'machines.command.run');
+            await guest.finishPress();
+            const [request] = await guest.requests();
+            expect(await guest.answer(request!.id, answer === 'yes' ? 'approve' : 'reject')).toMatchObject({ ok: true });
+            expect(await guest.requestStatus(request!.id)).toBe(answer === 'yes' ? 'executed' : 'rejected');
+            expect(await runsOf(guest.accountId)).toEqual(answer === 'yes' ? [{ id: run.workflowRun.runId, originKind: 'direct' }] : []);
+            if (answer === 'yes') expect(await guest.homeCreation()).toEqual({});
+        }, { press: run });
+    }, 120_000);
+
+    it('starts nothing and leaves the question open when the computer was deleted before the yes', async () => {
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await askFor(guest.accountId, 'workflow.run.start');
+            await guest.finishPress();
+            const [request] = await guest.requests();
+            await guest.remove();
+            expect(await guest.answer(request!.id, 'approve')).toMatchObject({ ok: false, errorCode: 'machine_unavailable' });
+            expect(await guest.requestStatus(request!.id)).toBe('open');
+            expect(await runsOf(guest.accountId)).toEqual([]);
+        }, { press: pressedRun() });
     }, 120_000);
 
     it('leaves a computer to the device that makes it itself', async () => {
