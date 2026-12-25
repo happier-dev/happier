@@ -4032,6 +4032,14 @@ describe("pendingMessageService (shared sessions)", () => {
         const returnLocalId = deriveSessionMessageReplyReturnLocalIdV1({
             sessionId: target.id, localId: targetLocalId, acceptedTurnId,
         });
+        // The answer to a question from a turn that a colleague wrote into is part of that colleague's work.
+        const colleagueSteered = issuer === 'authenticatedMachine';
+        if (colleagueSteered) {
+            const colleague = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+            await db.sessionMessage.create({ data: { sessionId: source.id, localId: 'colleague-steers', seq: 1_000, messageRole: 'user',
+                content: { t: 'encrypted', c: 'colleague-input' }, acceptedTurnId: sourceTurnId, acceptedTurnKind: 'steer',
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: colleague.id, sessionRelationship: 'sharedEditor' } } });
+        }
         expect(await enqueuePendingMessageByAuthenticatedMachine({
             accountId: owner.id, sourceMachineId: sourcePublisher.machineId,
             targetMachineId: sourcePublisher.machineId, sessionId: source.id, localId: returnLocalId,
@@ -4052,6 +4060,8 @@ describe("pendingMessageService (shared sessions)", () => {
             autonomousExchangeRootLocalId: sourceLocalId,
             autonomousExchangeCause: 'returned_answer',
         });
+        const answered = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: source.id, localId: returnLocalId } } });
+        expect(SessionInputAdmissionReceiptV1Schema.parse(answered.inputAdmissionReceipt).followSetByAnotherPerson).toBe(colleagueSteered || undefined);
         const returnedTurnId = `returned-turn-${randomUUID()}`;
         await beginNativeTurn(returnedTurnId, returnLocalId, source.id);
         expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: source.id,

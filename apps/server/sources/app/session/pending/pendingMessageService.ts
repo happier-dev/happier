@@ -2705,6 +2705,11 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 localId: returnedAnswer.requestLocalId,
                 acceptedTurnId: progress.data.acceptedTurnId,
             })) {
+            // The answer belongs to the work that asked for it: a turn of this Session, or a person's own question.
+            const { sourceSession: asker, acceptedTurnId } = progress.data;
+            askedByAnotherPerson = await isOwnWorkAskedByColleagueInTx(params.tx, { accountId: params.accountId,
+                ...(asker ? { sourceSessionId: asker.sourceSessionId, turnId: asker.sourceTurnId }
+                    : { sourceSessionId: returnedAnswer.requestSessionId, turnId: acceptedTurnId }) });
             if (originalMessage && progress.data.acceptedTurnId) {
                 // Pending keeps reply custody; the materialized input witnesses
                 // acceptance and the shared owner derives inherited or human roots.
