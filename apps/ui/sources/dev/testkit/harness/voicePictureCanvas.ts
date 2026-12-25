@@ -73,12 +73,12 @@ export async function installVoicePictureCanvas() {
             const image = kit.MakeImageFromEncoded(new Uint8Array(bytes(uri)))!;
             try { return { width: image.width(), height: image.height() }; } finally { image.delete(); }
         },
-        pixels(uri: string) {
+        pixel(uri: string, x: number, y: number) {
             const data = skia.Data.fromBytes(bytes(uri));
             const image = skia.Image.MakeImageFromEncoded(data);
             try {
                 if (!image) throw new Error('Expected a decodable picture');
-                return image.readPixels(0, 0, { width: 3, height: 3, colorType: ColorType.RGBA_8888, alphaType: AlphaType.Unpremul });
+                return Array.from(image.readPixels(x, y, { width: 1, height: 1, colorType: ColorType.RGBA_8888, alphaType: AlphaType.Unpremul }) ?? []);
             } finally {
                 image?.dispose();
                 data.dispose();

@@ -241,14 +241,23 @@ describe('uploadAttachmentDraftsToSession', () => {
     ] as const)('names the stored file of a marked page picture only when it can be verified: %s %s', async (type, sha256, named) => {
         sessionAttachmentsUploadFileSpy.mockResolvedValue({ success: true, path: 'page.png', sizeBytes: 5,
             ...(sha256 ? { sha256 } : {}), attachmentHandle: issuedHandle });
-        const drafts: AttachmentDraft[] = [{ id: 'd1', status: 'pending',
-            source: { kind: 'web', file: new File(['hello'], 'page.png', { type }) },
-            browserAnnotation: { annotationId: 'annotation-1', image: { width: 40, height: 30, scale: 1 } } }];
+        const source = { kind: 'web' as const, file: new File(['hello'], 'page.png', { type }) };
+        const image = { width: 40, height: 30, scale: 1 };
+        const drafts: AttachmentDraft[] = [{ id: 'd1', status: 'pending', source,
+            browserAnnotation: { annotationId: 'annotation-1', image },
+            edit: { original: source, document: { v: 1, image, marks: [
+                { id: 'covered', kind: 'element', color: 'blue', rect: { x: 4, y: 4, width: 6, height: 5 }, label: 'Private name' },
+                { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 10, height: 10 }, size: 's' },
+                { id: 'clear', kind: 'step', color: 'red', size: 's', at: { x: 28, y: 20 }, note: 'Visible note' },
+            ] } },
+        }];
         const result = await uploadAttachmentDraftsToSession({ sessionId: 's1', messageLocalId: 'm1', drafts,
             config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'git_info_exclude',
                 vcsIgnoreWritesEnabled: true, maxFileBytes: 1024 },
             applyDraftPatch: () => {} });
-        const imageRef = result.uploaded[0]?.browserAnnotation?.imageRef;
+        const annotation = result.uploaded[0]?.browserAnnotation;
+        expect(annotation?.marks.marks).toMatchObject([{ id: 'cover' }, { id: 'clear', note: 'Visible note' }]);
+        const imageRef = annotation?.imageRef;
         expect(imageRef).toMatchObject({ mediaId: 'issued-file', width: 40, height: 30, sizeBytes: 5 });
         expect(imageRef?.file).toEqual(named
             ? { sessionId: 's1', storage: 'session', path: 'page.png', sha256, mimeType: 'image/png' } : undefined);

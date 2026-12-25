@@ -717,13 +717,16 @@ export async function registerVoiceVisualFeature(
                     if (signal.aborted || !isCurrent()) return null;
                     const concealment = feature.readComputerPictureConcealment(held.person);
                     if (concealment) {
-                        const { flattenAnnotatedImage } = await import('@/components/ui/media/annotation/flattenImage');
+                        const [{ flattenAnnotatedImage }, { omitCoveredWords }] = await Promise.all([
+                            import('@/components/ui/media/annotation/flattenImage'),
+                            import('@/components/ui/media/annotation/imageMarkDisclosure'),
+                        ]);
                         if (signal.aborted || !isCurrent()) return null;
-                        const marks = held.person.marks.filter(mark => mark.kind !== 'blur');
                         const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, {
                             ...held.person, marks: held.person.marks.filter(mark => mark.kind === 'blur'),
                         }, { opaqueRedaction: true });
                         if (!image.ok || signal.aborted || !isCurrent()) return null;
+                        const marks = omitCoveredWords(held.person).marks.filter(mark => mark.kind !== 'blur');
                         const picture = await prepareVoicePicture({ kind: 'image', mimeType: 'image/png', bytes: image.png,
                             ...(held.person.crop ? {} : { captureId: held.picture.id, ...(marks.length ? { marks: { ...held.person, marks } } : {}) }),
                         });

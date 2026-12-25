@@ -4,6 +4,7 @@ import type { BrowserDiagnosticFidelityV1 } from '@happier-dev/protocol/browser/
 import type { BrowserSemanticAdapterKindV1 } from '@happier-dev/protocol/browser/adapters/kinds';
 import { applyImageMarksOperations, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { BrowserContextAnnotationItemV2Schema } from '@happier-dev/protocol/browser/context/v1';
+import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 import type { BrowserAnnotationViewportCaptureResult } from './captureProvider';
 import type { BrowserAnnotationPickedElement } from './elementPickerAnnotationBridge';
@@ -167,13 +168,15 @@ export function commitBrowserAnnotationDraft(
     const draft = input.draft ?? readFrozenBrowserAnnotationDraft(input.state, input.viewId);
     if (!draft) return unavailable(input.state, 'browser_context_annotation_inactive', 'No annotation draft to attach.');
     const contextId = `browser_context_${draft.annotationId}`;
+    // An element's name and facts are read from the page, so they'd tell what the person covered.
+    const marks = omitCoveredWords(draft.document, ['element']);
     const item = BrowserContextAnnotationItemV2Schema.parse({
         v: 1, kind: 'browserAnnotation', contextId, sourceViewId: draft.viewId,
         sourceAdapterKind: input.adapterKind, fidelity: input.fidelity ?? 'injectedPage',
         capturedAtMs: input.capturedAtMs, navigationGeneration: draft.navigationGeneration,
         lifecycleState: 'available', redactionLevel: 'metadataOnly', annotationId: draft.annotationId,
-        browserSessionId: draft.browserSessionId, imageRef: input.imageRef, marks: draft.document,
-        elements: draft.document.marks.flatMap(mark => mark.kind === 'element' && draft.elements[mark.id]
+        browserSessionId: draft.browserSessionId, imageRef: input.imageRef, marks,
+        elements: marks.marks.flatMap(mark => mark.kind === 'element' && draft.elements[mark.id]
             ? [{ markId: mark.id, ...draft.elements[mark.id] }] : []),
         ...(draft.pageUrl ? { pageUrl: draft.pageUrl } : {}), ...(draft.pageTitle ? { pageTitle: draft.pageTitle } : {}),
     });

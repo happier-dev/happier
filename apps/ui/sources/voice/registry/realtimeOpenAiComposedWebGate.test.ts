@@ -1579,12 +1579,23 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(computerUpdates()).toEqual(expect.arrayContaining([
         expect.stringMatching(/Computer window.*use.*computer.input/i),
       ])));
-      const picture = { id: 'held-frame', image: { width: 3, height: 3, scale: 1 }, uri: raster.uri };
+      const image = { width: 120, height: 80, scale: 1 };
+      const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
       binding.marks.present(picture);
-      binding.marks.update(picture, 'person', [
-        { id: 'step', kind: 'step', size: 'm', color: 'red', at: { x: 2, y: 2 } },
-        { id: 'covered', kind: 'blur', size: 's', rect: { x: 0, y: 0, width: 2, height: 2 } },
-      ]);
+      const marks = [
+        { id: 'step', kind: 'step', size: 's', color: 'red', at: { x: 90, y: 58 }, note: 'Visible note' },
+        { id: 'covered-step', kind: 'step', size: 's', color: 'red', at: { x: 20, y: 23 }, note: 'Hidden step note' },
+        { id: 'covered-text', kind: 'text', size: 's', color: 'red', at: { x: 12, y: 15 }, text: 'Hidden label' },
+        { id: 'around', kind: 'rectangle', size: 's', color: 'red', rect: { x: 9, y: 11, width: 90, height: 55 } },
+        { id: 'covered', kind: 'blur', size: 's', rect: { x: 10, y: 12, width: 45, height: 26 } },
+      ] as const;
+      binding.marks.update(picture, 'person', marks);
+      const expectCover = (uri: string, origin = { x: 0, y: 0 }) => {
+        for (const [x, y] of [[10, 12], [54, 37]] as const) {
+          expect(raster.pixel(uri, x - origin.x, y - origin.y)).toEqual([0, 0, 0, 255]);
+        }
+        expect(raster.pixel(uri, 80 - origin.x, 62 - origin.y)).toEqual(raster.pixel(picture.uri, 80, 62));
+      };
       const start = sent().length;
       // The person speaks on while the picture for the first words is still being prepared.
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'first-words', event_id: 'first_start' });
@@ -1609,10 +1620,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         { type: 'input_text', text: '[captureId of preceding image] held-frame' },
         { type: 'input_text', text: expect.stringContaining('"id":"step"') },
       ]);
-      expect(parts[2].text).not.toContain('"id":"covered"');
-      const pixels = raster.pixels(parts[0].image_url)!;
-      for (const index of [0, 1, 3, 4]) expect(Array.from(pixels.slice(index * 4, index * 4 + 4))).toEqual([0, 0, 0, 255]);
-      expect(Array.from(pixels.slice(32, 36))).toEqual([255, 0, 0, 255]);
+      expectCover(parts[0].image_url);
+      expect(parts[2].text).toContain('Visible note');
+      expect(parts[2].text).toContain('"id":"around"');
+      expect(parts[2].text).not.toMatch(/covered|Hidden/i);
       emit({ type: 'response.created', event_id: 'started', response: { id: 'reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'finished', response: { id: 'reply', status: 'completed', output: [] } });
       // The marks belonged to that question. What the person covered stays covered.
@@ -1628,10 +1639,31 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       ]));
       const [followUpPicture, ...followUpText] = sent()[followUp]!.item.content;
       expect(followUpText).toEqual([{ type: 'input_text', text: '[captureId of preceding image] held-frame' }]);
-      const followUpPixels = raster.pixels(followUpPicture.image_url)!;
-      for (const index of [0, 1, 3, 4]) expect(Array.from(followUpPixels.slice(index * 4, index * 4 + 4))).toEqual([0, 0, 0, 255]);
+      expectCover(followUpPicture.image_url);
       emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'followed_done', response: { id: 'follow-up', status: 'completed', output: [] } });
+
+      binding.marks.update(picture, 'person', marks);
+      // Exercise the held source's existing crop path. The current held palette has the crop tool disabled.
+      const crop = { x: 8, y: 10, width: 100, height: 60 };
+      Object.assign(binding.marks.read()!.person, { crop });
+      const cropped = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'cropped', event_id: 'crop_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'cropped', event_id: 'crop_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'cropped', event_id: 'crop_commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'cropped',
+        event_id: 'crop_transcript', transcript: 'And in this part?' });
+      await vi.waitFor(() => expect(sent().slice(cropped).map(event => event.type)).toEqual([
+        'conversation.item.create', 'response.create',
+      ]));
+      const [croppedImage, ...croppedText] = sent()[cropped]!.item.content;
+      expect(raster.size(croppedImage.image_url)).toEqual({ width: crop.width, height: crop.height });
+      expectCover(croppedImage.image_url, crop);
+      // Marks address the whole picture, so none goes with a part of it.
+      expect(croppedText).toEqual([]);
+      emit({ type: 'response.created', event_id: 'crop_answer', response: { id: 'crop-reply', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'crop_done', response: { id: 'crop-reply', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(binding.marks.read()?.person.marks.map(mark => mark.id)).toEqual(['covered']));
 
       // An ordinary window is far larger than one message to the service.
       const full = { width: 1920, height: 1080 };
@@ -1652,7 +1684,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect(base64!.length).toBeLessThanOrEqual(VOICE_WEBRTC_LIMITS.outboundControlBytes / 3);
         const { width, height } = raster.size(uri);
         expect(width / height).toBeCloseTo(full.width / full.height, 1);
-        const [red, green, blue] = raster.pixels(uri)!; // The covered corner.
+        const [red, green, blue] = raster.pixel(uri, 0, 0)!; // The covered corner.
         expect(Math.max(red!, green!, blue!)).toBeLessThan(16);
       };
       const large = sent().length;
@@ -1698,7 +1730,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }, mount.signal)?.disclose({ key: 'form', access })?.share();
       expect(shareTab('see')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*see mode.*semanticSnapshot/i));
-      expect(computerUpdates().at(-1)).toContain('asks the person before each step');
+      expect(computerUpdates().at(-1)).toContain('unless the person allowed that Action');
       expect(shareTab('use')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*use mode.*setValue.*reviewedClick/i));
       feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);

@@ -5,16 +5,12 @@ import { drawMarkGeometry } from './drawMarkSkia.native';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
 import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
+import { clipImageRect } from './imageMarkDisclosure';
 import { loadMarkTypeface, measureMarkText } from './markTextFont.native';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 import type { ImageAnnotationSource } from './types';
 
 export type { FlattenImageResult, FlattenAnnotatedImage } from './flattenImage.types';
-
-function clippedRect(rect: ImageRectV1, source: ImageAnnotationSource): ImageRectV1 {
-  const x = Math.max(0, Math.floor(rect.x)), y = Math.max(0, Math.floor(rect.y));
-  return { x, y, width: Math.max(0, Math.min(source.width, Math.ceil(rect.x + rect.width)) - x), height: Math.max(0, Math.min(source.height, Math.ceil(rect.y + rect.height)) - y) };
-}
 
 function disposeQuietly(resource: { dispose?: () => void } | null | undefined): void {
   try {
@@ -41,7 +37,7 @@ async function decodeSource(source: ImageAnnotationSource): Promise<SkImage | nu
 
 /** The same block means as the web flatten: both hand the untouched pixels to `pixelateSourcePixels`. */
 function blurredRegion(untouched: SkImage, rect: ImageRectV1, size: ImageMarkSizeV1, source: ImageAnnotationSource) {
-  const region = clippedRect(rect, source);
+  const region = clipImageRect(rect, source);
   if (!region.width || !region.height) return null;
   const info = { width: region.width, height: region.height, colorType: ColorType.RGBA_8888, alphaType: AlphaType.Unpremul };
   const pixels = untouched.readPixels(region.x, region.y, info);
@@ -71,7 +67,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
   let drawPaint: ReturnType<typeof Skia.Paint> | null = null;
   try {
     await loadMarkTypeface();
-    const crop = clippedRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
+    const crop = clipImageRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
     if (!crop.width || !crop.height) return { ok: false, reason: 'canvasUnavailable' };
     original = Skia.Surface.Make(source.width, source.height);
     if (!original) return { ok: false, reason: 'canvasUnavailable' };
@@ -119,7 +115,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
       drawPaint.setColor(Skia.Color('#000000'));
       for (const mark of document.marks) {
         if (mark.kind !== 'blur') continue;
-        const { x, y, width, height } = clippedRect(mark.rect, source);
+        const { x, y, width, height } = clipImageRect(mark.rect, source);
         canvas.drawRect(Skia.XYWHRect(x, y, width, height), drawPaint);
       }
     }
@@ -147,7 +143,7 @@ function cropAndPixelateRegionFromImage(
   rect: ImageRectV1,
   size: ImageMarkSizeV1,
 ): Readonly<{ image: SkImage; region: ImageRectV1 }> | null {
-  const region = clippedRect(rect, source);
+  const region = clipImageRect(rect, source);
   if (!region.width || !region.height) return null;
   const srcWidth = sourceImage.width();
   const srcHeight = sourceImage.height();
@@ -216,7 +212,7 @@ export function rasterizeBlurPreviewImage(
 }
 
 export async function rasterizeBlurPreview(source: ImageAnnotationSource, rect: ImageRectV1, size: ImageMarkSizeV1): Promise<FlattenImageResult> {
-  const region = clippedRect(rect, source);
+  const region = clipImageRect(rect, source);
   if (!region.width || !region.height) return { ok: false, reason: 'canvasUnavailable' };
   let decoded: SkImage | null = await decodeSource(source);
   if (!decoded) return { ok: false, reason: 'decodeFailed' };

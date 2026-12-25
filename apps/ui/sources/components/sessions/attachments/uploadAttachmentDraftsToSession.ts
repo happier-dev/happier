@@ -4,6 +4,7 @@ import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/
 import { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 
+import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
@@ -42,7 +43,8 @@ function throwIfAttachmentUploadCancelled(signal: AbortSignal | null | undefined
 function projectUploadedDraft(draft: AttachmentDraft, attachment: UploadedAttachmentBase): IssuedUploadedAttachment {
     const uploaded = { ...buildUploadedAttachment(attachment), attachmentHandle: attachment.attachmentHandle };
     if (!draft.browserAnnotation) return uploaded;
-    const marks = draft.edit?.document ?? { v: 1 as const, image: draft.browserAnnotation.image, marks: [] };
+    const marks = draft.edit ? omitCoveredWords(draft.edit.document, ['element'])
+        : { v: 1 as const, image: draft.browserAnnotation.image, marks: [] };
     return { ...uploaded, browserAnnotation: { annotationId: draft.browserAnnotation.annotationId, marks,
         imageRef: { mediaId: attachment.attachmentHandle.id, mediaKind: 'image',
             width: marks.crop?.width ?? marks.image.width, height: marks.crop?.height ?? marks.image.height,

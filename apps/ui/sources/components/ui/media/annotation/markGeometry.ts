@@ -9,7 +9,7 @@ export const MARK_COLORS: Readonly<Record<ImageMarkColorV1, string>> = { red: '#
 export const MARK_NUMERAL_COLOR = '#ffffff';
 export type MarkPath = Readonly<{ d: string; fill?: string; stroke?: string; strokeWidth?: number; opacity?: number; blendMode?: 'multiply' }>;
 export type MarkText = Readonly<{ text: string; x: number; y: number; fontSize: number; color: string; align: 'left' | 'center' }>;
-export type MarkGeometry = Readonly<{ paths: readonly MarkPath[]; texts: readonly MarkText[]; bounds: ImageRectV1 }>;
+export type MarkGeometry = Readonly<{ paths: readonly MarkPath[]; texts: readonly MarkText[]; bounds: ImageRectV1; labelBounds?: ImageRectV1 }>;
 export type MeasureMarkText = (text: string, fontSize: number) => number;
 export const MARK_TEXT_SIZE: Readonly<Record<ImageMarkSizeV1, number>> = { s: 14, m: 18, l: 24 };
 /** A text label's corner, as a share of its type size (lab `ia · I2`). */
@@ -91,6 +91,7 @@ export function getMarkGeometry(mark: ImageMarkV1, scale = 1, stepNumber = 1, me
   const paths: MarkPath[] = [];
   const texts: MarkText[] = [];
   let bounds: ImageRectV1;
+  let labelBounds: ImageRectV1 | undefined;
   switch (mark.kind) {
     case 'arrow': {
       bounds = rectFromPoints(mark.from, mark.to);
@@ -114,7 +115,8 @@ export function getMarkGeometry(mark: ImageMarkV1, scale = 1, stepNumber = 1, me
         const above = mark.rect.y - tag.height - edge;
         const y = above >= 0 ? above : mark.rect.y + edge;
         paths.push({ d: rectanglePath(mark.rect), stroke: color, strokeWidth: edge });
-        paths.push({ d: roundedRectanglePath({ x: mark.rect.x, y, ...tag }, fontSize * MARK_LABEL_RADIUS), fill: color });
+        labelBounds = { x: mark.rect.x, y, ...tag };
+        paths.push({ d: roundedRectanglePath(labelBounds, fontSize * MARK_LABEL_RADIUS), fill: color });
         texts.push({ text: mark.label, x: mark.rect.x + paddingX, y: y + paddingY + fontSize, fontSize, color: '#ffffff', align: 'left' });
       }
       break;
@@ -149,7 +151,7 @@ export function getMarkGeometry(mark: ImageMarkV1, scale = 1, stepNumber = 1, me
       break;
     }
   }
-  return { paths, texts, bounds: bounds! };
+  return { paths, texts, bounds: bounds!, ...(labelBounds ? { labelBounds } : {}) };
 }
 
 export function boundsOfPoints(points: readonly ImagePointV1[]): ImageRectV1 {

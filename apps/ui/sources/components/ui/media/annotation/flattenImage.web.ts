@@ -3,6 +3,7 @@ import { releaseCanvasBackingStore } from '../releaseCanvasBackingStore';
 import type { ImageAnnotationSource } from './types';
 import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
+import { clipImageRect } from './imageMarkDisclosure';
 import { markTextFont } from './markTextFont';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 
@@ -34,11 +35,6 @@ async function encodePng(canvas: Raster): Promise<Uint8Array | null> {
   const blob = await encodeRaster(canvas, 'image/png');
   return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
 }
-function clippedRect(rect: ImageRectV1, source: ImageAnnotationSource): ImageRectV1 {
-  const x = Math.max(0, Math.floor(rect.x)), y = Math.max(0, Math.floor(rect.y));
-  return { x, y, width: Math.max(0, Math.min(source.width, Math.ceil(rect.x + rect.width)) - x), height: Math.max(0, Math.min(source.height, Math.ceil(rect.y + rect.height)) - y) };
-}
-
 function rectsIntersect(left: ImageRectV1, right: ImageRectV1): boolean {
   return left.x < right.x + right.width && left.x + left.width > right.x
     && left.y < right.y + right.height && left.y + left.height > right.y;
@@ -53,7 +49,7 @@ function burnBlur(
   crop: ImageRectV1,
   reuseUntouchedOutput: boolean,
 ): boolean {
-  const region = clippedRect(rect, source);
+  const region = clipImageRect(rect, source);
   if (!region.width || !region.height || !rectsIntersect(region, crop)) return true;
   if (
     reuseUntouchedOutput
@@ -90,7 +86,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
   catch { return { ok: false, reason: 'decodeFailed' }; }
   let output: Raster | null = null;
   try {
-    const crop = clippedRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
+    const crop = clipImageRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
     if (!crop.width || !crop.height) return { ok: false, reason: 'canvasUnavailable' };
     output = createRaster(crop.width, crop.height);
     if (!output) return { ok: false, reason: 'canvasUnavailable' };
@@ -135,7 +131,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
       context.fillStyle = '#000000';
       for (const mark of document.marks) {
         if (mark.kind !== 'blur') continue;
-        const { x, y, width, height } = clippedRect(mark.rect, source);
+        const { x, y, width, height } = clipImageRect(mark.rect, source);
         context.fillRect(x, y, width, height);
       }
     }
