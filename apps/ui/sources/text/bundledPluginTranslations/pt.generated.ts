@@ -8833,8 +8833,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.enableDeployReviews": "Ativar as revisões de deploys",
   "plugins.seo.ui.enterAValidConversionEvent": "Informe um nome válido para o evento de conversão.",
   "plugins.seo.ui.enterTheExactCustomEvent": "Informe o nome exato do evento personalizado enviado ao Happier Analytics.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Informe a pasta do projeto para rastrear após cada deploy.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Informe a pasta do projeto para sincronizar o Search Console diariamente.",
   "plugins.seo.ui.enterTheSitesAddressTo": "Informe o endereço do site para adicioná-lo.",
   "plugins.seo.ui.environmentsCouldNotBeRead": "Não foi possível ler os ambientes",
   "plugins.seo.ui.everyTwoWeeks": "A cada duas semanas",

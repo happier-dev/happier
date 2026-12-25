@@ -8833,8 +8833,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.enableDeployReviews": "Включить обзоры деплоев",
   "plugins.seo.ui.enterAValidConversionEvent": "Введите допустимое название события конверсии.",
   "plugins.seo.ui.enterTheExactCustomEvent": "Введите точное название своего события, отправляемого в Happier Analytics.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Укажите папку проекта, чтобы запускать обход после каждого деплоя.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Укажите папку проекта, чтобы ежедневно синхронизировать Search Console.",
   "plugins.seo.ui.enterTheSitesAddressTo": "Введите адрес сайта, чтобы добавить его.",
   "plugins.seo.ui.environmentsCouldNotBeRead": "Не удалось прочитать среды",
   "plugins.seo.ui.everyTwoWeeks": "Каждые две недели",

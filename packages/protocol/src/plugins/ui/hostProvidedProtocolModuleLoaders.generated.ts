@@ -456,6 +456,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/sessionSpawnMachineTarget': () => require('@happier-dev/protocol/actions/sessionSpawnMachineTarget'),
     '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1': () => require('@happier-dev/protocol/actions/sessionSpawnNewActionIdV1'),
     '@happier-dev/protocol/actions/sessionStateFieldActions': () => require('@happier-dev/protocol/actions/sessionStateFieldActions'),
+    '@happier-dev/protocol/actions/sessionTargetOperandsV1': () => require('@happier-dev/protocol/actions/sessionTargetOperandsV1'),
     '@happier-dev/protocol/actions/sessionTargetV1': () => require('@happier-dev/protocol/actions/sessionTargetV1'),
     '@happier-dev/protocol/actions/sessionTerminalActionFamily': () => require('@happier-dev/protocol/actions/sessionTerminalActionFamily'),
     '@happier-dev/protocol/actions/sessionTerminalActionIdsV1': () => require('@happier-dev/protocol/actions/sessionTerminalActionIdsV1'),

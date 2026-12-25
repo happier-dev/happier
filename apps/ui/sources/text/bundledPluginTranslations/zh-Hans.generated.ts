@@ -8833,8 +8833,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.enableDeployReviews": "启用部署回顾",
   "plugins.seo.ui.enterAValidConversionEvent": "请输入有效的转化事件名称。",
   "plugins.seo.ui.enterTheExactCustomEvent": "输入发送到 Happier Analytics 的自定义事件的准确名称。",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "输入项目目录，以便在每次部署后抓取。",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "输入项目目录，以便每天同步 Search Console。",
   "plugins.seo.ui.enterTheSitesAddressTo": "输入站点地址以添加它。",
   "plugins.seo.ui.environmentsCouldNotBeRead": "无法读取环境",
   "plugins.seo.ui.everyTwoWeeks": "每两周",

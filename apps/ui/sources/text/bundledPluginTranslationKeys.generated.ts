@@ -8831,8 +8831,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.enableDeployReviews'
     | 'plugins.seo.ui.enterAValidConversionEvent'
     | 'plugins.seo.ui.enterTheExactCustomEvent'
-    | 'plugins.seo.ui.enterTheProjectDirectoryTo'
-    | 'plugins.seo.ui.enterTheProjectDirectoryToSync'
     | 'plugins.seo.ui.enterTheSitesAddressTo'
     | 'plugins.seo.ui.environmentsCouldNotBeRead'
     | 'plugins.seo.ui.everyTwoWeeks'
@@ -20516,8 +20514,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.enableDeployReviews",
   "plugins.seo.ui.enterAValidConversionEvent",
   "plugins.seo.ui.enterTheExactCustomEvent",
-  "plugins.seo.ui.enterTheProjectDirectoryTo",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync",
   "plugins.seo.ui.enterTheSitesAddressTo",
   "plugins.seo.ui.environmentsCouldNotBeRead",
   "plugins.seo.ui.everyTwoWeeks",

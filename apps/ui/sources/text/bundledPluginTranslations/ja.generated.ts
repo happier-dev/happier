@@ -8833,8 +8833,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.enableDeployReviews": "デプロイの振り返りをオンにする",
   "plugins.seo.ui.enterAValidConversionEvent": "有効なコンバージョンイベント名を入力してください。",
   "plugins.seo.ui.enterTheExactCustomEvent": "Happier Analytics に送信しているカスタムイベントの正確な名前を入力してください。",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "デプロイごとにクロールするには、プロジェクトのディレクトリを入力してください。",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Search Console を毎日同期するには、プロジェクトのディレクトリを入力してください。",
   "plugins.seo.ui.enterTheSitesAddressTo": "追加するには、サイトのアドレスを入力してください。",
   "plugins.seo.ui.environmentsCouldNotBeRead": "環境を読み取れませんでした",
   "plugins.seo.ui.everyTwoWeeks": "2 週間ごと",
