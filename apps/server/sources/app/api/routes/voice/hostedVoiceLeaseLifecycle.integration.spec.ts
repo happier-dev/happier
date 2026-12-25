@@ -348,14 +348,22 @@ it("moves a person's running call to their other device, counted once, and never
         await refreshPriorDayVoiceCosts(costEnv, callDay);
         expect(await voiceCents()).toEqual([0]);
         const used = { inputTokens: 900, outputTokens: 40, cachedInputTokens: 0, sttAudioBytes: 480_000, ttsCharacters: 120, llmUsageIncomplete: false };
-        for (const providerUsage of [used, used, { ...used, ttsCharacters: 0 }]) {
-            await bridge(phone, "close", { sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now(), providerUsage });
-        }
+        const close = (providerUsage: typeof used) => bridge(phone, "close", {
+            sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now(), providerUsage,
+        });
+        expect((await close(used)).statusCode).toBe(200);
         // What the first device's call used since its last report still counts as cost, once.
         expect(await db.voiceConversation.findMany({ where: { leaseId: phone }, select: { providerUsage: true } })).toEqual([{ providerUsage: used }]);
         expect(await voiceCents()).toEqual([1200]);
         await refreshPriorDayVoiceCosts(costEnv, callDay);
-        expect(await db.accountDailyCostRollup.findMany({ where: { accountId: person.id }, select: { voiceCents: true } })).toEqual([{ voiceCents: 1200 }]);
+        const rollup = () => db.accountDailyCostRollup.findMany({
+            where: { accountId: person.id }, select: { voiceCents: true, voiceConversationCount: true },
+        });
+        expect(await rollup()).toEqual([{ voiceCents: 1200, voiceConversationCount: 1 }]);
+        for (const providerUsage of [used, { ...used, ttsCharacters: 0 }]) {
+            expect((await close(providerUsage)).statusCode).toBe(200);
+            expect(await rollup()).toEqual([{ voiceCents: 1200, voiceConversationCount: 1 }]);
+        }
         expect((await bridge(phone, "claim", { sessionId: "phone-again" })).statusCode).toBe(404);
         expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
         expect(await settled(stranger)).toEqual([]);

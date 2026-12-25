@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { hostedVoiceProviderUsageReportSchema, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
@@ -138,7 +139,9 @@ export function registerVoiceBridgeLeaseRoutes(
             if (lease.endedAt) {
                 // The Home ended this call first, from the last report. Its seconds stand; what it used since then is still a cost.
                 if (providerUsage) {
-                    const data = { providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) };
+                    const merged = mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage);
+                    if (isDeepStrictEqual(lease.providerUsage, merged)) return true;
+                    const data = { providerUsage: merged };
                     await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
                     const settled = await tx.voiceConversation.findFirst({ where: { leaseId, providerConversationId: sessionId },
                         select: { id: true, accountId: true, createdAt: true } });
