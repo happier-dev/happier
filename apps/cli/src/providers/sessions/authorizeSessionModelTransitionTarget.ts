@@ -357,8 +357,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
       ...target,
       revalidateBeforeEffect: async () => {
         if (
-          (target.policy !== 'live' && target.policy !== 'restart_session')
-          || target.providerBinding === null
+          target.providerBinding === null
           || metadata === null
           || target.runtimeBindingBasis === null
         ) {
@@ -374,10 +373,9 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
             ? { managedPurposeBindingSnapshot }
             : {}),
         }, params.signal);
-        // Switch policy describes applying a new target, not whether this
-        // already materialized route is still authorized for inheritance.
-        return (refreshed.policy === 'live' || refreshed.policy === 'restart_session')
-          && refreshed.selection.agentTargetKey
+        // The apply policy describes switching to a new target, also for an Agent
+        // that can't switch at all; it says nothing about this materialized route.
+        return refreshed.selection.agentTargetKey
             === target.selection.agentTargetKey
           && refreshed.selection.providerConnectionId
             === target.selection.providerConnectionId
@@ -478,8 +476,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
         === selection.providerConnectionId
       && active.selection.modelId === selection.modelId;
     const retainExactActivePublishedBindingFacts =
-      (policy === 'live' || policy === 'restart_session')
-      && exactActiveSelection
+      exactActiveSelection
       && activeProviderBinding !== null
       && activeProviderBinding.connectionId
         === selection.providerConnectionId

@@ -563,7 +563,7 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
     })).toThrow('session_model_transition_daemon_authority_mismatch');
   });
 
-  it.each(['live', 'restart_session'] as const)('revalidates an already materialized Provider on a %s Agent through the daemon resolver', async (applyPolicy) => {
+  it.each(['live', 'restart_session', 'unsupported'] as const)('revalidates an already materialized Provider on a %s Agent through the daemon resolver', async (applyPolicy) => {
     const selection = provider('pc_restarted', 'model-a');
     const basis = {
       v: 1,
