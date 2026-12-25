@@ -12,6 +12,8 @@ export type DurableBackoffRecoveryStore<TIntent> = Readonly<{
   readAuthoritative?: (sessionId: string) => unknown | null;
   readKeysAuthoritative?: (sessionIds: readonly string[]) => ReadonlyMap<string, unknown>;
   readAll?: () => ReadonlyArray<readonly [string, unknown]>;
+  /** The claims of running attempts as they are stored now. */
+  readEffectClaims?: () => ReadonlyMap<string, string>;
   write: (sessionId: string, intent: TIntent, expectedCurrent?: TIntent | null) => Promise<void> | void;
   remove?: (sessionId: string) => Promise<void> | void;
   prune?: (predicate: (entry: Readonly<{ sessionId: string; value: unknown }>) => boolean) => Promise<ReadonlyArray<string>> | ReadonlyArray<string>;
@@ -117,6 +119,8 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   readonly #onSuperseded: ((input: { sessionId: string; intent: TIntent; reason: string | null }) => void) | null;
   readonly #exhaustAfterWait: boolean;
   readonly #honorTimerNotBefore: boolean;
+  /** Claims found at startup, left by attempts of the process before this one. */
+  readonly #inheritedClaims = new Map<string, string>();
 
   constructor(deps: Readonly<{
     nowMs: () => number;
@@ -295,14 +299,19 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return normalized;
   }
 
-  hydrate(options: Readonly<{ schedule?: boolean }> = {}): ReadonlyArray<TIntent> {
+  /** Scheduling a restored record also takes over the attempt that ended with the process before this one. */
+  hydrate(options: Readonly<{ schedule?: boolean | ((intent: TIntent) => boolean) }> = {}): ReadonlyArray<TIntent> {
+    const { schedule = true } = options;
     const stored = this.#store?.readAll?.() ?? [];
+    const claims = schedule === false ? undefined : this.#store?.readEffectClaims?.();
     const hydrated: TIntent[] = [];
     for (const [sessionId, value] of stored) {
       const normalized = this.#normalizeIntent(value);
       if (!normalized) continue;
       this.#intentsBySessionId.set(sessionId, normalized);
-      if (options.schedule !== false) {
+      if (typeof schedule === 'function' ? schedule(normalized) : schedule) {
+        const claim = claims?.get(sessionId);
+        if (claim && !this.#wakePromisesBySessionId.has(sessionId)) this.#inheritedClaims.set(sessionId, claim);
         this.#schedule(sessionId, normalized);
       }
       hydrated.push(normalized);
@@ -357,54 +366,6 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     await this.#remove(input.sessionId);
     this.#clearTimer(input.sessionId);
     return current;
-  }
-
-  /**
-   * A durable effect claim has no time-based expiry: a slow live owner may overlap a
-   * replacement process. Only a fresh user action, after the caller has independently
-   * confirmed that owner is gone, may rearm the recovery.
-   */
-  async rearmAfterConfirmedEffectOwnerLoss(input: Readonly<{
-    sessionId: string;
-    authorization: 'fresh_user_action_after_owner_loss';
-  }>): Promise<TIntent | null> {
-    if (!this.#store?.transact) return this.read(input.sessionId);
-    const rearmed = await this.#store.transact(input.sessionId, (current) => {
-      const intent = current.intent === null ? null : this.#normalizeIntent(current.intent);
-      if (!intent || current.effectClaimToken === null) {
-        return {
-          intent,
-          effectClaimToken: current.effectClaimToken,
-          result: intent,
-        };
-      }
-      const status = this.#getStatus(intent);
-      if (status === 'cancelled' || status === 'exhausted') {
-        return {
-          intent,
-          effectClaimToken: null,
-          result: intent,
-        };
-      }
-      const next = this.#markWaiting(intent, {
-        nextRetryAtMs: this.#resolveNextRetryAtMs(this.#getAttemptCount(intent)),
-        lastError: 'recovery_effect_owner_lost',
-      });
-      return {
-        intent: next,
-        effectClaimToken: null,
-        result: next,
-      };
-    });
-    this.#supersedeActiveAttempt(input.sessionId);
-    if (!rearmed) {
-      this.#intentsBySessionId.delete(input.sessionId);
-      this.#clearTimer(input.sessionId);
-      return null;
-    }
-    this.#intentsBySessionId.set(input.sessionId, rearmed);
-    this.#schedule(input.sessionId, rearmed);
-    return rearmed;
   }
 
   async pruneTerminalRecords(): Promise<ReadonlyArray<string>> {
@@ -542,7 +503,8 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
             },
           };
         }
-        if (stored.effectClaimToken !== null) {
+        // A claim has no time-based expiry: a slow live owner may still be at work.
+        if (stored.effectClaimToken !== null && stored.effectClaimToken !== this.#inheritedClaims.get(input.sessionId)) {
           return {
             intent: durableIntent,
             effectClaimToken: stored.effectClaimToken,
@@ -610,6 +572,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         return { status: 'exhausted' };
       }
       if (durablePreparation.status === 'checking') {
+        this.#inheritedClaims.delete(input.sessionId);
         this.#clearTimer(input.sessionId);
         return { status: 'checking' };
       }
@@ -674,6 +637,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       checking = this.#markChecking(current, nextAttemptCount);
       if (!await this.#replaceIfCurrent(input.sessionId, current, checking)) return { status: 'inactive' };
     }
+    this.#inheritedClaims.delete(input.sessionId);
     const nextAttemptCount = this.#getAttemptCount(checking);
     const maxAttempts = this.#getMaxAttempts(checking);
 
@@ -906,10 +870,17 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
   #schedule(sessionId: string, intent: TIntent): void {
     this.#clearTimer(sessionId);
     if (this.#disposed) return;
-    if (this.#getStatus(intent) !== 'waiting') return;
-    const nextRetryAtMs = this.#getNextRetryAtMs(intent);
+    if (!this.#awaitsWake(sessionId, intent)) return;
+    const nextRetryAtMs = this.#getNextRetryAtMs(intent)
+      ?? (this.#getStatus(intent) === 'checking' ? this.#nowMs() : null);
     if (nextRetryAtMs === null || !Number.isFinite(nextRetryAtMs)) return;
     this.#scheduleTimerWake(sessionId, nextRetryAtMs);
+  }
+
+  /** An attempt that ended with its process waits for its next try like any other. */
+  #awaitsWake(sessionId: string, intent: TIntent): boolean {
+    const status = this.#getStatus(intent);
+    return status === 'waiting' || (status === 'checking' && this.#inheritedClaims.has(sessionId));
   }
 
   #scheduleTimerWake(sessionId: string, notBeforeMs: number): void {
@@ -919,7 +890,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         logger.warn('[recovery] A due recovery could not be read or saved', { sessionId, error: readErrorMessage(error) });
         // Nobody awaits a timer, so its failure must end here. The wait goes on, but not at once again.
         const current = this.#intentsBySessionId.get(sessionId);
-        if (current && this.#getStatus(current) === 'waiting') {
+        if (current && this.#awaitsWake(sessionId, current)) {
           this.#scheduleTimerWake(sessionId, this.#resolveNextRetryAtMs(this.#getAttemptCount(current)));
         }
       });

@@ -39,6 +39,7 @@ import {
   type ConnectedServiceSessionAuthSwitchCore,
   type ConnectedServiceSessionAuthSwitchReason,
 } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { shouldCommitAutomaticGroupApplySessionEvent } from '../runtimeAuth/automaticGroupApplySessionEvents';
 import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { isRetryableConnectedServiceCredentialApplyFailure, readConnectedServiceAuthGenerationApplyFailure } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
@@ -511,6 +512,21 @@ async function settleFailedRestartAttempt(input: Readonly<{
   });
 }
 
+/**
+ * A running Agent that can't take the credential is restarted onto it by the recovery that asked,
+ * like an Agent that always needs a restart. A person's switch and a background move leave it alone.
+ */
+function mayRestartOntoCredential(input: Readonly<{
+  hotApplyFailure: Readonly<{ errorCode?: string }>;
+  diagnosticSource: ConnectedServiceUxDiagnosticV1['source'];
+  applyReason: ConnectedServiceRuntimeAuthApplyReason | undefined;
+}>): boolean {
+  return input.hotApplyFailure.errorCode === 'hot_apply_restart_required'
+    && input.diagnosticSource === 'runtime_auth_recovery'
+    && input.applyReason !== 'soft_threshold'
+    && input.applyReason !== 'same_provider_account_exhausted';
+}
+
 function isPostSwitchRecoveryFailure(result: Readonly<{ ok: false; errorCode?: string }>): boolean {
   return result.errorCode === 'post_switch_recovery_failed';
 }
@@ -666,6 +682,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
 	        serviceId?: ConnectedServiceId;
 	        serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
 	        underlyingError?: string;
+	        retryable?: true;
 	      }>
 	  >;
   persistSessionBindings?(input: Readonly<{
@@ -2052,13 +2069,6 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
   }
   const postSwitchVerificationByServiceId: AcceptedConnectedServiceAccountVerificationByServiceId = {};
   let endedWait: SessionUsageLimitRecoveryV1 | null = null;
-  const continuationAttemptId = buildConnectedServiceSwitchContinuationAttemptId({
-    action,
-    serviceIds: changedServiceIdSet,
-    normalizedBindings: normalized.normalized,
-    expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId,
-  });
-
   const nextEnvironmentVariables = buildTrackedSessionEnvironmentVariables({
     existingEnvironmentVariables: previousSpawnOptions?.environmentVariables,
     normalizedBindings: normalized.normalized,
@@ -2102,6 +2112,8 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           ok: false,
           errorCode: readConnectedServiceAuthGenerationApplyFailure(error)?.errorCode ?? 'hot_apply_failed',
           underlyingError: summarizeConnectedServiceSwitchApplyError(error),
+          // Nobody answers for the Session while it starts or reconnects. That passes; a refusal doesn't.
+          ...(isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? { retryable: true as const } : {}),
         };
       }
       if (!hotApplyResult.ok) {
@@ -2121,31 +2133,37 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
               : {}),
           });
         }
-        const rollback = await rollbackPersistedSessionBindings({
-          persistSessionBindings: input.persistSessionBindings,
-          sessionId: input.request.sessionId,
-          previousBindings,
-          endedWait,
-          connectedServiceMaterializationIdentityV1:
-            readConnectedServiceMaterializationIdentityFromSpawnOptions(previousSpawnOptions),
-        });
-        tracked.spawnOptions = previousSpawnOptions;
-        if (!rollback.ok) {
-          return partialAppliedPendingReconciliation({
-            reason: switchReason,
-            phase: 'hot_apply',
-            rollback: rollback.diagnostic,
+        if (mayRestartOntoCredential({ hotApplyFailure: hotApplyResult, diagnosticSource,
+          applyReason: input.runtimeAuthApplyReason })) {
+          action = 'restart_requested';
+        } else {
+          const rollback = await rollbackPersistedSessionBindings({
+            persistSessionBindings: input.persistSessionBindings,
+            sessionId: input.request.sessionId,
+            previousBindings,
+            endedWait,
+            connectedServiceMaterializationIdentityV1:
+              readConnectedServiceMaterializationIdentityFromSpawnOptions(previousSpawnOptions),
+          });
+          tracked.spawnOptions = previousSpawnOptions;
+          if (!rollback.ok) {
+            return partialAppliedPendingReconciliation({
+              reason: switchReason,
+              phase: 'hot_apply',
+              rollback: rollback.diagnostic,
+            });
+          }
+          return failureResult(isRetryableConnectedServiceCredentialApplyFailure(hotApplyResult.errorCode)
+            ? hotApplyResult.errorCode : 'hot_apply_failed', {
+            serviceId: hotApplyResult.serviceId,
+            failurePhase: 'hot_apply',
+            diagnosticSource,
+            application: applicationFailure(switchReason, 'hot_apply'),
+            serviceResultsByServiceId: hotApplyResult.serviceResultsByServiceId,
+            underlyingError: hotApplyResult.underlyingError,
+            ...(hotApplyResult.retryable ? { retryable: true } : {}),
           });
         }
-        return failureResult(isRetryableConnectedServiceCredentialApplyFailure(hotApplyResult.errorCode)
-          ? hotApplyResult.errorCode : 'hot_apply_failed', {
-          serviceId: hotApplyResult.serviceId,
-          failurePhase: 'hot_apply',
-          diagnosticSource,
-          application: applicationFailure(switchReason, 'hot_apply'),
-          serviceResultsByServiceId: hotApplyResult.serviceResultsByServiceId,
-          underlyingError: hotApplyResult.underlyingError,
-        });
       } else {
         try {
           await input.registerHotApplyTargets({
@@ -2200,6 +2218,8 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         tracked.spawnOptions = previousSpawnOptions;
         return failureResult('metadata_update_failed', { failurePhase: 'metadata', diagnosticSource });
       }
+    }
+    if (action === 'restart_requested') {
       try {
         const restart = await input.restartSession(tracked);
         assertConnectedServiceRestartCompleted(restart);
@@ -2240,7 +2260,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
 
   warnings.push(...await runContinuationRecovery({
     continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason,
-    tracked, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId, attemptId: continuationAttemptId,
+    tracked, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId,
+    attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action, serviceIds: changedServiceIdSet,
+      normalizedBindings: normalized.normalized,
+      expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId }),
     normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
   }));

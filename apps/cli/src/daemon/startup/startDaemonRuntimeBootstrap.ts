@@ -49,7 +49,7 @@ import {
   createActiveDaemonComposerMediaStageStore,
   runActiveDaemonComposerMediaStageStartupMaintenance,
 } from '@/transfers/staging/composerMediaStageStore';
-import { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
+import { ConnectedServiceRefreshCoordinator, throwFirstFailedApplication } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import { createCredentialHealthPoolRotation } from '../connectedServices/runtimeAuth/createCredentialHealthPoolRotation';
 import type {
   QualifiedConnectedAccountEstablishedRuntimeOwner,
@@ -81,6 +81,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { applyConnectedServiceRefreshToSessions } from './connectedServiceRefreshSessionNotifications';
+import { createConnectedServiceAuthGenerationApplyFailureError } from '../connectedServices/runtimeAuth/connectedServiceAuthGenerationApplyFailure';
 import type { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import type { StopSessionResult } from '../sessions/stopSessionContract';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
@@ -532,7 +533,7 @@ export async function startDaemonConnectedServiceRuntime(
     );
 
     const onAuthUpdated: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']> = async (event) => {
-      await applyConnectedServiceRefreshToSessions({
+      return await applyConnectedServiceRefreshToSessions({
         affectedTargets: event.affectedTargets,
         registry: connectedServiceRuntimeRegistry,
         trackedSessions: params.trackedSessionsByKey,
@@ -549,7 +550,10 @@ export async function startDaemonConnectedServiceRuntime(
             signal: event.signal,
           });
           if (result.status === 'failed' && event.executionAuthority !== 'passive_projection') {
-            throw new Error(result.errorCode ?? 'connected_service_credential_update_application_failed');
+            throw createConnectedServiceAuthGenerationApplyFailureError({
+              errorCode: result.errorCode ?? 'connected_service_credential_update_application_failed',
+              diagnostics: result.diagnostics,
+            });
           }
         },
       });
@@ -644,13 +648,14 @@ export async function startDaemonConnectedServiceRuntime(
                 const affectedTargets = connectedServiceRuntimeRegistry.listRefreshTargets().filter((target) =>
                   target.bindings.some((binding) => binding.serviceId === serviceId && binding.profileId === account.accountId));
                 if (affectedTargets.length === 0) return;
-                await onAuthUpdated({
+                const failedApplications = await onAuthUpdated({
                   binding: { serviceId, profileId: account.accountId },
                   affectedTargets,
                   trigger: 'refresh_triggered_restart',
                   executionAuthority: 'runtime_recovery',
                   signal: options?.signal,
                 });
+                throwFirstFailedApplication(failedApplications);
               },
             },
           }

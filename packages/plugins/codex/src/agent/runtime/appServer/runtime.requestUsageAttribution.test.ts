@@ -216,6 +216,16 @@ describe('prospective native request account scope', () => {
     });
   });
 
+  it('answers an auth apply when its app-server cannot be started', async () => {
+    await withCodexNativeAttachFixture(async ({ runtime }) => {
+      await expect(runtime.runtimeAuth.apply({ serviceId: service.localId, authGeneration: {
+        credential: credential('account-A'), credentialRevision, forcedWorkspaceId: 'account-A',
+        selection: { kind: 'profile', serviceId: service.localId, profileId: 'account-A' },
+      } })).resolves.toMatchObject({ ok: false, errorCode: 'session_runtime_unavailable' });
+    }, { connectedAccountService: service, clientStartFailure: new Error('Synthetic start failure'),
+      runtimeAuthHost: { refreshRuntimeAuth: async () => ({ status: 'failed', reason: 'unused' }) } });
+  });
+
   it.each(['missing', 'unrecognized', 'failed'] as const)('leaves %s native plan evidence unknown', async kind => {
     await withCodexNativeAttachFixture(async ({ runtime, emitNotification }) => {
       await runtime.updateConfig({ modelId: 'fixture-model' });

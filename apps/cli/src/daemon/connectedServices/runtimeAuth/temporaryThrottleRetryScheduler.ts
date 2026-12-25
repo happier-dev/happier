@@ -491,10 +491,9 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
 
   /** After a daemon restart a Session's wait for a limit's reset goes on; a retry after an overload is left to the person. */
   resumeUsageLimitWaits(): void {
-    for (const intent of this.#scheduler.hydrate({ schedule: false })) {
-      // Reading a waiting record starts its timer.
-      if (intent.continuation?.recoveryKind === 'usage_limit' && !intent.scope) this.#scheduler.read(intent.sessionId);
-    }
+    this.#scheduler.hydrate({
+      schedule: (intent) => intent.continuation?.recoveryKind === 'usage_limit' && !intent.scope,
+    });
   }
 
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual' }>): Promise<Readonly<{ status: string }>> {

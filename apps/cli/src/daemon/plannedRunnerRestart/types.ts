@@ -56,7 +56,8 @@ export type PlannedRunnerRestartSignalRequest = Readonly<{
   onProcessAlreadyMissing: () => void;
 }>;
 
-export type PlannedRunnerRestartDeferralQueue = Pick<ConnectedServiceSwitchDeferralQueue, 'requestSwitch'>;
+export type PlannedRunnerRestartDeferralQueue = Pick<ConnectedServiceSwitchDeferralQueue, 'requestSwitch'>
+  & Partial<Pick<ConnectedServiceSwitchDeferralQueue, 'isTurnInFlight'>>;
 
 export type PlannedRunnerRestartDeferral =
   | Readonly<{ kind: 'none' }>

@@ -1645,6 +1645,7 @@ export async function startDaemonSessionControlRuntime(
         Readonly<{
           status: 'hot_applied' | 'restart_requested' | 'unchanged' | 'failed';
           errorCode?: string;
+          diagnostics?: unknown;
         }>
       >;
     }>;

@@ -71,6 +71,7 @@ import { readCodexAuthTokensFromNativeHome } from '../../cli/auth/environment.js
 import { readAgentStartupFailureDetails } from '@happier-dev/plugin-sdk/sessions';
 import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY } from '../../auth/services/runtime/control/runtimeAuthAdapter.js';
 import { readCodexRuntimeRateLimitsSnapshot } from '../../auth/services/quota/runtimeRateLimits.js';
 import { readCodexSessionCatalog, type CodexSessionCatalogReader } from './catalog/index.js';
 import { createCodexGoalControl, createCodexUsageLimitRecoveryControl, setCodexGoal } from '../controls.js';
@@ -3884,7 +3885,17 @@ export function createCodexAppServerRuntime(
     if (!params.host.refreshRuntimeAuth) {
       return { ok: false, errorCode: 'codex_refresh_free_auth_unsupported', error: 'refresh_bridge_unavailable' };
     }
-    const appServerClient = await ensureClient();
+    let appServerClient: DisposableCodexAppServerClient;
+    try {
+      appServerClient = await ensureClient();
+    } catch (error) {
+      // Without an app-server there is nothing to change while running; a restart gets a new one.
+      return {
+        ok: false,
+        errorCode: CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
     const applied = await applyCodexConnectedServiceAuthGeneration({
       client: appServerClient,
       candidate: request.credential,

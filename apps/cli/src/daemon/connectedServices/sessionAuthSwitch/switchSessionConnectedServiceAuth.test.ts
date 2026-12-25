@@ -941,7 +941,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         signalAllowed = true;
         releaseAdmission();
         const results = await Promise.all([first, second]);
-        expect(results).toEqual(scenario === 'group_overlap_accepted'
+        expect(results).toMatchObject(scenario === 'group_overlap_accepted'
           ? [{ status: 'restart_requested' }, { status: 'unchanged' }]
           : [{ status: 'failed', errorCode: 'restart_failed' }, { status: 'restart_requested' }]);
         expect(admittedRevisions).toEqual(scenario === 'group_overlap_accepted'
@@ -949,7 +949,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           : ['csr_aaaaaaaaaaaaaaaaaaaaaa', 'csr_aaaaaaaaaaaaaaaaaaaaaa']);
       } else {
         const declined = await notify();
-        expect(declined).toEqual({ status: 'failed', errorCode: 'restart_failed' });
+        expect(declined).toMatchObject({ status: 'failed', errorCode: 'restart_failed' });
         expect(restarts).toEqual([]);
         expect(tracked.spawnOptions).toBe(originalSpawnOptions);
         expect(restartRequestedSessions.size).toBe(0);

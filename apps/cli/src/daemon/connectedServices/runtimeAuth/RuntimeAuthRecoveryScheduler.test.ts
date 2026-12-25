@@ -71,13 +71,6 @@ type RuntimeAuthRecoveryModule = Readonly<{
       profileId: string | null;
       groupId: string | null;
     }) => Promise<unknown | null>;
-    rearmAfterConfirmedEffectOwnerLossByKey: (input: {
-      sessionId: string;
-      serviceId: string;
-      profileId: string | null;
-      groupId: string | null;
-      authorization: 'fresh_user_action_after_owner_loss';
-    }) => Promise<unknown | null>;
     markSucceededByKey: (input: {
       sessionId: string;
       serviceId: string;
@@ -2166,31 +2159,6 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     ]));
   });
 
-  it('routes confirmed effect-owner loss rearm through the exact recovery key', async () => {
-    const { RuntimeAuthRecoveryScheduler } = await loadModule();
-    const scheduler = new RuntimeAuthRecoveryScheduler({
-      nowMs: () => 1_000,
-      recover: vi.fn(),
-    });
-    await scheduler.beginClassifiedFailure({
-      sessionId: 'sess_rearm',
-      switchesThisTurn: 0,
-      classification: usageLimitClassification(),
-    });
-
-    await expect(scheduler.rearmAfterConfirmedEffectOwnerLossByKey({
-      sessionId: 'sess_rearm',
-      serviceId: 'happier.agent.codex/openai-codex',
-      profileId: 'primary',
-      groupId: 'codex-main',
-      authorization: 'fresh_user_action_after_owner_loss',
-    })).resolves.toMatchObject({
-      sessionId: 'sess_rearm',
-      serviceId: 'happier.agent.codex/openai-codex',
-      groupId: 'codex-main',
-    });
-  });
-
   it('clears a retained exhausted record on later recovered provider-outcome proof and emits a recovered resolution', async () => {
     // Incident 2026-06-12 (cmq8y3nlx): a defect-artifact dead-letter kept a permanent
     // "retry limit" banner alive for a healthy account. Positive provider-outcome proof
@@ -2957,6 +2925,17 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         reason: 'non_retryable_apply_failure',
       }),
     ]));
+  });
+
+  it('keeps trying while nobody answers for the Session yet', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, recover: vi.fn() });
+    await expect(scheduler.enqueueApplyFailure({
+      sessionId: 'sess_starting', switchesThisTurn: 0, classification: usageLimitClassification(),
+      result: applyFailedResult('hot_apply_failed', { failurePhase: 'hot_apply', retryable: true,
+        underlyingError: 'RpcError: RPC method not available' }),
+    })).resolves.toMatchObject({ status: 'scheduled', retryable: true });
+    expect(scheduler.read('sess_starting')).toMatchObject({ status: 'waiting' });
   });
 
   it.each(['credential_revision_missing', 'credential_revision_superseded'])(

@@ -22,6 +22,9 @@ import {
 import { buildCodexCloudAuthFile, isCodexCloudAuthFileProjectionCurrent } from '../../openai/cloud/authFile.js';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../constants.js';
 
+/** The Session runs, but its app-server is gone and can't be started; only a restart gets a new one. */
+export const CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY = 'session_runtime_unavailable';
+
 type RuntimeAuthTargetInput = AgentConnectedAccountRuntimeAuthTargetV1;
 type RuntimeAuthHotApplyInput = AgentConnectedAccountRuntimeAuthHotApplyInputV1;
 type RuntimeAuthVerificationInput = AgentConnectedAccountRuntimeAuthVerificationInputV1;
@@ -111,9 +114,11 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
       }
       const result = await input.applySelectedAuthGeneration();
       if (!result.ok) {
+        const reason = readString(result?.errorCode ?? result?.error) ?? 'runtime_apply_failed';
         return {
           applied: false,
-          reason: readString(result?.errorCode ?? result?.error) ?? 'runtime_apply_failed',
+          reason,
+          ...(reason === CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY ? { recovery: 'restart_resume' as const } : {}),
         };
       }
       try {

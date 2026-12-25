@@ -368,6 +368,11 @@ export async function requestPlannedRunnerRestart(
     }
     return { signaled: true, completion };
   }
+  if (!signaled && notSignaledReason === 'turn_in_progress' && params.deferral.kind === 'connected_service_switch'
+    && params.deferral.turnDeferralQueue.isTurnInFlight?.(params.sessionId)) {
+    // A turn began between the boundary and the signal. The queue holds the request until that turn's boundary.
+    return await requestPlannedRunnerRestart(params);
+  }
   if (signaled || !notSignaledReason) return { signaled };
   return { signaled, notSignaledReason };
 }

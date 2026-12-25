@@ -559,6 +559,15 @@ export function createPredecessorCompatibleRuntimeAuthRecoveryStore(
       }
       return compatible;
     },
+    readEffectClaims: () => {
+      const claims = new Map(store.readEffectClaims());
+      for (const [actualKey, value] of store.readAll?.() ?? []) {
+        const claim = claims.get(actualKey);
+        const intent = claim === undefined ? null : readIntentKeyParts(value);
+        if (claim !== undefined && intent) claims.set(buildCurrentRuntimeAuthRecoveryKey(intent), claim);
+      }
+      return claims;
+    },
     write: async (currentKey, intent) => {
       await transactPhysicalOwner(currentKey, (current) => ({
         intent,

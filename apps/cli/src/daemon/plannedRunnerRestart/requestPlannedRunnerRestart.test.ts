@@ -595,6 +595,41 @@ describe('requestPlannedRunnerRestart', () => {
     expect(restartRequestedSessions.has(tracked.trackingKey)).toBe(true);
   });
 
+  it('signals at the next turn boundary when a turn began before the signal', async () => {
+    const tracked = makeTracked();
+    const restartRequestedSessions = new Set<SessionTrackingKey>();
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const requestSignal = vi.fn(async ({ shouldSignal }: { shouldSignal: () => boolean | Promise<boolean> }) => {
+      if (requestSignal.mock.calls.length === 1) {
+        turnDeferralQueue.recordTurnLifecycleEvent({ sessionId: 'sess-1', event: 'prompt_or_steer' });
+      }
+      return await shouldSignal() ? { status: 'requested' as const } : { status: 'skipped_stale_owner' as const };
+    });
+
+    const restart = requestPlannedRunnerRestart({
+      sessionId: 'sess-1',
+      tracked,
+      deferral: {
+        kind: 'connected_service_switch',
+        source: 'automatic',
+        policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'svc', profileId: 'profile', groupId: '', generation: 0 },
+        turnDeferralQueue,
+      },
+      restartRequestedSessions,
+      trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      requestSignal,
+      canSignal: () => turnDeferralQueue.isTurnInFlight('sess-1') ? 'turn_in_progress' : true,
+      isProcessSafeToSignal: async () => true,
+    });
+    await vi.waitFor(() => expect(requestSignal).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(restartRequestedSessions.size).toBe(0));
+    turnDeferralQueue.recordTurnLifecycleEvent({ sessionId: 'sess-1', event: 'assistant_message_end' });
+
+    await expect(restart).resolves.toEqual({ signaled: true });
+    expect(requestSignal).toHaveBeenCalledTimes(2);
+  });
+
   it('returns no signal for superseded deferred switches', async () => {
     const tracked = makeTracked();
     const restartRequestedSessions = new Set<SessionTrackingKey>();

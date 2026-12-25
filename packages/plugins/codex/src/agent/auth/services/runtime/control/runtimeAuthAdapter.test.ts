@@ -142,6 +142,15 @@ describe('Codex runtime auth adapter', () => {
     expect(applyConnectedServiceAuthGeneration).toHaveBeenCalledOnce();
   });
 
+  it('asks for a restart when the running Session has no app-server left', async () => {
+    await expect(createCodexConnectedServiceRuntimeAuthAdapter().hotApply({
+      target: { agentId: 'codex' },
+      selection: {},
+      applySelectedAuthGeneration: async () => ({ ok: false, errorCode: 'session_runtime_unavailable', error: 'gone' }),
+      materializeNativeAuth: vi.fn(async () => ({ status: 'verified', providerAccountId: 'acct-work' })),
+    })).resolves.toEqual({ applied: false, reason: 'session_runtime_unavailable', recovery: 'restart_resume' });
+  });
+
   it('requires host-owned auth-store persistence after direct live apply', async () => {
     const applyConnectedServiceAuthGeneration = vi.fn(async () => ({
       ok: true,

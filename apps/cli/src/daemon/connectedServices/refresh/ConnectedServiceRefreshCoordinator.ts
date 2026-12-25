@@ -371,6 +371,8 @@ type RematerializedTargetsResult = Readonly<{
   affectedTargets: ReadonlyArray<SpawnTarget>;
   rematerializedTargets: ReadonlyArray<SpawnTarget>;
   failedTargets: ReadonlyArray<RematerializedTargetFailure>;
+  /** Sessions whose running Agent could not take the credential, each with its own error. */
+  failedApplications?: ReadonlyMap<string, unknown>;
 }>;
 type CanonicalGroupStateForRefresh = Readonly<{ activeProfileId: string | null; generation: number }>;
 
@@ -545,6 +547,11 @@ function resolveRuntimeAuthRematerializationFailures(input: Readonly<{
   return input.result.failedTargets;
 }
 
+/** For callers that serve no single Session and repeat the whole update. */
+export function throwFirstFailedApplication(failedApplications: ReadonlyMap<string, unknown> | void): void {
+  for (const error of failedApplications?.values() ?? []) throw error;
+}
+
 function wasRuntimeAuthSessionRematerialized(input: Readonly<{
   result: RematerializedTargetsResult;
   sessionId: string | null;
@@ -621,7 +628,7 @@ export class ConnectedServiceRefreshCoordinator {
     completion: Promise<QualifiedConnectedAccountRefreshSettlement>;
   }>>();
   private readonly inFlightRefreshRematerializations = new Map<string, Promise<RematerializedTargetsResult>>();
-  private readonly inFlightRefreshAuthUpdatedNotifications = new Map<string, Promise<void>>();
+  private readonly inFlightRefreshAuthUpdatedNotifications = new Map<string, Promise<ReadonlyMap<string, unknown>>>();
   // RR-1: rotate+distribute is ONE transaction on the single 'refreshed' completion path. This guard
   // stops a distribution-triggered nested refresh from recursing back into another distribution.
   private readonly distributingRefreshedBindings = new Set<string>();
@@ -629,6 +636,8 @@ export class ConnectedServiceRefreshCoordinator {
   // completion for a binding. Runtime-auth reads it to derive per-session materialization outcomes
   // WITHOUT a second rematerialize/notify (preserving single-materialize under concurrent callers).
   private readonly lastRefreshedDistributionByKey = new Map<string, RematerializedTargetsResult>();
+  /** The renewal behind a result that counts as failed because some Session's home could not take it. */
+  private readonly renewalByFailedDistribution = new WeakMap<ConnectedServiceCredentialRefreshResult, ConnectedServiceCredentialRefreshResult>();
   private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState & Readonly<{
     pendingQualifiedHealth?: PendingQualifiedCredentialHealth;
   }>>();
@@ -690,7 +699,7 @@ export class ConnectedServiceRefreshCoordinator {
       trigger: 'refresh_triggered_restart' | 'reconnect_propagation';
       credentialPresence?: ConnectedServiceProjectedCredentialPresence;
       executionAuthority: ConnectedServiceExecutionAuthorityV1;
-    }>) => void | Promise<void>;
+    }>) => void | Promise<void | ReadonlyMap<string, unknown>>;
     onCredentialHealthNotification?: (event: Readonly<{
       signal?: AbortSignal;
       diagnostic: ConnectedServiceCredentialHealthNotificationDiagnostic;
@@ -1507,7 +1516,7 @@ export class ConnectedServiceRefreshCoordinator {
     refusedCredential?: RefusedRuntimeCredential;
   }>): Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult> {
     const binding = { serviceId: input.serviceId, profileId: input.profileId };
-    const result = await this.refreshOauthBinding(
+    const settled = await this.refreshOauthBinding(
       binding,
       this.params.now(),
       {
@@ -1516,6 +1525,8 @@ export class ConnectedServiceRefreshCoordinator {
         ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
       },
     );
+    // Another Session's failed home does not decide for this one; its own is checked below.
+    const result = input.sessionId ? this.renewalByFailedDistribution.get(settled) ?? settled : settled;
     if (result.status !== 'refreshed') return result;
 
     // RR-1: the 'refreshed' completion path already rematerialized + notified every registered target
@@ -1526,6 +1537,9 @@ export class ConnectedServiceRefreshCoordinator {
       ? await this.applyCurrentCredentialToSession(binding, input.sessionId ?? null)
       : this.lastRefreshedDistributionByKey.get(bindingKey(binding))
         ?? await this.rematerializeTargetsForBindingAfterRefresh(binding);
+    if (input.sessionId && rematerialization.failedApplications?.has(input.sessionId)) {
+      throw rematerialization.failedApplications.get(input.sessionId);
+    }
     const targetFailures = resolveRuntimeAuthRematerializationFailures({
       result: rematerialization,
       sessionId: input.sessionId ?? null,
@@ -3214,6 +3228,7 @@ export class ConnectedServiceRefreshCoordinator {
               sourceResult: result,
               failure: failedTarget,
             });
+            this.renewalByFailedDistribution.set(finalizedResult, result);
           }
         } finally {
           this.distributingRefreshedBindings.delete(distributionKey);
@@ -3240,10 +3255,9 @@ export class ConnectedServiceRefreshCoordinator {
   private async distributeRefreshedBinding(binding: BoundProfile, signal?: AbortSignal): Promise<RematerializedTargetsResult> {
     signal?.throwIfAborted();
     const rematerialization = await this.rematerializeTargetsForBindingAfterRefresh(binding, signal);
-    if (rematerialization.rematerializedTargets.length > 0) {
-      await this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, signal);
-    }
-    return rematerialization;
+    if (rematerialization.rematerializedTargets.length === 0) return rematerialization;
+    const failedApplications = await this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, signal);
+    return { ...rematerialization, failedApplications };
   }
 
   private async applyCurrentCredentialToSession(
@@ -3253,10 +3267,9 @@ export class ConnectedServiceRefreshCoordinator {
     const targets = this.runtimeRegistry.listRefreshTargets()
       .filter((target) => !sessionId || target.sessionId === sessionId);
     const rematerialization = await this.rematerializeTargetsForBindingDetailed(binding, undefined, targets);
-    if (rematerialization.rematerializedTargets.length > 0) {
-      await this.notifyAuthUpdatedTargets(binding, rematerialization.rematerializedTargets);
-    }
-    return rematerialization;
+    if (rematerialization.rematerializedTargets.length === 0) return rematerialization;
+    const failedApplications = await this.notifyAuthUpdatedTargets(binding, rematerialization.rematerializedTargets);
+    return { ...rematerialization, failedApplications };
   }
 
   private buildFailureCredentialHealth(
@@ -3370,13 +3383,14 @@ export class ConnectedServiceRefreshCoordinator {
       ? (await this.rematerializeTargetsForBindingDetailed({ serviceId: legacyServiceId, profileId }, undefined, changedTargets)).rematerializedTargets
       : changedTargets;
     if (affectedTargets.length === 0) return;
-    await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
+    // Repeated by its caller until every Session has the credential.
+    throwFirstFailedApplication(await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
       binding,
       affectedTargets,
       trigger: 'reconnect_propagation',
       credentialPresence: input.credentialPresence,
       executionAuthority: input.executionAuthority,
-    }));
+    })));
   }
 
   private async rematerializeTargetsForBindingAfterRefresh(binding: BoundProfile, signal?: AbortSignal): Promise<RematerializedTargetsResult> {
@@ -3399,20 +3413,16 @@ export class ConnectedServiceRefreshCoordinator {
   private async notifyAuthUpdatedForRefreshedBinding(
     binding: BoundProfile,
     affectedTargets: ReadonlyArray<SpawnTarget>, signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ReadonlyMap<string, unknown>> {
     signal?.throwIfAborted();
-    if (affectedTargets.length === 0) return;
     const key = bindingKey(binding);
     const existing = this.inFlightRefreshAuthUpdatedNotifications.get(key);
-    if (existing) {
-      await (signal ? waitForSharedOperation(existing, signal) : existing);
-      return;
-    }
+    if (existing) return await (signal ? waitForSharedOperation(existing, signal) : existing);
 
     const promise = this.notifyAuthUpdatedTargets(binding, affectedTargets, signal);
     this.inFlightRefreshAuthUpdatedNotifications.set(key, promise);
     try {
-      await promise;
+      return await promise;
     } finally {
       queueMicrotask(() => {
         if (this.inFlightRefreshAuthUpdatedNotifications.get(key) === promise) {
@@ -3425,13 +3435,21 @@ export class ConnectedServiceRefreshCoordinator {
   private async notifyAuthUpdatedTargets(
     binding: BoundProfile,
     affectedTargets: ReadonlyArray<SpawnTarget>, signal?: AbortSignal,
-  ): Promise<void> {
-    await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({ ...(signal ? { signal } : {}),
+  ): Promise<ReadonlyMap<string, unknown>> {
+    const failedApplications = await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({ ...(signal ? { signal } : {}),
       binding,
       affectedTargets,
       trigger: 'refresh_triggered_restart',
       executionAuthority: 'runtime_recovery',
-    }), undefined, signal);
+    }), undefined, signal) ?? new Map<string, unknown>();
+    for (const [sessionId, error] of failedApplications) {
+      logger.warn('[DAEMON RUN] A running Session could not take the renewed connected-service credential', {
+        sessionId,
+        serviceId: binding.serviceId,
+        error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [binding.profileId] }),
+      });
+    }
+    return failedApplications;
   }
 
   private async rematerializeTargetsForBindingDetailed(

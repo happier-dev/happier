@@ -17,7 +17,7 @@ import {
   openQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type {
   ConnectedServiceCredentialRevisionV1,
   QualifiedConnectedAccountCredentialSnapshotV4,
@@ -64,6 +64,10 @@ import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAut
 import { readConnectedServiceRuntimeAuthFailureSourceBinding } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { applyConnectedServiceRefreshToSessions } from '@/daemon/startup/connectedServiceRefreshSessionNotifications';
+import { createConnectedServiceAuthGenerationApplyFailureError } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
+import { applyConnectedServiceAuthGenerationToTrackedSession, type SwitchSessionConnectedServiceAuthInput } from '../sessionAuthSwitch/switchSessionConnectedServiceAuth';
 
 // Home admits an E2EE credential write against the Account's current encryption identity.
 const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
@@ -5397,7 +5401,8 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
   const memberA = { serviceId, profileId: 'member-a' };
 
   async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number;
-    expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void> }> = {}) {
+    expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void>;
+    sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void> }> = {}) {
     const now = 1_000_000;
     const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
     let revisionNumber = 1;
@@ -5449,7 +5454,15 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       activeServerDir: await mkdtemp(join(tmpdir(), 'happier-refused-server-')),
       baseDir: await mkdtemp(join(tmpdir(), 'happier-refused-base-')),
       refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => now, runtimeRegistry: registry,
-      onAuthUpdated: async (event: Readonly<{ affectedTargets: ReadonlyArray<Readonly<{ sessionId?: string | null }>> }>) => {
+      onAuthUpdated: async (event: Pick<Parameters<typeof applyConnectedServiceRefreshToSessions>[0], 'affectedTargets'>) => {
+        if (options.apply) {
+          return await applyConnectedServiceRefreshToSessions({ affectedTargets: event.affectedTargets, registry,
+            trackedSessions: new Map(), apply: async (sessionId) => {
+              await options.apply!(sessionId);
+              registry.adoptExactCredentialRevisionForTarget({ target: registry.getBySessionId(sessionId)!, serviceId: qualifiedServiceId,
+                expectedCredentialRevision: heldRevision(sessionId) as ConnectedServiceCredentialRevisionV1, credentialRevision: revision() });
+            } });
+        }
         for (const { sessionId } of event.affectedTargets) {
           if (!sessionId) continue;
           updatedSessions.push(sessionId);
@@ -5472,7 +5485,7 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     const coordinator = createRefreshCoordinator({ ...params,
       qualifiedConnectedAccountRuntime: { ...createQualifiedServerBoundary(params), readGroup } });
 
-    const sessions = ['session-1', 'session-2'].map((happySessionId, index) => ({
+    const sessions = (options.sessionIds ?? ['session-1', 'session-2']).map((happySessionId, index) => ({
       trackingKey: legacyPidSessionTrackingKey(700 + index), startedBy: 'daemon' as const, pid: 700 + index,
       happySessionId, spawnOptions: { directory: '/project' } }));
     for (const session of sessions) {
@@ -5544,6 +5557,60 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       expect(h.commitSwitch).not.toHaveBeenCalled();
       expect(h.recordObservedFailureState).not.toHaveBeenCalled();
       expect(h.updateHealth).not.toHaveBeenCalledWith(expect.objectContaining({ health: expect.objectContaining({ status: expect.not.stringMatching('connected') }) }));
+    } finally { await h.app.close(); }
+  });
+
+  it.each([
+    { trouble: 'has lost its Agent process', restarted: ['session-7'], firstReport: 'credential_refreshed',
+      hotApply: async () => ({ ok: false as const, errorCode: 'hot_apply_restart_required' }) },
+    { trouble: 'is not reachable yet', restarted: [], firstReport: 'recovery_handler_failed',
+      hotApply: async () => { throw createRpcCallError({ error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }); } },
+    { trouble: 'gets a newer sign-in meanwhile', restarted: [], firstReport: 'recovery_handler_failed',
+      hotApply: async () => ({ ok: false as const, errorCode: 'credential_revision_superseded' }) },
+  ] satisfies ReadonlyArray<Readonly<{ trouble: string; restarted: string[]; firstReport: string;
+    hotApply: SwitchSessionConnectedServiceAuthInput['hotApply'] }>>)('goes on with six Sessions of a pool when the seventh $trouble', async ({ hotApply, restarted, firstReport }) => {
+    const pool = Array.from({ length: 7 }, (_, index) => `session-${index + 1}`);
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const accountBindings = { v: 2 as const, bindingsByServiceId: {
+      [qualifiedServiceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'member-a' } } };
+    const restarts: string[] = [];
+    let seventhTakesIt = false;
+    const h = await createRefusedSessions({ sessionIds: pool, apply: async (sessionId) => {
+      const result = await applyConnectedServiceAuthGenerationToTrackedSession({
+        postSwitchVerificationMode: { kind: 'disabled_for_test_only', reason: 'the hand-out is under test' },
+        getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(1), startedBy: 'daemon', pid: 1, happySessionId: sessionId,
+          spawnOptions: { directory: '/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, connectedServices: accountBindings } }],
+        api: { listConnectedServiceProfiles: async () => ({ serviceId: qualifiedServiceId, profiles: [] }) },
+        qualifiedConnectedAccountApi: { readGroup: async () => null,
+          listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+            ref: { service, accountId: 'member-a' }, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [] }] }) },
+        resolveContinuity: async () => ({ mode: 'hot_apply' }),
+        restartSession: async (tracked) => { restarts.push(String(tracked.happySessionId)); },
+        hotApply: sessionId === 'session-7' && !seventhTakesIt ? hotApply : async () => ({ ok: true }),
+        registerHotApplyTargets: () => {}, emitSessionEvent: () => {}, reason: 'automatic_runtime_failure',
+        request: { sessionId, agentId: 'claude', bindings: accountBindings, rematerializeServiceId: qualifiedServiceId },
+      });
+      if (!result.ok) throw createConnectedServiceAuthGenerationApplyFailureError(result);
+    } });
+    const known = { expectedCredentialRevision: h.revision() };
+    const report = async (id: string) => (await h.reportRefusal(id, known)).result.status;
+    try {
+      // The seventh comes first, so that its trouble meets the shared hand-out before the others.
+      const [seventh, ...six] = await Promise.all([...pool].reverse().map(report));
+
+      expect(six).toEqual(Array.from({ length: 6 }, () => 'credential_refreshed'));
+      expect(seventh).toBe(firstReport);
+      expect(restarts).toEqual(restarted);
+      expect(pool.slice(0, 6).map(h.heldRevision)).toEqual(Array.from({ length: 6 }, () => h.revision()));
+
+      if (restarted.length === 0) {
+        seventhTakesIt = true;
+        expect(await report('session-7')).toBe('credential_refreshed');
+      }
+      expect(h.heldRevision('session-7')).toBe(h.revision());
+      expect(h.renewals).toHaveBeenCalledTimes(1);
+      expect(h.commitSwitch).not.toHaveBeenCalled();
     } finally { await h.app.close(); }
   });
 

@@ -516,39 +516,79 @@ describe('DurableBackoffRecoveryScheduler', () => {
     }
   });
 
-  it('retains a crashed recovery effect claim until fresh user action rearms it', async () => {
+  it.each([
+    ['', false],
+    [' after a newer report arrived', true],
+  ])('goes on at startup with an attempt that ended with its process%s', async (_name, newerReport) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-recovery-claim-'));
     try {
       const { DurableBackoffRecoveryScheduler } = await loadModule();
-      const store = createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json'));
+      const createStore = () => createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json'));
       const firstRecover = vi.fn(async () => await new Promise<never>(() => {}));
       const first = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
         recover: firstRecover,
-        store,
+        store: createStore(),
       }));
       await first.upsert({ sessionId: 'sess_claimed', intent: intent() });
       void first.wake({ sessionId: 'sess_claimed', reason: 'manual' });
       await expect.poll(() => firstRecover).toHaveBeenCalledOnce();
       first.dispose();
 
-      const replacementRecover = vi.fn(async () => ({ status: 'success' as const }));
-      const replacement = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
-        recover: replacementRecover,
-        store: createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json')),
-      }));
+      const recovery = Promise.withResolvers<{ status: 'success' }>();
+      const recover = vi.fn(async () => await recovery.promise);
+      const replacement = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({ recover, store: createStore() }));
+      if (newerReport) {
+        await replacement.upsertMerged({
+          sessionId: 'sess_claimed',
+          intent: intent({ lastError: 'newer report', nextRetryAtMs: 1_000 }),
+          merge: (_previous, next) => next,
+        });
+      }
+      // Until this process owns the recoveries, somebody else may still be at work.
       replacement.hydrate({ schedule: false });
-
       await expect(replacement.wake({ sessionId: 'sess_claimed', reason: 'manual' }))
         .resolves.toEqual({ status: 'checking' });
-      expect(replacementRecover).not.toHaveBeenCalled();
+      expect(recover).not.toHaveBeenCalled();
 
-      await replacement.rearmAfterConfirmedEffectOwnerLoss({
-        sessionId: 'sess_claimed',
-        authorization: 'fresh_user_action_after_owner_loss',
-      });
-      await expect(replacement.wake({ sessionId: 'sess_claimed', reason: 'manual' }))
-        .resolves.toEqual({ status: 'succeeded' });
-      expect(replacementRecover).toHaveBeenCalledOnce();
+      replacement.hydrate();
+      expect(replacement.read('sess_claimed')).not.toBeNull();
+      await expect.poll(() => recover).toHaveBeenCalledOnce();
+
+      // Its own running attempt is not started a second time.
+      replacement.hydrate();
+      const joined = replacement.wake({ sessionId: 'sess_claimed', reason: 'manual' });
+      recovery.resolve({ status: 'success' });
+      await expect(joined).resolves.toEqual({ status: 'succeeded' });
+      expect(recover).toHaveBeenCalledOnce();
+      replacement.dispose();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves an attempt alone that the process it replaces began after the handover', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-recovery-handover-'));
+    try {
+      const { DurableBackoffRecoveryScheduler } = await loadModule();
+      const createStore = () => createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json'));
+      const replacedRecover = vi.fn(async () => await new Promise<never>(() => {}));
+      const replaced = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
+        recover: replacedRecover,
+        store: createStore(),
+      }));
+      await replaced.upsert({ sessionId: 'sess_handover', intent: intent({ nextRetryAtMs: 60_000 }) });
+      const recover = vi.fn(async () => ({ status: 'success' as const }));
+      const replacement = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({ recover, store: createStore() }));
+      replacement.hydrate();
+
+      void replaced.wake({ sessionId: 'sess_handover', reason: 'manual' });
+      await expect.poll(() => replacedRecover).toHaveBeenCalledOnce();
+
+      await expect(replacement.wake({ sessionId: 'sess_handover', reason: 'timer' }))
+        .resolves.toEqual({ status: 'checking' });
+      expect(recover).not.toHaveBeenCalled();
+      replaced.dispose();
+      replacement.dispose();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

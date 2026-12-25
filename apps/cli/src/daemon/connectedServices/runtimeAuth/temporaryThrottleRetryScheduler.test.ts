@@ -564,6 +564,37 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
     });
   });
 
+  it('goes on with a limit wait whose try ended with its daemon', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'temporary-throttle-cut-off-'));
+    try {
+      const createStore = () => createRecoveryIntentFileStore<never>(join(directory, 'intents.json'));
+      const cutOff = vi.fn(async () => await new Promise<never>(() => {}));
+      const first = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 1_000, store: createStore(), resume: cutOff });
+      await first.enable({
+        sessionId: 'sess-1',
+        serviceId: 'openai-codex',
+        profileId: 'primary',
+        groupId: 'main',
+        issueFingerprint: 'temporary-throttle:openai-codex:main:primary',
+        retryAfterMs: 0,
+        resetAtMs: null,
+        continuation: { interruptedOriginId: 'turn-1', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+      });
+      void first.wake({ sessionId: 'sess-1', reason: 'manual' });
+      await expect.poll(() => cutOff).toHaveBeenCalledOnce();
+      first.dispose();
+
+      const resume = vi.fn(async () => ({ status: 'continued' as const }));
+      const second = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 2_000, store: createStore(), resume });
+      second.hydrate({ schedule: false });
+      second.resumeUsageLimitWaits();
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce(), { timeout: 3_000 });
+      second.dispose();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps duplicate reports for one interrupted turn deduplicated but rearms a later turn', async () => {
     let nowMs = 1_000;
     const { store } = createMemoryStore();

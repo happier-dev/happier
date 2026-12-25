@@ -179,11 +179,6 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
   cancel(input: Readonly<{ sessionId: string }>): Promise<RuntimeAuthRecoveryIntent | null>;
   cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
   cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null>;
-  rearmAfterConfirmedEffectOwnerLossByKey?(
-    input: RuntimeAuthRecoveryKeyParts & Readonly<{
-      authorization: 'fresh_user_action_after_owner_loss';
-    }>,
-  ): Promise<RuntimeAuthRecoveryIntent | null>;
   markSucceededByKey(
     input: RuntimeAuthRecoveryKeyParts & Readonly<{ expectedAttemptId?: string }>,
   ): Promise<RuntimeAuthRecoveryIntent | null>;
@@ -626,6 +621,10 @@ function classifyApplyFailure(result: unknown): Readonly<{
       classification: { kind: 'protocol_error', retryable: false } satisfies DaemonServerWorkErrorClassification,
       lastError: failure.errorCode,
     };
+  }
+
+  if (failure.diagnostics?.retryable === true) {
+    return { classification: { kind: 'dependency_unavailable', retryable: true }, lastError: failure.errorCode };
   }
 
   const embeddedClassification = failure.diagnostics?.underlyingErrorClassification;
@@ -1918,17 +1917,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   async cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null> {
     return await this.#scheduler.cancel({ sessionId: this.#buildKey(input) });
-  }
-
-  async rearmAfterConfirmedEffectOwnerLossByKey(
-    input: RuntimeAuthRecoveryKeyParts & Readonly<{
-      authorization: 'fresh_user_action_after_owner_loss';
-    }>,
-  ): Promise<RuntimeAuthRecoveryIntent | null> {
-    return await this.#scheduler.rearmAfterConfirmedEffectOwnerLoss({
-      sessionId: this.#buildKey(input),
-      authorization: input.authorization,
-    });
   }
 
   async markSucceededByKey(

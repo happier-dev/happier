@@ -10,6 +10,7 @@ export type RecoveryIntentFileStore<TIntent> = DurableBackoffRecoveryStore<TInte
   readKeysAuthoritative: (
     sessionIds: readonly string[],
   ) => ReadonlyMap<string, unknown | null>;
+  readEffectClaims: () => ReadonlyMap<string, string>;
   /**
    * Reads the declared physical keys plus a read-only view of every physical
    * entry from one fresh snapshot, then applies declared-key mutations while
@@ -208,6 +209,7 @@ export function createRecoveryIntentFileStore<TIntent>(
       ] as const));
     },
     readAll: () => Object.entries(ensureState().intentsBySessionId),
+    readEffectClaims: () => new Map(Object.entries(readPayload(filePath).effectClaimsByRecoveryKey ?? {})),
     write: async (sessionId, intent) => {
       await enqueueMutation(async (freshState, writeIfChanged) => {
         freshState.intentsBySessionId[sessionId] = intent;

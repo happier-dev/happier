@@ -34,7 +34,7 @@ export function readConnectedServiceCredentialApplicationState(input: Readonly<{
 }
 
 type CredentialUpdateResult = Readonly<{ status: 'unchanged' | 'hot_applied' | 'restart_requested' }>
-  | Readonly<{ status: 'failed'; errorCode: string }>;
+  | Readonly<{ status: 'failed'; errorCode: string; diagnostics?: unknown }>;
 
 /** Notification admission and application share the existing Session transition custody. */
 export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
@@ -50,7 +50,7 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
     groupId: string | null;
     activeProfileId: string;
     generation: number | null;
-  }>): Promise<Readonly<{ ok: true; action?: string }> | Readonly<{ ok: false; errorCode: string }>>;
+  }>): Promise<Readonly<{ ok: true; action?: string }> | Readonly<{ ok: false; errorCode: string; diagnostics?: unknown }>>;
   /** The Agent declared that its live runtime refreshes this account's credential itself. */
   runtimeOwnsRefreshedCredential?(tracked: TrackedSession): Promise<boolean>;
 }>): Promise<CredentialUpdateResult> {
@@ -79,7 +79,7 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
       groupId: selection?.kind === 'group' ? selection.groupId : null,
       activeProfileId: input.profileId,
       generation: selection?.kind === 'group' ? selection.generation : null });
-    if (!result.ok) return { status: 'failed', errorCode: result.errorCode };
+    if (!result.ok) return { status: 'failed', errorCode: result.errorCode, diagnostics: result.diagnostics };
     return { status: result.action === 'hot_applied' || result.action === 'restart_requested'
       ? result.action : 'unchanged' };
   } });
