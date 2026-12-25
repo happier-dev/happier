@@ -51,11 +51,11 @@ function readRpcFailure(value: unknown): Extract<LocalServiceLauncherSnapshotCli
     return failure ? { ok: false, reason: 'request_failed', ...failure } : null;
 }
 
-/** Another person's computer finds the declared services in the Session's folder. This names the caller's own Project for it. */
-function readOwnProjectOfSharedFolder({ machineId, serverId, sessionId, workspaceRoot }: LocalServiceLauncherSnapshotClientInput) {
+/** Another person's computer finds the declared services in the folder. This names the caller's own Project for it. */
+function readOwnProjectOfSharedFolder({ machineId, serverId, workspaceRoot }: LocalServiceLauncherSnapshotClientInput) {
     const state = readRegisteredStorageState();
     const scope = state?.profileScope;
-    if (!scope || !sessionId || !workspaceRoot
+    if (!scope || !workspaceRoot
         || !resolveMachineForActiveServerFromState(state, machineId, { ...scope, serverId: serverId ?? scope.serverId })?.isShared) return {};
     const ref = findWorkspaceRefByScope(readProjectWorkspaceRefs(state), { serverId: serverId ?? scope.serverId, machineId, rootPath: workspaceRoot });
     return ref ? { workspaceRef: { id: ref.id, serverId: ref.serverId } } : {};

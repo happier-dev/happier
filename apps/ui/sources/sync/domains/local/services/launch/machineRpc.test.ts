@@ -265,7 +265,7 @@ describe('local service launcher machine RPC client', () => {
         await expect(fetchLocalServiceLauncherSnapshotViaMachineRpc(input)).resolves.toEqual({ ok: true, snapshot });
     });
 
-    it('tells another person\'s computer which of the caller\'s own Projects the Session\'s folder is', async () => {
+    it.each([{ sessionId: 'session_1' }, {}])('tells another person\'s computer which of the caller\'s own Projects the folder is (%j)', async session => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
@@ -279,7 +279,7 @@ describe('local service launcher machine RPC client', () => {
         try {
             const sent = async (machineId: string, workspaceRoot: string) => {
                 machineRpcWithServerScopeMock.mockReset().mockResolvedValue({});
-                const input = { machineId, serverId: 'server_1', accountId: 'guest', sessionId: 'session_1', workspaceRoot };
+                const input = { machineId, serverId: 'server_1', accountId: 'guest', ...session, workspaceRoot };
                 await fetchLocalServiceLauncherSnapshotViaMachineRpc(input);
                 await watchLocalServiceLauncherSnapshotViaMachineRpc({ ...input, targets: [] });
                 return machineRpcWithServerScopeMock.mock.calls.map(([{ payload }]) => (payload.launcherProjection?.request ?? payload).workspaceRef);

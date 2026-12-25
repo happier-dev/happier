@@ -1,6 +1,7 @@
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { assertLocalServiceReadCustody } from '../credentialAdmission';
 import type { LocalServiceLauncherFeed } from './feed';
+import type { LocalServiceLauncherScopeV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 /** Bind launcher discovery and its returned metadata to one admitted requester. */
 export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
@@ -10,7 +11,9 @@ export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
     serverId?: string | null;
     ingress?: RpcHandlerContext;
     readScope?: 'requester_managed_services';
-}>): Promise<Pick<LocalServiceLauncherFeed, 'getSnapshot'> & Readonly<{ requesterOnly: boolean; ownSessionId?: string }>> {
+    /** The folder of the requester's own Project, where they may read this Machine's folders themselves. */
+    ownProjectRoot?: string;
+}>): Promise<Pick<LocalServiceLauncherFeed, 'getSnapshot'> & Readonly<{ requesterOnly: boolean; ownScope?: LocalServiceLauncherScopeV1 }>> {
     const accountId = await assertLocalServiceReadCustody({
         accountId: input.accountId ?? input.ingress?.machineAdmission?.custodianAccountId,
         machineId: input.machineId,
@@ -27,12 +30,13 @@ export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
         account: { credentials: lent.credentials, sessionCustody: { serverId: lent.attribution.serverId,
             accountId: lent.attribution.accountId, serverHttpBaseUrl: lent.serverHttpBaseUrl,
             isCurrent: () => lent.isCurrent(input.ingress?.signal) } } } }
-        : accountId && input.ingress?.ownSessionReadId ? { sessionId: input.ingress.ownSessionReadId, account: null } : undefined;
+        : accountId && input.ingress?.ownSessionReadId ? { sessionId: input.ingress.ownSessionReadId, account: null }
+            : accountId && input.ownProjectRoot ? { account: null } : undefined;
     const requesterManagedServices = accountId && input.serverId
         ? { accountId, serverId: input.serverId, ...(ownSession ? { ownSession } : {}) } : undefined;
     return {
         requesterOnly: requesterManagedServices !== undefined,
-        ...(ownSession ? { ownSessionId: ownSession.sessionId } : {}),
+        ...(ownSession ? { ownScope: 'sessionId' in ownSession ? { sessionId: ownSession.sessionId } : { workspaceRoot: input.ownProjectRoot } } : {}),
         getSnapshot: (request?: Parameters<LocalServiceLauncherFeed['getSnapshot']>[0]) => input.feed.getSnapshot({ ...request,
             ...(requesterManagedServices ? { requesterManagedServices } : {}),
         }),

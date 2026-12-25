@@ -5,7 +5,7 @@ import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema, type DaemonLo
 import { DaemonLocalServiceInventoryRefreshRequestV1Schema, DaemonLocalServiceInventoryRefreshResponseV1Schema, DaemonLocalServiceInventorySnapshotRequestV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema, DaemonLocalServiceInventoryWatchRequestV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherOpenPreviewResponseV1Schema, DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, isLocalServicePublicPreviewCreateConfirmed } from '@happier-dev/protocol/local/services/public/v1';
-import type { DaemonLocalServiceInventoryRefreshResponseV1, DaemonLocalServiceInventorySnapshotResponseV1, DaemonLocalServiceInventoryWatchResponseV1, DaemonLocalServiceLauncherHistoryClearResponseV1, DaemonLocalServiceLauncherOpenPreviewResponseV1, DaemonLocalServiceLauncherRegisterPreviewResponseV1, DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServicePublicPreviewCopyUrlResponseV1, DaemonLocalServicePublicPreviewCreateResponseV1, DaemonLocalServicePublicPreviewRevokeResponseV1, DaemonLocalServicePublicPreviewStatusResponseV1 } from '@happier-dev/protocol';
+import type { DaemonLocalServiceInventoryRefreshResponseV1, DaemonLocalServiceInventorySnapshotResponseV1, DaemonLocalServiceInventoryWatchResponseV1, DaemonLocalServiceLauncherHistoryClearResponseV1, DaemonLocalServiceLauncherOpenPreviewResponseV1, DaemonLocalServiceLauncherRegisterPreviewResponseV1, DaemonLocalServiceLauncherSnapshotRequestV1, DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServicePublicPreviewCopyUrlResponseV1, DaemonLocalServicePublicPreviewCreateResponseV1, DaemonLocalServicePublicPreviewRevokeResponseV1, DaemonLocalServicePublicPreviewStatusResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -22,6 +22,7 @@ import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '@happier-dev/protocol/loca
 import { assertLocalServiceReadCustody } from '@/daemon/local/services/credentialAdmission';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { createLocalServiceLauncherSnapshotReader } from '@/daemon/local/services/launch/snapshotReader';
+import { canExecuteRequesterWorkspaceOnDaemonForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -44,6 +45,9 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     resolveLauncherActionExecutor?: RegisterActionSpecRpcHandlersParams['resolveActionExecutor'];
     /** Machine core's Session custody, lent to an admitted guest's own Session (see withGuestSession). */
     sessionAccounts?: Pick<RequesterSessionAccountContextCustody, 'resolveSessionAccountContext' | 'releaseSessionAccountContext'>;
+    /** This Machine's Home and Agent placement: whose work may use its folders directly (see readLauncher). */
+    readHomeServerIdentityId?: () => string | null | undefined;
+    readAgentIsolation?: Parameters<typeof canExecuteRequesterWorkspaceOnDaemonForHost>[1];
 }>;
 
 type LocalServiceStartReview = Awaited<ReturnType<NonNullable<LocalServiceLauncherRoutes['prepareStartApproval']>>>;
@@ -137,9 +141,15 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
     }, 'machine_inventory');
     const guestSessionRpc: RpcHandlerRegistrar = { registerHandler: (method, handler) => rpc.registerHandler(method,
         (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler)) };
-    const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true) => createLocalServiceLauncherSnapshotReader({
+    const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true,
+        request?: Pick<DaemonLocalServiceLauncherSnapshotRequestV1, 'scope' | 'sessionId' | 'workspaceRoot' | 'workspaceRef'>) => createLocalServiceLauncherSnapshotReader({
         feed: requireLauncherRoutes(options), accountId: options.accountId, machineId: options.machineId ?? '',
         serverId: options.serverId, ingress, ...(requesterOnly ? { readScope: 'requester_managed_services' as const } : {}),
+        // On their own Project's page a guest who may run commands in this Machine's folders reads what its files declare.
+        ...(ingress && request?.workspaceRef && request.workspaceRoot && !request.sessionId && request.scope !== 'machine'
+            && canExecuteRequesterWorkspaceOnDaemonForHost(selectHostRequesterExecutionIdentity({ rpcContext: ingress,
+                hostHomeServerIdentityId: options.readHomeServerIdentityId?.() ?? null }), options.readAgentIsolation)
+            ? { ownProjectRoot: request.workspaceRoot } : {}),
     });
     if (options.projectManagedServices && options.machineId && options.serverId && options.resolveLauncherActionExecutor) {
         registerActionSpecRpcHandlers({
@@ -203,7 +213,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                         return DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(response);
                     }
                     if (request.launcherProjection) {
-                        const reader = await readLauncher(context, true);
+                        const reader = await readLauncher(context, true, request.launcherProjection.request);
                         if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
                         const watchLauncherSnapshot = requireInventoryRoutes(options).watchLauncherSnapshot;
                         if (!watchLauncherSnapshot) throw new Error('Local service inventory watch runtime is unavailable');
@@ -211,10 +221,10 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                         const result = await watchLauncherSnapshot({ targets: projection.targets, worktreePorts: projection.worktreePorts,
                             readSnapshot: () => reader.getSnapshot({ ...projection.request, discovery: 'cached',
                                 ...(context ? { signal: context.signal } : {}) }),
-                            // A guest's own Session enrolls only that Session's workspace (the reader's
+                            // A guest's own Session or Project enrolls only its folder (the reader's
                             // pin); other guest projections hold their installed managed bindings and
                             // cannot enroll the custodian's declaration discovery roots.
-                            ...(reader.ownSessionId ? { launcherScopes: [{ sessionId: reader.ownSessionId }] }
+                            ...(reader.ownScope ? { launcherScopes: [reader.ownScope] }
                                 : !reader.requesterOnly && projection.request.projection !== 'managed_bindings'
                                 && projection.request.scope !== 'machine'
                                 && (projection.request.sessionId || projection.request.workspaceRoot)
@@ -253,7 +263,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
             RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
             async (raw: unknown, context): Promise<DaemonLocalServiceLauncherSnapshotResponseV1> => {
                 const request = DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse(raw);
-                const reader = await readLauncher(context, request.startReview ? undefined : true);
+                const reader = await readLauncher(context, request.startReview ? undefined : true, request);
                 const review = request.startReview;
                 const prepare = options.localServicesLauncher?.prepareStartApproval;
                 let startReview: LocalServiceStartReview | undefined;

@@ -241,15 +241,16 @@ describe("Services ingress read of a guest's own Session", () => {
     });
     registerDaemonLocalServicesMachineRpcHandlers(rpc, {
       machineId: 'machine_1', serverId: 'home-a', accountId: 'custodian', sessionAccounts,
+      readHomeServerIdentityId: () => 'home-identity', readAgentIsolation: () => ({ enabled: false }),
       localServicesLauncher: createLocalServiceLauncherRoutes({ feed,
         resolveStartTarget: async () => ({ ok: false, reasonCode: 'launcher_target_unknown' }) as const }),
     });
-    const snapshot = async (params: Record<string, unknown>, actorAccountId = 'guest'): Promise<string> => JSON.stringify(
+    const snapshot = async (params: Record<string, unknown>, actorAccountId = 'guest', role: 'use' | 'manage' = 'use'): Promise<string> => JSON.stringify(
       await rpc.handleRequest({
         method: `machine_1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT}`,
         params: { machineId: 'machine_1', ...params },
         machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
-          installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
+          installationId: 'installation_1', role, encryptionMode: 'plain' },
       }));
     return { snapshot, guestRoot, ownerRoot, definitionAccounts };
   };
@@ -305,6 +306,24 @@ describe("Services ingress read of a guest's own Session", () => {
     for (const fact of ['guest-api-command', 'hidden', ...otherPersonsFacts, 'owner-api']) expect(read).not.toContain(fact);
     // Without that id there is no Project of theirs to start it in.
     expect(await snapshot({ sessionId: 'guest-session' })).not.toContain('guest-api');
+  });
+
+  it("lists what their own Project's folder declares to a guest with Full access, and nothing that runs there for somebody else", async () => {
+    const { snapshot, guestRoot, definitionAccounts } = await setup();
+    await mkdir(join(guestRoot, '.happier'), { recursive: true });
+    await writeFile(join(guestRoot, '.happier', 'project.json'), JSON.stringify({ version: 1, services: {
+      'guest-api': { source: { kind: 'command', command: 'guest-api-command --token hidden' }, port: 4400 } } }));
+    const page = { scope: 'workspace', workspaceRoot: guestRoot, workspaceRef: { id: 'guest-folder', serverId: 'home-identity' } };
+    const read = await snapshot(page, 'guest', 'manage');
+    type Listed = { snapshot: { targets: { title: string; actions: string[] }[] } };
+    expect((JSON.parse(read) as Listed).snapshot.targets.find(target => target.title === 'guest-api')).toMatchObject({
+      declaration: { workspaceRefId: 'guest-folder' }, serviceState: 'stopped', actions: ['start'] });
+    expect(read).toContain('guest-app:dev');
+    for (const fact of ['guest-api-command', 'hidden', 'starting-here', '4321', ...otherPersonsFacts]) expect(read).not.toContain(fact);
+    expect(definitionAccounts).toEqual([null]);
+    // Without the id of a Project of theirs, or with less than Full access, as before.
+    expect(await snapshot({ ...page, workspaceRef: undefined }, 'guest', 'manage')).not.toMatch(/guest-api|guest-app/u);
+    expect(await snapshot(page)).not.toMatch(/guest-api|guest-app/u);
   });
 
   it("lets a guest open their own program from the list, and only the Machine owner stop a found one", async () => {

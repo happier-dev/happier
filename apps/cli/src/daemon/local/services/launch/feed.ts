@@ -31,9 +31,10 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
     projection?: 'managed_bindings';
     /** Host-private Home admission; never accepted from launcher wire operands. With the
      * requester's own Session, the read is that Session's workspace, whatever scope or root was
-     * asked, discovered under their own Account, or none when their sign-in isn't here; otherwise their installed bindings only. */
+     * asked, discovered under their own Account, or none when their sign-in isn't here. Without a Session it is the
+     * folder of their own Project that they name; otherwise their installed bindings only. */
     requesterManagedServices?: Readonly<{ serverId: string; accountId: string; ownSession?: Readonly<{
-        sessionId: string; account: Exclude<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], undefined> }> }>;
+        sessionId?: string; account: Exclude<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], undefined> }> }>;
     /** Host-only material update: use admitted discovery facts and live supervisor state. */
     discovery?: 'cached';
     /** Explicit scope: `machine` skips workspace scoping; `workspace` (default) keeps it. */
@@ -287,23 +288,23 @@ export function createLocalServiceLauncherFeed(
             const ownSession = request?.requesterManagedServices?.ownSession;
             const ownSessionId = ownSession?.sessionId;
             const bindingsOnly = request?.projection === 'managed_bindings'
-                || request?.requesterManagedServices !== undefined && ownSessionId === undefined;
+                || request?.requesterManagedServices !== undefined && ownSession === undefined;
             if (bindingsOnly && !input.projectManagedServices) {
                 throw createActionExecuteFailureError({ ok: false, errorCode: 'project_service_bindings_unavailable', error: 'Project Service binding owner is unavailable' });
             }
             const sessionId = ownSessionId ?? request?.sessionId ?? input.sessionId;
             const workspaceScopePaths = await resolveWorkspaceScope(ownSessionId ? { sessionId: ownSessionId } : request);
-            if ((request?.requireWorkspaceScope || ownSessionId) && !workspaceScopePaths?.length) {
+            if ((request?.requireWorkspaceScope || ownSession) && !workspaceScopePaths?.length) {
                 throw createActionExecuteFailureError({ ok: false, errorCode: 'local_service_workspace_scope_unavailable', error: 'Local service workspace scope is unavailable' });
             }
-            const includePackageScripts = ownSessionId !== undefined || request?.scope !== 'machine';
+            const includePackageScripts = ownSession !== undefined || request?.scope !== 'machine';
             // Complete bindings read cached listener evidence without waiting for discovery.
             // Both projections must retain the same managed identity and preview presentation.
             // The requester's own discovery stays private to this read: their Account qualifies its
             // Projects, and the Machine's shared observation is neither read nor replaced.
             const own = ownSession ? await resolveRunTargets(input.runTargets, input.onRunTargetsError, workspaceScopePaths,
                 { includePackageScripts, projectDefinitionAccount: ownSession.account,
-                    // The folder comes from this Machine's own record of the Session, never from the request.
+                    // A Session's folder comes from this Machine's own record of it, never from the request.
                     ...(ownSession.account === null && request?.workspaceRef && workspaceScopePaths?.[0] ? { acceptedWorkspaceRefs: [{
                         ...request.workspaceRef, machineId: input.machineId, rootPath: workspaceScopePaths[0], createdAtMs: 0 }] } : {}) }) : undefined;
             if (!bindingsOnly && !ownSession && request?.discovery !== 'cached') {
@@ -427,7 +428,7 @@ export function createLocalServiceLauncherFeed(
                     // still admits its current files, placement and execution policy.
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
                         actions: [...target.actions, 'start' as const] };
-                }), (input.startOperations?.() ?? []).filter(operation => ownSessionId === undefined || operation.scope.sessionId === ownSessionId),
+                }), (input.startOperations?.() ?? []).filter(operation => ownSession === undefined || ownSessionId !== undefined && operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))
                     .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))
                     // Here a declared Service shows its name and state, not its command.

@@ -3936,7 +3936,9 @@ export class ApiMachineClient {
         this.localServiceStartObservationCleanup?.();
         this.localServiceStartObservationCleanup = !this.projectionSchedulingClosed && localServices.accountId
             ? localServices.localServicesLauncher?.bindStartOperations?.(this.actionOperationRuntime.store, localServices.accountId) ?? null : null;
-        registerDaemonLocalServicesMachineRpcHandlers(this.rpcHandlerManager, localServices);
+        registerDaemonLocalServicesMachineRpcHandlers(this.rpcHandlerManager, { ...localServices,
+            readHomeServerIdentityId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.(),
+            readAgentIsolation: () => this.getAgentIsolationSnapshot() });
         if (!this.projectionSchedulingClosed) this.getMachineServicesBinding().start();
     }
 
