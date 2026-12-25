@@ -2,7 +2,6 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { BrowserScreenshotMediaReferenceV1 } from '@happier-dev/plugin-sdk/browser';
 import type { MountedRenderRequestV1, MountedRenderResponseV1 } from '@happier-dev/plugin-sdk/ui/client';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import type { DesignRasterScale } from '../artifacts/designExport.js';
@@ -69,7 +68,8 @@ function failure(code: string, message: string, cleanupFailed?: true): never {
 
 function exactArtifactContent(snapshot: OpenedDesignSnapshot, requested: RenderTarget): RenderContent {
     const { artifact, bytes } = snapshot;
-    if (artifact.artifactId !== requested.ref.artifactId || !pluginJsonValuesEqual(artifact.revision, requested.revision)) {
+    // The drawing is the body. Its title may have moved on since, as each later save does.
+    if (artifact.artifactId !== requested.ref.artifactId || artifact.revision.bodyVersion !== requested.revision.bodyVersion) {
         failure('stale_renderer', 'The exact Design Artifact revision is unavailable.');
     }
     return decodeDesignWorkContent(artifact, bytes);

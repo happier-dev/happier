@@ -114,8 +114,9 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
             async open(target) {
                 await requireRenderHome(target);
                 try {
+                    const { bodyVersion, headerVersion: minimumHeaderVersion } = target.revision;
                     return await withArtifacts((store, authorizationHeaders) => store.readRevisionContent(
-                        target.ref.artifactId, { ...target.revision, signal, authorizationHeaders }));
+                        target.ref.artifactId, { bodyVersion, minimumHeaderVersion, signal, authorizationHeaders }));
                 } catch (error) {
                     signal.throwIfAborted();
                     if (parseActionExecuteFailure(error)?.failureCause) throw error;

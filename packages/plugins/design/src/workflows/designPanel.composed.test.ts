@@ -112,6 +112,7 @@ it.each([
     { judge: 'improve_stopped', allFailed: false },
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
+    { judge: 'improve_older_version', allFailed: false },
     { judge: 'improve_structure', allFailed: false },
     { judge: 'improve_sandbox_unavailable', allFailed: false },
     { judge: 'improve_replay_refused', allFailed: false },
@@ -162,7 +163,7 @@ it.each([
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const structureReview = judge === 'improve_structure' || sandboxUnavailable;
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
-        || judge === 'improve_capture_denied' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice'
+        || judge === 'improve_capture_denied' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
         || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
@@ -223,6 +224,13 @@ it.each([
     let updatedWork: typeof seed | undefined;
     const improvementWorks = new Map<number, typeof seed>([[target.revision.bodyVersion, seed]]);
     let improvementHead = target.revision;
+    if (judge === 'improve_older_version') {
+        improvementHead = { headerVersion: target.revision.headerVersion + 5, bodyVersion: target.revision.bodyVersion + 5 };
+        const since = structuredClone(seed);
+        since.nodes.hero!.title = 'Saved since';
+        improvementWorks.set(improvementHead.bodyVersion, since);
+    }
+    const improvementHeadAtStart = improvementHead;
     const screenshots = new Map<string, Buffer>();
     const rendererFrames = [
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQYGAAAABkACGrnxNvAAAAAElFTkSuQmCC',
@@ -1178,9 +1186,10 @@ it.each([
                     && scope.blockId === 'improveRounds' && scope.index === round)).length);
             // Each completed round persists the existing authoring and nested note-loop records; folded setup stays outside the loop.
             expect(persistedByRound).toEqual([12, 12]);
-            // Seed, an exact read of the newly saved best, and the two current-head mutation reads.
+            // Seed, the version the first round is saved on, an exact read of the newly saved best, and the two current-head mutation reads.
             expect(seedReads).toEqual([
                 { artifactId: target.ref.artifactId, revision: target.revision },
+                { artifactId: target.ref.artifactId },
                 { artifactId: target.ref.artifactId },
                 { artifactId: target.ref.artifactId, revision: afterSaveRevision },
                 { artifactId: target.ref.artifactId },
@@ -1255,6 +1264,14 @@ it.each([
             expect(reopened.reads).toEqual([target.ref.artifactId]);
             expect(reopened.notePages).toEqual([null, '2']);
             expect(reopened.noteRunIds).toEqual([runId, runId]);
+            return;
+        }
+        // The design was saved again after this version was drawn: the round starts from the chosen version and becomes the newest one.
+        if (judge === 'improve_older_version') {
+            const settled = await outcome;
+            expect(settled, JSON.stringify(store.list().filter(row => row.lifecycle === 'failed').map(row => ({ block: row.blockId, reason: row.reason })))).toMatchObject({ state: 'succeeded' });
+            expect(improvementLaunches[0]?.values).toContainEqual(seed);
+            expect(improvementSaves).toEqual([{ artifactId: target.ref.artifactId, expectedRevision: improvementHeadAtStart }]);
             return;
         }
         if (judge === 'improve_keeps_first') {

@@ -172,6 +172,45 @@ it.each([
     expect(reverse).toHaveBeenCalledTimes(mounted ? 1 : 0);
 });
 
+it('draws an earlier version of a design that was saved again since', async () => {
+    const owner = 'design-owner';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
+    // Each save moves both versions on. The earlier body stays, and it names no title version of its own.
+    const row = { id: input.ref.artifactId, ownerAccountId: owner, access: 'owner', encryptionMode: 'plain',
+        header: encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        body: encodePlainArtifactStoredContent({ body: 'a later version' }), headerVersion: 3, bodyVersion: 3,
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 };
+    const home = createServer((request, response) => {
+        const document = request.url === '/v1/artifacts/pricing' ? row
+            : request.url === '/v1/artifacts/pricing/revisions/2' ? { bodyVersion: 2, createdAt: 1, sizeBytes: 1,
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(work) }) }
+            : request.url === '/v1/account/encryption' ? { mode: 'plain', updatedAt: 1 } : undefined;
+        response.writeHead(document ? 200 : 404, { 'Content-Type': 'application/json' }).end(document && JSON.stringify(document));
+    }).listen(0, '127.0.0.1');
+    try {
+        await once(home, 'listening');
+        const address = home.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a local Home');
+        const render = vi.fn(async () => ({ ok: true as const, observations: [{ kind: 'styles' as const, observation }] }));
+        const route = createDaemonDesignRenderRoute({ credentials: { token, encryption: null },
+            serverId: 'home', serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, reverse: async () => stale,
+            sessionImages: createSessionImageMediaWriter({ workingDirectory: tmpdir(), storage: 'daemon',
+                pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+            readSessionAccountId: () => owner, render });
+        const draw = (headerVersion: number) => route(DESIGN_ACTION_IDS.stylesRead,
+            { ...input, revision: { headerVersion, bodyVersion: 2 } },
+            { signal: new AbortController().signal } as Parameters<typeof route>[2], {
+                surface: 'agent', authority: 'account_automation', runtimeAccountId: owner,
+                actionCaller: { kind: 'session', sessionId: 'design-session', starterDepth: 0, turnDepth: 0 },
+            });
+        await expect(draw(2)).resolves.toMatchObject({ placement: 'daemon', revision: { bodyVersion: 2 } });
+        expect(render).toHaveBeenCalledTimes(1);
+        // A version this Home doesn't have yet is still refused.
+        await expect(draw(4)).rejects.toMatchObject({ code: 'stale_renderer' });
+        expect(render).toHaveBeenCalledTimes(1);
+    } finally { home.close(); }
+});
+
 it('executes a source-admitted Design render against the canonical mount when CLI input uses its local profile', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-design-render-source-'));
     const owner = 'design-owner';
@@ -426,7 +465,7 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
             .every(request => request.authority === 'account_automation')).toBe(true);
         expect(launches).toBe(1);
         requested.length = 0;
-        await expect(invoke(owner, { ...input, revision: { ...input.revision, headerVersion: 1 } }))
+        await expect(invoke(owner, { ...input, revision: { ...input.revision, headerVersion: 3 } }))
             .resolves.toMatchObject({ status: 'failed', code: 'stale_renderer' });
         expect(requested.map(request => request.path)).toEqual(['/v1/artifacts/pricing']);
         expect(launches).toBe(1);

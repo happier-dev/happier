@@ -30,7 +30,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -64,14 +64,17 @@ const improveBestInput = z.strictObject({
 const improveBestResult = z.strictObject({
     source: DesignPanelImproveInputSchema,
     best: DesignPanelImproveAuthoringBestSchema,
+    saveRevision: designArtifactRevision,
 });
-const improveDraftInput = improveBestResult.extend({
+const improveDraftInput = improveBestResult.omit({ saveRevision: true }).extend({
     draft: DesignPanelVariantDraftSchema,
 });
 const improveEvaluationInput = z.strictObject({
     source: DesignPanelImproveInputSchema,
     bestRef: DesignPanelVariantRefSchema.omit({ revision: true }),
     bestRevision: designArtifactRevision,
+    /** The version this round is saved on top of. A Run accepted before it was named saves on its best version. */
+    saveRevision: designArtifactRevision.optional(),
     bestImage: DesignPanelVariantRefSchema.optional(),
     draft: DesignWorkV1Schema,
     title: z.string(),
@@ -118,12 +121,12 @@ export const designPanelResultActions = {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, { key: 'plugins.design.actions.panel.save-variant', fallback: 'Save a design' },
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
-                    const { source, bestRef, bestRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
+                    const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
                     const basis = consumedImageCount > 0 ? 'rendered' : 'structure';
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
                     if (!decision.better) return { ...decision, basis, best };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;
-                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: bestRevision, frame, title }, context);
+                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: saveRevision ?? bestRevision, frame, title }, context);
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
                         frameRevision: z.number().int().positive() }).parse(saved);
                     const ref = { serverId: source.ref.serverId, artifactId };
@@ -192,12 +195,15 @@ export const designPanelResultActions = {
                 }
                 if ('source' in input) {
                     const { source, seed, best: previous, baseImage } = input;
-                    const scene = previous && designPanelVariantRevisionKey({ ...previous.ref, revision: previous.revision })
-                        !== designPanelVariantRevisionKey({ ...source.ref, revision: source.revision })
-                        ? (await openDesignWorkRevision(context, previous.ref, previous.revision, { includeAssets: false })).work
+                    const saved = previous && designPanelVariantRevisionKey({ ...previous.ref, revision: previous.revision })
+                        !== designPanelVariantRevisionKey({ ...source.ref, revision: source.revision }) ? previous : undefined;
+                    const scene = saved
+                        ? (await openDesignWorkRevision(context, saved.ref, saved.revision, { includeAssets: false })).work
                         : seed;
+                    // The chosen version can be an earlier one: the first saved round then becomes the design's newest version.
+                    const saveRevision = saved?.revision ?? (await openDesignArtifactRef(context, source.ref)).artifact.revision;
                     const best = previous ?? { ref: source.ref, revision: source.revision, ...(baseImage ? { image: baseImage } : {}) };
-                    return projectNativeJsonValueForTransport({ source, best: { ...best, scene } });
+                    return projectNativeJsonValueForTransport({ source, best: { ...best, scene }, saveRevision });
                 }
                 if ('captures' in input) {
                     const imageArtifacts = input.captures.flatMap(({ results: { captureJudge } }) =>

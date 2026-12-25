@@ -333,6 +333,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                         input: { source: result('improveBest', ['source']),
                             bestRef: result('improveBest', ['best', 'ref']),
                             bestRevision: result('improveBest', ['best', 'revision']),
+                            saveRevision: result('improveBest', ['saveRevision']),
                             bestImage: { ...result('improveBest', ['best', 'image']), optional: true },
                             draft: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']),
                             title: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['title']),
