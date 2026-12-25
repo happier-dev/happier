@@ -19,6 +19,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readMcpExecutionSource, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { configuration } from '@/configuration';
+import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -111,6 +112,11 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   const { credentials, sessionId, directory } = options?.credentials
     ? { credentials: options.credentials, sessionId: request.sessionId, directory: request.directory }
     : await resolveToolsBaseContext(request, deps);
+  // The person's own MCP servers and saved keys. Only an API token somebody named is a caller of its own.
+  if (credentials.credentialProvenance !== 'api_token') {
+    const refusal = await readAgentShellSignInRefusal(credentials);
+    if (refusal) throw Object.assign(new Error(`${refusal} Use this Session's own Happier tools.`), { code: 'access_denied' });
+  }
   if (options?.requireSessionId && !sessionId) throw new Error('Missing required flag: --session-id');
   const localWorkflow = request.surface === 'cli';
   const accountAutomation = localWorkflow && credentials.credentialProvenance === 'api_token'

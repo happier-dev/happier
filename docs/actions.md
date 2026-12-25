@@ -1793,7 +1793,8 @@ else asked for, `assertAgentShellMayOpenAgent` refuses them before they read the
 connect whose turn runs. The owner's own turns keep them, also in a shared Session. `happier mcp serve` can outlive a
 turn, so it asks for each call. They are also refused when the Session's own Account isn't the stored sign-in's (the
 host names Account and Home, `happier/session-account`), and when the Session can't be reached: a command that carries
-a Session's name never falls back to the person.
+a Session's name never falls back to the person. `happier tools` asks the same before it opens the person's own MCP
+servers for a named Session (`--session-id`); an API token somebody named is a caller of its own.
 
 Connected-account authentication uses the shared direct present-user UI
 rule for starting, continuing, submitting and cancelling an attempt. The

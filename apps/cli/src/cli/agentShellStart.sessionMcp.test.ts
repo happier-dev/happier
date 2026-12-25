@@ -12,8 +12,10 @@ import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappySe
 import * as persistence from '@/persistence';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { startHappyHeadlessInTmux } from '@/integrations/tmux/startHeadlessSession';
 import { handleAttachCommand } from './commands/attach';
+import { handleToolsCommand } from './commands/tools';
 import { runBackendSessionCliCommand } from './runBackendSessionCliCommand';
 
 // Daemon IPC is outside the Session process. The Session's own server, its socket and the commands are real.
@@ -157,6 +159,32 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a command in the Agent's s
     const answer = await run();
     expect(answer).toContain("doesn't answer");
     expect(persistence.readStoredCredentials).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it.each([
+    ['list', ['list', '--session-id', OTHER_SESSION_ID, '--json']],
+    ['call', ['call', '--session-id', OTHER_SESSION_ID, '--source', 'notes', '--tool', 'read', '--args-json', '{}', '--json']],
+  ])("opens the owner's own MCP servers with tools %s only in the owner's turn", async (_name, args) => {
+    // The person's settings and saved keys come next; this Home is the network.
+    const openHome = vi.fn(async () => { throw new Error(REACHED_SIGN_IN); });
+    const run = async (credentials: ReturnType<typeof signIn> | Readonly<{ token: string; encryption: null; credentialProvenance: 'api_token' }>) => {
+      const output = captureStdoutJsonOutput();
+      const previousExitCode = process.exitCode;
+      try {
+        await handleToolsCommand([...args], { readCredentials: async () => credentials, initializeBackendApiContext: openHome });
+        return JSON.stringify(output.json());
+      } finally { output.restore(); process.exitCode = previousExitCode; }
+    };
+    asker = 'guest';
+    expect(await run(signIn('account-owner'))).toContain('A guest asked for this turn');
+    expect(openHome).not.toHaveBeenCalled();
+    asker = 'owner';
+    await run(signIn('account-owner'));
+    expect(openHome).toHaveBeenCalledTimes(1);
+    // An API token somebody named is a caller of its own.
+    asker = 'guest';
+    await run({ token: 'hap_v1_named', encryption: null, credentialProvenance: 'api_token' });
+    expect(openHome).toHaveBeenCalledTimes(2);
   }, 60_000);
 
   it('refuses when a sandbox blocks the way to the Session and leaves 127.0.0.1 open', async () => {
