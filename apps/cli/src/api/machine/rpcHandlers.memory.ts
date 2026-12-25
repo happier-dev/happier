@@ -201,7 +201,8 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, async (_raw: unknown, context) => {
-    await memoryWorker.waitForReady(context?.signal);
+    // A worker that could not take the saved settings over must not hide them from the person who can correct them.
+    await memoryWorker.waitForReady(context?.signal).catch(() => { context?.signal?.throwIfAborted(); });
     const { readMemorySettingsFromDisk } = await import('@/settings/memorySettings');
     return await readMemorySettingsFromDisk();
   });

@@ -1,4 +1,5 @@
 import { logger } from '@/ui/logger';
+import { extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
@@ -69,6 +70,23 @@ export async function discoverMemoryExternalTranscriptSources(input: Omit<Parame
   return { descriptors, configuredSourceKeys };
 }
 
+/**
+ * A new conversation arrives as one new file, which the shared observation names without calling it a
+ * change of structure: Agents also write tool output and temporary files beside their transcripts.
+ * Only a file of a known transcript kind is a conversation Memory has not listed, and it asks once:
+ * `asked` outlives the observation that is replaced when the source is listed again.
+ */
+function createNewTranscriptCheck(listed: readonly string[] | undefined, asked: Set<string>): (changedFile: string | undefined) => boolean {
+  const known = new Set(listed);
+  // The listed files are the ones the Agent counts its usage from; its conversations can be kept elsewhere.
+  const kinds = new Set(['.jsonl', ...(listed ?? []).map(file => extname(file))]);
+  return changedFile => {
+    if (!changedFile || known.has(changedFile) || asked.has(changedFile) || !kinds.has(extname(changedFile))) return false;
+    asked.add(changedFile);
+    return true;
+  };
+}
+
 /** Shared daemon observation survives each finite indexer lifetime. */
 export function createMemoryExternalTranscriptObservation(input: Readonly<{
   credentials: StoredCredentials;
@@ -83,6 +101,7 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
   const observationIds = new WeakMap<AbortSignal, string>();
   const pendingObservations = new WeakMap<ObservationDemand, ReturnType<ObservationDemand['readObservation']>>();
   let nextObservationId = 0;
+  const askedTranscripts = new Map<string, Set<string>>();
   let refreshAllSources = true;
   let stopped = false;
   let unsubscribeRegistry: (() => void) | null = null;
@@ -103,6 +122,7 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
     const prior = records;
     records = [];
     configuredSourceKeys = [];
+    askedTranscripts.clear();
     changes.clear();
     refreshAllSources = true;
     await Promise.all(prior.map(record => record.demand?.dispose()));
@@ -268,14 +288,18 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
             if (!resolved.ok) return null;
             const { descriptor: admittedSource, metadata } = resolved.value;
             const sourceObservation = metadata.accountingSource;
+            const asked = askedTranscripts.get(key) ?? new Set<string>();
+            askedTranscripts.set(key, asked);
+            const isNewTranscript = createNewTranscriptCheck(sourceObservation?.watchFileChanges?.files, asked);
             const demand = sourceObservation ? await activeObservation.registerAccountingSource({
               resource: { pluginId: descriptor.agent.pluginId, agentLocalId: descriptor.agent.localId,
                 occurrenceId: boundary.occurrenceId, resourceKey: sourceObservation.resourceKey,
                 retirementSignal: AbortSignal.any([lifetime.signal, boundary.retirementSignal]) },
               source: admittedSource.source, changeObservation: sourceObservation.changeObservation,
               ...(sourceObservation.watchFileChanges ? { watchFileChanges: sourceObservation.watchFileChanges } : {}),
-              onChange: ({ reason, changedNativeSessionIds }) => changed({ agentId, sourceKey,
-                refreshSources: reason !== 'file_changed', ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
+              onChange: ({ reason, changedFile, changedNativeSessionIds }) => changed({ agentId, sourceKey,
+                refreshSources: reason !== 'file_changed' || isNewTranscript(changedFile),
+                ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
             }) : null;
             if (demand) createdDemands.push(demand);
             return { descriptor: { agentId, sourceKey, source: admittedSource.source, occurrenceId: boundary.occurrenceId }, demand };

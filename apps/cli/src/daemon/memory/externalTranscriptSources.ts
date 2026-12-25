@@ -25,6 +25,8 @@ type NativeInventory = {
   refreshRequested: boolean;
   preferRefresh: boolean;
   needsInventory: boolean;
+  /** A conversation was written while the Agent's list was read page by page. */
+  writtenDuringCrawl: boolean;
   failed: boolean;
   initialInventoryComplete: boolean;
   failure?: Pick<MemoryIndexSourceStatusV1, 'errorCode' | 'errorReason'>;
@@ -256,6 +258,19 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
     }
   };
 
+  /**
+   * Agents list their newest conversation first, so one written during a crawl can move past the
+   * crawl's position and be missing from it. Such a crawl can't prove that a conversation is gone.
+   * It is read once more, not again and again while an Agent keeps writing.
+   */
+  const noteWrite = (agentId: string, sourceKey: string) => {
+    const key = JSON.stringify([agentId, sourceKey]);
+    const state = inventories.get(key);
+    if (!state?.pending || state.writtenDuringCrawl) return;
+    state.writtenDuringCrawl = true;
+    state.needsInventory = true;
+  };
+
   const refresh = async (snapshot: MemoryExternalTranscriptSourcesSnapshot, settings: MemorySettingsV1, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (stopped || !settings.enabled || !settings.conversationSearch.indexExternal.enabled
@@ -317,7 +332,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
       if (previous) traversal.invalidate(native.agentId, native.sourceKey);
       inventories.set(key, { native, candidates: new Map(), pending: null, pendingIdentitiesComplete: true,
         refresh: null, refreshRequested: true, preferRefresh: true,
-        needsInventory: true, failed: false, initialInventoryComplete: false });
+        needsInventory: true, writtenDuringCrawl: false, failed: false, initialInventoryComplete: false });
       inventoryChanged = true;
       completeSources.delete(key);
     }
@@ -330,6 +345,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
     for (const record of prior) if (record.lifetime && !nextLifetimes.has(record.lifetime)) record.lifetime.abort();
     for (const change of snapshot.changes) {
       if (change.refreshSources) invalidateInventory(change.agentId, change.sourceKey);
+      else noteWrite(change.agentId, change.sourceKey);
       traversal.changed(change.agentId, change.sourceKey, change.changedNativeSessionIds);
     }
   };
@@ -433,6 +449,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
             state.refresh = null;
             state.refreshRequested = false;
             completeSources.add(key);
+            state.writtenDuringCrawl = false;
           } else {
             // Changes during a crawl or an incomplete page cannot prove absence.
             state.candidates = new Map([...state.candidates, ...state.pending!]);

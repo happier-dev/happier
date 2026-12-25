@@ -30,15 +30,18 @@ vi.mock('node:fs/promises', async importOriginal => {
   }, opendir: async (...args: Parameters<typeof actual.opendir>) => {
     if (disk.armed && String(args[0]) === disk.project && ++disk.opens === disk.blockAt) { disk.entered(); await disk.wait; }
     return actual.opendir(...args);
+  }, readdir: async (...args: Parameters<typeof actual.readdir>) => {
+    if (disk.armed && String(args[0]) === disk.project && ++disk.opens === disk.blockAt) { disk.entered(); await disk.wait; }
+    return actual.readdir(...args);
   } };
 });
 
 // This file has one scenario. Select its isolated Home before loading the real
 // graph, so workload setup does not discard the warmed configuration/registry.
 const directory = await mkdtemp(join(tmpdir(), 'happier-memory-native-worker-'));
-const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'CLAUDE_CONFIG_DIR']);
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'CLAUDE_CONFIG_DIR', 'HAPPIER_CLAUDE_CONFIG_DIR']);
 env.patch({ HAPPIER_HOME_DIR: join(directory, 'home'), HAPPIER_SERVER_URL: 'https://home.test',
-  HAPPIER_WEBAPP_URL: 'https://home.test', CLAUDE_CONFIG_DIR: join(directory, 'claude') });
+  HAPPIER_WEBAPP_URL: 'https://home.test', CLAUDE_CONFIG_DIR: join(directory, 'claude'), HAPPIER_CLAUDE_CONFIG_DIR: undefined });
 (await import('@/configuration')).reloadConfiguration();
 afterAll(async () => {
   env.restore();
@@ -70,7 +73,8 @@ describe('memory worker native source readiness', () => {
     let shutdownRegistry: (() => Promise<void>) | undefined;
     const fileChanges = new Map<string, (file: string) => void>();
     const topologyChanges = new Map<string, (file?: string) => void>();
-    const notifyTopology = (changedPath: string) => {
+    let delivered = 0;
+    const notifyTopology = async (changedPath: string, known = false) => {
       let watched = changedPath;
       while (!topologyChanges.has(watched)) {
         const parent = dirname(watched);
@@ -79,7 +83,11 @@ describe('memory worker native source readiness', () => {
       }
       // The real topology watcher is recursive: a demanded ancestor covers
       // additions/deletions without a second watcher on each descendant.
+      const before = delivered;
       topologyChanges.get(watched)!(changedPath);
+      if (known) return;
+      // The shared owner first looks what kind of path this is.
+      await vi.waitFor(() => expect(delivered).toBeGreaterThan(before));
     };
     let releaseDisk = () => {};
     let pendingSync: Promise<void> | undefined;
@@ -167,7 +175,9 @@ describe('memory worker native source readiness', () => {
         loopDelay.enable();
       }
       expect(worker.getSettings().conversationSearch.indexExternal).toMatchObject({ enabled: true, agents: ['claude'] });
-      worker.attachExternalObservation!(observation);
+      const daemonObservation = observation;
+      worker.attachExternalObservation!({ ...daemonObservation, registerAccountingSource: input => daemonObservation.registerAccountingSource({
+        ...input, onChange: change => { delivered++; input.onChange(change); } }) });
       await worker.ensureUpToDate();
       const nativeSources = () => worker!.getIndexSources!().filter(row => row.source.type === 'external_transcript');
       expect(nativeSources()).toEqual([{ source: { type: 'external_transcript', agentId: 'claude', sourceKey: 'claudeConfig::' }, state: 'ready' }]);
@@ -206,7 +216,7 @@ describe('memory worker native source readiness', () => {
       const oldTime = new Date(nowMs - 8 * 86_400_000);
       await writeFile(oldPath, row('old', 'obsolete outside history window', oldTime.getTime()));
       await utimes(oldPath, oldTime, oldTime);
-      notifyTopology(addedPath);
+      await notifyTopology(addedPath);
       await worker.ensureUpToDate();
       await worker.ensureUpToDate();
       expect(search('topaz')).toHaveLength(1);
@@ -257,7 +267,7 @@ describe('memory worker native source readiness', () => {
       disk.opens = 0;
       const secondPageEntered = new Promise<void>(resolve => { disk.entered = resolve; });
       disk.wait = new Promise<void>(resolve => { releaseDisk = resolve; });
-      notifyTopology(join(project, 'bulk-0.jsonl'));
+      await notifyTopology(join(project, 'bulk-0.jsonl'));
       pendingSync = worker.ensureUpToDate();
       expect(await Promise.race([pendingSync.then(() => 'tick finished'), secondPageEntered.then(() => 'waiting on next page')]))
         .toBe('waiting on next page');
@@ -279,6 +289,8 @@ describe('memory worker native source readiness', () => {
       disk.armOnWatch = '';
       disk.armed = false;
       expect(search('zircon'), 'the active run must consume an append received during inventory').toHaveLength(1);
+      // Its new place at the front of the list must not make it look deleted.
+      expect(search('garnet')).toHaveLength(1);
       expect(search('corundum').length).toBeGreaterThan(0);
       expect(nativeSources()[0]?.state).toBe('ready');
       if (heap) {
@@ -298,14 +310,14 @@ describe('memory worker native source readiness', () => {
       // A known file's rename/delete is owned by its file observer; topology
       // deliberately ignores it rather than scheduling duplicate observation.
       fileChanges.get(addedPath)!(addedPath);
-      notifyTopology(addedPath);
+      await notifyTopology(addedPath, true);
       // The demand includes retained transcript work and any fresh inventory
       // absence proof requested by a removed transcript's result.
       await worker.ensureUpToDate();
       expect(search('topaz')).toEqual([]);
       expect(nativeSources()[0]?.state).toBe('ready');
       await rm(project, { recursive: true });
-      notifyTopology(project);
+      await notifyTopology(project);
       await worker.ensureUpToDate();
       expect(search('corundum')).toEqual([]);
       expect(nativeSources()[0]?.state).toBe('ready');
@@ -320,7 +332,7 @@ describe('memory worker native source readiness', () => {
       disk.blockAt = 1;
       const refreshEntered = new Promise<void>(resolve => { disk.entered = resolve; });
       disk.wait = new Promise<void>(resolve => { releaseDisk = resolve; });
-      notifyTopology(project);
+      await notifyTopology(project);
       pendingSync = worker.ensureUpToDate();
       const pendingOutcome = pendingSync.then(() => 'completed', error => error instanceof Error ? error.name : 'unknown');
       await refreshEntered;

@@ -28,7 +28,7 @@ type ConfigureInventory = (next: (page: number) => string | null,
 
 async function withInventory(run: (sources: ReturnType<typeof createMemoryExternalTranscriptSources>, configure: ConfigureInventory,
   signal: AbortSignal, settings: ReturnType<typeof normalizeMemorySettings>, demands: WeakRef<Disposable>[], db: ReturnType<typeof openDeepIndexDb>,
-  notifyTopology: (kind?: 'file' | 'topology') => void,
+  notifyTopology: (kind?: 'file' | 'topology') => Promise<void>,
   inspectSplit?: Readonly<{ stopReader(): Promise<void>; readSnapshot(): unknown; createReader(): Promise<number>;
     readCounts(): Readonly<{ inventory: number; transcript: number }>; readTranscript(): Promise<unknown> }>) => Promise<void>, split = false,
   onChange: (refreshSources: boolean) => void = () => {}) {
@@ -158,8 +158,9 @@ export function activate(api) {
         } };
     } else sources = createSources({ credentials: { token: 'fixture', encryption: null }, onChange });
     const demands: WeakRef<Disposable>[] = [];
+    let delivered = 0;
     sources.attach({ registerAccountingSource: async input => {
-      const demand = await observation.registerAccountingSource(input);
+      const demand = await observation.registerAccountingSource({ ...input, onChange: change => { delivered++; input.onChange(change); } });
       demands.push(new WeakRef(demand));
       return demand;
     } });
@@ -167,10 +168,13 @@ export function activate(api) {
     const settings = normalizeMemorySettings({ v: 1, enabled: true, conversationSearch: { indexExternal: { enabled: true, agents: [agentId] } } });
     expect(settings.conversationSearch.indexExternal).toMatchObject({ enabled: true, agents: [agentId] });
     await sources.refresh(settings, signal);
-    await run(sources, configure, signal, settings, demands, db, (kind = 'topology') => {
+    await run(sources, configure, signal, settings, demands, db, async (kind = 'topology') => {
       const notify = (kind === 'file' ? contentChanges : topologyChanges).get('/synthetic');
       if (!notify) throw new Error('Synthetic source has no admitted topology watcher');
+      const before = delivered;
       notify('/synthetic/new-sibling.jsonl');
+      // The shared owner first looks what kind of path this is.
+      await vi.waitFor(() => expect(delivered).toBeGreaterThan(before));
     }, inspectSplit);
   } finally {
     await sources?.dispose();
@@ -196,7 +200,7 @@ describe('native inventory cursor lifetime', () => {
       const candidate = sources.take(1)[0]!;
       sources.noteSyncResult(candidate.source, 'current');
       configure(() => null, { watchedFiles: 1, searchIncomplete: true });
-      notifyTopology();
+      await notifyTopology();
       await sources.inventory(signal);
       refreshRequested = false;
       sources.noteSyncResult(candidate.source, 'removed');
@@ -221,7 +225,7 @@ describe('native inventory cursor lifetime', () => {
       await sources.inventory(signal);
       expect(inventoryPages).toBe(1);
       configure(() => null, { watchedFiles: 1 });
-      notifyTopology();
+      await notifyTopology();
       expect((await sources.inventory(signal))?.completeSources.size).toBe(1);
       expect(sources.hasPendingWork()).toBe(false);
     });
@@ -233,7 +237,7 @@ describe('native inventory cursor lifetime', () => {
       expect(sources.getReadySourceCount()).toBe(0);
       expect(split!.readCounts()).toEqual({ inventory: 0, transcript: 0 });
       await split!.stopReader();
-      notifyTopology();
+      await notifyTopology();
       expect(split!.readSnapshot()).toMatchObject({ sources: [{ agentId }], changes: [{ agentId, refreshSources: true }] });
       expect(split!.readSnapshot()).toMatchObject({ changes: [{ agentId, refreshSources: true }] });
       expect(split!.readCounts()).toEqual({ inventory: 0, transcript: 0 });
@@ -253,7 +257,7 @@ describe('native inventory cursor lifetime', () => {
       sources.noteSyncResult(main.source, 'more');
       configure(page => page < 6 ? cursor(page + 1) : null,
         { watchedFiles: 1, candidates: true, headId: 'new-sibling' });
-      notifyTopology();
+      await notifyTopology();
       await sources.inventory(signal);
       const selected: string[] = [];
       for (let turn = 0; turn < 2; turn++) {
@@ -288,7 +292,7 @@ describe('native inventory cursor lifetime', () => {
       await sources.refresh(settings, signal);
       await sources.inventory(signal);
       configure(next, { watchedFiles: 1, candidates: true, headId: 'new-sibling' });
-      notifyTopology(kind);
+      await notifyTopology(kind);
       const changed = await sources.inventory(signal);
       expect(sources.take(1).map(candidate => candidate.source.nativeSessionId)).toEqual(['new-sibling']);
       const ids = () => sources.take(sources.getReadySourceCount()).map(candidate => candidate.source.nativeSessionId);
@@ -297,7 +301,7 @@ describe('native inventory cursor lifetime', () => {
       // More structural writes must not reset either active continuation. The
       // initial crawl gets one of every two pages under the existing allowance.
       for (let page = 0; page < lastPage * 2; page++) {
-        notifyTopology(kind);
+        await notifyTopology(kind);
         await sources.inventory(signal);
       }
       expect(ids()).toEqual(expect.arrayContaining(Array.from({ length: lastPage }, (_, index) => `fixture-${index + 1}`)));

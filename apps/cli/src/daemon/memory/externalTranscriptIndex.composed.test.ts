@@ -197,7 +197,8 @@ describe('external memory transcript ingestion', () => {
       expect(invocations).toBe(1);
       await tick(10_001);
       expect(invocations).toBe(1);
-      expect(traversal.getIndexSources(db)).toMatchObject([{ state: 'error', errorCode: 'agent_unavailable' }]);
+      // Codex answers; it only has no such conversation (321be9af5d2).
+      expect(traversal.getIndexSources(db)).toMatchObject([{ state: 'error', errorCode: 'agent_error' }]);
       const sessionId = externalMemoryStorageId(source);
       const eligibleAt = 10_000 + settings.deep.failureBackoffBaseMs;
       expect(tier1.getSessionCursors({ sessionId, nowMs: 10_001 })).toMatchObject({ consecutiveDeepFailures: 1, nextDeepEligibleAtMs: eligibleAt });

@@ -115,7 +115,7 @@ describe('registered native transcript source observation', () => {
       await writeFile(added, '{}\n');
       expect(topology.has(claudeRoot)).toBe(true);
       topology.get(claudeRoot)!(added);
-      expect(sources.hasPendingChanges()).toBe(true);
+      await vi.waitFor(() => expect(sources.hasPendingChanges()).toBe(true));
       await sources.refresh(settings, signal);
       const snapshot = sources.takeSnapshot();
       expect(snapshot.sources).toHaveLength(2);
@@ -128,6 +128,7 @@ describe('registered native transcript source observation', () => {
       await writeFile(codexAdded, '{}\n');
       expect(topology.has(codexRoot)).toBe(true);
       topology.get(codexRoot)!(codexAdded);
+      await vi.waitFor(() => expect(sources.hasPendingChanges()).toBe(true));
       // A failed replacement must leave unchanged source observation alive.
       const cancelledRefresh = new AbortController();
       accountingDiscovery.abortRead = () => cancelledRefresh.abort(new Error('fixture_discovery_cancelled'));
@@ -611,7 +612,16 @@ describe('registered native transcript source observation', () => {
       const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
       worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine' });
       const startedWorker = worker;
-      const sourceObservation = observation;
+      const daemonObservation = observation;
+      let delivered = 0;
+      const sourceObservation: typeof daemonObservation = { ...daemonObservation, registerAccountingSource: input =>
+        daemonObservation.registerAccountingSource({ ...input, onChange: change => { delivered++; input.onChange(change); } }) };
+      /** The shared owner first looks what kind of path a new name is, then tells its consumers. */
+      const reportNewPath = async (root: string, path: string) => {
+        const before = delivered;
+        topologyChanges.get(root)!(path);
+        await vi.waitFor(() => expect(delivered).toBeGreaterThan(before));
+      };
       if (isCodex) {
         const { EXTERNAL_SESSIONS_INVOCATION_POLICY } = await import('@/session/external/agentExternalSessionsInvocation');
         const { openDeepIndexDb } = await import('./deepIndex/deepIndexDb');
@@ -649,7 +659,7 @@ describe('registered native transcript source observation', () => {
               if (next === parent) throw new Error('Codex fixture has no covering topology observer');
               parent = next;
             }
-            topologyChanges.get(parent)!(sibling);
+            await reportNewPath(parent, sibling);
             await startedWorker.ensureUpToDate();
             expect(readIndex(db => db.search({ query: 'tourmaline', scope: { type: 'global' },
               maxResults: 10, includeExternal: true, includeSessions: false }))).toHaveLength(1);
@@ -688,13 +698,15 @@ describe('registered native transcript source observation', () => {
         // than rebuilding the initial page; this is the production frontier.
         expect(JSON.parse(initialFrontier.cursor!)).toMatchObject({ type: 'tail', cursor: expect.any(String) });
         // A successful initial inventory alone does not establish observation.
-        expect(fileChanges.has(transcriptPath)).toBe(true);
+        // Qwen counts its usage from other files; its conversations are covered by the watched folder.
+        if (isQwen) expect(topologyChanges.has(join(directory, '.qwen'))).toBe(true);
+        else expect(fileChanges.has(transcriptPath)).toBe(true);
         if (sidecarPath) expect(fileChanges.has(sidecarPath)).toBe(true);
-        const notifyFile = fileChanges.get(transcriptPath)!;
+        const notifyFile = async (path: string) => isQwen ? await reportNewPath(join(directory, '.qwen'), path) : fileChanges.get(path)!(path);
         if (isDevin) {
           expect(fileChanges.has(transcriptPath + '-wal')).toBe(true);
           await rename(transcriptPath, transcriptPath + '.retained');
-          notifyFile(transcriptPath);
+          await notifyFile(transcriptPath);
           await expect(worker.ensureUpToDate()).resolves.toBeUndefined();
           expect(worker.getIndexSources()).toContainEqual(expect.objectContaining({
             source: expect.objectContaining({ agentId }), state: 'error', errorCode: expect.any(String),
@@ -706,7 +718,7 @@ describe('registered native transcript source observation', () => {
           // An interrupted native snapshot is unavailable, not authoritative
           // disappearance. Retain the prior projection until a valid read.
           await writeFile(transcriptPath, '{');
-          notifyFile(transcriptPath);
+          await notifyFile(transcriptPath);
           await expect(worker.ensureUpToDate()).resolves.toBeUndefined();
           expect(worker.getIndexSources()).toContainEqual(expect.objectContaining({
             source: expect.objectContaining({ agentId }), state: 'error', errorCode: expect.any(String),
@@ -719,14 +731,14 @@ describe('registered native transcript source observation', () => {
           fileChanges.get(transcriptPath + '-wal')!(transcriptPath + '-wal');
         } else if (isAuggie) {
           await writeAuggie(['quartz initial native message', 'garnet appended native message']);
-          notifyFile(transcriptPath);
+          await notifyFile(transcriptPath);
         } else if (isKilo) {
           await putKilo(appendedPath, { id: 'prt_05', sessionID: 'ses_fixture', messageID: 'msg_02', type: 'text', text: 'garnet appended native message' });
           expect(topologyChanges.has(kiloRoot)).toBe(true);
-          topologyChanges.get(kiloRoot)!(appendedPath);
+          await reportNewPath(kiloRoot, appendedPath);
         } else {
           await appendFile(transcriptPath, row('second', isQwen ? 'native-tool-result' : 'first', 'garnet appended native message'));
-          notifyFile(transcriptPath);
+          await notifyFile(transcriptPath);
         }
         await worker.ensureUpToDate();
         expect(search('garnet')).toHaveLength(1);
@@ -763,7 +775,7 @@ describe('registered native transcript source observation', () => {
           await worker.ensureUpToDate();
           await worker.ensureUpToDate();
           await appendFile(transcriptPath, kimiFixture.kimiWire([{ type: 'context.undo', count: 1 }]));
-          fileChanges.get(transcriptPath)!(transcriptPath);
+          await notifyFile(transcriptPath);
           await worker.ensureUpToDate();
           await worker.ensureUpToDate();
           expect(search('garnet')).toEqual([]);
@@ -783,7 +795,7 @@ describe('registered native transcript source observation', () => {
           expect(search('opal')).toHaveLength(1);
           await putKilo(transcriptPath, { id: 'ses_fixture', projectID: 'project', directory: '/repo', title: 'Ordinary title',
             version: '1.0.25', time: { created: Date.now(), updated: Date.now() }, revert: { messageID: 'msg_02' } });
-          fileChanges.get(transcriptPath)!(transcriptPath);
+          await notifyFile(transcriptPath);
           await worker.ensureUpToDate();
           expect(search('opal')).toEqual([]);
           await worker.ensureUpToDate();
@@ -797,7 +809,7 @@ describe('registered native transcript source observation', () => {
             devinFixture!.db.prepare('UPDATE sessions SET main_chain_id=1').run();
           } else if (isAuggie) await writeAuggie(['amethyst replacement message']);
           else await writeFile(transcriptPath, header + row(isFx ? 'first' : 'replacement', null, 'amethyst replacement message'));
-          fileChanges.get(transcriptPath)!(transcriptPath);
+          await notifyFile(transcriptPath);
           await worker.ensureUpToDate();
           await worker.ensureUpToDate();
           expect(search('quartz')).toEqual([]);
@@ -818,7 +830,7 @@ describe('registered native transcript source observation', () => {
           devinFixture!.db.prepare('DELETE FROM sessions').run();
         } else if (isKimi) await rm(dirname(sidecarPath!), { recursive: true });
         else await rm(transcriptPath);
-        fileChanges.get(transcriptPath)!(transcriptPath);
+        await notifyFile(transcriptPath);
         await worker.ensureUpToDate();
         expect(search('garnet')).toEqual([]);
         expect(search('quartz')).toEqual([]);

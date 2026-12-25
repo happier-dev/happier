@@ -312,7 +312,9 @@ describe('memoryWorker retained removal while disabled', () => {
       await entered;
       await new Promise<void>(resolve => setImmediate(resolve));
       expect.soft(acknowledged).toBe(true);
-      const saved = await manager.handleRequest({ method: `machine_1:${RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET}`, params: {} });
+      // Reads through the daemon wait until the worker has taken the change over; the file already holds it.
+      const { readMemorySettingsFromDisk } = await import('@/settings/memorySettings');
+      const saved = await readMemorySettingsFromDisk();
       expect(saved).toMatchObject({ enabled: false });
       const stopping = Promise.resolve(worker.stop()).then(() => { stopped = true; });
       await new Promise<void>(resolve => setImmediate(resolve));
