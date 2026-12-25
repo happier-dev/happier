@@ -38,7 +38,7 @@ import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import { TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
-import { useReviewEntryWorkV1 } from '../../reviews/decisionPending.js';
+import { useReviewEntryWorkV1, useShownReviewFoundNothingV1, type TriageShownReviewV1 } from '../../reviews/decisionPending.js';
 
 /**
  * The Triage common header's action controls (`core/SESSIONS.md` §1,
@@ -109,6 +109,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   reviewPreparation: TriageReviewPreparationV1;
   /** Whether the reader opened this entry (their own pull request asks for Fix, someone else's for Review). */
   viewerIsAuthor: boolean;
+  /** The pull request's own Review: once it found nothing on the commit shown, Fix no longer leads the row. */
+  review?: TriageShownReviewV1;
   /**
    * More things this entry can do that are not the one primary action: the header's More menu lists them after the
    * entry's other actions (a walkthrough, orchestration). Rows of the shared menu, never controls or a form.
@@ -312,7 +314,7 @@ export function TriageEntryActionControls(
   const makeTask = useTriageMakeTask(props.taskDraft);
   const reviewWork = useReviewEntryWorkV1(target.kind === 'entry' && isReviewTriageEntryRefV1(target.entryRef)
     ? target.entryRef.entryId : undefined);
-  const decisionFirst = reviewWork !== null && reviewWork !== 'fix';
+  const nothingFound = useShownReviewFoundNothingV1(props.review);
   const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
   const offered = React.useMemo(() => {
     const planned = planTriageOfferedActionsV1(actions, workflowSubject);
@@ -419,6 +421,9 @@ export function TriageEntryActionControls(
   // happens to be a pull request is not by itself a claim about preparation.
   const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
   const primary = readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
+  // The primary keeps its place and press; only its emphasis yields where the fix is not what the entry asks for.
+  const decisionFirst = (reviewWork !== null && reviewWork !== 'fix')
+    || (nothingFound && primary !== null && readTriageActionIntentV1(primary) === 'fix');
   // Beside the one filled action stays the one quiet question (Ask); every other action is one press behind More.
   const asking = offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
   // The pinned band's one rule (DESIGN-F 1115 g): the primary keeps its word. When the band cannot hold the primary,

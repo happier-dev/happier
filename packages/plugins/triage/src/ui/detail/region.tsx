@@ -385,6 +385,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   reviewWorkspace?: NonNullable<TriageEntrySessionStartRequestV1['reviewWorkspace']>;
   sourceContributions?: TriageEntrySessionStartRequestV1['sourceContributions'];
   reviewPreparation: TriageReviewPreparationV1;
+  review?: TriageEntryActionControlsPropsV1['review'];
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
     instance: TriageDetailSurfaceInputV1['instance'];
@@ -701,6 +702,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         workflowSubject={props.workflowSubject}
         viewerIsAuthor={props.viewerIsAuthor}
         reviewPreparation={props.reviewPreparation}
+        {...(props.review === undefined ? {} : { review: props.review })}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
             display: { title: props.presentation.label, scopeLabel: props.display.scopeLabel } },
@@ -1298,7 +1300,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       agent: liveSession.state.agent.displayName,
       state: text(liveAgentStatus.labelKey, liveAgentStatus.label, liveAgentStatus.labelParams),
     });
-  const reviewId = detail?.kind === 'ready' ? detail.input.admittedReview?.reviewId : undefined;
+  const admittedReview = detail?.kind === 'ready' ? detail.input.admittedReview : undefined;
+  const reviewId = admittedReview?.reviewId;
   const activityAgent = React.useMemo(() => ({
     events: activitySessionEvents,
     refreshGeneration,
@@ -1768,6 +1771,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(reviewWorkspace === undefined ? {} : { reviewWorkspace })}
           sourceContributions={context.targetedContributions}
           reviewPreparation={reviewPreparation}
+          {...(admittedReview === undefined ? {} : { review: { ...admittedReview,
+            ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}

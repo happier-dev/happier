@@ -222,6 +222,43 @@ describe('the mounted configured entry action controls', () => {
     expect(lent.at(-1)).toBeNull();
   });
 
+  it('quiets Fix on a pull request whose Review of the shown commit found nothing, and only there', async () => {
+    const shown = 'a'.repeat(40);
+    const fillOfFix = async (read: Readonly<{ state: string; total: number; reviewedHead: string }>) => {
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fixture-instance-nothing-found', mountNonce: `${read.state}-${String(read.total)}-${read.reviewedHead.slice(0, 1)}` },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ kindId: 'pull-request', entryId: '7' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="pullRequest" viewerIsAuthor
+          reviewPreparation="ready" review={{ reviewId: 'review-1', roundOrdinal: 1, observedHead: shown }}
+          onAction={() => undefined} />),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {
+          readResource: async () => ({ contentType: 'application/json', digest: REVIEW_DIGEST, bytes: new TextEncoder().encode(JSON.stringify({
+            review: { reviewId: 'review-1', state: read.state, currentRoundOrdinal: 1, counts: { total: read.total, needsDecision: 0 } },
+            human: { needsYou: { needsYou: false } }, roundRevision: { roundOrdinal: 1, reviewedHead: read.reviewedHead },
+          })) }),
+          watchResource: async () => ({ digest: REVIEW_DIGEST }),
+        },
+      });
+      try {
+        await fixture.findByRole('button', { name: 'Fix' });
+        await act(async () => { await new Promise(resolve => { setTimeout(resolve, 20); }); });
+        const node = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(candidate => candidate.textContent === 'Fix');
+        if (node === undefined) throw new Error('No Fix button');
+        return getComputedStyle(node).backgroundColor;
+      } finally { await fixture.dispose(); }
+    };
+    const leading = await fillOfFix({ state: 'completed', total: 1, reviewedHead: shown });
+    expect(await fillOfFix({ state: 'completed', total: 0, reviewedHead: shown })).not.toBe(leading);
+    // An older commit's clean Review, or one that didn't finish, says nothing about the commit shown.
+    expect(await fillOfFix({ state: 'completed', total: 0, reviewedHead: 'b'.repeat(40) })).toBe(leading);
+    expect(await fillOfFix({ state: 'partial', total: 0, reviewedHead: shown })).toBe(leading);
+  });
+
   it.each([0, 1])('keeps Fix out of a cold Review until its read reports findings (total=%s)', async total => {
     const pending = Promise.withResolvers<void>();
     const surface = defineUiSurface(() => (
