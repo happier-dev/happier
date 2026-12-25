@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -203,6 +204,17 @@ describe('SessionPublicLinkSection', () => {
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
         // Publication is not a grant: it must never appear inside the access editor rows.
         expect(screen.findByTestId('session-access-editor')).toBeNull();
+    });
+
+    it('shows an expired Session link and keeps the owner’s replacement and removal controls', async () => {
+        publication.getPublicLink.mockResolvedValue({
+            id: 'expired', expiresAt: Date.now() - 1, useCount: 0, maxUses: null, isConsentRequired: false, updatedAt: 1,
+        });
+        const screen = await renderScreen(<PublicLink />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-new')).not.toBeNull());
+        expect(status(screen)).toBe(t('approvals.status.expired'));
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkGrants'));
+        expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
     });
 
     it('opens a Share sheet Link tab on the setup itself, with the primary create and nothing to cancel', async () => {

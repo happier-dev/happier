@@ -2,6 +2,7 @@ import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -150,8 +151,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
         editable: controller.model.editable, ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
+    const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, Date.now());
     const publicLinkState = publicLink.error ? t('common.error')
-        : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
+        : !publicLink.loaded ? t('common.loading')
+            : t(publicLinkActive ? 'common.on' : publicLink.publication ? 'approvals.status.expired' : 'common.off');
     // With the signed-in link on, its own row says who can open it; a count of the people above would deny it.
     const linkOpensIt = signedInRow && signedInLink.publication !== null;
     // That link's key is known only here and now. Later the row offers a new link, not an address only members can open.
@@ -178,7 +181,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
     // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
-    const publicLinkOn = canManagePublicLink && publicLink.publication !== null;
+    const publicLinkOn = canManagePublicLink && publicLinkActive;
     const publicLinkUnknown = canManagePublicLink && (!publicLink.loaded || Boolean(publicLink.error));
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
         : linkOpensIt || publicLinkUnknown ? null : audienceFact;
@@ -232,7 +235,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         } : {}),
         ...(canManagePublicLink ? { publicLink: {
             placement: 'tab' as const,
-            ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: t('common.on') } : {}),
+            ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: publicLinkState } : {}),
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
                     key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}

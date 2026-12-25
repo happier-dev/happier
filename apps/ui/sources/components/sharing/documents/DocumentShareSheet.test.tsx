@@ -1759,6 +1759,22 @@ describe('DocumentShareSheet', () => {
         } finally { await unread.unmount(); }
     });
 
+    it('shows an expired document link without claiming that anyone with it can open the document', async () => {
+        const kind = 'design_preview.v1';
+        host.document = { header: { kind, title: 'Garden' }, body: '{}' };
+        host.publicShare = { id: 'expired-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: Date.now() - 1, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        await settle();
+        expect(screen.getTextContent()).toContain(t('approvals.status.expired'));
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.audience', { people: 2, teams: 1 }));
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.documents.anyoneWithPublicLink'));
+        await screen.pressByTestIdAsync('document-share-public-link');
+        expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+    });
+
     it('offers the connected Cloud Account only when its source Home enables Cloud links and leaves Home selected without publishing', async () => {
         host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
         const disconnect = await connectCloudAccount();

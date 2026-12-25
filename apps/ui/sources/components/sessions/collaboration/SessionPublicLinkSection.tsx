@@ -3,7 +3,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPublicLinkCard } from '@happier-dev/plugin-ui/presentation';
-import type { PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { isStoredContentPublicShareActiveV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
@@ -84,7 +84,7 @@ export function describeSessionPublicLink(publicShare: PublicLinkCardPublication
             : t('session.sharing.usageCountUnlimited', { used: publicShare.useCount }),
         publicShare.isConsentRequired ? t('session.collaboration.pane.linkAsksConsent') : t('session.collaboration.pane.linkNoConsent'),
     ];
-    return `${grantsLabel} ${limits.join(' · ')}`;
+    return [grantsLabel, limits.join(' · ')].filter(Boolean).join(' ');
 }
 
 export type SessionCollaborationPublicLink = ReturnType<typeof useSessionPublicLinkController> & Readonly<{
@@ -279,10 +279,11 @@ export function SessionPublicLinkCard(props: Readonly<{
         setConfiguring(true);
         void props.onPrepareNetworkConsequence?.().catch(() => {});
     };
-    const on = publicShare !== null;
+    const published = publicShare !== null;
+    const active = isStoredContentPublicShareActiveV1(publicShare, Date.now());
     // A sheet's Link tab is the link's setup step: an unpublished link opens on its options, with
     // nothing to cancel back to. The card keeps Create public link first.
-    const inlineSetup = props.presentation === 'inline' && !on && props.loaded && !setupBlocked;
+    const inlineSetup = props.presentation === 'inline' && !published && props.loaded && !setupBlocked;
     // Seeded before paint, so the options appear with their network default and comment settings.
     React.useLayoutEffect(() => {
         if (inlineSetup) configure();
@@ -336,15 +337,15 @@ export function SessionPublicLinkCard(props: Readonly<{
         <HappierPublicLinkCard
             presentation={props.presentation}
             testID={props.testID}
-            published={on}
+            published={published}
             loaded={props.loaded}
             configuring={(configuring || inlineSetup) && !setupBlocked}
             shareUrl={shareUrl}
             {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
             title={t('session.sharing.publicLink')}
-            status={on ? t('session.collaboration.pane.linkOn') : t('session.collaboration.pane.linkOff')}
+            status={t(active ? 'session.collaboration.pane.linkOn' : published ? 'approvals.status.expired' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
-            detail={publicShare ? describeSessionPublicLink(publicShare, props.grantsLabel) : ''}
+            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel : '') : ''}
             description={props.description ?? t('session.sharing.publicLinkDescription')}
             expiresLabel={t('session.sharing.expiresIn')}
             usesLabel={t('session.sharing.maxUsesLabel')}
@@ -353,7 +354,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             replacementNote={t('session.collaboration.pane.newLinkReplaces')}
             unpublishedNote={props.unpublishedNote}
             colors={{ border: theme.colors.border.default, inset: theme.colors.surface.inset, surface: theme.colors.surface.base,
-                text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: theme.colors.state.success.textForeground }}
+                text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: active ? theme.colors.state.success.textForeground : theme.colors.text.secondary }}
             typography={{ title: { ...Typography.default('semiBold'), ...ITEM_TITLE_TEXT_METRICS.compact },
                 subtitle: { ...Typography.default(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 emphasizedSubtitle: { ...Typography.default('semiBold'), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
@@ -361,7 +362,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 label: Typography.variant('label') }}
             Text={Text}
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
-            statusMark={<StatusDot color={theme.colors.state.success.foreground} size={6} />}
+            statusMark={active ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
             notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
                 scope={setupBlocked ? props.configurationScope : undefined}
                 failure={shownFailure}
@@ -377,7 +378,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                     diagnosticDetail={props.readFailure?.diagnosticDetail}
                     action={{ label: t('common.retry'), onPress: () => { setMutationFailure(null); void props.onRetry(); } }}
                 />
-            ) : props.loading && !on && !props.loaded ? (
+            ) : props.loading && !published && !props.loaded ? (
                 <SurfaceStateCard testID="session-public-link-loading" size="line" kind="loading" title={t('common.loading')} />
             ) : null}
             {props.pendingApproval ? (
@@ -493,7 +494,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             />}
             submitControl={<ShareSheetButton
                 testID="session-public-link-options-create"
-                label={on ? t('session.sharing.regeneratePublicLink') : t('session.sharing.createPublicLink')}
+                label={published ? t('session.sharing.regeneratePublicLink') : t('session.sharing.createPublicLink')}
                 // The step's one action that commits the link is its primary, inline in a sheet or not.
                 emphasis="primary"
                 disabled={creationDisabled}
