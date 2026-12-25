@@ -208,8 +208,15 @@ it('reopens the exact posted sticker from a configured public inline Catalog', a
   await expect(readDiscussionAssetMembers(reader.scope, [reference!, { ...reference!, assetId: 'missing' }]))
     .resolves.toEqual([{ bytes: new Uint8Array([0, 0, 0]), mediaType: 'image/png' }, null]);
 
+  // A registry that needs a token is read by the registry's own reader, which sends the person's token.
   sources = [{ ...configured, token: { secretRef: 'private' } }];
-  await expect(readDiscussionAssetMembers(reader.scope, [reference!])).resolves.toEqual([null]);
+  mockPublishedAssetFetch.mockClear();
+  mockExecute.mockImplementation(async (actionId, input) => actionId === 'registries.sources.list' ? { ok: true, result: { sources } }
+    : actionId === 'registries.items.read' && input.sourceId === source.sourceId && input.itemId === source.itemId && input.version === '3'
+      ? { ok: true, result: { item: { summary, payload: pack, fetchedAt: 1 } } } : { ok: false, error: 'not served' });
+  await expect(readDiscussionAssetMembers(reader.scope, [reference!]))
+    .resolves.toEqual([{ bytes: new Uint8Array([0, 0, 0]), mediaType: 'image/png' }]);
+  expect(mockPublishedAssetFetch).not.toHaveBeenCalled();
 });
 
 it('refuses a listing whose pinned version is no longer the asset pack it named', async () => {

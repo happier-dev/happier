@@ -59,7 +59,16 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
             // The message names a catalog, never a request URL. Only a built-in or configured source can supply it.
             const source = publication.sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? APP_HAPPIER_COMMUNITY_SOURCE
                 : (await readSources()).find(candidate => candidate.id === publication.sourceId);
-            const catalogUrl = source?.enabled && 'url' in source && source.format === 'happier-catalog' && !source.token ? source.url : null;
+            if (source?.enabled && 'token' in source && source.token) {
+                // The registry's own reader sends the person's token, only to that registry.
+                const actionId = 'registries.items.read';
+                const read = await scopedHomeActionExecutor(scope)(actionId, { kind: 'asset', sourceId: publication.sourceId,
+                    itemId: publication.itemId, version: publication.version }, { surface: 'ui', authority: 'present_user', signal });
+                if (!read.ok || signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
+                const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(read.result);
+                return item.payload.kind === 'asset' ? readRegistryAssetMemberBytesV1(item.payload, reference) : null;
+            }
+            const catalogUrl = source?.enabled && 'url' in source && source.format === 'happier-catalog' ? source.url : null;
             if (!catalogUrl || signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
             if (!isCommunityIndexCatalogUrlV1(catalogUrl)) {
                 const opened = await readCatalog(catalogUrl);
