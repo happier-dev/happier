@@ -4,16 +4,6 @@ import axios from 'axios';
 import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SERIALIZED_BYTES_V1 } from '@happier-dev/protocol';
 import { HttpStatusError } from '@/api/client/httpStatusError';
 
-vi.mock('@/configuration', () => ({
-  configuration: {
-    apiServerUrl: 'http://example.invalid',
-  },
-}));
-
-vi.mock('@/api/client/loopbackUrl', () => ({
-  resolveLoopbackHttpUrl: (url: string) => url,
-}));
-
 describe('fetchEncryptedTranscriptMessages', () => {
   it('passes beforeSeq through to the server query params when provided', async () => {
     const getSpy = vi.spyOn(axios, 'get').mockResolvedValueOnce({

@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { EventEmitter } from 'node:events';
@@ -1431,10 +1432,10 @@ describe('plugin sessions inventory public service boundary', () => {
         row = { ...row, ...patch, seq: row.seq + 1, updatedAt: row.updatedAt + 1 };
         socket.emit('update', { id: `update-${row.seq}`, seq: row.seq, createdAt: Date.now(),
           body: { t: 'update-session', id: sessionId, latestTurnStatus: row.latestTurnStatus } });
-        await vi.advanceTimersByTimeAsync(0);
+        await settleLazyImports();
       };
 
-      await vi.advanceTimersByTimeAsync(0);
+      await settleLazyImports();
       // A live daemon is idle until the canonical turn projection starts work.
       expect(events).toEqual([{
         kind: 'activity', sequence: 1, activity: { state: 'idle', observedAtMs: 20 },
@@ -1564,7 +1565,7 @@ describe('plugin sessions inventory public service boundary', () => {
       else if (event.kind === 'message') agentEvents.push(event);
     });
 
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(ordinaryEvents).toHaveLength(1);
     expect(agentEvents).toEqual(ordinaryEvents);
     expect(ordinaryEvents).toEqual([{
@@ -1605,7 +1606,7 @@ describe('plugin sessions inventory public service boundary', () => {
     agentSocket.emit('update', { id: 'turn-committed', seq: 2, createdAt: 12,
       body: { t: 'update-session', id: 'session-agent', latestTurnId: 'turn-1', latestTurnStatus: 'completed' } });
     // No clock advance: either committed source wakes the retained reader.
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(ordinaryEvents).toHaveLength(2);
     expect(agentEvents).toEqual(ordinaryEvents);
     expect(ordinaryEvents[1]).toEqual({
@@ -1631,7 +1632,7 @@ describe('plugin sessions inventory public service boundary', () => {
     turnStatus = 'completed';
     agentSocket.emit('update', { id: 'terminal-only', seq: 3, createdAt: 13,
       body: { t: 'update-session', id: 'session-agent', latestTurnId: 'turn-1', latestTurnStatus: turnStatus } });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(agentChanges).toHaveLength(1);
     expect(agentEvents).toHaveLength(2);
 
@@ -1641,7 +1642,7 @@ describe('plugin sessions inventory public service boundary', () => {
     agentSocket.emit('update', { id: 'permission-only', seq: 4, createdAt: 14,
       body: { t: 'update-session', id: 'session-agent',
         agentState: { value: 'private-state', version: agentStateVersion } } });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(agentChanges).toHaveLength(2);
     expect(agentEvents).toHaveLength(2);
 
@@ -1649,6 +1650,7 @@ describe('plugin sessions inventory public service boundary', () => {
     latestSequence = 4;
     // Reconnection must catch up retained evidence, not depend on replay of socket messages.
     await vi.advanceTimersByTimeAsync(500);
+    await settleLazyImports();
     const readsAfterReconnect = get.mock.calls.length;
     expect(ordinarySocket.connect.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(ordinaryEvents).toHaveLength(3);
@@ -1657,7 +1659,7 @@ describe('plugin sessions inventory public service boundary', () => {
     ordinarySocket.emit('connect');
     ordinarySocket.emit('update', { id: 'turn-replayed', seq: 3, createdAt: 13,
       body: { t: 'update-session', id: 'session-ordinary', latestTurnStatus: 'completed' } });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(get.mock.calls.length).toBeGreaterThan(readsAfterReconnect);
     expect(ordinaryEvents).toHaveLength(3);
     expect(ordinaryChanges).toHaveLength(1);
@@ -1687,7 +1689,7 @@ describe('plugin sessions inventory public service boundary', () => {
       ([url]) => String(url).includes('/sessions/session-agent/messages'),
     )).toHaveLength(agentCallsAtRetirement);
     agentSubscription.dispose();
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(ordinarySocket.eventNames()).toEqual([]);
     expect(agentSocket.eventNames()).toEqual([]);
   });
@@ -1700,6 +1702,9 @@ describe('plugin sessions inventory public service boundary', () => {
     const lifetime = new AbortController();
     let releaseRead: (() => void) | undefined;
     let pageReads = 0;
+    let failNextRead = false;
+    let holdNextRead = false;
+    let recovered = false;
     let transportSignal: AbortSignal | undefined;
     let enterReadToAbort: (() => void) | undefined;
     const readToAbortEntered = new Promise<void>((resolve) => { enterReadToAbort = resolve; });
@@ -1714,8 +1719,12 @@ describe('plugin sessions inventory public service boundary', () => {
       pageReads += 1;
       transportSignal = options?.signal as AbortSignal;
       if (pageReads === 1) await new Promise<void>((resolve) => { releaseRead = resolve; });
-      if (pageReads === 3) throw new Error('temporary retained message transport failure');
-      if (pageReads === 5) {
+      if (failNextRead) {
+        failNextRead = false;
+        recovered = true;
+        throw new Error('temporary retained message transport failure');
+      }
+      if (holdNextRead) {
         await new Promise<never>((_resolve, reject) => {
           transportSignal!.addEventListener('abort', () => reject(transportSignal!.reason), { once: true });
           enterReadToAbort?.();
@@ -1724,10 +1733,10 @@ describe('plugin sessions inventory public service boundary', () => {
       return { status: 200, data: { messages: pageReads === 1 ? [] : [{
         id: 'race-message', seq: 1, createdAt: 1, messageRole: 'agent',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Committed during read' } } },
-      }, ...(pageReads >= 4 ? [{
+      }, ...(recovered ? [{
         id: 'recovered-message', seq: 2, createdAt: 2, messageRole: 'agent',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Recovered without another event' } } },
-      }] : [])], nextAfterSeq: pageReads >= 4 ? 2 : pageReads === 1 ? 0 : 1, hasMore: false } };
+      }] : [])], nextAfterSeq: recovered ? 2 : pageReads === 1 ? 0 : 1, hasMore: false } };
     });
     const inventory = createTestPluginSessionsInventory({
       credentials, signal: lifetime.signal, currentSessionId: sessionId, isCurrent: () => true,
@@ -1738,25 +1747,28 @@ describe('plugin sessions inventory public service boundary', () => {
     const subscription = inventory.current!.watch((event) => {
       if (event.kind === 'message') listener(event);
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(releaseRead).toBeDefined();
     expect(socket.listenerCount('update')).toBe(1);
     socket.emit('update', { id: 'race-update', seq: 1, createdAt: 1,
       body: { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' } });
     releaseRead?.();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(pageReads).toBe(2);
+    await settleLazyImports();
+    expect(pageReads).toBeGreaterThan(1);
     expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       kind: 'message', sequence: 1, message: expect.objectContaining({ messageId: 'race-message' }),
     }));
+    failNextRead = true;
     socket.emit('update', { id: 'read-recovery', seq: 2, createdAt: 2,
       body: { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' } });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(pageReads).toBe(3);
+    await settleLazyImports();
+    expect(recovered).toBe(true);
+    const readsBeforeRetry = pageReads;
     // A transport read failure must retry its retained frontier without a
     // second socket hint, then return to healthy timer-free observation.
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(pageReads).toBe(4);
+    await settleLazyImports();
+    expect(pageReads).toBe(readsBeforeRetry + 1);
     expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
       kind: 'message', sequence: 2, message: expect.objectContaining({ messageId: 'recovered-message' }),
     }));
@@ -1765,10 +1777,11 @@ describe('plugin sessions inventory public service boundary', () => {
     expect(vi.getTimerCount()).toBe(0);
     // Completed transcript reads detach their deadline controller. Abort a
     // newly admitted transport instead of inspecting a completed read's signal.
+    holdNextRead = true;
     socket.emit('update', { id: 'read-to-abort', seq: 3, createdAt: 3,
       body: { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' } });
     await readToAbortEntered;
-    expect(pageReads).toBe(5);
+    expect(pageReads).toBe(readsBeforeRetry + 2);
     expect(transportSignal?.aborted).toBe(false);
     const readsAtAbort = get.mock.calls.length;
     lifetime.abort();

@@ -46,10 +46,12 @@ const {
     readStoredCredentialsMock: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
+vi.mock('axios', async original => ({
+    ...await original<typeof import('axios')>(),
     default: {
         // The credential transport reads Axios defaults before the HTTP boundary.
         defaults: {},
+        getUri: (config?: { url?: string }) => config?.url ?? '',
         interceptors: { request: { use: vi.fn() } },
         get: axiosGetMock,
         post: axiosPostMock,

@@ -77,6 +77,9 @@ describe('executePluginSessionMessageAction', () => {
       admitted.push(SessionMessageContentSchema.parse(Reflect.get(body, 'content')));
       return { status: 200, data: { didWrite: true, message: { localId: 'authored-composer-local' } } };
     });
+    // A message's chosen model and mode become the Session's own choice.
+    vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: 2 }, agentState: { version: 2 } } });
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
     const { executor } = createCliActionExecutorHarness({ token: 'token', credentials: { token: 'token', encryption: null },
       serverIdentityId: 'home-1', externalActionMachineInstallationId: 'installation-1',

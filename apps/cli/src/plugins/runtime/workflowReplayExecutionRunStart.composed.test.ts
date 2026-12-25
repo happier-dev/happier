@@ -179,7 +179,7 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
             admittedHostWorkflowRequester: machineAdmission,
             requesterWorkAttributionV1: attribution,
             requesterSessionBootstrap: {
-                credentials: { token: 'private-requester-secret-token', encryption: null },
+                credentials: { token: `h.${Buffer.from(JSON.stringify({ sub: scenario.actorAccountId })).toString('base64url')}.private-requester-secret-token`, encryption: null },
                 allowNativeAccountCredentials: scenario.allowNativeAccountCredentials,
                 attribution,
             } as unknown as NonNullable<RpcActionExecutorContext['requesterSessionBootstrap']>,
@@ -244,7 +244,7 @@ it('fails closed with execution_run_target_unavailable when the target Session l
     expect(admittedContexts).toEqual([]);
 });
 
-it('fails closed with execution_run_target_unavailable for a cross-Account guest Workflow replay', async () => {
+it('refuses a guest\'s Workflow replay that brought no sign-in of the guest', async () => {
     const { result, admittedContexts } = await runWorkflowReplayExecutionRunStart({
         actorAccountId: 'guest',
         custodianAccountId: 'owner',
@@ -253,7 +253,7 @@ it('fails closed with execution_run_target_unavailable for a cross-Account guest
     });
     expect(result).toMatchObject({
         status: 'failed',
-        code: 'execution_run_target_unavailable',
+        code: 'requester_account_material_unavailable',
         data: { details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } },
     });
     expect(admittedContexts).toEqual([]);

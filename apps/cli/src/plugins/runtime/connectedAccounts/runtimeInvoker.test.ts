@@ -43,6 +43,7 @@ import {
 import { createPluginRuntimeOccurrenceId } from '../runtimeSlots';
 import { createPluginRegistrationScope, type PluginRuntimeRegistration } from '../api/registrationScope';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createConnectedAccountConfigurationOwner } from '@happier-dev/cli-common/connectedAccounts';
 import {
@@ -1298,6 +1299,7 @@ describe('connected-account runtime invoker', () => {
         const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
             credentials: { token: 'account-token', encryption: null },
             getAccountEncryptionMode: async () => 'plain',
+            requestCurrentness: createAccountEncryptionCurrentnessRequestFixture({ token: 'account-token', encryption: null }),
             api: createConnectedAccountAttemptTransactionApiBoundary(),
             now: () => 1_000,
         });

@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from './acquiredSnapshot';
 import { resolveProviderAccountUsageAuthoritativeSource } from './runtimeSource';
@@ -188,7 +189,7 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
         });
         try {
             expect(await record()).toMatchObject({ persisted: true });
-            await vi.advanceTimersByTimeAsync(0);
+            await settleLazyImports();
             expect(attempts).toBe(1);
             expect(await record(' sess_1 ')).toMatchObject({ persisted: true });
             expect(await record('sess_2')).toMatchObject({ persisted: true });
@@ -196,8 +197,12 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
             await vi.advanceTimersByTimeAsync(999);
             expect(attempts).toBe(1);
             await vi.advanceTimersByTimeAsync(1);
+            await settleLazyImports();
             expect(attempts).toBe(2);
-            await vi.runAllTimersAsync();
+            for (let retry = 0; retry < 6 && writes.length === 0; retry++) {
+                await vi.runAllTimersAsync();
+                await settleLazyImports();
+            }
             expect(writes).toHaveLength(1);
             expect(attempts).toBe(7);
             expect(publishRecordId).toHaveBeenCalledTimes(2);
@@ -219,6 +224,7 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
             expect(attempts).toBe(7);
             // A settled success retires retries; a genuine material change still writes.
             await persistence.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot({ ...snapshot, planLabel: 'changed' }, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [target] });
+            await settleLazyImports();
             await vi.runAllTimersAsync();
             expect(attempts).toBe(8);
         } finally {
