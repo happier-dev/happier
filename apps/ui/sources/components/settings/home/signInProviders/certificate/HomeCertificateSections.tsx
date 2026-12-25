@@ -206,8 +206,8 @@ function GatewayTrustPart(props: SectionProps) {
                         disabled={!canWrite(editor, proxiesEntry)}
                         onChange={(next) => {
                             editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next));
-                            // Naming the first gateway is the yes to its certificates; the switch below still turns it off.
-                            if (trust && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
+                            // Naming the first gateway is the yes to its certificates, unless the owner already saved an answer.
+                            if (trust?.source === 'default' && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
                                 editor.stage(trust.key, stagedBoolean(trust, true));
                             }
                         }}

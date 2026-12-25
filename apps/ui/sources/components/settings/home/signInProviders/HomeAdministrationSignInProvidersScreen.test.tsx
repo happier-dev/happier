@@ -833,17 +833,21 @@ describe('Certificate on Sign-in platforms', () => {
         });
     });
 
-    it.each([false, true])('preserves saved forwarded trust (%s) when only the proxy list is edited', async (trust) => {
+    it.each([
+        { trust: false, source: 'default', saved: { [`${MTLS}TRUST_FORWARDED_HEADERS`]: true } },
+        { trust: false, source: 'home', saved: {} },
+        { trust: true, source: 'home', saved: {} },
+    ] as const)('trusts the first gateway unless forwarded trust was already decided ($source: $trust)', async ({ trust, source, saved }) => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
         harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries({
-            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source: trust ? 'home' : 'default' },
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source },
         }) }) });
         harness.answer(serverId, '/v1/home/settings/set', {
             body: homeSettingsProjectionFixture({
                 revision: 8,
                 entries: certificateEntries({
-                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source: trust ? 'home' : 'default' },
+                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust || source === 'default', source: 'home' },
                     HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: null, pending: true } },
                 }),
             }),
@@ -865,7 +869,7 @@ describe('Certificate on Sign-in platforms', () => {
         await waitForHomeGovernance(() => {
             expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([{
                 expectedRevision: 7,
-                values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4' },
+                values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4', ...saved },
             }]);
             expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateRestartNeeded');
         });
