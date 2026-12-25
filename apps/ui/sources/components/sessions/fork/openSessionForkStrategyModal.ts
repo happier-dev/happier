@@ -15,6 +15,8 @@ export type OpenSessionForkStrategyModalParams = Readonly<{
     commandBridge?: BaseModalConfig['commandBridge'];
     request: SessionForkStrategyRequest;
     availability: SessionForkStrategyAvailability;
+    /** The computer the Session runs on, for the line that names it. */
+    machineName: string | null;
     /** Short quotation of the message this fork branches from, when there is one. */
     sourcePreview?: string | null;
     navigate: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
@@ -43,6 +45,7 @@ export function openSessionForkStrategyModal(params: OpenSessionForkStrategyModa
         props: {
             request: params.request,
             availability: params.availability,
+            machineName: params.machineName,
             sourcePreview: params.sourcePreview ?? null,
             navigate: params.navigate,
             navigation: params.navigation,

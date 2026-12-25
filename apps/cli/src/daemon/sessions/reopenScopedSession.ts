@@ -145,9 +145,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const request = await readRequest(detailProof);
   if (!request) return;
 
-  const moved = authorization.binding.movesSession;
-  // Stopped here before the Agent answered, a moved Session starts from its recap again.
-  const resume = moved && conversationId && !await readAnsweredSinceMove(host, authority, sessionId, moved.atSeq) ? undefined : conversationId;
+  // Stopped here before the Agent answered, a Session that began from a recap starts from it again.
+  const recapAtSeq = authorization.binding.movesSession?.atSeq ?? (requester.startValues?.recap?.copies ? 0 : undefined);
+  const resume = recapAtSeq !== undefined && conversationId && !await readAnsweredSinceMove(host, authority, sessionId, recapAtSeq) ? undefined : conversationId;
   const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.

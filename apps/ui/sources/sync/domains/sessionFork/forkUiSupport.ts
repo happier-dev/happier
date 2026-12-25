@@ -1,4 +1,5 @@
-import type { Session } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { isFirstPromptForkTarget, isSessionReplayEnabled, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 import {
@@ -14,7 +15,18 @@ export type SessionForkSupportSource =
   | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>
   | (Pick<SessionListRenderableSession, 'metadata'> & Readonly<{ serverId?: string | null }>);
 
-export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'>;
+export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableReason, 'workspace' | 'child_route_changed'> | 'goes_on_from_recap';
+
+/**
+ * The computer runs this encrypted Session without its person's sign-in, so it can't copy the Agent's own conversation.
+ * A copy there goes on from the messages.
+ */
+export function forksSessionByRecap(input: Readonly<{
+  session: Pick<Session, 'encryptionMode'> | null | undefined;
+  machine: Pick<Machine, 'access'> | null | undefined;
+}>): boolean {
+  return input.session?.encryptionMode !== 'plain' && isMachineStartedByWaitingInput(input.machine);
+}
 
 /**
  * Which fork routes this exact Session + cutoff can offer.
@@ -71,6 +83,8 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
      * omitted decision would advertise a route the modal cannot offer.
      */
     agentSwitchingEnabled: boolean;
+    /** `forksSessionByRecap` for this Session and its computer. */
+    byRecap?: boolean;
     /** Exact V2 declaration for an external Agent; absent/stale data closes that path. */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>): SessionForkStrategyAvailability {
@@ -82,6 +96,9 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
   )) {
     return { ...UNAVAILABLE, firstPrompt: true };
   }
+
+  const other = { replay: isSessionReplayEnabled(params.replayEnabled), configure: params.agentSwitchingEnabled === true };
+  if (params.byRecap) return { ...other, native: false, nativeUnavailableReason: 'goes_on_from_recap' };
 
   const metadata = 'ownerMetadataView' in session
     ? readSessionOwnerMetadataView(session)
@@ -99,8 +116,7 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
 
   return {
     native: verdict.strategy === 'native',
-    replay: isSessionReplayEnabled(params.replayEnabled),
-    configure: params.agentSwitchingEnabled === true,
+    ...other,
     nativeUnavailableReason: verdict.strategy === 'native' ? null
       : verdict.reason === 'workspace' || verdict.reason === 'child_route_changed' ? 'agent_unsupported'
       : verdict.reason,

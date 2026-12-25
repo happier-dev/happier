@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { OpenSessionForkStrategyModalParams } from './openSessionForkStrategyModal';
 
 /**
@@ -24,8 +26,9 @@ vi.mock('./openSessionForkStrategyModal', () => ({
 }));
 
 const sessionsRef = { current: {} as Record<string, unknown> };
+const machinesRef = { current: [] as Machine[] };
 vi.mock('@/sync/domains/state/storage', () => ({
-    storage: { getState: () => ({ sessions: sessionsRef.current }) },
+    storage: { getState: () => ({ sessions: sessionsRef.current, machines: {}, machineListByServerId: { 'server-1': machinesRef.current } }) },
 }));
 
 import { openSessionForkStrategyFlow } from './openSessionForkStrategyFlow';
@@ -63,6 +66,7 @@ function openFlow(agentSwitchingEnabled: boolean, replayEnabled = true,
 beforeEach(() => {
     openedModals.length = 0;
     sessionsRef.current = {};
+    machinesRef.current = [];
 });
 
 describe('openSessionForkStrategyFlow source-context gate', () => {
@@ -97,6 +101,16 @@ describe('openSessionForkStrategyFlow source-context gate', () => {
         });
         expect(typeof opened?.configureNewSession).toBe('function');
     });
+
+    it.each([['e2ee', 'goes_on_from_recap'], ['plain', 'agent_unsupported']] as const)(
+        'says why the Agent can not copy its own conversation on a computer that runs the %s Session without its person\u2019s sign-in', (encryptionMode, nativeUnavailableReason) => {
+            sessionsRef.current = { [SESSION_ID]: { encryptionMode } };
+            machinesRef.current = [createMachineFixture({ id: 'machine-1', access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: 'use',
+                resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } })];
+            const { opened } = openFlow(false);
+            expect(opened?.availability).toMatchObject({ native: false, replay: true, nativeUnavailableReason });
+            expect(opened?.machineName).toBeTruthy();
+        });
 
     it('opens nothing only when no route exists at all', () => {
         const { modalId, opened } = openFlow(false, false);

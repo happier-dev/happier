@@ -60,7 +60,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq }: { exiting?: boolean; movedAtSeq?: number; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -72,7 +72,7 @@ describe('reopening a stopped Session of another person', () => {
         respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only', vendorResumeId: 'stored-conversation', ...place },
         scopedSessionRequester: { homeServerIdentityId: 'home', attribution,
           sessionKeyDigest: 'c'.repeat(64),
-          startValues: { launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
+          startValues: { ...(copies ? { recap: { copies: { sessionId: 'source', upToSeqInclusive: 40, sessionKeyDigest: 'd'.repeat(64) } } } : {}), launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
             environmentVariables: [{ name: 'NOTE', value: typedPresetValue }] }) },
           picks: { secretReferenceOverlay: { v: 1, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } },
           start: { v: 1, token: 'signed-start', binding: {
@@ -124,10 +124,12 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   it.each([
-    ['with the conversation its Agent has here', 'answered', 9, 'stored-conversation'],
-    ['from the messages again', 'not answered', 8, undefined],
-  ] as const)('starts a Session that moved here %s once stopped after its Agent had %s', async (_from, _answered, lastAnswer, resume) => {
-    const { installationId } = await stopGuestSession({ movedAtSeq: 8 });
+    ['moved here', 'with the conversation its Agent has here', 'answered', { movedAtSeq: 8 }, 9, 'stored-conversation'],
+    ['moved here', 'from the messages again', 'not answered', { movedAtSeq: 8 }, 8, undefined],
+    ['is a copy', 'with the conversation its Agent has here', 'answered', { copies: true }, 2, 'stored-conversation'],
+    ['is a copy', 'from the messages again', 'not answered', { copies: true }, 0, undefined],
+  ] as const)('starts a Session that %s %s once stopped after its Agent had %s', async (_began, _from, _answered, began, lastAnswer, resume) => {
+    const { installationId } = await stopGuestSession(began);
     agentAnsweredAt = lastAnswer;
     answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
       admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });

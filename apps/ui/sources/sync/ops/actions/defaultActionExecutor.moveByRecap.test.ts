@@ -6,10 +6,13 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -90,7 +93,7 @@ describe("an encrypted Session moves to another person's computer", () => {
     vi.restoreAllMocks();
   });
 
-  async function world(options: Readonly<{ withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean }> = {}) {
+  async function world(options: Readonly<{ onBens?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -106,11 +109,12 @@ describe("an encrypted Session moves to another person's computer", () => {
     homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
     homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
 
-    const openedMetadata = { path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: 'machine-own',
+    const runsOn = options.onBens ? BENS : 'machine-own';
+    const openedMetadata = { path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
       flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
     const [metadata] = await new AES256Encryption(dataKey).encrypt([openedMetadata]);
     const { ownerMetadata: _plain, ...plainRow } = createPlainSessionByIdResponseFixture(
-      createSessionFixture({ id: SESSION, serverId, active: true, metadata: { path: '/home/ada/app', host: 'ada.local', machineId: 'machine-own' } })).session;
+      createSessionFixture({ id: SESSION, serverId, active: true, metadata: { path: '/home/ada/app', host: 'ada.local', machineId: runsOn } })).session;
     const row = { ...plainRow, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0 as const, metadata: encodeBase64(metadata!, 'base64'),
       dataEncryptionKey: encodeBase64(await (await Encryption.create(secret)).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') };
     const sessions = createSessionMetadataHttpBoundary(() => ({}));
@@ -170,7 +174,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       if (!authorization || envelope.v !== 2) throw new Error('Expected a sealed start');
       const box = openManagedControllerActionCodecV1({ authorization, machineId: BENS, installationId: INSTALLATION, serverIdentityId: HOME,
         installationPrivateKey: ben.machine.secretKey, includeInvocation: true, installationXWing: { recipient: ben.machineXWing, kem } });
-      if (!box?.restrictedSessionBirth) throw new Error('Expected the moved Session in the box');
+      if (!box?.restrictedSessionBirth) throw new Error('Expected a Session in the box');
       return { envelope, box, birth: box.restrictedSessionBirth, input: openExternalActionRequestV2({ envelope, binding: root(envelope.requestId), material: box.material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input };
     };
@@ -180,7 +184,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       const { envelope, movesSessionId, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       return { body: { v: 1, token: 'signed-move', binding: { ...root(envelope.requestId!), machineId: BENS, installationId: INSTALLATION, custodianAccountId: 'ben',
         accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true, restrictedSpawnBeforeActionSelection,
-        movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 },
+        ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 } } : {}),
         machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
         sessionSpawnInstallation: ben.sessionSpawnInstallation } };
     } });
@@ -188,13 +192,17 @@ describe("an encrypted Session moves to another person's computer", () => {
       steps.push('start');
       const start = openStart(body);
       started.push(start);
+      const { sessionId } = start.birth;
+      homes.answer(serverId, `POST /v1/access-keys/${sessionId}/${BENS}`, { body: { success: true } });
+      homes.answer(serverId, `POST /v1/sessions/${sessionId}/machine-secret-grants`, { body: { ok: true, grants: [] } });
       return { body: prepareExternalActionResponseV2({ request: start.envelope, binding: root(start.envelope.requestId), executedMachineId: BENS,
         material: start.box.material, randomBytes: getRandomBytes, execution: { ok: true,
-          result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: SESSION } } }).response };
+          result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } }).response };
     } });
-    homes.answer(serverId, `POST /v1/access-keys/${SESSION}/${BENS}`, { body: { success: true } });
-    homes.answer(serverId, `POST /v1/sessions/${SESSION}/machine-secret-grants`, { body: { ok: true, grants: [] } });
-    return { dataKey, started, move: () => createDefaultActionExecutor({ openSession: vi.fn(), presentUserActionConfirmation: async () => true })
+    const fork = (forkPoint: SessionForkPoint, strategy: 'replay' | 'native' = 'replay') => createDefaultActionExecutor({ openSession: vi.fn(), presentUserActionConfirmation: async () => true })
+      .execute('session.fork', { sessionId: SESSION, serverId, forkPoint, strategy, requestId: 'fork-1' }, { surface: 'ui', authority: 'present_user', serverId });
+    const openOwnerMetadata = (envelope: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, envelope });
+    return { dataKey, started, fork, openOwnerMetadata, move: () => createDefaultActionExecutor({ openSession: vi.fn(), presentUserActionConfirmation: async () => true })
       .execute('session.handoff', { sessionId: SESSION, targetMachineId: BENS, ...(options.withoutFolder ? {} : { targetPath: '/home/ben/app' }) },
         { surface: 'ui', authority: 'present_user', serverId }) };
   }
@@ -226,5 +234,44 @@ describe("an encrypted Session moves to another person's computer", () => {
     const { move } = await world({ cancels: true });
     expect(await move()).toMatchObject({ ok: false, errorCode: 'cancelled' });
     expect(steps).toEqual(['folder', 'question']);
+  });
+
+  describe('or is copied where it runs, on that computer', () => {
+    const say = () => storage.getState().applyMessages(SESSION, [
+      { id: 'said-1', localId: null, seq: 1, createdAt: 1, role: 'user', content: { type: 'text', text: 'Write the notes' }, isSidechain: false },
+      { id: 'said-2', localId: null, seq: 2, createdAt: 2, role: 'agent', content: [{ type: 'text', text: 'Done.', uuid: 'said-2', parentUUID: null }], isSidechain: false },
+      { id: 'said-3', localId: null, seq: 3, createdAt: 3, role: 'user', content: { type: 'text', text: 'Now shorter' }, isSidechain: false },
+    ]);
+
+    it('as a new Session with its own id and key that goes on from the messages before the chosen one, and in no other way', async () => {
+      const home = { onBens: true, readRefused: false };
+      const { fork, started, dataKey, openOwnerMetadata } = await world(home);
+      say();
+      const result = await fork({ type: 'seq', upToSeqInclusive: 3 });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
+      // The first Session is not stopped, and the start names no Session that would leave its place.
+      expect(steps.filter(step => step !== 'question')).toEqual(['folder', 'sign', 'start']);
+      const [{ birth, box }] = started as [NonNullable<typeof started[number]>];
+      expect(result).toMatchObject({ result: { childSessionId: birth.sessionId } });
+      expect(birth.sessionId).not.toBe(SESSION);
+      expect(decodeBase64(birth.sessionDataKey)).not.toEqual(dataKey);
+      expect(box.startValues?.recap).toMatchObject({ copies: { sessionId: SESSION, upToSeqInclusive: 2, sessionKeyDigest: digestScopedSessionKey(SESSION, dataKey) } });
+      // Where it comes from and the message they edit are for the person's own devices alone.
+      expect(openOwnerMetadata(birth.ownerMetadata)).toMatchObject({ ok: true, ownerMetadata: { history: { forkV1: { parentSessionId: SESSION, parentCutoffSeqInclusive: 2, strategy: 'replay', requestId: 'fork-1' },
+        forkInitialPromptV1: { text: 'Now shorter' } } } });
+      expect(JSON.stringify(box.startValues)).not.toContain('Now shorter');
+
+      // Copying the Agent\u2019s own conversation, an unknown message, and going on from messages while that is switched off start nothing.
+      steps.length = 0;
+      expect(await fork({ type: 'latest' }, 'native')).toMatchObject({ ok: false, error: 'Requested fork strategy is not supported' });
+      expect(await fork({ type: 'seq', upToSeqInclusive: 99 })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      // Nor does a Session the Home does not show; the person reads the Home's own reason.
+      home.readRefused = true;
+      expect(await fork({ type: 'latest' })).toMatchObject({ ok: false, errorCode: 'forbidden' });
+      home.readRefused = false;
+      storage.getState().applySettingsLocal({ sessionReplayEnabled: false });
+      expect(await fork({ type: 'latest' })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(steps).toEqual([]);
+    });
   });
 });

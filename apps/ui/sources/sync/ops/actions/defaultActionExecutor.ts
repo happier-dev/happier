@@ -119,7 +119,7 @@ import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveC
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
+import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -147,6 +147,7 @@ import { SessionTargetPreviewV1Schema, type SessionTargetPreviewV1, type Session
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { CopiedConversation } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -483,6 +484,12 @@ import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/dom
 import { chooseSharedSessionQuestionMachine, resolveSharedSessionQuestionRunner } from './sharedSessionSideQuestion';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
+import { forksSessionByRecap } from '@/sync/domains/sessionFork/forkUiSupport';
+import { resolveForkFromMessageSemantics } from '@/sync/domains/sessionFork/forkFromMessageSemantics';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { isSessionReplayEnabled } from '@happier-dev/protocol/sessions/fork';
+import { resolveSelectedForkMessageBoundary, type SessionForkPoint } from '@happier-dev/protocol/sessions/forkPoint';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { resetVoiceAgentPersistenceState } from '@/voice/persistence/resetVoiceAgentPersistenceState';
 import {
   areServerProfileIdentifiersEquivalent,
@@ -1169,9 +1176,10 @@ function deferActionPort<T>(create: () => T): () => T {
     context: ActionExecutorContext,
     /** The caller's own dispatch. The core executor omits it: that start is already admitted. */
     press?: Readonly<{ confirmInFlow?: boolean; reviewDigest?: string }>,
-    /** The start moves this running Session there; the person's rules for new ones were checked when it began. */
-    movesSession?: MovedSessionStart,
+    /** The start moves a running Session there or copies one. The person pressed Move or Fork, so those Actions' rules were checked. */
+    from: Readonly<{ movesSession?: MovedSessionStart; copiesSession?: CopiedSessionStart }> = {},
   ) => {
+    const { movesSession, copiesSession } = from;
     const { confirmInFlow, reviewDigest } = press ?? {};
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
     const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
@@ -1276,7 +1284,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
-        const needsInvocation = Boolean(movesSession || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+        const needsInvocation = Boolean(movesSession || copiesSession || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
@@ -1284,7 +1292,7 @@ function deferActionPort<T>(create: () => T): () => T {
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        const restrictedSpawnBeforeActionSelection = movesSession ? [] : signsBeforeRules
+        const restrictedSpawnBeforeActionSelection = movesSession || copiesSession ? [] : signsBeforeRules
           ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
         if (signsBeforeRules && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
@@ -1295,7 +1303,7 @@ function deferActionPort<T>(create: () => T): () => T {
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
-          ...(movesSession ? { movesSession } : {}),
+          ...from,
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
@@ -1766,10 +1774,10 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const startStoppedSession: typeof startSession = async (account, stopped, context) =>
     stopped.session.active === false ? await startSession(account, stopped, context) : null;
-  /** Null when this Session or its computers need no recap: then the computers exchange the Agent's own conversation. */
+  /** Null when this Session or its computers need no recap: then the computers exchange the Agent's own conversation. With `copy` the Session stays and a new one starts. */
   const moveOwnSessionByRecap = async (account: LazyActionAccountContext, input: Readonly<{
     sessionId: string; targetMachineId: string; targetPath?: string; workspaceAction?: HandoffWorkspaceActionV1; requestId: string; signal?: AbortSignal;
-    opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>>;
+    opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>>; copy?: CopiedConversation; maxSeedChars?: number;
   }>, context: ActionExecutorContext) => {
     const { sessionId, targetMachineId, signal, opened: { session: openedSession, target: openedTarget } } = input;
     const { serverId, accountLifetime } = account;
@@ -1777,7 +1785,9 @@ function deferActionPort<T>(create: () => T): () => T {
     const readSession = () => readAccountSessionControlTarget(account, sessionId, signal);
     if (!isSessionAccessOwner(openedSession.access, openedSession.accessLevel)) return null;
     const { moveSessionByRecap } = await import('@/sync/domains/sessionHandoff/moveSessionByRecap');
-    return await moveSessionByRecap({ ...input, serverId, opened: { session: openedSession, machineId: openedTarget?.machineId ?? null }, readSession, isForeignMachine, settings: readAccountSettingsSnapshot(),
+    const { maxSeedChars, ...move } = input;
+    return await moveSessionByRecap({ ...move, serverId, opened: { session: openedSession, machineId: openedTarget?.machineId ?? null }, readSession, isForeignMachine,
+      settings: maxSeedChars === undefined ? readAccountSettingsSnapshot() : { sessionReplayMaxSeedChars: maxSeedChars },
       readDataKey: async () => {
         const { readSessionDataKeyForMove } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
         return await readSessionDataKeyForMove({ scope: accountLifetime.scope, sessionId, isCurrent: accountLifetime.isCurrent, signal });
@@ -1797,7 +1807,7 @@ function deferActionPort<T>(create: () => T): () => T {
           : { ok: false, errorCode: stopped.errorCode ?? stopped.code ?? 'session_stop_failed', errorMessage: stopped.message ?? 'session_stop_failed' };
       },
       updateMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime }),
-      startThere: async (moved, movesSession) => {
+      startThere: async (moved, from) => {
         const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
         const { executionTarget, agentTarget } = moved.start;
         const startContext: ActionExecutorContext = { ...context, ...moved.context, actionRequestId: randomUUID(),
@@ -1806,20 +1816,47 @@ function deferActionPort<T>(create: () => T): () => T {
           sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: { executionTarget, agentTarget }, multiProviderPool: null } };
         const started = await executeSessionSpawnNewAction(moved.start, startContext, { execute: async (actionId, actionInput, actionContext) => {
           if (actionId !== 'session.spawn_new') return await executor.execute(actionId, actionInput, actionContext);
-          const result = await forwardSessionSpawnNew(projectSessionSpawnNewActionAuthoringInputV2(moved.start), startContext, undefined, movesSession);
+          const result = await forwardSessionSpawnNew(projectSessionSpawnNewActionAuthoringInputV2(moved.start), startContext, undefined, from);
           return 'ok' in result ? result : { ok: true, result };
         } });
         if (!started.ok) return { ok: false, errorCode: started.errorCode, errorMessage: started.error };
         const { result } = started;
         if (result.type === 'error') return { ok: false, errorCode: result.code, errorMessage: result.code };
-        return result.type === 'pending' && result.outcome === 'unknown'
-          ? { ok: false, errorCode: 'outcome_unknown', errorMessage: 'outcome_unknown' } : null;
+        if (result.type === 'pending' && result.outcome === 'unknown') return { ok: false, errorCode: 'outcome_unknown', errorMessage: 'outcome_unknown' };
+        return { ok: true, ...(result.sessionId ? { sessionId: result.sessionId } : {}) };
       },
       resumeHere: async (session, machineTarget) => {
         const resumed = await resumeAccountSession({ account, session, machineTarget, signal, context });
         if (!resumed) return { ok: false, errorCode: 'target_unavailable', errorMessage: 'target_unavailable' };
         return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, errorMessage: resumed.errorMessage } : null;
       } });
+  };
+  /**
+   * Null when the computer copies the conversation itself, with its person's sign-in. Without one there, this device starts the
+   * copy as it starts a moved Session: the new Agent reads the messages, never the other Agent's own conversation.
+   */
+  const forkSessionByRecap = async (input: Readonly<{
+    sessionId: string; machineId: string; forkPoint: SessionForkPoint; strategy?: string; maxSeedChars?: number; requestId: string; signal?: AbortSignal;
+  }>, context: ActionExecutorContext) => {
+    const { sessionId, machineId, forkPoint, strategy, maxSeedChars, requestId, signal } = input;
+    if (!accountContext || !forksSessionByRecap({ session: storage.getState().sessions[sessionId],
+      machine: resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId) })) return null;
+    const refuse = (errorCode: string, errorMessage = errorCode) => ({ ok: false as const, errorCode, errorMessage, effectAttempted: false as const });
+    if (strategy === 'native') return refuse(SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, 'Requested fork strategy is not supported');
+    const selected = forkPoint.type === 'latest' ? null : Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {})
+      .find(message => message.seq === forkPoint.upToSeqInclusive);
+    if (forkPoint.type === 'seq' && !selected) return refuse('target_unavailable');
+    const boundary = selected && forkPoint.type === 'seq' ? resolveSelectedForkMessageBoundary({ sequence: forkPoint.upToSeqInclusive,
+      role: selected.kind === 'user-text' ? 'user' : 'agent', ...(strategy === FIRST_PROMPT_FORK_STRATEGY ? { firstUserSequence: forkPoint.upToSeqInclusive } : {}) }) : null;
+    if (!boundary?.firstPrompt && !isSessionReplayEnabled(readAccountSettingsSnapshot().sessionReplayEnabled)) return refuse('action_disabled', 'disabled_by_settings');
+    const text = selected && forkPoint.type === 'seq'
+      ? resolveForkFromMessageSemantics({ message: selected, messageSeqInclusive: forkPoint.upToSeqInclusive }).restoredDraftText : null;
+    const opened = await readAccountSessionControlTarget(accountContext, sessionId, signal);
+    const copied = await moveOwnSessionByRecap(accountContext, { sessionId, targetMachineId: machineId, opened, requestId, signal, maxSeedChars,
+      copy: { upToSeqInclusive: boundary?.cutoffSeqInclusive ?? opened.session.seq, firstPrompt: boundary?.firstPrompt === true,
+        ...(text && selected ? { draft: { text, sourceMessageId: selected.id } } : {}) } }, context);
+    if (!copied || !copied.ok) return copied;
+    return copied.copySessionId ? { ok: true as const, childSessionId: copied.copySessionId } : refuse('target_unavailable');
   };
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
@@ -3897,7 +3934,7 @@ function deferActionPort<T>(create: () => T): () => T {
         });
     },
 
-    sessionFork: async ({ sessionId, serverId, forkPoint, strategy, replaySummaryRunner, replayMaxSeedChars, requestId }) => {
+    sessionFork: async ({ sessionId, serverId, forkPoint, strategy, replaySummaryRunner, replayMaxSeedChars, requestId, signal }, context) => {
       const sid = String(sessionId ?? '').trim();
       if (!sid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
       const resolvedServerId = String(serverId ?? opts?.resolveServerIdForSessionId?.(sid) ?? '').trim();
@@ -3908,7 +3945,9 @@ function deferActionPort<T>(create: () => T): () => T {
         executionRunsEnabled: resolveLocalFeaturePolicyEnabled('execution.runs', settings ?? {}),
       });
 
-      const result = await forkSessionOp({
+      const maxSeedChars = replayMaxSeedChars ?? replayOptions.replayMaxSeedChars;
+      const result = await forkSessionByRecap({ sessionId: sid, machineId, forkPoint, requestId: requestId ?? randomUUID(),
+        ...(strategy ? { strategy } : {}), ...(maxSeedChars === undefined ? {} : { maxSeedChars }), ...(signal ? { signal } : {}) }, context ?? {}) ?? await forkSessionOp({
         ...(machineId ? { machineId } : {}),
         serverId: resolvedServerId || undefined,
         parentSessionId: sid,

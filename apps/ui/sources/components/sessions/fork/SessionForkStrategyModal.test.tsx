@@ -297,6 +297,14 @@ describe('SessionForkStrategyModal', () => {
             .toBe('session.forking.strategy.unavailable.nativeFromMessage');
     });
 
+    it('says with the line Move has that the Agent goes on from a recap on that computer', async () => {
+        const { screen } = await renderModal({ machineName: 'Ben’s Mac',
+            availability: { native: false, replay: true, configure: true, nativeUnavailableReason: 'goes_on_from_recap' } });
+        expect(readRowSubtitle(screen, 'session-fork-strategy-native')).toMatch(/^sessionHandoff\.goesOnFromRecap/u);
+        expect(screen.findByTestId('session-fork-strategy-native')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('session-fork-strategy-replay')?.props.disabled).toBeFalsy();
+    });
+
     it('keeps both same-engine cards, greyed with reasons, for a Claude Session with Replay off', async () => {
         // The plan's live-matrix case that had never been run: native fork
         // unsupported AND `sessionReplayEnabled` off. Every entry point used to

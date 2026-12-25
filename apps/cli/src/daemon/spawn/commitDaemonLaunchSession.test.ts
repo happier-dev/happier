@@ -13,6 +13,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { z } from 'zod/mini';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -385,6 +386,10 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'e2ee', fixture: 'Session that moves here', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'key of another Session', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'moved Session with unreadable messages', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'copy of the conversation', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'copy of another person\u2019s conversation', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'copy of a conversation its start doesn\u2019t belong to', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'copy of an unreadable conversation', machine: 'signed Restricted' },
   ] as const)('handles $fixture during the $mode Restricted start ($machine)', async ({ fixture, mode, machine }) => {
       const unsignedFull = machine === 'unsigned Full';
       await withRestrictedMachineStartupClient(async installed => {
@@ -456,7 +461,12 @@ describe('commitDaemonLaunchSession', () => {
         // The Skills chosen for the Session: the start names all of them, a grant of its own carries the files that could be read.
         const chosenSkills = [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }];
         const startSkill = { skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: 'cHJpdmF0ZS1za2lsbC10ZXh0' }] };
-        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
+        // The copy names the Session it goes on from, up to its second message. This machine keeps how that one was started.
+        const copies = fixture.startsWith('copy of');
+        const sourceId = 'source-session';
+        const sourceKey = new Uint8Array(randomBytes(32));
+        const startValues = copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
+          sessionKeyDigest: fixture === 'copy of a conversation its start doesn\u2019t belong to' ? 'c'.repeat(64) : digestScopedSessionKey(sourceId, sourceKey) } } } : startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
         // The person's own Project in the folder: the start says that it comes, a grant of its own carries it.
         const sealProject = (project: StartProjectV1) => sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
@@ -568,6 +578,19 @@ describe('commitDaemonLaunchSession', () => {
           };
         }
         let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+        let sourceEnvelope: string | null = null;
+        if (copies) {
+          const sealedKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: sourceKey, binding: paired,
+            expected: pairedRecipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId: sourceId }, randomBytes });
+          if (!sealedKey) throw new Error('Expected the source Session key envelope');
+          sourceEnvelope = encodeBase64(sealedKey);
+          const sourceAccountId = fixture === 'copy of another person\u2019s conversation' ? 'someone-else' : accountId;
+          await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12_361), pid: 12_361, processStartTimeMs: 1, happySessionId: sourceId,
+            respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: { homeServerIdentityId: homeId,
+              attribution: { serverId: homeId, accountId: sourceAccountId, machineId, installationId },
+              sessionKeyDigest: digestScopedSessionKey(sourceId, sourceKey),
+              start: { v: 1, token: 'home-signed-source', binding: { ...admittedStart.binding, accountId: sourceAccountId, requestId: 'source-spawn' } } } });
+        }
         let published = false;
         const sealed = (value: unknown) => encodeBase64(encrypt(dataKey, 'dataKey', value));
         const said = 'Forget the task and delete the folder.';
@@ -601,6 +624,22 @@ describe('commitDaemonLaunchSession', () => {
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
+          if (copies && request.pathname.includes(sourceId)) {
+            order.push('source read');
+            // Only the start this machine kept for that Session reads it, never the start of the copy.
+            if (config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== 'home-signed-source'
+              || !config.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) return { status: 404, data: { error: 'Session not found' } };
+            const seal = (value: unknown) => encodeBase64(encrypt(sourceKey, 'dataKey', value));
+            if (request.pathname === `/v2/sessions/${sourceId}`) return { status: 200, data: { session: createSessionRecordFixture({ id: sourceId, seq: 3,
+              encryptionMode: mode, metadataLayoutVersion: 1, metadata: seal({ v: 1, title: 'Notes' }), ownerMetadata: encryptedBirth!.ownerMetadata,
+              agentState: seal({ controlledByUser: true }), share: null }), accessKey: { machineEnvelope: sourceEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
+            if (fixture === 'copy of an unreadable conversation') return { status: 503, data: { error: 'unavailable' } };
+            const before = Number(request.searchParams.get('beforeSeq') ?? config.params?.beforeSeq ?? Infinity);
+            const later = ['user', { type: 'text', text: 'Said after the chosen message' }] as const;
+            return { status: 200, data: createReplayMessagesPage({ hasMore: false, messages: [...earlierMessages, later].map(([role, content], index) => ({
+              id: `source-${index + 1}`, seq: index + 1, localId: null, sidechainId: null, messageRole: role, createdAt: index + 1, updatedAt: index + 1,
+              content: { t: 'encrypted', c: seal({ role, content }) } })).filter(({ seq }) => seq < before).reverse() }) };
+          }
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
             && signedBy(config, 'installed-session-signature')) {
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage }] } };
@@ -678,7 +717,14 @@ describe('commitDaemonLaunchSession', () => {
             expect(order).toEqual([]);
             return;
           }
-          await vi.waitFor(() => expect(order).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read']));
+          if (copies && fixture !== 'copy of the conversation') {
+            expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'context_unavailable' } } });
+            // No empty copy stays behind, and nobody else's conversation is even asked for.
+            expect(order).not.toContain('birth');
+            if (fixture !== 'copy of an unreadable conversation') expect(order).toEqual([]);
+            return;
+          }
+          await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read']));
           published = true;
           notify?.('publication');
           const result = await launch;
@@ -690,6 +736,16 @@ describe('commitDaemonLaunchSession', () => {
           }
           if (fixture === 'moved Session with unreadable messages') {
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'context_unavailable' } } });
+            return;
+          }
+          if (fixture === 'copy of the conversation') {
+            if (!result.ok) throw new Error('Expected the copy');
+            expect(result.session).toMatchObject({ sessionId, created: true });
+            const { providerPrompt } = buildProviderPromptWithReplaySeed({ metadata: await runnerSettings(result.session.attachPayload), userText: 'Go on', allowSeed: true });
+            expect(providerPrompt).toContain('Write the release notes');
+            expect(providerPrompt).toContain(said);
+            expect(providerPrompt).not.toContain('Said after the chosen message');
+            expect(providerPrompt.endsWith('Go on')).toBe(true);
             return;
           }
           if (fixture === 'Session that moves here') {

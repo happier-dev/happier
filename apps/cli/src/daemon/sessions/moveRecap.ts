@@ -14,7 +14,7 @@ import { updateResumedSessionMetadata } from './updateResumedSessionMetadata';
 
 type SessionHeaders = Readonly<Record<string, string>>;
 
-/** The Agent of a moved Session goes on from its messages. Without them it would start as if nothing had been said. */
+/** The Agent of a moved or copied Session goes on from its messages. Without them it would start as if nothing had been said. */
 export class SessionMoveRecapUnavailableError extends Error {
   readonly code = 'context_unavailable';
   constructor() {
@@ -22,7 +22,7 @@ export class SessionMoveRecapUnavailableError extends Error {
   }
 }
 
-/** The recap for a Session that moved here, read with that Session's key alone. */
+/** The recap of a Session that moved here or is copied here, read with that Session's key alone. */
 export async function buildScopedMoveRecap(input: Readonly<{
   sessionId: string;
   directory: string;
@@ -32,11 +32,12 @@ export async function buildScopedMoveRecap(input: Readonly<{
   recap: RestrictedSessionStartValuesV1['recap'];
 }>): Promise<ReplaySeedV1 | null> {
   const { sessionId, directory, token, headers, session, recap } = input;
+  const head = session.rawSession.seq ?? 0;
   const brief = await buildBoundedActivationBrief({
     credentials: { token, encryption: null }, sessionId, resolveAuthorizationHeaders: () => headers,
     opened: { ...session, metadata: { ...session.metadata, sessionRollbackRangesV1: recap?.sessionRollbackRangesV1 }, beganAsFork: recap?.beganAsFork === true },
     accountSettings: { sessionReplayMaxSeedChars: recap?.maxSeedChars },
-    transcriptHeadSeqInclusive: session.rawSession.seq ?? 0, sourceMetadata: { path: directory }, departingAgentCurrentView: null,
+    transcriptHeadSeqInclusive: recap?.copies ? Math.min(head, recap.copies.upToSeqInclusive) : head, sourceMetadata: { path: directory }, departingAgentCurrentView: null,
   });
   if (brief.status !== 'available') throw new SessionMoveRecapUnavailableError();
   return brief.seed;

@@ -40,6 +40,7 @@ const CHOICE_TITLE_MAX_LINES = 2;
 export type SessionForkStrategyModalProps = CustomModalInjectedProps & Readonly<{
     request: SessionForkStrategyRequest;
     availability: SessionForkStrategyAvailability;
+    machineName?: string | null;
     /** Short quotation of the message this fork branches from, when there is one. */
     sourcePreview?: string | null;
     navigate: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
@@ -127,6 +128,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  */
 function resolveNativeUnavailableCopy(
     reason: SessionForkNativeUnavailableReason | null,
+    machine: string | null | undefined,
 ): string | null {
     switch (reason) {
         case 'agent_unsupported':
@@ -135,6 +137,8 @@ function resolveNativeUnavailableCopy(
             return t('session.forking.strategy.unavailable.nativeFromMessage');
         case 'provider_bound':
             return t('session.forking.strategy.unavailable.nativeProviderBound');
+        case 'goes_on_from_recap':
+            return t('sessionHandoff.goesOnFromRecap', { machine: machine ?? t('status.unknown') });
         case null:
             return null;
     }
@@ -205,7 +209,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     // take the whole fork affordance down with it.
     const nativeSubtitle = nativeAvailable
         ? t('session.forking.strategy.native.subtitle')
-        : resolveNativeUnavailableCopy(props.availability.nativeUnavailableReason)
+        : resolveNativeUnavailableCopy(props.availability.nativeUnavailableReason, props.machineName)
             ?? t('session.forking.strategy.native.subtitle');
     const replaySubtitle = replayAvailable
         ? t('session.forking.strategy.replay.subtitle')

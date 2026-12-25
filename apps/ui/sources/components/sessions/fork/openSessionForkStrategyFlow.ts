@@ -9,7 +9,11 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import {
+    forksSessionByRecap,
     offersAnySessionForkRoute,
     resolveSessionForkStrategyAvailability,
     type SessionForkSupportSource,
@@ -69,7 +73,10 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
  * with an affordance that does nothing or no affordance at all.
  */
 export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowParams): string | null {
+    const state = storage.getState();
+    const machine = params.machineId ? resolveServerScopedMachine(state, params.serverId, params.machineId) : null;
     const availability = resolveSessionForkStrategyAvailability({
+        byRecap: forksSessionByRecap({ session: state.sessions[params.sessionId], machine }),
         session: params.forkSupportSource,
         forkPoint: params.forkPoint,
         sourceMessageRole: params.sourceMessageRole,
@@ -88,6 +95,7 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
     const modalParams: OpenSessionForkStrategyModalParams = {
         commandBridge: params.commandBridge,
         availability,
+        machineName: machine ? getMachineSentenceName(machine) : null,
         sourcePreview: params.sourcePreview ?? null,
         request: {
             parentSessionId: params.sessionId,

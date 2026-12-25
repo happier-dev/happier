@@ -10,8 +10,11 @@ import { opensWaitingSessionMessage } from '@/session/transport/encryption/openW
 import { resolveSessionTransportContextFromMaterial, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
+import { readKeptScopedSession } from '../sessionRegistry';
 import { buildScopedMoveRecap, SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
+import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
+import type { ScopedSessionRequester } from './scopedSessionLaunch';
 
 type RestrictedDaemonSessionRead = Readonly<{
   sessionId: string;
@@ -74,7 +77,7 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
 export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string;
-  /** The Session moved here and its Agent has no conversation of its own here yet. */
+  /** The Agent goes on from this Session's messages: it has no conversation of its own here yet. */
   goesOnFromRecap?: Pick<Parameters<typeof buildScopedMoveRecap>[0], 'directory' | 'recap'>;
 }>) {
   const opened = await openRestrictedDaemonSession(input);
@@ -108,4 +111,33 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
   } finally {
     if (material.mode === 'e2ee') material.dataEncryptionKey.fill(0);
   }
+}
+
+/**
+ * The conversation a new Session is a copy of. This Machine already runs that other Session for the same person, so it
+ * reads it with that Session's own kept start. The copy's start names that Session's key, and nobody else's is read.
+ */
+export async function readCopiedSessionRecap(input: Readonly<{
+  requester: ScopedSessionRequester;
+  directory: string;
+  token: string;
+  authority: RestrictedDaemonSessionRead['authority'];
+  signal?: AbortSignal;
+}>) {
+  const { requester: { attribution, startValues }, directory, token, signal } = input;
+  const recap = startValues?.recap;
+  if (!recap?.copies) return undefined;
+  const { sessionId, sessionKeyDigest } = recap.copies;
+  const source = (await readKeptScopedSession(sessionId))?.scopedSessionRequester;
+  if (!source || source.attribution.serverId !== attribution.serverId || source.attribution.accountId !== attribution.accountId
+    || source.attribution.machineId !== attribution.machineId || source.attribution.installationId !== attribution.installationId
+    || source.sessionKeyDigest !== sessionKeyDigest) {
+    throw new SessionMoveRecapUnavailableError();
+  }
+  const { serverId, serverHttpBaseUrl } = input.authority.projection;
+  const signed = await readScopedSessionHomeAuthority({ token, serverId, serverHttpBaseUrl }, source);
+  const read = signed && await resolveRestrictedDaemonSessionAttach({ sessionId, binding: signed.authorization.binding, authority: signed.authority,
+    token, signal, sessionKeyDigest: source.sessionKeyDigest, goesOnFromRecap: { directory, recap } });
+  if (!read || !read.ok) throw new SessionMoveRecapUnavailableError();
+  return 'replaySeedV1' in read ? read.replaySeedV1 : undefined;
 }

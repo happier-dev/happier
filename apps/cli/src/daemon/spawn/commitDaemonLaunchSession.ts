@@ -44,7 +44,7 @@ import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
-import { openRestrictedDaemonSession, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
+import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
@@ -179,6 +179,15 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
     if (!scopedSessionReopen && movesSession
       && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse();
+    const requester = readScopedSessionRequester({ token, options });
+    const unreadRecap = (error: unknown) => {
+      if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
+      throw error;
+    };
+    // Read before the birth, so a conversation that can't be read leaves no empty copy.
+    const copied = requester && !options.resume
+      ? await readCopiedSessionRecap({ requester, directory: input.directory, token, authority, signal }).catch(unreadRecap) : undefined;
+    if (copied && 'unread' in copied) return { ok: false as const, result: projectSpawnValidationFailure(copied.unread.code, copied.unread.message) };
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
@@ -199,7 +208,6 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       if (direct && 'currentStorageState' in birth && birth.currentStorageState !== 'machine_only') return { ok: false, result: keptByHome() };
     }
     // The grants and the Session open with one key: the one the person's sealed start brought.
-    const requester = readScopedSessionRequester({ token, options });
     const sessionRead = { sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
       sessionKeyDigest: requester?.sessionKeyDigest };
     const grants = await readRestrictedDaemonSessionEnvironment({
@@ -218,10 +226,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId } : {}),
       // Once the Agent has answered here it resumes its own conversation instead.
       ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
-    }).catch(error => {
-      if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
-      throw error;
-    });
+    }).catch(unreadRecap);
     if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
     if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
       ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
@@ -251,7 +256,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
           metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata),
-            ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : {}) } },
+            ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
         ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}),

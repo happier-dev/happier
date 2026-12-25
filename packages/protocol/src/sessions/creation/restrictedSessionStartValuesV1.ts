@@ -102,12 +102,16 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   gitIdentity: z.optional(ScmGitIdentitySchema),
   /** The Session's `startProject` grant brings the person's own Project in its folder. */
   project: z.optional(z.literal(true)),
-  /** For a Session that moves here: what its person's own computer would know when it writes the Agent's recap. */
+  /** For a Session that moves here, or copies another one's conversation: what its person's own computer would know when it writes the Agent's recap. */
   recap: z.optional(z.strictObject({
     maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
     sessionRollbackRangesV1: z.optional(SessionRollbackRangesV1Schema),
     /** The Session is a fork. The messages it took over belong to another Session, whose key stays with its person. */
     beganAsFork: z.optional(z.literal(true)),
+    /** This start creates a new Session that goes on from the same person's other Session here, up to and including this message. */
+    copies: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), upToSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+      /** `digestScopedSessionKey` of that other Session. */
+      sessionKeyDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)) })),
   })),
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),

@@ -293,6 +293,36 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
   await expect(guestCalls(guest.executeAsPerson, shared).start()).rejects.toThrow('Session start');
 }, 900_000);
 
+it("copies an encrypted guest's Session on somebody else's computer, and the new Agent knows what was said", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const heard = (...texts: string[]) => waitForFakeClaudeUserText(shared.agent.logPath, seen => texts.every(text => seen.includes(text)));
+
+  await shared.guest.withPersonActionClient(async (execute, _submit, openSession) => {
+    const { act, start } = guestCalls(execute, shared);
+    const say = async (sessionId: string, message: string, ...alsoHeard: string[]) => {
+      await act('session.message.send', { sessionId, message, reply: 'none' });
+      const answer = fakeClaudeEchoResponseText(await heard(message, ...alsoHeard));
+      await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
+        { timeoutMs: 90_000, context: `the answer to ${message}` });
+    };
+    const first = `guest-before-the-copy-${randomUUID()}`;
+    const sessionId = await start();
+    await say(sessionId, first);
+
+    // The person presses Fork on the Session's own page.
+    const page = await openSession(sessionId);
+    const copied = await act('session.fork', { sessionId, forkPoint: { type: 'latest' }, strategy: 'replay', requestId: randomUUID() });
+    page.close();
+    const { childSessionId } = copied as { childSessionId?: string };
+    if (!childSessionId) throw new Error(`Session copy: ${JSON.stringify(copied)}`);
+    expect(childSessionId).not.toBe(sessionId);
+    await say(childSessionId, `guest-in-the-copy-${randomUUID()}`, first);
+
+    // The first Session still runs.
+    await say(sessionId, `guest-after-the-copy-${randomUUID()}`);
+  });
+}, 900_000);
+
 it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-${randomUUID()}`);
   await initGitRepo({ repoDir: workspaceDir });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { createSessionDataKeyFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -35,9 +36,9 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         stop: async () => { steps.push('stop'); active = false; return null; },
         updateMetadata: async update => { steps.push('write'); stored = update(stored); },
         startThere: async (...args) => {
-            const refused = await args[1].leave();
+            const refused = 'movesSession' in args[1] ? await args[1].movesSession.leave() : null;
             if (refused) return { ok: false, errorCode: refused.errorCode, errorMessage: refused.error };
-            steps.push('start'); started.push(args); return null;
+            steps.push('start'); started.push(args); return { ok: true, sessionId: 'movesSession' in args[1] ? 'session-1' : 'copy-1' };
         },
         resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
         ...overrides,
@@ -60,7 +61,7 @@ describe('moveSessionByRecap', () => {
         const [[moved, session]] = world.started;
         expect(moved).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
             directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], approvalProfileId: 'careful', permissionMode: 'plan', transcriptStorage: 'persisted' } });
-        expect(session).toMatchObject({ sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } });
+        expect(session).toMatchObject({ movesSession: { sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } } });
         expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app', host: '', homeDir: '',
             moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
 
@@ -87,7 +88,7 @@ describe('moveSessionByRecap', () => {
     it('leaves the Session on its own computer when the other one refuses it', async () => {
         const world = sessionWorld();
         const refused = { ok: false as const, errorCode: 'context_unavailable', errorMessage: 'Try again.' };
-        expect(await world.move(BENS, { startThere: async (_moved, moves) => { await moves.leave(); return refused; } })).toEqual(refused);
+        expect(await world.move(BENS, { startThere: async (_moved, from) => { if ('movesSession' in from) await from.movesSession.leave(); return refused; } })).toEqual(refused);
         expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/home/ada/app', moveRecapV1: { machineId: OWN, seenSeq: 7 } });
     });
 
@@ -122,6 +123,39 @@ describe('moveSessionByRecap', () => {
     it('tells the other computer that the first messages belong to a Session it can not read', async () => {
         const world = sessionWorld({ forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 3, createdAtMs: 1, strategy: 'replay' } });
         await world.move(BENS);
-        expect(world.started[0]?.[1].recap).toMatchObject({ beganAsFork: true });
+        expect(world.started[0]?.[1]).toMatchObject({ movesSession: { recap: { beganAsFork: true } } });
+    });
+
+    describe('with a copy', () => {
+        const ben = { machineId: BENS, path: '/home/ben/app' };
+
+        it('starts a new Session beside this one, as this one runs, and leaves this one alone', async () => {
+            const world = sessionWorld({ ...ben, allowedTools: ['Read'], workspaceWrites: 'deny', permissionMode: 'plan' });
+            const before = world.metadata();
+            expect(await world.move(BENS, { copy: { upToSeqInclusive: 4, firstPrompt: false, draft: { text: 'Say it shorter', sourceMessageId: 'message-5' } } }))
+                .toMatchObject({ ok: true, copySessionId: 'copy-1' });
+            expect(world.steps).toEqual(['start']);
+            expect(world.metadata()).toEqual(before);
+            expect(world.started[0]?.[0]).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
+                directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], permissionMode: 'plan' } });
+            expect(world.started[0]?.[1]).toEqual({ copiesSession: { recap: { maxSeedChars: 9000, copies: { sessionId: 'session-1', upToSeqInclusive: 4,
+                sessionKeyDigest: digestScopedSessionKey('session-1', createSessionDataKeyFixture()) } }, ownerMetadata: {
+                forkV1: { v: 1, parentSessionId: 'session-1', parentCutoffSeqInclusive: 4, createdAtMs: expect.any(Number), strategy: 'replay', requestId: 'request-1' },
+                forkInitialPromptV1: { v: 1, createdAtMs: expect.any(Number), text: 'Say it shorter', sourceMessageId: 'message-5' } } } });
+        });
+
+        it('starts empty from the first message', async () => {
+            const world = sessionWorld(ben);
+            await world.move(BENS, { copy: { upToSeqInclusive: 0, firstPrompt: true, draft: { text: 'Hello', sourceMessageId: 'message-1' } } });
+            expect(world.started[0]?.[1]).toMatchObject({ copiesSession: { ownerMetadata: { forkV1: { strategy: 'first_prompt', parentCutoffSeqInclusive: 0 } } } });
+            expect(world.started[0]?.[1]).not.toHaveProperty('copiesSession.recap');
+        });
+
+        it('passes the computer\u2019s refusal on, and is not the way for a Session that is not encrypted', async () => {
+            const refused = { ok: false as const, errorCode: 'context_unavailable', errorMessage: 'Try again.' };
+            const copy = { upToSeqInclusive: 4, firstPrompt: false };
+            expect(await sessionWorld(ben).move(BENS, { copy, startThere: async () => refused })).toEqual(refused);
+            expect(await sessionWorld(ben, { encryptionMode: 'plain' }).move(BENS, { copy })).toBeNull();
+        });
     });
 });

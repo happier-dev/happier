@@ -1,3 +1,4 @@
+import type { Metadata } from '@/sync/domains/state/storageTypes';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -643,6 +644,14 @@ export type MovedSessionStart = Readonly<{
     leave(): Promise<ActionExecuteFailure | null>;
 }>;
 
+/** An encrypted start of a new Session that goes on from a copy of this person's other Session there. It gets its own id and key. */
+export type CopiedSessionStart = Readonly<{
+    /** Absent when the copy starts before the first message: then there is nothing to go on from. */
+    recap?: NonNullable<RestrictedSessionStartValuesV1['recap']>;
+    /** Where the copy comes from, for its person's own devices alone. */
+    ownerMetadata: Pick<Metadata, 'forkV1' | 'forkInitialPromptV1'>;
+}>;
+
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
     account: LazyActionAccountContext;
     accountMode: 'plain' | 'e2ee';
@@ -661,6 +670,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     movesSession?: MovedSessionStart;
+    copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     /** The Discussion of the Run a new round continues; its request names only the Run. */
@@ -914,7 +924,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Another person's computer holds none of this person's sign-ins, and neither does their own Restricted one.
     const foreignSessionSpawn = custody?.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
-    if (params.movesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
+    if ((params.movesSession || params.copiesSession) && !encryptedRestrictedSpawn) return failure('target_unavailable');
     const encryptedForeignReview = foreignGuest && custody.accountMode === 'e2ee' && binding.actionId === 'review.start';
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
@@ -1011,7 +1021,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         account.assertCurrent();
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
-        restrictedStartValues = params.movesSession ? { ...prepared.startValues, recap: params.movesSession.recap } : prepared.startValues;
+        const recap = (params.movesSession ?? params.copiesSession)?.recap;
+        restrictedStartValues = recap ? { ...prepared.startValues, recap } : prepared.startValues;
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         startProject = prepared.startProject;
@@ -1333,7 +1344,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (!contentRoot) return failure('requester_account_material_unavailable');
                     const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, spawnInput),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
-                        ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}) } });
+                        ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),
+                        ...params.copiesSession?.ownerMetadata } });
                     if (!projection.ok) return failure('invalid_parameters');
                     const sealOwnKey = async (dataKey: Uint8Array) =>
                         sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes });
@@ -1816,6 +1828,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     movesSession?: MovedSessionStart;
+    copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
@@ -2068,6 +2081,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
         ...(params.movesSession ? { movesSession: params.movesSession } : {}),
+        ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
         ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
         // Open owns checkout effects; an untrusted post-dispatch response cannot
