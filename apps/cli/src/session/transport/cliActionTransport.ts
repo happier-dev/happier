@@ -2,6 +2,7 @@ import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistratio
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { SESSION_ROLLBACK_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
@@ -16,6 +17,9 @@ import { createCliBoundSessionMetadataReader } from '../actions/resolveCliAction
 import type { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { enqueueSessionOpenRequest, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
@@ -247,6 +251,10 @@ export function createCliSessionActionTransport(
       ? authorization.requestedAt : undefined;
     const automaticWake = input.effectActionId === 'session.user_action.answer' || input.effectActionId === 'session.message.send'
       || input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
+    // Answer, message and rewind may wake their lost host. Explicit Resume owns clearing Stop.
+    const executionAuthority = automaticWake ? 'account_automation' as const : input.executionAuthority ?? input.context?.authority;
+    const author = { ...(executionAuthority ? { executionAuthority } : {}),
+      ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
     const { requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     return await requestInactiveSessionResume({
       credentials: params.credentials,
@@ -254,10 +262,7 @@ export function createCliSessionActionTransport(
       localId: input.localId,
       rawSession: input.transport.rawSession,
       metadata,
-      // Answer, message and rewind may wake their lost host. Explicit Resume owns clearing Stop.
-      ...(automaticWake ? { executionAuthority: 'account_automation' as const }
-        : (input.executionAuthority ?? input.context?.authority) ? { executionAuthority: input.executionAuthority ?? input.context?.authority } : {}),
-      ...(!automaticWake && input.context ? { actionContext: input.context } : {}),
+      ...author,
       ...(explicitResumeRequestedAt !== undefined ? { explicitResumeRequestedAt } : {}),
       ...(resumeControls ? { incomingOptions: resumeControls,
         ...(input.resumeRequest?.initialGoal ? { initialGoal: input.resumeRequest.initialGoal } : {}),
@@ -275,6 +280,28 @@ export function createCliSessionActionTransport(
         effectActionId: input.effectActionId,
       }),
     });
+    // Someone else's Machine runs their Session without this sign-in, so its start waits at the Home, as a message would.
+    // A message is that request itself.
+    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
+      || params.machineActionDirectTargetTransport) return resumed;
+    const { sessionId, rawSession } = input.transport;
+    const machineId = normalizeStringValue(rawSession.machineId) ?? normalizeStringValue(metadata.machineId);
+    const intent = resolveSessionResumeControlIntent({ rawSession, metadata, ...author });
+    if (!machineId || intent !== 'person' && intent !== 'manager' && intent !== 'automatic') return resumed;
+    const requestId = normalizeStringValue(input.context?.actionRequestId) ?? randomUUID();
+    const signal = input.signal ? { signal: input.signal } : {};
+    const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
+    const preparation = await prepareOriginalAccountPendingSessionResume({ credentials: params.credentials, sessionId,
+      machineId, requestId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      personStopHeld: readSessionStopHoldCauseV1(metadata) !== null,
+      ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+      ...(executionAuthority ? { authority: executionAuthority } : {}), ...signal }).catch(() => null);
+    input.signal?.throwIfAborted();
+    if (!preparation || typeof preparation !== 'object' || !('errorCode' in preparation)
+      || !isActionRefusedWithoutRequesterSignInV1(preparation)) return resumed;
+    const request = { token: params.credentials.token, sessionId, localId: requestId, ...signal };
+    await enqueueSessionOpenRequest({ crypto: input.transport, ...request });
+    return input.waitForReady ? await waitForRequestedSessionStart(request) : { ok: true };
   };
 
   const callSessionRpcForTransport = async (

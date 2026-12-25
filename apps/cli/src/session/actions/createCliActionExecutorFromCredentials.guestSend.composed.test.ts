@@ -27,6 +27,7 @@ it.each(['plain', 'e2ee'] as const)(
   'lets a paired computer send to its person’s own Session on someone else’s Machine and read the answer (%s Account)', async mode => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine';
+      const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
       const material = { type: 'legacy' as const, secret };
@@ -54,10 +55,28 @@ it.each(['plain', 'e2ee'] as const)(
       const unexpected: string[] = [];
       const waiting: unknown[] = [];
       const signedActions: string[] = [];
+      // What the owner's computer does with a start that waits at the Home, and the Session calls that reach it.
+      let ownerComputer: 'away' | 'starts' | 'startsDuringCut' | 'refuses' = 'away';
+      let homeCut = false;
+      let queued: string[] = [];
+      const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
+      const routed: Array<{ method: unknown; hostUp: boolean }> = [];
+      const answerStart = (requestId: string) => {
+        homeCut = ownerComputer === 'startsDuringCut';
+        if (ownerComputer !== 'refuses') { queued = []; session.active = true; } else Object.assign(session, {
+          pendingActivationAuthorization: { status: 'failed', requestId, requestedAt: 1, failureCode: 'runtime_start_failed' },
+          pendingActivationFailureDetails: { reason: 'session-directory-missing' } });
+        for (const socket of sockets) socket.trigger('update', { id: 'pending-update', seq: 1, createdAt: 1, body: { t: 'pending-changed',
+          sid: sessionId, pendingVersion: 1, pendingCount: queued.length, pendingBlockedCount: 0 } });
+        if (homeCut) setTimeout(() => { homeCut = false; for (const socket of [...sockets]) socket.trigger('disconnect', 'transport close'); }, 50);
+      };
       const notFound = (message: string) => Object.assign(new AxiosError(message), { response: { status: 404, data: { error: message } } });
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
+        if (homeCut) throw new AxiosError('socket hang up', 'ECONNRESET');
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+        if (pathname === `/v2/sessions/${ownSessionId}`) return { status: 200, data: { session: {
+          ...session, id: ownSessionId, active: true } } };
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
@@ -78,10 +97,11 @@ it.each(['plain', 'e2ee'] as const)(
               transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } } } };
         }
         if (pathname === `${inputPath}/reply`) return { status: 200, data: { v: 1, status: 'available', progress: progress() } };
-        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: [] } };
+        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: queued.map(id => ({ localId: id, status: 'queued' })) } };
         if (pathname === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [
           row(answerId, 2, { role: 'agent', content: { type: 'text', text: 'The answer' } })] } };
         if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+        if (pathname === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false } };
         unexpected.push(`GET ${pathname}`);
         throw notFound('not found');
       });
@@ -95,6 +115,11 @@ it.each(['plain', 'e2ee'] as const)(
         if (pathname === `/v2/sessions/${sessionId}/pending`) {
           accepted = true;
           waiting.push(body);
+          const requestId = String(Reflect.get(Object(body), 'localId'));
+          if (Reflect.get(Object(body), 'resumeWhenAvailable')) {
+            queued = [requestId];
+            if (ownerComputer !== 'away') setTimeout(answerStart, 20, requestId);
+          }
           return { status: 200, data: { didWrite: true, terminal: false } };
         }
         if (pathname === `${inputPath}/reply`) {
@@ -105,8 +130,20 @@ it.each(['plain', 'e2ee'] as const)(
         throw notFound('not found');
       });
       vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
-      network.connect = () => createApiSessionSocketStub();
-      const actionsSettings = normalizeActionsSettingsV1({ v: 1 });
+      const answerCall = (event: string, payload: unknown) => {
+        if (event !== 'rpc-call') return { ok: true };
+        routed.push({ method: Reflect.get(Object(payload), 'method'), hostUp: session.active });
+        return { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' };
+      };
+      network.connect = () => {
+        const socket = createApiSessionSocketStub({ emitWithAck: answerCall, emit: (event, [payload, reply]) => {
+          if (typeof reply === 'function') reply(answerCall(event, payload));
+        } });
+        sockets.add(socket);
+        return socket;
+      };
+      // The guest lets their Agent resume a Run without asking.
+      const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'execution.run.ensure': ['agent'] } });
       const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
         serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
         actionsSettingsProvider: { getActionsSettings: () => actionsSettings,
@@ -120,6 +157,8 @@ it.each(['plain', 'e2ee'] as const)(
       expect.soft(read, seen).toMatchObject({ ok: true, result: { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'The answer' } } });
       // Work on that Machine itself stays refused.
       expect.soft(goal, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+      // A person's own message is not automated input.
+      expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), seen).toEqual([undefined]);
       // The Session stopped. A message starts it again, and so does Resume, which waits at the Home without one.
       session.active = false;
       waiting.length = 0;
@@ -138,6 +177,59 @@ it.each(['plain', 'e2ee'] as const)(
         expect.objectContaining({ localId: 'next-input', opened: expect.objectContaining({ role: 'user' }) }),
         expect.objectContaining({ localId: 'resume-request', resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 }),
       ]);
+
+      // Work in that Session starts it the same way and goes on once its host is up. The guest's Agent does as its person.
+      const person = { surface: 'cli', authority: 'present_user' } as const;
+      const agent = { surface: 'agent', authority: 'account_automation', defaultSessionId: ownSessionId,
+        actionCaller: { kind: 'session', sessionId: ownSessionId, starterDepth: 0, turnDepth: 1 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } } as const;
+      const resumeRun = ['execution.run.ensure', { sessionId, runId: 'guest-run', resume: true }] as const;
+      const work = [
+        ['person resumes a Run', ...resumeRun, person],
+        ['Agent resumes a Run', ...resumeRun, agent],
+        ['person starts a Run', 'execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look', permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }, person],
+      ] as const;
+      const stopSession = (computer: typeof ownerComputer) => {
+        Object.assign(session, { active: false, rollbackEligibleTurnStarts: [1], pendingActivationAuthorization: undefined, pendingActivationFailureDetails: undefined });
+        ownerComputer = computer;
+        queued = []; waiting.length = 0; routed.length = 0;
+      };
+      for (const [name, actionId, input, context] of work) {
+        stopSession('starts');
+        const answer = await executor.execute(actionId, input, context);
+        const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected })}`;
+        expect.soft(waiting.map(readEntry), facts).toEqual([
+          expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
+        expect.soft(routed.filter(call => call.method === `${sessionId}:${actionId}`), facts).toEqual([
+          { method: `${sessionId}:${actionId}`, hostUp: true }]);
+      }
+      // A short cut of the connection just as the Session starts is not an answer; the wait goes on after it.
+      stopSession('startsDuringCut');
+      const afterCut = await executor.execute(...resumeRun, person);
+      expect.soft(routed.filter(call => call.method === `${sessionId}:execution.run.ensure`), JSON.stringify(afterCut)).toEqual([
+        { method: `${sessionId}:execution.run.ensure`, hostUp: true }]);
+      // Rewind is work on that Machine itself: it stays refused and starts nothing.
+      stopSession('starts');
+      const rewound = await executor.execute('session.rollback', { sessionId, target: { type: 'before_user_message', userMessageSeq: 1 } }, person);
+      expect.soft(rewound).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+      expect.soft([waiting, routed]).toEqual([[], []]);
+      // A refused start says so, and nothing is asked of a Session that isn't there.
+      stopSession('refuses');
+      const refused = await executor.execute(...resumeRun, person);
+      expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'resume_failed' });
+      expect.soft(routed).toEqual([]);
+      // While the owner's computer is away the wait has no end of its own; the person ends it.
+      stopSession('away');
+      const stopping = new AbortController();
+      const stopped = executor.execute(...resumeRun, { ...person, signal: stopping.signal }).then(value => value, (error: unknown) => error);
+      await vi.waitFor(() => expect(waiting).toHaveLength(1));
+      const meanwhile = await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 200, 'still waiting'))]);
+      expect(meanwhile, JSON.stringify(meanwhile)).toBe('still waiting');
+      stopping.abort();
+      expect(await stopped).not.toMatchObject({ ok: true });
+      expect.soft(routed).toEqual([]);
       expect.soft(signedActions, seen).toEqual([]);
     });
   }, 30_000);

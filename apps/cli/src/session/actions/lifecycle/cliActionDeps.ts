@@ -16,10 +16,6 @@ import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/ac
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { enqueueSessionOpenRequest } from '@/session/services/enqueueSessionOpenRequest';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -64,30 +60,6 @@ export function createCliSessionLifecycleActionDeps(
     resumeInactiveSessionTransport: CliSessionActionTransport['resumeInactiveSessionTransport'];
   }>,
 ): FamilyActionDeps {
-  /** Someone else's Machine runs their Session without this sign-in, so their Resume waits at the Home, as a message would. */
-  const waitsForSessionStart = async ({ transport, resumed, context, actionRequestId, signal }: Readonly<{
-    transport: ResolvedSessionTransport; resumed: Extract<InactiveSessionResumeResult, { ok: false }>;
-    context?: ActionExecutorContext; actionRequestId?: string | null; signal?: AbortSignal;
-  }>): Promise<boolean> => {
-    const metadata = readTransportSessionOwnerMetadata(transport);
-    const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
-    const intent = resolveSessionResumeControlIntent({ rawSession: transport.rawSession, metadata, ...(context ? { actionContext: context } : {}) });
-    if (!params.credentials || !machineId || params.machineActionDirectTargetTransport || resumed.effectAttempted === true
-      || intent !== 'person' && intent !== 'manager' && intent !== 'automatic') return false;
-    const localId = normalizeStringValue(actionRequestId) ?? randomUUID();
-    const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
-    const preparation = await prepareOriginalAccountPendingSessionResume({ credentials: params.credentials, sessionId: transport.sessionId,
-      machineId, requestId: localId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-      personStopHeld: readSessionStopHoldCauseV1(metadata) !== null,
-      ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
-      ...(context?.authority ? { authority: context.authority } : {}), ...(signal ? { signal } : {}) }).catch(() => null);
-    signal?.throwIfAborted();
-    if (!preparation || typeof preparation !== 'object' || !('errorCode' in preparation)
-      || !isActionRefusedWithoutRequesterSignInV1(preparation)) return false;
-    await enqueueSessionOpenRequest({ crypto: transport, token: params.credentials.token, sessionId: transport.sessionId, localId,
-      ...(signal ? { signal } : {}) });
-    return true;
-  };
   return {
     sessionDelete: async ({ input, context, deleteFromHome }) => {
       if (!params.credentials) return notSupported();
@@ -175,10 +147,6 @@ export function createCliSessionLifecycleActionDeps(
           ? { approvedNewDirectoryCreation: true } : {}),
         ...(signal ? { signal } : {}),
       });
-      if (!resumed.ok && !resumeRequest && await waitsForSessionStart({ transport, resumed, context, actionRequestId, signal })) {
-        return { ok: true, status: 'opened', sessionId: transport.sessionId, serverId: exactServerId,
-          address: { serverId: exactServerId, sessionId: transport.sessionId } };
-      }
       return resumed.ok
         ? {
             ok: true,
