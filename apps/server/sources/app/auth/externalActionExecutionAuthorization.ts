@@ -4111,7 +4111,7 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
         && (url.pathname === '/v1/account/authoring-memory' || url.pathname === '/v1/machines');
     if (method !== 'POST') return false;
     return url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` || url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
-        || getActionSpec(actionId).sideEffectClass === 'write' && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
+        || getActionSpec(actionId).sideEffectClass !== 'read' && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
 }
 
 /** A Session-list body names its Sessions and its own op's single-entity request; any other op is not this Action. */
