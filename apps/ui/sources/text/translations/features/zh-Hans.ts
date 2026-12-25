@@ -24677,6 +24677,7 @@ const legacyTranslations = { zhHans: {
         changeUnavailable: "暂时无法在这里更改此自动化。它会继续按原样运行。",
         conversionBoundary: '此更改后仅在运行 Happier 0.3 或更新版本的机器上执行。',
         reviewRequired: '需要你审核',
+        reviewReason: '请重新保存：加密已关闭',
         reviewConversionNotice: '保存后，工作流将以非端到端加密方式存储，并恢复其已启用的触发器。会话仍保持端到端加密。',
         channelReplyRefusal: '此工作流有无法转移的频道回复绑定。尚未转换，原设置和你的编辑均保留。',
         notAvailable: '此工作流已不可用。',

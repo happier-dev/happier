@@ -24737,6 +24737,7 @@ const legacyTranslations = { ja: {
         changeUnavailable: "この自動化はまだここでは変更できません。そのまま動き続けます。",
         conversionBoundary: 'この変更後は Happier 0.3 以降のマシンでのみ実行されます。',
         reviewRequired: '確認が必要です',
+        reviewReason: 'もう一度保存してください：暗号化はオフです',
         reviewConversionNotice: '保存するとワークフローはエンドツーエンド暗号化なしで保存され、有効なトリガーが再開されます。セッションのエンドツーエンド暗号化は維持されます。',
         channelReplyRefusal: '引き継げないチャンネル返信の紐付けがあります。変換されておらず、設定と編集中の内容は保持されています。',
         notAvailable: 'このワークフローは利用できなくなりました。',

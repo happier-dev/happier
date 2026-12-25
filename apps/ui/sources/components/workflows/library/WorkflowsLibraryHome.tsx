@@ -659,10 +659,10 @@ function useLibraryAnatomy(
                 queuedRunId={facts.queuedRunId} testID={`workflows-home:row:${row.key}:state`} />;
         },
         // A list row ends with its recent runs; a narrow table falls back to list rows, so it keeps the same end (the table
-        // itself never draws a list fact, and a card draws the strip in its own foot).
+        // itself never draws a list fact, and a card draws the strip in its own foot). Why a row can't run comes first.
         ...(presentation === 'grid' ? {} : {
-            listFact: (row: LibraryRow) => rowDetails.recentRuns
-                ? <WorkflowRunStripView testID={`workflows-home:row:${row.key}:strip`} strip={readFacts(row).strip} /> : null,
+            listFact: (row: LibraryRow) => readLibraryRowReason(row) ?? (rowDetails.recentRuns
+                ? <WorkflowRunStripView testID={`workflows-home:row:${row.key}:strip`} strip={readFacts(row).strip} /> : null),
         }),
         // The marks end a list row's title line; a card draws them in its own foot.
         ...(table ? { fields } : presentation === 'grid' ? {} : {
@@ -692,7 +692,7 @@ function useLibraryAnatomy(
 
 /** Why a row can't run as it is: a legacy Account trigger to review, or a saved definition that can't be read. */
 function readLibraryRowReason(row: LibraryRow): string | null {
-    if (isAccountRow(row)) return isAccountWorkflowReviewRequired(row) ? t('workflows.triggers.legacy.reviewRequired') : null;
+    if (isAccountRow(row)) return isAccountWorkflowReviewRequired(row) ? t('workflows.triggers.legacy.reviewReason') : null;
     if (row.group === 'fromPlugins') return null;
     return row.definition.contentStatus === 'unavailable'
         ? formatWorkflowDefinitionContentUnavailableReason(row.definition.contentUnavailableReason) : null;

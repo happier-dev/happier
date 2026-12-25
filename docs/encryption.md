@@ -1090,7 +1090,8 @@ encrypted trigger definitions and opaque predecessor Run summaries retain their
 existing locked/plain-Account reader rules.
 
 In current 0.3 development source, a retained encrypted Automation bound to an
-E2EE Session on a now-plain Account is paused and listed as **Needs your review**.
+E2EE Session on a now-plain Account is paused and listed with
+**Save again: encryption is off**.
 An ordinary list read may pause it, but never opens or replaces its ciphertext.
 Opening the row deliberately uses that device's authenticated retained-Session
 key path to prepare an in-memory Workflow draft. The draft is not published into

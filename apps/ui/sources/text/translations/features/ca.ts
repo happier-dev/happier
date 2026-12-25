@@ -24818,6 +24818,7 @@ const legacyTranslations = { ca: {
         changeUnavailable: "Aquesta automatització encara no es pot canviar aquí. Continua funcionant igual.",
         conversionBoundary: 'Després d’aquest canvi només s’executa en màquines amb Happier 0.3 o posterior.',
         reviewRequired: 'Cal que ho revisis',
+        reviewReason: 'Torna a desar: xifratge desactivat',
         reviewConversionNotice: 'En desar, el workflow es guarda sense xifratge d’extrem a extrem i es reprenen els activadors habilitats. La sessió continua xifrada d’extrem a extrem.',
         channelReplyRefusal: 'Aquest flux de treball té un vincle de resposta a un canal que no es pot transferir. No s’ha convertit; els ajustos i els teus canvis es conserven.',
         notAvailable: 'Aquest flux de treball ja no està disponible.',

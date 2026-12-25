@@ -24740,6 +24740,7 @@ const legacyTranslations = { es: {
         changeUnavailable: "Esta automatización aún no se puede cambiar aquí. Sigue funcionando igual.",
         conversionBoundary: 'Después de este cambio solo se ejecuta en máquinas con Happier 0.3 o posterior.',
         reviewRequired: 'Necesita tu revisión',
+        reviewReason: 'Guarda de nuevo: cifrado desactivado',
         reviewConversionNotice: 'Al guardar, el workflow se almacena sin cifrado de extremo a extremo y se reanudan sus activadores habilitados. La sesión sigue cifrada de extremo a extremo.',
         channelReplyRefusal: 'Este flujo de trabajo tiene un vínculo de respuesta a un canal que no se puede transferir. No se convirtió; sus ajustes y tus cambios siguen intactos.',
         notAvailable: 'Este flujo de trabajo ya no está disponible.',

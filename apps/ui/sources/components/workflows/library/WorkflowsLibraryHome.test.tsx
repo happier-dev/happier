@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -1731,6 +1732,42 @@ describe('workflow library page anatomy', () => {
         await vi.waitFor(() => expect(screen.findByTestId('workflows-home:row:account-trigger:digest')).not.toBeNull());
         // The rows' own Library section is the only one: no second titled placeholder section above it.
         expect(screen.findHostByTestId('workflows-home:collection:skeleton-row')).toBeNull();
+    });
+    it('says why a 0.2 schedule for a still encrypted Session waits after encryption was turned off', async () => {
+        const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const detail = AutomationDefinitionDetailSchema.parse({
+            id: 'old-schedule', name: 'Scheduled message', description: null, enabled: true, templateVersion: 1,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: 'existingSession', existingSessionId: 'session-old',
+            lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            triggers: [{ id: 't1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } }],
+        });
+        const { templateCiphertext: _template, triggers, ...listItem } = detail;
+        const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) }], nextCursor: null });
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+                const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
+                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail], nextCursor: null });
+            }
+            return url.pathname === '/v3/automations' ? Response.json(list) : undefined;
+        };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Scheduled message'));
+        // A page too narrow for the table draws list rows, which say it too.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.triggers.legacy.reviewReason'));
+        await reportCollectionLayout(screen, 'workflows-home:collection', { width: 1440, height: 900 });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.destination.columns.trigger'));
+        expect(screen.getTextContent()).toContain('workflows.triggers.legacy.reviewReason');
     });
     it('presents the private Account View title, available fallback, and previous Cloud schedule names in the Library', async () => {
         const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =

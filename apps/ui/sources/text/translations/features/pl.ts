@@ -24829,6 +24829,7 @@ const legacyTranslations = { pl: {
         changeUnavailable: "Tej automatyzacji nie można jeszcze tutaj zmienić. Działa bez zmian.",
         conversionBoundary: 'Po tej zmianie działa tylko na maszynach z Happier 0.3 lub nowszym.',
         reviewRequired: 'Wymaga sprawdzenia',
+        reviewReason: 'Zapisz ponownie: szyfrowanie wyłączone',
         reviewConversionNotice: 'Zapisanie przechowuje workflow bez szyfrowania end-to-end i wznawia jego włączone wyzwalacze. Sesja pozostaje zaszyfrowana end-to-end.',
         channelReplyRefusal: 'Ten przepływ pracy ma powiązanie odpowiedzi z kanałem, którego nie można przenieść. Nie został przekształcony; ustawienia i twoje zmiany pozostają bez zmian.',
         notAvailable: 'Ten przepływ pracy nie jest już dostępny.',

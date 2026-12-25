@@ -11635,7 +11635,7 @@ A plain Account's encrypted template bound to a retained Session instead pauses
 recipe-free, retaining the exact ciphertext. Its projection is
 `legacy: { editable: false, reason: 'created_in_0_2', lockedReason: 'review_required' }`, with unavailable
 execution health; ordinary reads neither request its key nor decrypt its private
-content. The UI shows “Needs your review” using the existing attention treatment.
+content. The UI shows “Save again: encryption is off” using the existing attention treatment.
 A present user opening the row requests a deliberate review through the
 authenticated retained-Session/historical-material path. Its decrypted draft stays
 local to the popover, not in the shared trigger store. Opening changes no private

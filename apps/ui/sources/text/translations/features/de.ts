@@ -24317,6 +24317,7 @@ const legacyTranslations = { de: {
         changeUnavailable: "Diese Automatisierung kann hier noch nicht geändert werden. Sie läuft unverändert weiter.",
         conversionBoundary: 'Nach dieser Änderung läuft sie nur auf Rechnern mit Happier 0.3 oder neuer.',
         reviewRequired: 'Bitte prüfen',
+        reviewReason: 'Neu speichern: Verschlüsselung aus',
         reviewConversionNotice: 'Beim Speichern wird dieser Workflow ohne Ende-zu-Ende-Verschlüsselung gespeichert und seine aktivierten Auslöser werden fortgesetzt. Die Session bleibt Ende-zu-Ende-verschlüsselt.',
         channelReplyRefusal: 'Dieser Workflow hat eine Kanal-Antwortbindung, die nicht übernommen werden kann. Sie wurde nicht umgewandelt; ihre Einstellungen und deine Änderungen bleiben erhalten.',
         notAvailable: 'Dieser Workflow ist nicht mehr verfügbar.',

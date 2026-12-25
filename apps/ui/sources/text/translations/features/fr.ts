@@ -24878,6 +24878,7 @@ const legacyTranslations = { fr: {
         changeUnavailable: "Cette automatisation ne peut pas encore être modifiée ici. Elle continue de fonctionner telle quelle.",
         conversionBoundary: 'Après cette modification, elle ne fonctionne que sur les machines avec Happier 0.3 ou ultérieur.',
         reviewRequired: 'À vérifier',
+        reviewReason: 'Réenregistre : chiffrement désactivé',
         reviewConversionNotice: 'En enregistrant, tu stockes ce workflow sans chiffrement de bout en bout et tu relances ses déclencheurs activés. La session reste chiffrée de bout en bout.',
         channelReplyRefusal: 'Ce workflow a une liaison de réponse à un canal qui ne peut pas être transférée. Il n’a pas été converti ; ses réglages et tes modifications sont conservés.',
         notAvailable: 'Ce workflow n’est plus disponible.',

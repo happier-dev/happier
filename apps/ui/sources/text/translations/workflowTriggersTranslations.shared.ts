@@ -812,6 +812,8 @@ export const legacyTranslationsEnglish = { en: {
         changeUnavailable: "This automation can't be changed here yet. It keeps running as it is.",
         conversionBoundary: 'After this change it runs only on machines with Happier 0.3 or later.',
         reviewRequired: 'Needs your review',
+        // Only a 0.2 schedule sealed before encryption was turned off waits like this.
+        reviewReason: 'Save again: encryption is off',
         reviewConversionNotice: 'Saving stores this workflow without end-to-end encryption and resumes its enabled triggers. The session stays end-to-end encrypted.',
         channelReplyRefusal: 'This workflow replies in a channel, which a converted workflow cannot do yet. It keeps running as it is. Your changes are still here.',
         notAvailable: 'This Workflow is no longer available.',

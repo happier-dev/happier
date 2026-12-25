@@ -24697,6 +24697,7 @@ const legacyTranslations = { zhHant: {
         changeUnavailable: "暫時無法在這裡變更此自動化。它會繼續按原樣執行。",
         conversionBoundary: '此變更後僅在執行 Happier 0.3 或更新版本的機器上執行。',
         reviewRequired: '需要你審核',
+        reviewReason: '請重新儲存：加密已關閉',
         reviewConversionNotice: '儲存後，工作流程將以非端對端加密方式儲存，並恢復其已啟用的觸發器。工作階段仍保持端對端加密。',
         channelReplyRefusal: '此工作流程有無法轉移的頻道回覆綁定。尚未轉換，原設定和你的編輯均保留。',
         notAvailable: '此工作流程已無法使用。',

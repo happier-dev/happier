@@ -24786,6 +24786,7 @@ const legacyTranslations = { pt: {
         changeUnavailable: "Esta automação ainda não pode ser alterada aqui. Continua funcionando como está.",
         conversionBoundary: 'Após esta alteração, ela só funciona em máquinas com Happier 0.3 ou posterior.',
         reviewRequired: 'Precisa da sua revisão',
+        reviewReason: 'Salve de novo: criptografia desativada',
         reviewConversionNotice: 'Ao salvar, o workflow é armazenado sem criptografia de ponta a ponta e seus gatilhos habilitados são retomados. A sessão continua criptografada de ponta a ponta.',
         channelReplyRefusal: 'Este fluxo de trabalho tem um vínculo de resposta a um canal que não pode ser transferido. Não foi convertido; suas configurações e suas alterações continuam intactas.',
         notAvailable: 'Este fluxo de trabalho não está mais disponível.',
