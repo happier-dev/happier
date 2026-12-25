@@ -28,7 +28,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { selectDeploymentSingleDataMachineV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
 
-import { deploymentActionRefusalRemedy, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentEnvironmentRowState } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentStrategyLabel, deploymentEnvironmentRowState } from './deploymentPresentation';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { deploymentStepCaption } from './DeploymentStepStrip';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -243,11 +243,11 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
       // Environment runs nothing: it never needs the person, and its state says when it went.
       const latest = removed ? null : deploymentEnvironmentRowState(item);
       // Compose and runtime Machine names belong to native runtime membership, never to its controller.
-      const compose = runtimeTargetLink?.targetKind === 'ownServer' ? t('projects.deployments.compose') : null;
+      const strategy = runtimeTargetLink?.targetKind === 'ownServer' ? deploymentStrategyLabel(item.railpack === true) : null;
       const platform = runtimeTargetLink?.source.kind === 'plugin' ? platformTitle(runtimeTargetLink.source) : null;
       const intended = item.intendedPlatform ? platformTitle({ contribution: item.intendedPlatform }) : null;
       const runsOn = platform ?? machine ?? intended;
-      const where = (platform ?? intended ?? [machine, compose].filter(Boolean).join(' · ')) || undefined;
+      const where = (platform ?? intended ?? [machine, strategy].filter(Boolean).join(' · ')) || undefined;
       // While a deploy works, the step it waits on speaks: that step's own glyph, then "Deploying · Build · 48s".
       // A glyph for every step is too fine to read at row size (lab d1 keeps the full strip for wider boxes).
       const working = currentDeployment && (currentDeployment.state === 'queued' || currentDeployment.state === 'running')
@@ -276,8 +276,8 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
           title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
         catalog: scope && item.catalogTemplate ? { scope, pin: item.catalogTemplate } : null,
         unlinked: !runtimeTargetLink && !environment.runtimeTargetLinkId,
-        /** How it runs on a Machine target ("Compose"); a platform names itself in Runs on. */
-        runtimeKind: compose,
+        /** How it runs on a Machine target ("Compose" or "Railpack"); a platform names itself in Runs on. */
+        runtimeKind: strategy,
         /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */
         where: where ?? null,
         /** The address it serves at (the collection's resolved live address); null when none or not known. */

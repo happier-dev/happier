@@ -39,6 +39,7 @@ const executeMock = vi.hoisted(() =>
         actionId: 'workflow.run.start';
         input: unknown;
         target: NonNullable<ExternalActionRequestEnvelopeV1['target']>;
+        confirmed: boolean;
       }>,
     ) => Promise<unknown>
   >(),
@@ -289,6 +290,28 @@ describe('useWorkflowRunNowController', () => {
       expect(run).toBeUndefined();
       expect(hook.getCurrent().refusal).not.toBeNull();
     }
+  });
+  it('starts at once when the sheet that pressed Start already showed what will happen', async () => {
+    // The receiving Machine asks only while the press does not say that the person already confirmed.
+    executeMock.mockImplementation(async ({ input, confirmed }) => confirmed ? admitted('created') : { ok: false,
+      errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+      details: { reviewDigest: 'MSCiAiJh1KrPkLmLYAEwdx9rcQxLEgmAQPyiZmgnvfU', review: { actionArgs: input,
+        preview: { actionId: 'workflow.run.start', actionArgs: input, summary: 'Start workflow Run.' } } } });
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { access } = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
+    homes.answer(homeA, 'GET /v1/machines/machine-1/access', { body: { machineId: 'machine-1', custodian: access!.custodian, access,
+      canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    let settled = false;
+    await act(async () => {
+      void hook.getCurrent().runNow({ runId: RUN_ID, refusal: 'inline', prepareRequest: async () => ({ source, confirmed: true,
+        project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } }) }).then(() => { settled = true; });
+    });
+    await vi.waitFor(() => expect(settled || modals.some(entry => entry.type === 'custom')).toBe(true));
+    expect(modals.filter(entry => entry.type === 'custom')).toEqual([]);
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)]?.id).toBe(RUN_ID);
   });
   it('one Start only renders its own intent while preserving the admitted Run', async () => {
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
@@ -784,8 +807,8 @@ describe('useWorkflowRunNowController', () => {
       machineId: 'machine-1',
       actionId: 'workflow.run.start',
       tokenEpoch: 0,
-      execute: (input, { target }) =>
-        executeMock({ actionId: 'workflow.run.start', input, target }),
+      execute: (input, { target, invocation }) =>
+        executeMock({ actionId: 'workflow.run.start', input, target, confirmed: invocation?.presentUserConfirmation !== undefined }),
       failure: (result) => {
         const parsed = ActionExecuteFailureSchema.safeParse(result);
         return parsed.success ? parsed.data : null;
@@ -1138,6 +1161,7 @@ describe('useWorkflowRunNowController', () => {
     });
 
     expect(executeMock.mock.calls[0]?.[0]).toEqual({
+      confirmed: false,
       actionId: 'workflow.run.start',
       input: { runId: RUN_ID, source },
       target: {

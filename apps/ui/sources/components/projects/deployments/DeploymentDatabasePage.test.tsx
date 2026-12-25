@@ -553,7 +553,7 @@ async function renderDatabase(
       })
     : plain;
 
-  const effects: Array<{ actionId: string; input: Record<string, unknown> }> =
+  const effects: Array<{ actionId: string; input: Record<string, unknown>; confirmed?: boolean }> =
     [];
   if (input.readDatabaseAutomations) {
     homes.answer(serverId, 'POST /v3/automations/query', {
@@ -742,9 +742,9 @@ async function renderDatabase(
         const code = result && typeof result === 'object' ? Reflect.get(result, 'errorCode') : null;
         return typeof code === 'string' ? { errorCode: code, error: code } : null;
       },
-      execute: raw => {
+      execute: (raw, { invocation }) => {
         const operand = WorkflowRunStartRequestV1Schema.parse(raw);
-        effects.push({ actionId: 'workflow.run.start', input: operand });
+        effects.push({ actionId: 'workflow.run.start', input: operand, confirmed: invocation?.presentUserConfirmation !== undefined });
         if (input.refuseWorkflowStart) return { errorCode: 'machine_unavailable' };
         return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: operand.runId, machineId,
           ownerAccountId: 'account-owner', origin: { kind: 'direct' } }) };
@@ -3124,7 +3124,10 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(expandedText.split('DB_PASSWORD')).toHaveLength(dbPasswordBefore);
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
-      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
+      const start = view.effects.find(effect => effect.actionId === 'workflow.run.start');
+      // The sheet's own review was the question, so the Machine is told the person already confirmed.
+      expect(start?.confirmed).toBe(true);
+      const started = start?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
       expect(started.inputs?.connect?.bindings?.set).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'database', via: 'auto' } }),
         expect.objectContaining({ name: 'DB_USER', source: { kind: 'value', value: 'happier' } }),

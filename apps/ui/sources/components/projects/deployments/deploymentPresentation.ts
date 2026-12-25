@@ -570,6 +570,11 @@ export function deploymentDefinitionLabel(
   return content.definition.kind === 'stored' ? null : content.definition.compose?.path ?? null;
 }
 
+/** How an Environment runs on a Machine, in the one word its page and every row say. */
+export function deploymentStrategyLabel(railpack: boolean): string {
+  return railpack ? 'Railpack' : t('projects.deployments.compose');
+}
+
 /** Whether this Environment can configure PR previews, and whether its template is enabled. */
 export function deploymentPreviewAvailability(
   detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'content'>,

@@ -85,6 +85,8 @@ export type WorkflowRunNowRequest = Readonly<{
     reviewedDefinition?: WorkflowDefinitionV1;
     /** Keep a full Test run in the editor even when its admission is resumed after navigation. */
     editorTestRun?: true;
+    /** The pressing sheet showed what this Run will do, so its press is the confirmation of this exact start. */
+    confirmed?: true;
     /**
      * The invoking session, stamped as host context `defaultSessionId`: FIN's one origin producer
      * records it as the Run's `origin.originSessionId` (`origin_session` steps, result delivery).
@@ -193,6 +195,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
         } }),
     };
     return { input, context,
+        ...(request.confirmed === true ? { confirmed: true as const } : {}),
         ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
         ...(request.editorTestRun === true ? { editorTestRun: true as const } : {}) };
 }
@@ -401,6 +404,7 @@ async function startWorkflowRun(request: PreparedWorkflowRunNowRequest, accountL
             parseResult: parseWorkflowRunStartResult,
             fallbackMessage: 'Workflow run request failed',
             accountLifetime,
+            ...(request.confirmed === true ? { confirmed: true } : {}),
             ...(request.context === undefined ? {} : { context: request.context }),
         });
         return result;

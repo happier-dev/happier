@@ -122,6 +122,7 @@ import {
   readDeploymentRefusalRecovery,
   readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
+  deploymentStrategyLabel,
 } from './deploymentPresentation';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import {
@@ -814,7 +815,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       ...(props.project ? [{ key: 'project', text: props.project.name, testID: 'project-deployments.environment.project',
         accessibilityLabel: t('projects.deployments.overviewStatus.openProject', { project: props.project.name }),
         onPress: props.project.onOpen }] : []),
-      ...(ownServerHosted ? [{ key: 'strategy', text: railpack ? 'Railpack' : t('projects.deployments.compose') }] : []),
+      ...(ownServerHosted ? [{ key: 'strategy', text: deploymentStrategyLabel(railpack !== undefined) }] : []),
       ...(ownServerHosted && (railpack?.root ?? definition) ? [{ key: 'definition', text: railpack?.root ?? definition!, mono: true }] : []),
       // Overview's live row says the address once it serves; elsewhere the header still names where it is reached.
       ...(domainHost && !(liveUrl && tab === 'overview') ? [{ key: 'domain', text: domainHost, icon: 'globe' as const }] : []),

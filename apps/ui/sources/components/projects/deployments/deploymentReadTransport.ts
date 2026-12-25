@@ -1258,6 +1258,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                             ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
                                 ...(managedDataTargetLink ? { managedDataTargetLink } : {}) } : {}),
                         previewTemplateConfigured: opened.content.previewTemplate !== undefined,
+                        ...(opened.content.definition.kind === 'repository' && opened.content.definition.railpack
+                            ? { railpack: true as const } : {}),
                         ...(opened.content.template ? { catalogTemplate: opened.content.template.templateRef } : {}) } : {}),
                     liveVersionTitle: currentDeployment && runtimeTargetLink?.activeDeploymentId === currentDeployment.id
                         ? currentDeployment.title ?? null : null,

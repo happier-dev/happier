@@ -18,6 +18,8 @@ export function useDeploymentWorkflow(lifetime: ServerAccountScopeLifetime, proj
             return { source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
                 inputs: authored.inputs, reviewedDefinition: authored.definition,
                 executionTarget: { kind: 'detached_run' },
+                // Connect, Add a server and both Moves show what will happen on the sheet itself.
+                confirmed: true,
                 project: { machineId: controllerMachineId, directory: '~' },
             };
         },

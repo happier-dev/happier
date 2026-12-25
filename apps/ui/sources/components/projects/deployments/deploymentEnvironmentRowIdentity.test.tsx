@@ -61,6 +61,9 @@ it('names the runtime platform for healthy releases and previews without present
       title: 'Unlinked', intendedPlatform: { pluginId: plugin.manifest.id, localId: 'beta' } },
     { environment: createDeploymentEnvironmentHeaderV1({ id: 'legacy', controllerMachineId: 'controller', runtimeTargetLinkId: undefined }),
       title: 'Legacy unlinked' },
+    { environment: createDeploymentEnvironmentHeaderV1({ id: 'built', controllerMachineId: 'controller' }), title: 'Built', railpack: true,
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ targetKind: 'ownServer', machines: ['runtime'],
+        members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] }) },
   ];
   let rows: RowParts[] = [];
   function Consumer() {
@@ -75,7 +78,9 @@ it('names the runtime platform for healthy releases and previews without present
     expect(rows[1]?.subtitle).toBe('Beta runtime · preview.example.test');
     expect(rows[2]?.runsOn).toBe('Runtime server');
     expect(rows[2]?.subtitle).toBe('Runtime server · Native release');
+    expect(rows[2]?.where).toBe('Runtime server · Compose');
     expect(rows[3]?.runsOn).toBeNull();
+    expect(rows[5]?.where).toBe('Runtime server · Railpack');
     expect(screen.getTextContent()).not.toContain('Controller workstation');
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });

@@ -35,6 +35,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         managedDataTargetLink: z.optional(DeploymentTargetLinkHeaderV1Schema),
         /** Actual opened template configuration; omitted when the private Artifact is unavailable. */
         previewTemplateConfigured: z.optional(z.boolean()),
+        /** Its image is built by Railpack instead of Compose; omitted otherwise and while the content is unavailable. */
+        railpack: z.optional(z.literal(true)),
         /** The installed listing's pointer from private template provenance. Older readers omit the exact content reference. */
         catalogTemplate: z.optional(z.partial(DeploymentTemplateRefV1Schema, { ref: true })),
         /** Unknown unless the carried receipt is the runtime link's actual active deployment. */

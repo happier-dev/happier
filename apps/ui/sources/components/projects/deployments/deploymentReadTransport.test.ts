@@ -1459,7 +1459,8 @@ describe('deployment scoped read transport', () => {
         const writer = await captureLazyActionAccountContext(serverId);
         try {
             for (const [artifactId, kind, title, content] of [[environmentHeader.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, detail.content.name, detail.content],
-                [unlinked.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, detail.content.name, { ...detail.content, intendedPlatform }],
+                [unlinked.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, detail.content.name,
+                    { ...detail.content, intendedPlatform, definition: { kind: 'repository', ref: 'main', railpack: {} } }],
                 [targetHeader.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, '', detail.targetLinks[0]!.content],
                 [receiptHeader.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision A', receiptDetail.content],
                 [otherReceipt.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision B', receiptDetail.content]] as const) {
@@ -1527,7 +1528,7 @@ describe('deployment scoped read transport', () => {
         homes.answer(serverId, root, { body: { ok: true, items: [unlinked], runtimeTargetLinks: [], nextCursor: null } });
         const beforeUnlinked = homes.requests.length;
         expect(await transport.listEnvironments(scope, {}, options)).toMatchObject({ ok: true,
-            value: { items: [{ environment: unlinked, intendedPlatform, runtimeTargetLink: null }] } });
+            value: { items: [{ environment: unlinked, intendedPlatform, runtimeTargetLink: null, railpack: true }] } });
         expect(homes.requests.slice(beforeUnlinked).filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
         homes.answer(serverId, root, { body: { ok: true, items: [environmentHeader], currentDeployments: [receiptHeader], nextCursor: null } });
         // A saved trigger's Environment is named from the list the person can read, even when its detail is refused
