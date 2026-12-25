@@ -56,7 +56,7 @@ export function buildHappierToolsPromptAppendix(params: Readonly<{
   const codeModeGuidance = params.codeMode?.bootstrap ? [
     `Use \`list --query <text>\` to find tools by intent and \`describe --source <source> --tool <tool>\` to read the input schema.${deferredSuffix}`,
     ...(params.codeMode.scriptRunner ? [
-      'For several dependent calls, use `tools run` with the Session CLI binary from `HAPPIER_CLI_BIN`. Tool calls keep their individual approval rules.',
+      'For several dependent calls, use `tools run`. Tool calls keep their individual approval rules.',
       buildHappierToolsScriptRunnerExample(),
     ] : []),
   ].join('\n') : '';

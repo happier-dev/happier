@@ -1,7 +1,13 @@
+// First: it replaces the daemon control client before anything loads it.
+import { codeModeStdioServer, createCodeModePermissionFixture, openCodeModeMcpFixture } from '@/mcp/runtime/codeModeMcp.testkit';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 import axios from 'axios';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { openCodeModeMcpFixture } from '@/mcp/runtime/codeModeMcp.testkit';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { expect, it, vi } from 'vitest';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -137,5 +143,71 @@ it('prepares the selected requester MCP relay once per launch and defers On-dema
       try { await releaseObservation?.(); }
       finally { await fixture.cleanup(); }
     }
+  }
+});
+
+it.runIf(process.platform === 'linux')('searches the tools a requester chose without starting their server, and starts it once for the first use', { timeout: 60_000 }, async () => {
+  vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+  const root = await mkdtemp(join(tmpdir(), 'happier-requester-search-'));
+  const [spawn, calls] = [join(root, 'spawns'), join(root, 'calls')];
+  const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, codeMode: { enabled: true } } }, capabilities: {} });
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, browserStartup: {
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }), getApiMachineForSessions: () => null } });
+  const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
+  try {
+    fixture.tracked.runnerProcessIdentity = fixture.context.runner;
+    fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
+    const turn = getActiveTurnAdmissionWitness()!;
+    Object.assign(fixture.tracked, { agentRuntimeDaemonServiceAdmittedTurnId: turn.turnId, agentRuntimeDaemonServiceAdmittedInputId: turn.inputId,
+      agentRuntimeDaemonServiceAdmittedUserMessageSeq: turn.userMessageSeq,
+      agentRuntimeDaemonServiceAdmittedUserMessageSeqs: turn.userMessageSeqs } satisfies Partial<typeof fixture.tracked>);
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1,
+      bindings: [{ id: 'records', serverId: 'records', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
+      servers: [{ ...codeModeStdioServer('records', ['count', 'hidden', { name: 'app_only', _meta: { ui: { visibility: ['app'] } } }], { spawn, calls }),
+        tools: { default: 'allow_all', overrides: { hidden: 'off' }, loading: 'on_demand' },
+        toolsSnapshot: { checkedAt: 1, machineId: 'fixture-machine', tools: [
+          { name: 'count', description: 'Counts the rows of a datastore collection.', tokens: 100, visibility: ['model', 'app'] },
+          { name: 'hidden', tokens: 100, visibility: ['model', 'app'] },
+          { name: 'app_only', tokens: 100, visibility: ['app'] },
+        ] } }] });
+    const home = vi.mocked(axios.get);
+    const readHome = home.getMockImplementation()!;
+    home.mockImplementation(async (url: string, config) => new URL(url).pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } } : await readHome(url, config));
+    const prepared = AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({
+      kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } }));
+    if (!prepared.ok || prepared.result.kind !== 'admitted_facts' || prepared.result.facts.kind !== 'selected_mcp') {
+      throw new Error(JSON.stringify(prepared));
+    }
+    const runner = await openCodeModeMcpFixture({ servers: [], session: { getServerFeaturesSnapshot: () => undefined, getActiveTurnAdmissionWitness },
+      profile: { admittedManagedMcp: prepared.result.facts, accountCredentials: null, includeHappierMcpServer: false,
+        mcpPermissionHandler: permission } });
+    const connection = await connectSessionMcpClient(runner.profile.sessionMcpContext!);
+    const use = async (name: string, args: Record<string, unknown>) => {
+      return (await connection.client.callTool({ name, arguments: args })).structuredContent;
+    };
+    const call = (toolName: string) => callSessionMcpTool({ source: 'records', toolName, args: {}, sessionContext: runner.profile.sessionMcpContext! });
+    try {
+      for (const _ of [1, 2]) {
+        const found = await use('tools_search', { query: 'datastore collection' }) as { tools: { source: string; tool: string }[] };
+        expect(found.tools.filter(({ source }) => source === 'records')).toMatchObject([{ tool: 'count' }]);
+      }
+      await expect(access(spawn), 'server starts for a search').rejects.toMatchObject({ code: 'ENOENT' });
+
+      expect(await use('tools_describe', { source: 'records', tool: 'count' })).toMatchObject({ inputSchema: { required: ['namespace', 'key'] } });
+      for (const count of ['1', '2']) {
+        expect(await call('count')).toMatchObject({ ok: true, result: { content: [{ text: count }] } });
+      }
+      expect(await call('hidden')).toMatchObject({ ok: false });
+      expect(await readFile(spawn, 'utf8')).toBe('spawn\n');
+      expect(await readFile(calls, 'utf8')).toBe('count\ncount\n');
+    } finally {
+      await connection.close();
+      await runner.close();
+    }
+  } finally {
+    await permission.reset();
+    try { await fixture.spawnResourceCleanupByKey.get(fixture.tracked.trackingKey)?.(); }
+    finally { await fixture.cleanup(); await rm(root, { recursive: true, force: true }); }
   }
 });

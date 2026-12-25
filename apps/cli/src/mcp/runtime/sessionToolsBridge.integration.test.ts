@@ -98,7 +98,6 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const confinedConn = await connectSessionMcpClient(confined.profile.sessionMcpContext!);
     try {
       expect(confined.profile.codeMode).toEqual({ bootstrap: false, scriptRunner: false });
-      expect(confined.profile.agentEnvironment?.HAPPIER_CLI_BIN).toBeUndefined();
       const listed = await confinedConn.client.listTools({ _meta: { [SESSION_MCP_TOOL_SOURCES_META_KEY]: true } });
       expect(listed.tools.some(tool => bootstrapNames.includes(tool.name)
         || tool._meta?.[SESSION_MCP_TOOL_SOURCE_META_KEY] === 'records')).toBe(false);

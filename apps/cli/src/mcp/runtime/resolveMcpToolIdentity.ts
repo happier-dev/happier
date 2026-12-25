@@ -1,5 +1,5 @@
 import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, type McpToolIdentityV1, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
+import { McpToolVisibilityV1Schema, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
@@ -11,7 +11,9 @@ import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapte
 import type { McpServerIdentity } from './assignMcpWireNames';
 
 const approvalTool = z.strictObject({ name: z.string(), title: z.optional(z.string()),
-  annotations: z.optional(asHostProtocolZod(McpToolAnnotationsV1Schema)) });
+  annotations: z.optional(asHostProtocolZod(McpToolAnnotationsV1Schema)),
+  /** What a search shows, so that it needn't start the server. */
+  description: z.optional(z.string()), visibility: z.optional(asHostProtocolZod(McpToolVisibilityV1Schema)) });
 const approvalSettings = z.strictObject({ policy: z.optional(asHostProtocolZod(McpServerToolPolicyV1Schema)),
   tools: z.array(approvalTool) });
 export const McpToolApprovalSettingsSchema = z.record(z.string().check(z.minLength(1)), approvalSettings);
@@ -65,7 +67,8 @@ export function projectMcpToolApprovalSettings(snapshot: McpServerCatalogSnapsho
     entries.set(wireName, {
       policy: settings.policy && { ...settings.policy,
         overrides: Object.fromEntries(Object.entries(settings.policy.overrides).filter(([name]) => isProjected(name))) },
-      tools: settings.tools.filter(({ name }) => isProjected(name)).map(({ name, title, annotations }) => ({ name, title, annotations })),
+      tools: settings.tools.filter(({ name }) => isProjected(name)).map(({ name, title, annotations, description, visibility }) =>
+        ({ name, title, annotations, ...(toolName === undefined ? { description, visibility } : {}) })),
     });
   }
   return Object.fromEntries(entries);

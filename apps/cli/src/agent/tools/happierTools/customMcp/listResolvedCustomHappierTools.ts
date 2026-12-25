@@ -24,7 +24,7 @@ export type CustomMcpDiscoverySettings = Readonly<{
   name?: string;
   title?: string;
   tools?: McpServerToolPolicyV1;
-  toolsSnapshot?: McpServerToolsSnapshotV1;
+  toolsSnapshot?: Readonly<{ tools: readonly Pick<McpServerToolsSnapshotV1['tools'][number], 'name' | 'description' | 'visibility'>[] }>;
 }>;
 
 export function isExposedCustomMcpTool(policy: McpServerToolPolicyV1 | undefined, toolName: string): boolean {

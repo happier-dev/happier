@@ -15,6 +15,7 @@ import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './superv
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
 import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
 import type { createSessionMcpCustomToolsBridge, ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge, SessionCustomMcpServer } from './sessionMcpToolsBridge';
+import { isExposedCustomMcpTool } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
@@ -1257,13 +1258,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     ? { ...builtIn.mcpServers, happier: withNativeContext(builtIn.mcpServers.happier) } : builtIn.mcpServers;
   const advertisedBuiltInMcpServers = params.includeHappierMcpServer === false ? emptyMcpServers : nativeBuiltInServers;
   const contextFile = nativeContextFile ?? builtIn.happierMcpServer.contextFilePath;
-  const cliBinary = params.scriptRunnerEnabled === true && codeMode.scriptRunner ? params.managedHappierBinaryPath
-    ?? (await import('@/utils/spawnHappyCLI')).buildHappyCliSubprocessLaunchSpec([], { environment: env }) : undefined;
-  const agentEnvironment = contextFile
-    ? Object.freeze({ [SESSION_MCP_CONTEXT_FILE_ENV]: contextFile,
-      ...(typeof cliBinary === 'string' ? { HAPPIER_CLI_BIN: cliBinary }
-        : cliBinary?.runtime === 'binary' ? { HAPPIER_CLI_BIN: cliBinary.filePath } : {}),
-    }) : undefined;
+  const agentEnvironment = contextFile ? Object.freeze({ [SESSION_MCP_CONTEXT_FILE_ENV]: contextFile }) : undefined;
   const readAgentEnvironment = () => builtIn.happierMcpServer.localContext ? agentEnvironment : undefined;
 
   const naming = 'readToolNames' in builtIn.happierMcpServer && nativeBuiltInServers.happier
@@ -1313,9 +1308,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     });
     for (const [source, config] of Object.entries(admittedManagedMcp.mcpServers)) {
       const identity = customIdentities[source];
+      const known = admittedManagedMcp.mcpToolApprovalSettings[source];
+      // Only for a search. Whether a tool may run stays with the daemon, which reads the current policy.
       if (identity) customServers.set(source, { id: identity.serverId, source, connection: renew
         ? { kind: 'lazy', resolve: async () => ({ kind: 'stdio', config: await readConfig(source), renew: (ended, signal) => renew(source, ended, signal) }) }
-        : { kind: 'stdio', config } });
+        : { kind: 'stdio', config },
+        ...(known?.tools.length ? { settings: { toolsSnapshot: {
+          tools: known.tools.filter(tool => isExposedCustomMcpTool(known.policy, tool.name)) } } } : {}) });
     }
     updateCodeMode();
     try {
