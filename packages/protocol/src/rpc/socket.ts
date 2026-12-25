@@ -329,6 +329,7 @@ export function isWorkspaceSyncTargetReadMethodV1(method: string): boolean {
 /** What settling one reviewed conflict asks of the other computer, besides taking the chosen version in. */
 function isWorkspaceSyncConflictResolveMethodV1(method: string): boolean {
   return method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY
+    || method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
     || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD
     || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE;
 }

@@ -164,13 +164,23 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
     const create = sign('workspace.sync.relationship.create', 'create-request', creation);
     const conflict = sign('workspace.sync.conflict.inspect', 'conflict-request',
       { controllerMachineId: source.machineId, workspaceRefId: 'source-ref', path: 'notes.txt' });
+    const version = (letter: string) => ({ kind: 'file' as const, digest: letter.repeat(40), executable: false, size: 1 });
+    const resolution = { controllerMachineId: source.machineId, hubWorkspaceRefId: 'source-ref', path: 'notes.txt', strategy: 'use_source' as const,
+      source: { workspaceRefId: 'target-ref', expected: version('a') }, targets: [{ workspaceRefId: 'source-ref', expected: version('b') }],
+      relationshipIds: [relationshipId] };
+    const settle = sign('workspace.sync.conflict.resolve', 'settle-request', resolution);
+    const fetched = { t: 'workspace_sync_resolution_v1', actionReceiptId: 'settle-request', actionInput: resolution, operationId: 'one-file',
+      relationshipId, sourceRelationshipId: relationshipId, sourceMachineId: target.machineId, sourceWorkspaceRefId: 'target-ref',
+      sourceExpected: version('a'), targetMachineId: source.machineId, targetWorkspaceRefId: 'source-ref', targetExpected: version('b'), path: 'notes.txt' };
     type Phase = 'inspect' | 'remove' | 'dependencies' | 'release';
-    const bodies: Record<Phase | 'observe' | 'read', Readonly<{ method: string; params: unknown }>> = {
+    type Step = Phase | 'observe' | 'read' | 'fetch';
+    const bodies: Record<Step, Readonly<{ method: string; params: unknown }>> = {
       inspect: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, params: preview },
       observe: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE,
         params: { relationshipId, workspaceRefId: 'target-ref', path: 'notes.txt' } },
       read: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ,
         params: { relationshipId, workspaceRefId: 'target-ref', path: 'notes.txt', maxBytes: 1024 } },
+      fetch: { method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, params: fetched },
       remove: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE,
         params: { actionReceiptId: 'retire-request', actionInput: retirement } },
       dependencies: { method: RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES,
@@ -187,19 +197,19 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
         installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url')}.signature` },
         read: async () => ({ accountId: 'target-owner', contentRoot, readHistory: async () => null,
           statement: metadata.ownerShareStatement, metadataVersion: 0 }) }) };
-    const ask = (step: Phase | 'observe' | 'read', signed: Readonly<{ envelope: { requestId: string }; root: typeof review.root }>, options: Readonly<{ admission?: Omit<typeof target, 'role'> & { role: 'use' | 'manage' } | typeof writer;
-      link?: string; targetRootPath?: string; sourceMachineId?: string }> = {}) => authorizeMachineRpcRequest({
-      method: `${target.machineId}:${bodies[step].method}`, params: bodies[step].params,
+    const ask = (step: Step, signed: Readonly<{ envelope: { requestId: string }; root: typeof review.root }>, options: Readonly<{ admission?: Omit<typeof target, 'role'> & { role: 'use' | 'manage' } | typeof writer;
+      link?: string; targetRootPath?: string; sourceMachineId?: string; params?: unknown }> = {}) => authorizeMachineRpcRequest({
+      method: `${target.machineId}:${bodies[step].method}`, params: options.params ?? bodies[step].params,
       machineAdmission: options.admission ?? target, callerAuthority: 'present_user', callerInputAuthorization: signed.root,
       workspaceSyncSourceWriterTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
         sourceWriter: { machineId: source.machineId, installationId: source.installationId },
         source: { v: 1, phase: 'prepare', operationId: signed.root.binding.requestId, accountServerId: home,
           sourceMachineId: options.sourceMachineId ?? source.machineId, sourceRootPath: sourceRoot, originalActionEnvelope: signed.envelope,
           sourceContext: { machineAdmission: { ...source, machineId: options.sourceMachineId ?? source.machineId }, callerAuthority: 'present_user' } },
-        target: { v: 1, phase: step === 'observe' || step === 'read' ? 'inspect' : step, operationId: options.link ?? relationshipId, accountServerId: home,
+        target: { v: 1, phase: step === 'observe' || step === 'read' ? 'inspect' : step === 'fetch' ? 'resolve' : step, operationId: options.link ?? relationshipId, accountServerId: home,
           targetMachineId: target.machineId, targetRootPath: options.targetRootPath ?? targetRoot } }),
     }, boundary, 'authenticated_home_socket');
-    const asked = [['inspect', review], ['observe', conflict], ['read', conflict], ['dependencies', retire], ['remove', retire], ['release', create]] as const;
+    const asked = [['inspect', review], ['observe', conflict], ['read', conflict], ['fetch', settle], ['dependencies', retire], ['remove', retire], ['release', create]] as const;
     // The Home alone names this person; the owner's own record doesn't.
     for (const [phase, signed] of asked) {
       expect(await ask(phase, signed), phase).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
@@ -224,10 +234,18 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
     // Each signed request counts for its own step only.
     for (const [phase, signed] of [['remove', review], ['dependencies', review], ['release', review], ['inspect', create],
       ['observe', create], ['remove', conflict], ['dependencies', conflict], ['release', conflict],
+      ['fetch', review], ['fetch', conflict], ['fetch', create], ['fetch', retire], ['remove', settle], ['release', settle],
       ['remove', create], ['dependencies', create], ['release', retire]] as const) {
       expect(await ask(phase, signed), `${phase} ${signed.root.binding.actionId}`).toMatchObject({ ok: false });
     }
     expect(await ask('release', create, { targetRootPath: '/another/folder' })).toMatchObject({ ok: false });
+    // Fetching the chosen version hands out that file of this link and nothing else.
+    for (const params of [
+      { ...fetched, sourceRelationshipId: 'another-link' }, { ...fetched, sourceMachineId: 'another-computer' },
+      { ...fetched, actionInput: { ...resolution, path: 'private.txt' } },
+      { t: 'workspace_file_download_v1', workspaceRefId: 'target-ref', path: 'notes.txt' },
+    ]) expect(await ask('fetch', settle, { params }), JSON.stringify(params)).toMatchObject({ ok: false });
+    expect(await ask('fetch', settle, { admission: { ...target, role: 'use' } })).toMatchObject({ ok: false });
   });
 
   // Owner ruling 2026-11-15: without the requester's own member capture, a Can use

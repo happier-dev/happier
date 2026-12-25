@@ -924,7 +924,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (request.sourceMachineId !== input.localMachineId && !openCarrier) {
         throw compositionError('machine_carrier_unavailable', 'Reviewed workspace conflict source Machine carrier is unavailable');
       }
-      const { signal: exportSignal, context, ...wireRequest } = request;
+      const { signal: exportSignal, context, callLinkedMachine, ...wireRequest } = request;
       const exportRequest = { t: 'workspace_sync_resolution_v1' as const, ...wireRequest };
       // This computer has no sign-in of the person who linked it, so it asks with the request they signed, as for the link's first copy.
       const { result: preparedRaw, tunnel: issuedTunnel } = context
@@ -933,6 +933,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               callExport: input.callWorkspaceSeedExport, openTunnel: input.openMachineCarrierTunnel,
               ...(exportSignal ? { signal: exportSignal } : {}) })
           : await Promise.reject(compositionError('workspace_sync_update_required', 'The installed SOURCE seed transport is unavailable'))
+        : callLinkedMachine
+          ? { result: await callLinkedMachine(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, exportRequest, exportSignal), tunnel: undefined }
         : { result: await factories.callMachineRpc({
             credentials, machineId: request.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
@@ -956,6 +958,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         }),
         release: async () => {
           if (issuedTunnel) return await issuedTunnel.close();
+          // Its capture is released with the review; the copy handed out here expires at its owner.
+          if (callLinkedMachine) return;
           await factories.callMachineRpc({
             credentials, machineId: request.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,

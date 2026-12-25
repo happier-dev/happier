@@ -1419,7 +1419,7 @@ type WorkspaceSyncResolutionBody = Readonly<{ actionInput: WorkspaceSyncConflict
 
 function readWorkspaceSyncResolutionBody(params: unknown): WorkspaceSyncResolutionBody | null {
   for (const schema of [WorkspaceSyncTargetConflictStageV1Schema, WorkspaceSyncTargetConflictApplyV1Schema,
-    WorkspaceSyncConflictCaptureReleaseV1Schema]) {
+    WorkspaceSyncConflictCaptureReleaseV1Schema, WorkspaceSyncResolutionExportPrepareV1Schema]) {
     const body = schema.safeParse(params);
     if (body.success) return body.data;
   }
@@ -1467,6 +1467,12 @@ export function doesWorkspaceSyncTargetRequestMatchRouting(
       const body = WorkspaceSyncConflictCaptureReleaseV1Schema.safeParse(params);
       return body.success && body.data.sourceMachineId === routing.targetMachineId
         && body.data.actionInput.relationshipIds.some(matchesRelationship);
+    }
+    if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
+      // The chosen version may be on the linked computer: the writer asks it for exactly that file.
+      const body = WorkspaceSyncResolutionExportPrepareV1Schema.safeParse(params);
+      return body.success && body.data.sourceMachineId === routing.targetMachineId
+        && matchesRelationship(body.data.sourceRelationshipId);
     }
     const body = (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE
       ? WorkspaceSyncTargetConflictStageV1Schema : WorkspaceSyncTargetConflictApplyV1Schema).safeParse(params);

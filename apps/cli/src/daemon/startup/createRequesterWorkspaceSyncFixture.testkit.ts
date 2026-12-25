@@ -143,6 +143,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   accountMode?: 'plain' | 'e2ee';
   targetCustodianAccountId?: string;
   targetResourceMode?: 'plain' | 'e2ee';
+  /** Follows the target's when one person owns both Machines. */
+  sourceResourceMode?: 'plain' | 'e2ee';
   /** The requester's own target Machine key is sealed with the Account key, as Machines registered today do. */
   targetKeyNeedsAccountKey?: boolean;
   workerCleanCopy?: boolean;
@@ -165,19 +167,32 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const accountMode = options.accountMode ?? 'plain';
   const targetCustodianAccountId = options.targetCustodianAccountId ?? 'member-a';
   const targetResourceMode = options.targetResourceMode ?? 'plain';
-  const targetSecret = tweetnacl.randomBytes(32);
-  const installedOwnerE2ee = targetCustodianAccountId === sourceCustodianAccountId && targetResourceMode === 'e2ee';
+  const oneCustodian = targetCustodianAccountId === sourceCustodianAccountId;
+  const ownerEncryption = options.installedCredentials?.encryption;
+  const installedSecret = ownerEncryption?.type === 'legacy' ? ownerEncryption.secret : tweetnacl.randomBytes(32);
+  const targetSecret = oneCustodian ? installedSecret : tweetnacl.randomBytes(32);
+  const installedOwnerE2ee = (options.sourceResourceMode ?? (oneCustodian ? targetResourceMode : 'plain')) === 'e2ee';
   const sharesEncryptedMachine = installedOwnerE2ee && sourceCustodianAccountId !== 'member-a';
   const installedCredentials = options.installedCredentials ?? createRequesterHopAccount({
     accountId: sourceCustodianAccountId,
     ...(sharesEncryptedMachine ? { tokenEpoch: 0, kind: 'account' as const } : {}),
-    encryption: installedOwnerE2ee ? { type: 'legacy' as const, secret: targetSecret } : null,
+    encryption: installedOwnerE2ee ? { type: 'legacy' as const, secret: installedSecret } : null,
   }).credentials;
   const sourceResourceMode = installedOwnerE2ee ? 'e2ee' as const : 'plain' as const;
-  const sourceMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(targetSecret) };
+  const sourceMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(installedSecret) };
   const sourcePublicKey = tweetnacl.box.keyPair.fromSecretKey(sourceMaterial.machineKey).publicKey;
   const sourceResourceKey = installedOwnerE2ee ? createMachineDataEncryptionKeyV1({ material: sourceMaterial,
     dataKeyPublicKey: sourcePublicKey, randomBytes: tweetnacl.randomBytes }) : null;
+  /** An encrypted owner's own signed record that they shared this computer with the person. */
+  const writeOwnerShare = async (row: { metadata: Record<string, unknown> | null },
+    identity: Parameters<typeof updateMachineOwnerShareStatementV1>[0]['identity'], ownerSecret: Uint8Array, sharedRole: typeof role) => {
+    await updateMachineOwnerShareStatementV1({
+      port: { read: async () => ({ status: 'ready', metadata: row.metadata ?? {}, metadataVersion: 0 }),
+        compareAndSwap: async ({ metadata }) => { row.metadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
+      identity, contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: tweetnacl.randomBytes,
+      change: { principal: { kind: 'account', accountId: 'member-a' }, role: sharedRole },
+    });
+  };
   let preparation: ReturnType<typeof createAgentIsolationMemberPreparationBoundary> | undefined;
   let workspaceRoot = '';
   let memberReads = 0;
@@ -218,7 +233,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
         signingKeyFingerprint: 'fixture-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
-          tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(targetSecret)).publicKey), updatedAt: 1 } };
+          sourcePublicKey), updatedAt: 1 } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 0,
         content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installedCredentials, raw: {}, envelopeKind: 'encrypted' }) } };
       return undefined;
@@ -226,15 +241,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   if (sharesEncryptedMachine) {
     // The owner shared this encrypted computer: their own signed record says so, not only the Home's answer.
     await writeStoredCredentialsForServerId(installed.serverId, installedCredentials);
-    const row: { metadata: Record<string, unknown> | null } = Reflect.get(installed.machine, 'machine');
-    await updateMachineOwnerShareStatementV1({
-      port: { read: async () => ({ status: 'ready', metadata: row.metadata ?? {}, metadataVersion: 0 }),
-        compareAndSwap: async ({ metadata }) => { row.metadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
-      identity: { homeId: installed.homeServerIdentityId, accountId: sourceCustodianAccountId, machineId: installed.machineId,
-        installationId: installed.installation.installationId },
-      contentRoot: deriveAccountContentRootV2(targetSecret), randomBytes: tweetnacl.randomBytes,
-      change: { principal: { kind: 'account', accountId: 'member-a' }, role },
-    });
+    await writeOwnerShare(Reflect.get(installed.machine, 'machine'), { homeId: installed.homeServerIdentityId, accountId: sourceCustodianAccountId,
+      machineId: installed.machineId, installationId: installed.installation.installationId }, installedSecret, role);
   }
   const identity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: installed.homeServerIdentityId,
     requester: { serverId: installed.homeServerIdentityId, accountId: 'member-a', machineId: installed.machineId,
@@ -266,9 +274,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   };
   const rows: ProjectAccountRowV1[] = [];
   const custodianRows: ProjectAccountRowV1[] = sourceCustodianAccountId === 'member-a' ? rows : [];
-  const targetAccountRows: ProjectAccountRowV1[] = [createPlainProjectAccountRefRow({ id: 'target-custodian-private-ref',
-    serverId: installed.homeServerIdentityId, machineId: 'target-parent',
-    rootPath: join(installed.directory, 'target-custodian-private'), createdAtMs: 1 })];
+  const targetPrivateRef = { id: 'target-custodian-private-ref', serverId: installed.homeServerIdentityId, machineId: 'target-parent',
+    rootPath: join(installed.directory, 'target-custodian-private'), createdAtMs: 1 };
+  const targetAccountRows: ProjectAccountRowV1[] = [createPlainProjectAccountRefRow(targetPrivateRef)];
   const targetAccountRowRequests: string[] = [];
   let requesterProjectionReads = 0;
   const requesterMachineAuthorityReads: string[] = [];
@@ -280,7 +288,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const approvalArtifacts = new Map<string, Readonly<{ id: string }> & Record<string, unknown>>();
   const requesterEncryption = options.requesterCredentials?.encryption;
   const secret = requesterEncryption?.type === 'legacy' ? requesterEncryption.secret
-    : installedOwnerE2ee ? targetSecret : tweetnacl.randomBytes(32);
+    : installedOwnerE2ee ? installedSecret : tweetnacl.randomBytes(32);
   const credentials = options.requesterCredentials ?? createRequesterHopAccount({
     accountId: 'member-a',
     ...(options.originalActionHomeHttp ? { tokenEpoch: 0, kind: 'account' as const } : {}),
@@ -330,11 +338,16 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     contentRoot: targetContentRoot, randomBytes: tweetnacl.randomBytes }) } : {};
   const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, randomBytes: tweetnacl.randomBytes });
-  const createRequesterRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0]) => {
+  const sealRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0], cipher: typeof rowCipher) => {
     const row = createPlainProjectAccountRefRow(ref);
     if (!row.content || row.content.t !== 'plain') throw new Error('Expected initial plain fixture row');
-    return { ...row, content: rowCipher.seal(row.content.v) };
+    return { ...row, content: cipher.seal(row.content.v) };
   };
+  const createRequesterRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0]) => sealRefRow(ref, rowCipher);
+  const sealOwnerRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0], ownerSecret: Uint8Array) =>
+    sealRefRow(ref, createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'legacy', secret: ownerSecret }, randomBytes: tweetnacl.randomBytes }));
+  if (targetResource && targetCustodianAccountId !== 'member-a') targetAccountRows[0] = sealOwnerRefRow(targetPrivateRef, targetSecret);
   const controlSettings = options.allowRelationshipControls ? {
     actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
       'workspace.sync.relationship.terminate': ['cli'], 'workspace.sync.relationship.flush': ['cli'],
@@ -639,7 +652,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (requester && (url.endsWith('/v1/account/profile') || url.endsWith('/v1/machines/machine'))
         && new Error().stack?.includes('readRequesterMachineAdmissionCurrent')) requesterMachineAuthorityReads.push(new URL(url).pathname);
       const targetAccount = config?.headers?.Authorization === `Bearer ${targetCredentials.token}`;
-      const selectedMode = requester ? accountMode : targetAccount ? targetResourceMode : 'plain';
+      const selectedMode = requester ? accountMode : targetAccount ? targetResourceMode : sourceResourceMode;
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: selectedMode, updatedAt: 1 } };
       if (url.endsWith('/v1/machines/target-parent')) return { status: 200, data: { machine: {
         ...machineBootstrap(true),
@@ -664,11 +677,11 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         id: requester ? 'member-a' : config?.headers?.Authorization === `Bearer ${targetCredentials.token}` ? targetCustodianAccountId : sourceCustodianAccountId } }
         : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: requester ? settings : targetAccount
           ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: targetCredentials, raw: {}, envelopeKind: targetResourceMode === 'e2ee' ? 'encrypted' : 'plain' })
-          : prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installed.bootstrap.credentials, raw: controlSettings, envelopeKind: 'plain' }), version: 1 } }
+          : prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installed.bootstrap.credentials, raw: controlSettings, envelopeKind: installedOwnerE2ee ? 'encrypted' : 'plain' }), version: 1 } }
         : url.endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: selectedMode, version: 1,
           signingKeyFingerprint: selectedMode === 'e2ee' ? 'fixture-signing' : null,
           contentKeyFingerprint: selectedMode === 'e2ee' ? computeAccountEncryptionMigrateKeyFingerprintV1(
-            tweetnacl.box.keyPair.fromSecretKey(requester ? material.machineKey : targetMaterial.machineKey).publicKey) : null, settingsVersion: 1, updatedAt: 1 } } : undefined;
+            tweetnacl.box.keyPair.fromSecretKey((requester ? material : targetAccount ? targetMaterial : sourceMaterial).machineKey).publicKey) : null, settingsVersion: 1, updatedAt: 1 } } : undefined;
     },
     readAdditionalHttpPostResponse: async (url, body, config) => {
       const home = await options.readHomePost?.(url, body, config);
@@ -819,6 +832,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   });
   if (options.remoteTarget) {
     if (!fixture.targetParent) throw new Error('Physical target runtime is unavailable');
+    const targetShare: { metadata: Record<string, unknown> | null } = { metadata: null };
+    const sharesEncryptedTarget = targetResource !== null && targetCustodianAccountId !== 'member-a';
+    if (sharesEncryptedTarget) await writeOwnerShare(targetShare, { homeId: installed.homeServerIdentityId, accountId: targetCustodianAccountId,
+      machineId: 'target-parent', installationId: targetInstallation.installationId }, targetSecret, 'manage');
     targetRpc = new RpcHandlerManager({ scopePrefix: 'target-parent', localMachineId: 'target-parent',
       ...(targetResource ? { encryptionMode: 'e2ee' as const, encryptionKey: targetResource.encryptionKey, encryptionVariant: 'dataKey' as const }
         : { encryptionMode: 'plain' as const }), logger: (message, data) => { targetRpcDiagnostics.push({ message, data }); }, authorizeRequest: async (request, source) => {
@@ -830,6 +847,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
             ? doesWorkspaceSyncSourceWriterTargetRootMatchRouting(request.callerInputAuthorization, routing, request.machineAdmission) : null } });
         return authorizeMachineRpcRequest(request, {
         machineId: 'target-parent', resolveInstallationId: () => targetInstallation.installationId,
+        ...(sharesEncryptedTarget ? { readOwnerShareCustody: () => ({ installed: { token: targetCredentials.token }, read: async () => ({
+          accountId: targetCustodianAccountId, contentRoot: deriveAccountContentRootV2(targetSecret), statement: targetShare.metadata?.ownerShareStatement }) }) } : {}),
         resolvePrivateWorkspaceSyncTargetExecution: admission => resolvePrivateWorkspaceSyncTargetExecution(
           { resolvePrivateExecution: fixture.targetParent!.handoffAdapter.resolvePrivateExecution,
             hasRetainedRecoveryAdmission: fixture.targetParent!.workspaceSync.hasRetainedRecoveryAdmission }, admission),
@@ -855,7 +874,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   }).workspaceRef : fixture.targetRef;
   rows.push(createRequesterRefRow(fixture.sourceRef), createRequesterRefRow(targetRef));
   const custodianRef = { ...fixture.sourceRef, id: 'custodian-private-ref', rootPath: join(installed.directory, 'custodian-private') };
-  custodianRows.push(installedOwnerE2ee ? createRequesterRefRow(custodianRef) : createPlainProjectAccountRefRow(custodianRef));
+  custodianRows.push(installedOwnerE2ee ? sealOwnerRefRow(custodianRef, installedSecret) : createPlainProjectAccountRefRow(custodianRef));
   const custodianBefore = [...custodianRows];
   if (sourceCustodianAccountId === 'member-a') {
     await runWithServerHttpBaseUrl(installed.serverHttpBaseUrl, () => readProjectAccountRows({

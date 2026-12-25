@@ -115,6 +115,7 @@ export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE
+    | typeof RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
     | typeof RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES;
   request: unknown;
   routing: Omit<WorkspaceSyncTargetRoutingV1, 'targetContext'>;
@@ -371,7 +372,10 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
     canonicalRoot: string;
     assertCurrentAuthority(): Promise<void>;
   }> | null>;
-  requestResolutionExport?: (request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress) => Promise<Readonly<{
+  requestResolutionExport?: (request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress & Readonly<{
+    /** Asks the linked computer with the request the person signed, where they linked two shared computers. */
+    callLinkedMachine?: (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal) => Promise<unknown>;
+  }>) => Promise<Readonly<{
     requestPayload(request: Readonly<{ transferId: string; destinationPath: string; expectedSizeBytes?: number; expectedManifestHash?: string }>): Promise<void>;
     release(): Promise<void>;
   }>>;
@@ -2359,7 +2363,10 @@ export function createWorkspaceSyncTargetAuthority(
     try {
       const directory = await requireResolutionDirectory();
       stagingDirectory = await mkdtemp(join(directory, 'stage-'));
-      const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}), ...(link && context ? { context } : {}) });
+      const callLinkedMachine = link || !context ? undefined
+        : await resolveRequesterTargetSender(context, 'resolve', request.sourceRelationshipId, target.workspace, source);
+      const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}),
+        ...(link && context ? { context } : {}), ...(callLinkedMachine ? { callLinkedMachine } : {}) });
       remote = exported;
       step = 'materialize';
       const materialPath = await (await import('./workspaceSyncEntryTransfer')).stageWorkspaceSyncEntryExport({
@@ -3492,7 +3499,7 @@ export function createWorkspaceSyncTargetAuthority(
         relationshipId: parsed.relationshipId, workspaceRefId: workspace.id, ...(context ? { context } : {}),
         machineId: resolveWorkspaceSyncExecutionMachineIdV1(workspace), method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE,
         request: parsed, signal, isLocal: isExecutionHere(workspace),
-        local: () => stageConflictResolutionHere(parsed, signal), parse: parseVoidOk,
+        local: () => stageConflictResolutionHere(parsed, signal, context), parse: parseVoidOk,
       });
     },
     applyStagedConflictResolutionAtTarget: async ({ signal, context, ...wireRequest }) => {

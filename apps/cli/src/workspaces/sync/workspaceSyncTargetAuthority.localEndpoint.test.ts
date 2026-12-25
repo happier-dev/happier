@@ -196,6 +196,11 @@ it.each(['taken in', 'outside the content rules', 'one-way from here'] as const)
       targetMachineId: target.machineId, targetWorkspaceRefId: 'here', path };
     const stage = { ...effect, sourceRelationshipId: relationshipId, sourceMachineId: source.machineId, sourceWorkspaceRefId: 'there',
       sourceExpected: file('chosen'), targetExpected: file('reviewed') };
+    // The other direction: the version on this computer is the chosen one, and the other computer asks for it.
+    const handOut = { ...stage, actionInput: { ...actionInput, source: actionInput.targets[0]!, targets: [actionInput.source] },
+      sourceMachineId: target.machineId, sourceWorkspaceRefId: 'here', sourceExpected: file('reviewed'),
+      targetMachineId: source.machineId, targetWorkspaceRefId: 'there', targetExpected: file('chosen'),
+      operationId: deriveWorkspaceSyncConflictOperationId({ actionReceiptId: 'settlement', kind: 'selected', workspaceRefId: 'there', path }) };
     const context = contextFor('workspace.sync.conflict.resolve', 'settlement', 'resolve', relationshipId);
     try {
       const prepared = authority.prepareBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, owner: { kind: 'relationship', relationshipId },
@@ -209,9 +214,13 @@ it.each(['taken in', 'outside the content rules', 'one-way from here'] as const)
           reason: 'relationship_committed' }, undefined, contextFor('workspace.sync.relationship.create', operationId, 'release', operationId));
       }
       if (situation === 'taken in') {
+        const handedOut = await authority.prepareConflictResolutionExport(handOut, context);
+        await handedOut.payloadSource.dispose?.();
         await authority.stageConflictResolutionHere(stage, undefined, context);
         await authority.applyStagedConflictResolutionHere(effect, undefined, context);
       } else {
+        await expect(authority.prepareConflictResolutionExport(handOut, context)).rejects.toMatchObject({
+          code: oneWayFromHere ? expect.any(String) : 'forbidden' });
         await expect(authority.stageConflictResolutionHere(stage, undefined, context)).rejects.toMatchObject({ code: 'forbidden' });
         await expect(authority.applyStagedConflictResolutionHere(effect, undefined, context)).rejects.toMatchObject({ code: 'forbidden' });
       }

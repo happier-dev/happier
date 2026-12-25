@@ -441,9 +441,11 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         { foreignSource: true, previewOnly: true, accessChangedOn: 'target', scenario: 'refuses preview once the requester can no longer manage the shared TARGET, whatever the SOURCE owner may do there' },
         { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'shows a Sync conflict to the person who linked the folders when SOURCE and TARGET belong to two other people' },
         { foreignSource: true, previewOnly: false, conflictInspect: true, encryptedRequester: true, scenario: 'shows a Sync conflict to an encrypted person who linked the folders of two other people' },
+        { foreignSource: true, previewOnly: false, conflictInspect: true, encryptedRequester: true, encryptedOwner: 'target', scenario: 'settles a Sync conflict when the TARGET owner is encrypted too' },
+        { foreignSource: true, previewOnly: false, conflictInspect: true, encryptedRequester: true, encryptedOwner: 'source', scenario: 'settles a Sync conflict when the SOURCE owner is encrypted too' },
         { foreignSource: false, previewOnly: false, currentRequester: 'remove-files', scenario: 'retires a fresh Manage-grant copy with files using current requester custody after the Worker Session stops' },
         { foreignSource: false, previewOnly: false, currentRequester: 'keep-files', scenario: 'retires a fresh Manage-grant copy keeping files using current requester custody' },
-    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, encryptedRequester, currentRequester, separateTargetOwner, accessChangedOn }) => {
+    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, encryptedRequester, encryptedOwner, currentRequester, separateTargetOwner, accessChangedOn }) => {
         const targetHasOwnCustodian = conflictInspect || separateTargetOwner;
         const removesFiles = !previewOnly && !conflictInspect && currentRequester !== 'keep-files';
         await db.machine.deleteMany({ where: { id: { in: ['machine', 'target-parent'] } } });
@@ -506,7 +508,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         }) : requesterToken;
         const targetSessionDirectories = new Set<string>();
         const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo: syncSocketIo,
-            installedCredentials: { token: installedToken, encryption: null },
+            installedCredentials: { token: installedToken, encryption: encryptedOwner === 'source' ? { type: 'legacy', secret: tweetnacl.randomBytes(32) } : null },
+            sourceResourceMode: encryptedOwner === 'source' ? 'e2ee' : 'plain', targetResourceMode: encryptedOwner === 'target' ? 'e2ee' : 'plain',
             requesterCredentials: { token: creationToken, encryption: requesterEncryption }, accountMode: encryptedRequester ? 'e2ee' : 'plain',
             sourceCustodianAccountId: foreignSource ? custodian.id : requester.id, targetCustodianAccountId: targetCustodian.id,
             remoteTarget: true, workerCleanCopy: !conflictInspect, remoteSeed: true, resolutionTransfer: conflictInspect,
@@ -658,12 +661,17 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
                 externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } } };
+        const sealedMachine = (sealed: typeof setup.targetResource) => sealed
+            ? { metadata: sealed.metadata, dataEncryptionKey: decodeBase64(sealed.ownerDataEncryptionKey) } : {};
+        for (const [owner, sealed] of [[custodian, setup.sourceResource], [targetCustodian, setup.targetResource]] as const) {
+            if (sealed) await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(sealed.ownerPublicKey) } });
+        }
         const source = await db.machine.create({ data: { ...machineData, id: setup.installed.machineId,
             accountId: foreignSource ? custodian.id : requester.id, installationId: setup.installed.installation.installationId,
-            installationPublicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url') } });
+            installationPublicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url'), ...sealedMachine(setup.sourceResource) } });
         const target = await db.machine.create({ data: { ...machineData, id: 'target-parent', accountId: targetCustodian.id,
             installationId: setup.targetInstallation.installationId,
-            installationPublicKey: decodeBase64(setup.targetInstallation.publicKey, 'base64url') } });
+            installationPublicKey: decodeBase64(setup.targetInstallation.publicKey, 'base64url'), ...sealedMachine(setup.targetResource) } });
         // Only the socket transport is substituted: Home's real dispatcher and
         // forwarder mint and stamp the packet received by the SOURCE owner.
         actionDaemon = createAuthenticatedFakeSocket({ id: 'preview-action-source', data: {
@@ -677,6 +685,16 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         if (foreignSource) expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: source.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        for (const [machine, owner, sealed] of [[source, custodian, setup.sourceResource], [target, targetCustodian, setup.targetResource]] as const) {
+            if (!sealed) continue;
+            const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
+            if ('kind' in census) throw new Error(census.code);
+            // The share was saved before Accounts enrolled, as in the link case below.
+            await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: requester.id,
+                machineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(sealed.requesterPublicKey),
+                encryptedDataKey: decodeBase64(sealed.requesterDataEncryptionKey) } });
+        }
         // This scenario creates a new owned copy. The general Sync fixture
         // starts with an existing empty destination, which has no copy receipt.
         await filesystem.rmdir(setup.targetPath);
@@ -780,7 +798,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
                     authority: asked.authority, invocation: { ...asked, caller: { kind: 'host' } }, onRequesterSessionCredentialDisclosure: () => true });
             // The person settles the conflict they see, first with the SOURCE version and then with the TARGET one.
-            const settle = async (from: string, to: string, { keepBoth = false, proposed = false } = {}) => {
+            const settle = async (from: string, to: string, { keepBoth = false, proposed = false, beforeAsking = async () => {} } = {}) => {
                 const { versions, preservationOptions } = await readConflict();
                 const expectedAt = (workspaceRefId: string) => {
                     const entry = versions.find(version => version.endpointWorkspaceRefIds.includes(workspaceRefId))?.entry;
@@ -789,6 +807,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 };
                 const alternatives = (preservationOptions ?? []).flatMap(option => option.status === 'available' && option.source.workspaceRefId === to
                     ? [{ source: option.source, destination: option.destination, consequence: option.consequence }] : []);
+                await beforeAsking();
                 return await dispatchAsPerson('workspace.sync.conflict.resolve', { controllerMachineId: source.id, hubWorkspaceRefId: setup.sourceRef.id, path: 'payload.txt',
                     ...(keepBoth ? { strategy: 'keep_both', alternatives } : { strategy: 'use_source' }), source: expectedAt(from),
                     targets: [expectedAt(to)], relationshipIds: [graph.relationships[0]!.relationshipId] },
@@ -827,23 +846,49 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             // Another content policy replaces the link; it needs what the link itself needed.
             await setup.prepareActionIngress();
             const replacementPolicy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };
-            const replacement = { ...request.actionInput, destinationIntent: 'use_existing' as const,
-                replaceRelationshipId: graph.relationships[0].relationshipId,
-                contentPolicy: { ...replacementPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(replacementPolicy) } };
-            const replaceRequestId = randomUUID();
-            const replaced = await dispatchOriginalAccountAction({ actionId: 'workspace.sync.relationship.replace', requestId: replaceRequestId,
-                input: replacement, target: linkTarget, credentials: requesterCredentials,
-                serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
-                invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
-                    actionId: 'workspace.sync.relationship.replace', requestId: replaceRequestId, accountId: requester.id,
-                    serverId: setup.installed.homeServerIdentityId, target: linkTarget,
-                    inputDigest: computeActionInputApprovalDigestV1('workspace.sync.relationship.replace', replacement) } } });
+            const replaceLink = async (replaceRelationshipId: string) => {
+                const replacement = { ...request.actionInput, destinationIntent: 'use_existing' as const, replaceRelationshipId,
+                    contentPolicy: { ...replacementPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(replacementPolicy) } };
+                const requestId = randomUUID();
+                return await dispatchOriginalAccountAction({ actionId: 'workspace.sync.relationship.replace', requestId,
+                    input: replacement, target: linkTarget, credentials: requesterCredentials,
+                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
+                    invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
+                        actionId: 'workspace.sync.relationship.replace', requestId, accountId: requester.id,
+                        serverId: setup.installed.homeServerIdentityId, target: linkTarget,
+                        inputDigest: computeActionInputApprovalDigestV1('workspace.sync.relationship.replace', replacement) } } });
+            };
+            const replaced = await replaceLink(graph.relationships[0].relationshipId);
             expect(replaced, JSON.stringify(homeVerifications.filter(entry => entry.status !== 200).slice(-4))).toMatchObject({ ok: true, result: { created: true } });
             const replacedGraph = await readProjectAccountRows({ credentials: requesterCredentials, serverId: setup.installed.homeServerIdentityId,
                 serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
             expect(replacedGraph.relationships).toMatchObject([{ contentPolicy: { extraIgnorePatterns: ['private/**'] } }]);
             expect(replacedGraph.relationships[0]!.relationshipId).not.toBe(graph.relationships[0].relationshipId);
             expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            // With "Can use" on either computer the link and its files stay as they are.
+            for (const [machine, owner] of [[target, targetCustodian], [source, custodian]] as const) {
+                const setLevel = (level: 'view' | 'admin') => inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+                    principal: { kind: 'account', accountId: requester.id }, level }));
+                // Neither version is taken in on either computer, not even from a review the person made before.
+                await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'only for people with full access');
+                for (const [from, to] of [[setup.sourceRef.id, setup.targetRef.id], [setup.targetRef.id, setup.sourceRef.id]] as const) {
+                    const unsettled = await settle(from, to, { beforeAsking: async () => { await setLevel('view'); } });
+                    expect(unsettled.ok && JSON.stringify(unsettled.result).includes('"status":"applied"'), JSON.stringify(unsettled)).toBe(false);
+                    expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('only for people with full access');
+                    expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+                    await setLevel('admin');
+                }
+                await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'the version to keep');
+                await setLevel('view');
+                const refused = await replaceLink(replacedGraph.relationships[0]!.relationshipId);
+                expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, failureCause: machine.id === source.id
+                    ? { errorCode: 'machine_manage_required' } : { nativeErrorReason: 'home_admission_denied', httpStatus: 403 } });
+                expect((await readProjectAccountRows({ credentials: requesterCredentials, serverId: setup.installed.homeServerIdentityId,
+                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).relationships)
+                    .toEqual(replacedGraph.relationships);
+                expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+                await setLevel('admin');
+            }
             // Without access to the TARGET the person still sees the SOURCE side, and that the other one is missing.
             await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
                 principal: { kind: 'account', accountId: requester.id } }));

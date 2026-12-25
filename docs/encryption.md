@@ -497,6 +497,11 @@ computer that sends. In every case it writes only a file the link syncs, only fo
 and these two folders, only while the person may manage both computers, and only if its own
 file is still the version the person saw.
 
+If the chosen version is on the other computer, the link's own computer fetches it with the
+same signed request, because it holds no key of the person and can't call an encrypted
+owner's computer in their name. The other computer hands out only a file this link syncs, in
+the version the request names. No Account key travels.
+
 The sign-in in those credentials depends on whose Machine receives them. The
 person's own Machine gets the sign-in that started the work. For another person's
 Machine, the App and the CLI first ask the Home for one, at
