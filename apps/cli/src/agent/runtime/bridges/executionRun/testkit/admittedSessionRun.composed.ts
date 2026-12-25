@@ -198,8 +198,11 @@ type AdmittedSessionRunOptions = Readonly<{
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
-  /** What the daemon opens the Connected Accounts of this request with. */
-  connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>;
+  /** What the daemon opens the Connected Accounts of this request with, or why it can't. */
+  connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>
+    | Readonly<{ refused: import('zod/mini').infer<typeof import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializationFailureResponseSchema> }>;
+  /** Whether the accounts this Run was opened with are still the ones it would get now. */
+  connectedAccountsCurrent?(runId: string): boolean;
   /** The own Agents the daemon holds for this Session's Runs. */
   readBroughtAgents?: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunBroughtAgentsReader;
   /** The daemon's preparation of the Project before a Run's Agent starts, and whether it waits for a person's answer. */
@@ -873,7 +876,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     materializeConnectedServicesForExecutionRun: async input => {
       if (!input.requesterHome && !options?.connectedAccounts) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
       const { createExecutionRunRequesterHomePreparer } = await import('@/daemon/connectedServices/runs/requesterHome');
-      const home = !input.requesterHome ? { env: options!.connectedAccounts!(input), targetMaterializedRoot: null } : await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+      const accounts = input.requesterHome ? null : options!.connectedAccounts!(input);
+      if (accounts && 'refused' in accounts && typeof accounts.refused === 'object') return accounts.refused;
+      const home = accounts ? { env: accounts as Readonly<Record<string, string>>, targetMaterializedRoot: null } : await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
         readIsolation: () => options?.machineRunAgentIsolation?.(attribution).read(),
         resolveBaseDir: async () => join(directory, 'requester-homes') })({ runKey: input.runId, agentId: input.agentId as CatalogAgentId,
         parentSessionId: null, sessionDirectory: input.cwd });
@@ -883,6 +888,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         connectedServicesBindings, connectedServiceSelectionsEnv: {}, sessionDirectory: input.cwd,
         materializedRoot: home?.targetMaterializedRoot ?? null } };
     },
+    ...(options?.connectedAccountsCurrent ? { checkConnectedServicesGenerationForExecutionRun: async ({ runId }) =>
+      ({ ok: true as const, current: options.connectedAccountsCurrent!(runId) }) } : {}),
     releaseConnectedServicesForExecutionRun: async () => ({ ok: true, released: true }),
     verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
     pluginChangeService: pluginChanges,

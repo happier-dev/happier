@@ -29,6 +29,8 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     readHomeConnection: () => number | null;
     /** Settles with the next live connection; rejects when this Session won't get one, or on `signal`. */
     waitForHomeConnection: (signal: AbortSignal) => Promise<void>;
+    /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
+    releaseUndeliveredInput: (localId: string) => void;
     dispose: () => void;
 }>;
 
@@ -78,6 +80,11 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     delivery: ExecutionRunPendingInputDelivery;
     /** Aborted once the Home refused this computer for good: it won't confirm a message any more. */
     homeRefused?: AbortSignal;
+    /**
+     * The Run lifecycle owner may open the Run again for a refused message instead of settling the refusal.
+     * It calls `release` once it does; the reopened Run then claims that message again, before any later one.
+     */
+    reopenForInput?: (refused: Readonly<{ localId: string; diagnostic: PluginDiagnosticData; release: () => void }>) => Promise<boolean>;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
 }>;
@@ -269,6 +276,10 @@ export function createExecutionRunPendingInputConsumer(
             return;
         }
         if (outcome.status === 'rejected_before_effect') {
+            if (outcome.reason === 'provider_unavailable_before_acceptance' && !disposed && options.isCurrent()
+                && await options.reopenForInput?.({ localId, diagnostic: outcome.diagnostic, release: () => {
+                    for (const undelivered of [localId, ...claimed.splice(0).map(entry => entry.input.localId!)]) port.releaseUndeliveredInput(undelivered);
+                } })) return;
             await settleAcceptance(localId, {
                 kind: 'rejected_before_effect',
                 localId,

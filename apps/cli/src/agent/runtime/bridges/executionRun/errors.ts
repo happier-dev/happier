@@ -30,6 +30,9 @@ import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/erro
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
 /** Publish the preparation refusal with its closed cause before Run creation. */
+/** The accounts a Run was opened with aren't the ones it would get now. */
+export const EXECUTION_RUN_ACCOUNTS_CHANGED = 'execution_run_connected_service_generation_refresh_required';
+
 export function markExecutionRunStartPreparationFailure(
   error: unknown,
   fallbackCode: 'execution_run_contribution_snapshot_unavailable' | 'execution_run_profile_preparation_failed',

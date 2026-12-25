@@ -522,6 +522,7 @@ describe('SCM generation through real host admission', () => {
                             },
                             readHomeConnection: () => 1,
                             waitForHomeConnection: async () => {},
+                            releaseUndeliveredInput: () => {},
                             readDurableProviderInputAcceptanceV1: async localId => durableAcceptance.get(localId) ?? 'unknown',
                             dispose: () => { session.off('metadata-updated', onPendingUpdate); },
                         };

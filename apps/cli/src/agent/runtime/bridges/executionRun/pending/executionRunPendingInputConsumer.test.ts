@@ -75,6 +75,7 @@ function createPortFake(rows: QueuedRow[], options: {
         },
         readHomeConnection: () => 1,
         waitForHomeConnection: async () => {},
+        releaseUndeliveredInput: () => {},
         readDurableProviderInputAcceptanceV1: async (localId) => durable.get(localId) ?? 'unknown',
         dispose: () => {
             disposed = true;

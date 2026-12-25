@@ -197,7 +197,7 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type {
@@ -1098,17 +1098,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controller.currentInputTurn = undefined;
     }
     controller.turnInFlight = false;
-    const finishedAtMs = this.getNowMs();
-    try {
-      await this.finishRun(runId, { status: 'failed', summary: error.message, finishedAtMs, error }, {
-        output: { status: 'failed', summary: error.message, runId, callId: run.callId, sidechainId: run.sidechainId,
-          backendTarget: run.backendTarget, intent: run.intent, startedAtMs: run.startedAtMs, finishedAtMs, error },
-        isError: true,
-      });
-    } finally {
-      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-      this.emitPublicStateUpdated(runId);
-    }
+    await this.endFailedRun(run, error, controller);
   }
 
   /** One projection supplies both prepared sizing and actual retained delivery. */
@@ -1213,6 +1203,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     sidechainId: string;
     controller: ExecutionRunBackendController;
     firstInput?: Parameters<AttachRetainedRunSessionInput>[0]['firstInput'];
+    /** The message this Run was already opened again for. Refused once more, it ends the Run. */
+    reopenedForInput?: string;
   }>): RetainedRunSessionInputAttachment | null {
     const { controller, firstInput, runId, sidechainId } = params;
     const bounded = controller.boundedInput;
@@ -1404,6 +1396,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId });
         });
       },
+      reopenForInput: async ({ localId, diagnostic, release }) => !bounded && diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED
+        && params.reopenedForInput !== localId && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
         if (bounded) return;
@@ -1428,18 +1422,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           || resolveExecutionRunLifecycle(run, controller, 'input').projection.state !== 'current') return;
         // A refused intervention cannot settle a different, still-active native
         // turn. Idle retained Runs have no native turn-failed event to own this edge.
-        controller.cancelled = true;
-        const finishedAtMs = this.getNowMs();
-        try {
-          await this.finishRun(runId, { status: 'failed', summary: error.message, finishedAtMs, error }, {
-            output: { status: 'failed', summary: error.message, runId, callId: run.callId, sidechainId,
-              backendTarget: run.backendTarget, intent: run.intent, startedAtMs: run.startedAtMs, finishedAtMs, error },
-            isError: true,
-          });
-        } finally {
-          await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-          this.emitPublicStateUpdated(runId);
-        }
+        await this.endFailedRun(run, error, controller);
       },
       delivery: runInput.delivery,
     });
@@ -1452,13 +1435,60 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runInput.dispose();
         await consumer.dispose();
         // Nobody reads what still waits for a finished one-shot Run, so its sender is told: now, or once the Home is back.
-        if (!bounded) return;
-        const giveBack = () => this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims: params.startedHere });
-        void (host.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, giveBack) ?? giveBack()).catch(() => {
-          logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
-        });
+        if (bounded) this.returnWaitingRunInputs(runId, params.startedHere);
       },
     });
+  }
+
+  private returnWaitingRunInputs(runId: string, returnLostClaims?: boolean): void {
+    const giveBack = () => this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims });
+    void (this.sessionInteractionHost?.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, giveBack) ?? giveBack()).catch(() => {
+      logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
+    });
+  }
+
+  /** The Run fails with this error, and its Agent ends with it. */
+  private async endFailedRun(run: ExecutionRunState, error: ReturnType<typeof projectExecutionRunError>, controller?: ExecutionRunBackendController): Promise<void> {
+    const { runId } = run;
+    if (controller) controller.cancelled = true;
+    const finishedAtMs = this.getNowMs();
+    try {
+      await this.finishRun(runId, { status: 'failed', summary: error.message, finishedAtMs, error }, {
+        output: { status: 'failed', summary: error.message, runId, callId: run.callId, sidechainId: run.sidechainId,
+          backendTarget: run.backendTarget, intent: run.intent, startedAtMs: run.startedAtMs, finishedAtMs, error },
+        isError: true,
+      });
+    } finally {
+      if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      this.emitPublicStateUpdated(runId);
+    }
+  }
+
+  /**
+   * The accounts of a waiting Run changed, for example because its pool went on to the next one. The Run opens the same
+   * conversation again with what it would get now, as "Resume conversation" does, and its waiting messages follow.
+   */
+  private async reopenRunWithCurrentAccounts(
+    runId: string, controller: ExecutionRunBackendController, localId: string, releaseInput: () => void,
+  ): Promise<boolean> {
+    // What an ended turn could not store ends the Run with that reason instead.
+    if (!await Promise.resolve(controller.pendingHostBarrier).then(() => true, () => false)) return false;
+    const run = this.runs.get(runId);
+    if (!run || controller.turnInFlight || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+      || resolveExecutionRunLifecycle(run, null, 'input').projection.state !== 'recoverable') return false;
+    releaseInput();
+    controller.cancelled = true;
+    await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+    const reopened = await this.ensure(runId, { resume: 'if_running', reopenedForInput: localId });
+    if (reopened.ok) return true;
+    const left = this.runs.get(runId);
+    const holder = this.controllers.get(runId);
+    if (left?.status === 'running' && (!holder || holder === controller)) {
+      await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }));
+    }
+    // The released message is told the Run's own reason, like those that waited behind it.
+    this.returnWaitingRunInputs(runId, true);
+    return true;
   }
 
   /** Connects a one-shot Run that takes further messages to its Session's queue for as long as it works. */
@@ -3992,7 +4022,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     return {
       ok: false,
-      errorCode: 'execution_run_connected_service_generation_refresh_required',
+      errorCode: EXECUTION_RUN_ACCOUNTS_CHANGED,
       error: 'Connected-service credentials changed. Restart or resume this execution run before sending.',
     };
   }
@@ -4461,6 +4491,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       inputFollowsResume?: boolean;
       /** The resumed one-shot Run's own loop connects the Session's queue. */
       boundedTurnFollows?: true;
+      /** The waiting message whose refusal opens this Run again. */
+      reopenedForInput?: string;
       admittedRun?: ExecutionRunState;
       resolveAccountSettingsSnapshot?: ExecutionRunRuntimeCreateOptions['resolveAccountSettingsSnapshot'];
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
@@ -4517,7 +4549,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         readNativeOfferedModel: resolution.readNativeOfferedModel,
         nativeModelRegistry: resolution.nativeModelRegistry,
         ...(params.boundedTurnFollows ? {} : {
-          attachRetainedRunSessionInput: (attachParams) => this.attachRetainedRunSessionInput(attachParams),
+          attachRetainedRunSessionInput: (attachParams) => this.attachRetainedRunSessionInput({
+            ...attachParams, ...(params.reopenedForInput ? { reopenedForInput: params.reopenedForInput } : {}) }),
         }),
         registerRunOccurrence: (occurrenceParams) => this.registerRunOccurrence(occurrenceParams),
       });
@@ -4543,6 +4576,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    */
   async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
     await this.recoverRetainedRun(runId);
+    const leaving = this.controllers.get(runId);
+    if (leaving?.cancelled && this.runs.get(runId)?.status === 'running') {
+      await leaving.terminalPromise;
+      // It is being opened again, which takes its waiting messages along.
+      if (this.runs.get(runId)?.status === 'running') return;
+    }
     const host = this.sessionInteractionHost?.session;
     if (
       !host?.listExecutionRunPendingDeliveryStatuses

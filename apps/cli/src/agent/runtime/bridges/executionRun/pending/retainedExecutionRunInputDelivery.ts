@@ -27,7 +27,7 @@ import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunIn
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { readExecutionRunTurnResult } from '../turnResult';
-import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
+import { createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 
 import type {
     ExecutionRunPendingInputDelivery,
@@ -234,7 +234,7 @@ export function createRetainedExecutionRunInputDelivery(
     let contextInitialized = false;
     let contextInputLocalId: string | null = null;
 
-    const readProviderEffectRefusal = async (): Promise<ExecutionRunRuntimeDeliveryOutcome | null> => {
+    const readProviderEffectRefusal = async (): Promise<Extract<ExecutionRunRuntimeDeliveryOutcome, { status: 'rejected_before_effect' }> | null> => {
         const authorized = controller.delegatedTurn
             ? { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' }
             : await options.authorizeProviderEffect();
@@ -354,7 +354,10 @@ export function createRetainedExecutionRunInputDelivery(
         const occurrenceRefusal = readOccurrenceRefusal();
         if (occurrenceRefusal) return occurrenceRefusal;
         const refusal = await readProviderEffectRefusal();
-        if (refusal) return refusal;
+        if (refusal) {
+            // The Run can take up its changed accounts only between two turns.
+            return waitsWhenRefused && refusal.diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED ? waitForOwnTurn(refusal.diagnostic) : refusal;
+        }
 
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');

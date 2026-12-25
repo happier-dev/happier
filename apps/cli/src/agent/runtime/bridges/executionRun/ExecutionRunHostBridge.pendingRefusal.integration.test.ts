@@ -94,6 +94,9 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
   const inputBound = new Promise<void>(resolve => { observeInputBound = resolve; });
   const acceptedInputs = new Set<string>();
   const rejectedInputs = new Set<string>();
+  const delivering = new Map<string, ExecutionRunAdmittedPendingInputV1>();
+  /** What the Home hands out again: a message this host took and let go of before its Agent had it. */
+  const released: ExecutionRunAdmittedPendingInputV1[] = [];
   const settlements: SessionProviderInputOutcome[] = [];
   const enqueueSessionUserMessageWithDisposition = vi.fn<(input: { text: string; localId: string }) => Promise<SessionInputAdmissionResultV1>>(
     async (input) => ({ status: 'accepted', localId: input.localId }));
@@ -133,14 +136,21 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
         },
         bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => {
           consume = input => {
+            delivering.set(input.localId!, input);
             const admitted = binding.consume(input);
             binding.wake?.();
             return admitted;
           };
           observeInputBound();
-          return { getMetadataSnapshot: () => null, waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
-            shouldAttemptPendingMaterialization: () => false, reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
-            materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
+          return { getMetadataSnapshot: () => parentSession.getMetadataSnapshot(), waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+            shouldAttemptPendingMaterialization: () => released.length > 0, reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+            materializeNextPendingMessageSafely: async () => {
+              const input = released.shift();
+              if (!input) return { type: 'no_pending' as const };
+              binding.consume(input);
+              return { type: 'materialized' as const, localId: input.localId!, seq: null, content: null };
+            },
+            releaseUndeliveredInput: (localId: string) => { released.push(delivering.get(localId)!); },
             observeProviderInputSettlement: async (outcome: SessionProviderInputOutcome) => {
               settlements.push(outcome);
               if (outcome.kind === 'accepted') acceptedInputs.add(outcome.localId);
@@ -423,7 +433,9 @@ describe('retained Run provider-effect refusal', () => {
           : failureCode } }));
       await harness.manager.waitForTerminal(started.runId);
       expect(generationSignals.length).toBeGreaterThan(0);
-      expect(generationSignals.every(signal => signal === runtimeSignal)).toBe(true);
+      expect(generationSignals[0]).toBe(runtimeSignal);
+      // Changed accounts open the conversation again once, whose own process is asked about.
+      expect(new Set(generationSignals).size).toBe(phase === 'initial' || phase === 'followup' ? 2 : 1);
       const rpc = createExecutionRunRpcActionDeps({ manager: harness.manager, context: { sessionId: 'session-1', cwd: directory },
         isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });

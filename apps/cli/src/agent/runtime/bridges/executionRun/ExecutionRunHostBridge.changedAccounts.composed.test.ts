@@ -1,0 +1,160 @@
+import { expect, it, vi } from 'vitest';
+
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
+    import('@/plugins/projection/registry/builtIn/locators.testkit'));
+vi.mock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return createBundledPluginPublicationFsFixture(actual);
+});
+
+import { ExecutionRunGetResponseSchema, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+
+const RUN = 'run-with-pool';
+const CONVERSATION = 'pool-conversation';
+
+/** The person's pool as the daemon sees it: every change gives it a new generation. */
+function createPool() {
+    let generation = 1;
+    let active: string | null = 'first account';
+    let opened = 0;
+    const used: string[] = [];
+    return {
+        used,
+        change(next: string | null) { active = next; generation += 1; },
+        isCurrent: () => opened === generation,
+        open() {
+            if (!active) return { refused: { ok: false as const, errorCode: 'no_eligible_member' as const, errorMessage: 'Every account of this pool is used up' } };
+            used.push(active);
+            opened = generation;
+            return {};
+        },
+    };
+}
+
+/** A person's background Agent that answered once and now waits, on the accounts of their pool. */
+async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'isCurrent'>, act: (run: Readonly<{
+    native: ReturnType<typeof createNativeSessionBoundary>;
+    write(text: string, requestedAction?: PendingRequestedActionV1): Promise<void>;
+    rows(): Promise<unknown>;
+    read(): Promise<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']>;
+}>) => Promise<void>) {
+    const native = createNativeSessionBoundary(() => CONVERSATION);
+    await withAdmittedSessionRun({ parentRuntime: true, resume: true, steer: true, verifiedRunPendingSender: 'authenticatedAccount',
+        connectedAccounts: pool.open, connectedAccountsCurrent: pool.isCurrent,
+        async beforeHostStart({ directory, agentIdentity, nativeOpen, leaveMessage }) {
+            nativeOpen.mockImplementation(async request => await native.open(request));
+            const agentId = `${agentIdentity.pluginId}/${agentIdentity.localId}`;
+            const backendTarget = { kind: 'builtInAgent' as const, agentId };
+            await retainExecutionRunState({ runId: RUN, callId: `call-${RUN}`, sidechainId: `side-${RUN}`, sessionId: 'admitted-session',
+                depth: 0, intent: 'agent', backendTarget, backendId: agentId, instructions: '', permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+                launch: { cwd: directory, connectedServicesSelection: { v: 2, bindingsByServiceId: {
+                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } } },
+                resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: CONVERSATION },
+                inputTurns: { occurrenceId: 'first', last: { turnId: 'first', inputIds: ['first'], state: 'completed' } }, latestToolResult: 'Done.' });
+            leaveMessage(RUN, 'before the change');
+        },
+        run: async fixture => {
+            const url = `${fixture.serverHttpBaseUrl}/v2/sessions/${fixture.session.sessionId}/execution-runs/${RUN}/pending`;
+            const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+            await act({
+                native,
+                async write(text, requestedAction = { v: 1, kind: 'enqueue' }) {
+                    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
+                        targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
+                            meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+                    expect(response.status, await response.text()).toBe(200);
+                },
+                rows: async () => (await (await fetch(url, { headers })).json()).pending,
+                read: async () => ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
+                    SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: RUN }, { verifiedPeerAuthority: 'present_user' })).run,
+            });
+            await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: RUN }, { verifiedPeerAuthority: 'present_user' });
+        } });
+}
+
+const answerFirst = async (native: ReturnType<typeof createNativeSessionBoundary>, rows: () => Promise<unknown>) => {
+    await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 20_000 });
+    native.complete('First answer');
+    await vi.waitFor(async () => expect(await rows()).toEqual([]), { timeout: 10_000 });
+};
+const handedOver = (native: ReturnType<typeof createNativeSessionBoundary>) => native.inputs.map(input => input.inputIds);
+
+it.each([
+    ['an account was added to the pool', 'first account'],
+    ['another Run moved the pool to its next account', 'second account'],
+])('goes on with its waiting messages, once and in order, after %s', { timeout: 90_000 }, async (_change, account) => {
+    const pool = createPool();
+    await withIdleRun(pool, async ({ native, write, rows, read }) => {
+        await answerFirst(native, rows);
+        pool.change(account);
+        await write('second question');
+        await write('third question');
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 10_000 });
+        native.complete('Second answer');
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(3), { timeout: 10_000 });
+        native.complete('Third answer');
+        await vi.waitFor(async () => expect(await rows()).toEqual([]), { timeout: 10_000 });
+        expect(handedOver(native)).toEqual([['before the change'], ['second question'], ['third question']]);
+        // The same conversation, opened once more with what the pool has now.
+        expect(native.opens).toMatchObject([1, 2].map(() => ({ kind: 'resume', providerSessionId: CONVERSATION })));
+        expect(pool.used).toEqual(['first account', account]);
+        expect(await read()).toMatchObject({ status: 'running' });
+    });
+});
+
+it('keeps a message added to the working turn for the next one when the pool changed meanwhile', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    await withIdleRun(pool, async ({ native, write, rows, read }) => {
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 20_000 });
+        pool.change('second account');
+        await write('added meanwhile', { v: 1, kind: 'steer_if_active' });
+        await vi.waitFor(async () => expect(await rows()).toMatchObject([{ localId: 'added meanwhile', requestedAction: { kind: 'enqueue' } }]), { timeout: 10_000 });
+        native.complete('First answer');
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 10_000 });
+        native.complete('Second answer');
+        await vi.waitFor(async () => expect(await rows()).toEqual([]), { timeout: 10_000 });
+        expect(handedOver(native)).toEqual([['before the change'], ['added meanwhile']]);
+        expect(pool.used).toEqual(['first account', 'second account']);
+        expect(await read()).toMatchObject({ status: 'running' });
+    });
+});
+
+it('ends with that reason when the pool changed again before the message got through', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    let changing = false;
+    await withIdleRun({ open: pool.open, isCurrent: () => !changing && pool.isCurrent() }, async ({ native, write, rows, read }) => {
+        await answerFirst(native, rows);
+        changing = true;
+        await write('second question');
+        await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'failed',
+            error: { code: 'execution_run_connected_service_generation_refresh_required' } }), { timeout: 10_000 });
+        await vi.waitFor(async () => expect(await rows()).toMatchObject([
+            { localId: 'second question', deliveryStatus: { status: 'blocked' } }]), { timeout: 10_000 });
+        expect(native.opens).toHaveLength(2);
+        expect(handedOver(native)).toEqual([['before the change']]);
+    });
+});
+
+it('ends with the reason of the pool when none of its accounts can be used', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    await withIdleRun(pool, async ({ native, write, rows, read }) => {
+        await answerFirst(native, rows);
+        pool.change(null);
+        await write('second question');
+        await write('third question');
+        await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'failed', error: { code: 'no_eligible_member', message: 'Every account of this pool is used up' } }), { timeout: 10_000 });
+        await vi.waitFor(async () => expect(await rows()).toMatchObject(['second question', 'third question'].map(localId => (
+            { localId, deliveryStatus: { status: 'blocked' } }))), { timeout: 10_000 });
+        expect(native.opens).toHaveLength(1);
+        expect(handedOver(native)).toEqual([['before the change']]);
+        expect(pool.used).toEqual(['first account']);
+    });
+});
