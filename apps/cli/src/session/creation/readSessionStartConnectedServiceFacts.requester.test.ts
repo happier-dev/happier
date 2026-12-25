@@ -1,3 +1,4 @@
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -267,7 +268,7 @@ async function startThatNamesNothing(context: ActionExecutorContext, machineId: 
       resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } } });
   const prepared = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => deps.prepareSessionSpawnNewInput!({ agentTarget,
     directory: { kind: 'managed' }, ...(machineId === machine.machineId ? {} : { executionTarget: { serverId: home.serverId, machineId } }) }, context));
-  const creationKey = 'names-nothing';
+  const creationKey = SessionCreationKeyV1Schema.parse('names-nothing');
   const settled = machineId !== machine.machineId ? undefined : await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => deps.sessionSpawnNew!({
     ...SessionSpawnNewInputV2Schema.parse({ ...prepared.input, creationKey }),
     // The computer says that the Agent is installed.

@@ -594,7 +594,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
           spawnNonce: creationKey,
           sessionCreationTag: deriveWorkflowSessionCreationTag('server-1', 'workflow-run-iso', creationKey),
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
           machineAdmissionTransport,
         },
       }, {
@@ -1044,7 +1044,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
           spawnNonce: creationKey,
           sessionCreationTag: deriveWorkflowSessionCreationTag('server-1', 'workflow-run-sec58-f1', creationKey),
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
           machineAdmissionTransport,
         },
       }, {

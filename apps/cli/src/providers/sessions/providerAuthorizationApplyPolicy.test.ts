@@ -52,7 +52,7 @@ it('requires a new Oh My Pi conversation for a different custom Responses model'
   })).toBe('unsupported');
 });
 
-it.each([
+it.each<{ pins: Record<string, string>; expected: 'restart_session' | 'live' }>([
   { pins: {}, expected: 'restart_session' },
   { pins: { fast: 'fast', default: 'default', strongest: 'strongest' }, expected: 'live' },
 ])('keeps Claude helper model pins current through the existing transition policy: %j', ({ pins, expected }) => {

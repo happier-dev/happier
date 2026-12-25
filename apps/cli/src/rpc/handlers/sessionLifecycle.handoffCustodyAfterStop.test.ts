@@ -129,6 +129,7 @@ it.each(['handoff', 'failed handoff', 'withdrawn access'] as const)(
             encryption: null,
           }),
         },
+        provenRequest: { request: null },
         existingSessionId: sessionId,
         boundary: {
           serverId: home,

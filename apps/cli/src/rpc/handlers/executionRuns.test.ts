@@ -1,3 +1,4 @@
+import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -4395,7 +4396,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       v: 1, token: 'fixture-private-root', binding }) } },
     { name: 'installed owner', allowed: true, rpcContext: {} },
   ] as const)('spends installed Review ports only for an admitted start ($name)', async ({ rpcContext, allowed }) => {
-    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
+    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) });
     vi.mocked(axios.get).mockClear();
     vi.mocked(axios.post).mockClear();
     let manager: ExecutionRunHostBridge | null = null;
@@ -4555,7 +4556,7 @@ describe('installed Account Review custody for another Account Run on this Machi
   });
 
   it('admits the Session owner attached Review Run started through Home Session RPC', async () => {
-    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
+    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) });
     vi.mocked(axios.get).mockClear();
     let manager: ExecutionRunHostBridge | null = null;
     let startHandler: ((request: unknown, context: unknown) => Promise<unknown>) | undefined;
@@ -4641,6 +4642,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       if (!stored || (actor !== stored.ownerAccountId && !(actor === 'alice' && stored.ownerAccountId === 'bob'))) {
         throw new Error(`Unexpected write by ${actor} to ${path}`);
       }
+      if (!isRecord(body) || typeof body.body !== 'string') throw new Error('Missing Review body');
       const content = decodePlainArtifactStoredContent(body.body);
       if (typeof content !== 'object' || content === null || !('body' in content) || typeof content.body !== 'string') {
         throw new Error('Missing Review body');
@@ -4726,7 +4728,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       if (!callerInputAuthorization) throw new Error('The Agent Session’s requester Account custody was not bound');
       // Enter at the registered handler with the Home-admitted origin and private custody.
       return await destination.actionHandler({ ...input, sessionId: reviewSessionId }, {
-        callerAuthority: 'account_automation', authorization: destination.authorization, sessionActionOrigin, callerInputAuthorization,
+        signal: new AbortController().signal, callerAuthority: 'account_automation', authorization: destination.authorization, sessionActionOrigin, callerInputAuthorization,
         localActionContext: { actionAutomationPort },
       });
     };

@@ -556,8 +556,8 @@ describe('W3B-02a: DurableWorkflowCoordinatorStore invocations.fact & cold proje
       container: { kind: 'body', nextBlockOrdinal: '1' },
     });
     const completeFacts = storage.calls.slice(beforeItemComplete)
-      .filter((op): op is Extract<WorkflowRunStorageOperation, { operation: 'invocations.fact' }> => op.operation === 'invocations.fact');
-    expect(completeFacts.map(op => op.invocationId)).toEqual([itemId, loopId, rootId]);
+      .filter(op => op.operation === 'invocations.fact');
+    expect(completeFacts.map(op => 'invocationId' in op ? op.invocationId : null)).toEqual([itemId, loopId, rootId]);
   });
 });
 
@@ -928,6 +928,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
 
     // Worker A: admits lifecycle='admitting', runs the mutating side effect, then crashes before committing 'completed'.
     const workerAStorage = {
+      observeChanges: boundary.observeChanges,
       execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
         if (crashAfterEffect && op.operation === 'invocations.fact' && op.lifecycle === 'completed') {
           throw new Error('simulated_worker_crash_before_completion_commit');

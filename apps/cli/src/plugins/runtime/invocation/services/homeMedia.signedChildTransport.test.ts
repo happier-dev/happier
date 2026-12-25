@@ -105,7 +105,7 @@ it('preserves the real reviewed KLIPY child purpose through Home media HTTP with
         const kit = await createPluginTestkit({ manifest, module: klipy, services: {
             homeMedia: bindHomeMedia(binding),
             http: createPluginHttpFixture({ request: async () => { vendorRequests++; throw new Error('Unexpected personal vendor HTTP'); } }),
-            settings: { forScope: () => ({ get: async () => null, snapshot: unused, describe: unused,
+            settings: { forScope: () => ({ get: async <T>(): Promise<T | null> => null, snapshot: unused, describe: unused,
                 set: unused, reset: unused, watch: unused }) },
         } });
         kits.push(kit);

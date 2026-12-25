@@ -1,3 +1,4 @@
+import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { logger } from '@/ui/logger';
 import type { AgentProviderBindingAdapter } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -141,7 +142,8 @@ describe('provider binding host materialization', () => {
           contributionKey: null, endpoint: { endpointTemplateId: 'custom', normalizedUrl: admittedUrl, protocol: fixture.protocol, publicHeaders: {} },
           runtimeCredentialTransport: transport, compatibilityFingerprint: 'fixture' },
         credential: { kind: 'apiKey', transport, value: 'admitted-dummy-key' } });
-      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: join(root, 'materialized'),
+      const composed = await composeProviderBindingMaterialization({
+        materialization: AgentProviderBindingMaterializationV1Schema.parse(materialization), materializationBaseDir: join(root, 'materialized'),
         sessionId: 'session', nativeHome: { descriptor: { providerId: fixture.name, ...fixture.descriptor },
           sourceEnvironment: { [fixture.descriptor.nativeHome.environmentKey]: source }, homeDir: root } });
       try {

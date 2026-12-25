@@ -201,7 +201,7 @@ describe('exact-machine workflow materialization effects', () => {
     const modelSelection = { agentTargetKey, providerConnectionId: connectionId, modelId: 'session-model' };
     const materialization = await resolve({ machineId: 'step-machine', directory: '/repo', roleSelection: projectWorkflowConversationRoleSelection({
       sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
-      runtimeSnapshot: { permissionMode: null, teamModelSelection: null, modelSelection: { source: 'metadata', updatedAt: 1, value: modelSelection } } }, 'step-machine') });
+      runtimeSnapshot: { permissionMode: null, teamModelSelection: null, modelSelection: { updatedAt: 1, value: modelSelection } } }, 'step-machine') });
     expect(materialization.roleSelection?.defaultEngine).toEqual({ agentTargetKey, modelId: 'session-model', ...(keeps ? { providerConnectionId: connectionId } : {}) });
   });
 

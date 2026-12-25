@@ -94,6 +94,10 @@ import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // HTTP substitutes authentication; the real Account owners still inspect the subject.
+function readQueryParam(params: unknown, name: string): unknown {
+  return params && typeof params === 'object' ? Reflect.get(params, name) : undefined;
+}
+
 function accountToken(accountId: string) {
   return `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
@@ -351,7 +355,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     if ((surface === 'follow-source' || surface === 'follow-receiver')
       && path === `/v1/sessions/${followSourceId}/messages`) {
       expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
-      const afterSeq = Number(config?.params?.afterSeq ?? new URL(url).searchParams.get('afterSeq') ?? 0);
+      const afterSeq = Number(readQueryParam(config?.params, 'afterSeq') ?? new URL(url).searchParams.get('afterSeq') ?? 0);
       const messages = ['moved-out-original', 'moved-in-original', 'completed-original'].map((localId, index) => ({
         id: localId, localId, seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
         sidechainId: null, messageRole: 'agent', content: { t: 'plain', v: buildAcpAgentMessageEnvelope({
@@ -365,7 +369,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     }
     if (path === '/v2/changes') {
       followChangesReads++;
-      const after = Number(config?.params?.after ?? new URL(url).searchParams.get('after') ?? 0);
+      const after = Number(readQueryParam(config?.params, 'after') ?? new URL(url).searchParams.get('after') ?? 0);
       return { status: 200, data: { changes: followAccountChanges.filter(change => change.cursor > after),
         nextCursor: followAccountChanges.at(-1)?.cursor ?? after } };
     }
@@ -1602,7 +1606,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       let changedSession: Parameters<MachineClient['onSessionChanged']>[0] | undefined;
       let followChanged: Parameters<MachineClient['onSessionFollowRulesChanged']>[0] | undefined;
       let activatePending: Parameters<MachineClient['onPendingSessionActivationHint']>[0] | undefined;
-      let machineConnected: Parameters<MachineClient['connect']>[0]['onConnect'] | undefined;
+      let machineConnected: NonNullable<Parameters<MachineClient['connect']>[0]>['onConnect'];
       let running = false;
       let homeIdentity = 'srv_bob_home';
       const launches: string[] = [];

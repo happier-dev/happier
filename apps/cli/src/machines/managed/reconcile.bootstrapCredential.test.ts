@@ -78,10 +78,14 @@ describe('managed acquire guest-host private reader producer', () => {
                 const binding = seed?.managedBootstrapCredential;
                 expect(binding).toBeDefined();
                 if (!binding) throw new Error('Missing admitted private credential binding');
+                const readBootstrapCredential = async () => {
+                    if (!binding.readBootstrapCredential) throw new Error('Missing admitted private bootstrap reader');
+                    return await binding.readBootstrapCredential();
+                };
                 if (role !== 'acquire') {
                     nonAcquireGuestReader = 'readGuestHostCredential' in binding && typeof binding.readGuestHostCredential === 'function';
                     if (scenario === 'bundle') {
-                        const bootstrap = await binding.readBootstrapCredential();
+                        const bootstrap = await readBootstrapCredential();
                         expect(new TextDecoder().decode(bootstrap)).toBe(login);
                         bootstrap.fill(0);
                     }
@@ -113,7 +117,7 @@ describe('managed acquire guest-host private reader producer', () => {
                     guest.fill(0);
                 }
                 if (scenario === 'external_use') {
-                    try { (await binding.readBootstrapCredential()).fill(0); }
+                    try { (await readBootstrapCredential()).fill(0); }
                     catch (error) { credentialRefusals.push(error); }
                 } else if (scenario !== 'stale') {
                     const bootstrap = await binding.readBootstrapCredential!();

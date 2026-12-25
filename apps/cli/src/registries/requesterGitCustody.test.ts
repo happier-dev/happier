@@ -150,7 +150,8 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     if (item?.payload.kind !== 'skill') throw new Error('Expected the linked fixture skill');
     const source: RegistryRemoteSourceDescriptorV1 = { id: item.summary.sourceId, title: 'Member source',
       format: 'git', url, enabled: true, kinds: ['skill'], addedAt: item.fetchedAt, origin: { kind: 'user' }, removable: true };
-    const registry = createCliRegistryHostV1({ machineAdmission, readSources: async () => [source] });
+    const registry = createCliRegistryHostV1({ rpcContext: { signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission },
+      readSources: async () => [source] });
     const ref = item.payload.skill.ref;
     const check = () => checkRegistryUpstreamV1(registry.fetchContext, {
       sources: [source], admitSource: registry.fetchContext.admitSource,

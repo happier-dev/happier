@@ -43,7 +43,7 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
       releaseRemoveBarrier = resolve;
     });
 
-    const collectionObserver: { onChange?: () => void } = {};
+    const collectionObserver: { onChange: (() => void) | null } = { onChange: null };
 
     const owner = createDaemonPluginDevelopmentRootsOwner({
       happyHomeDir,
@@ -70,13 +70,16 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
         inFlightAttach -= 1;
         await onObservation({
           ok: true,
+          sourceKind: 'packageRoot',
+          sourceRootPath: rootPath,
           request: {
+            kind: 'development',
             projectRoot: rootPath,
             pluginId: `dev.${rootPath.split('/').pop()}`,
-            observedRelativePaths: [],
-            declaredDependencies: {},
-            observedDirectoryPaths: [],
           },
+          observedRelativePaths: [],
+          declaredDependencies: {},
+          observedDirectoryPaths: [],
         });
         return {
           stop: async () => undefined,

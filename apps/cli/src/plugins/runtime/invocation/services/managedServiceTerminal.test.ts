@@ -40,7 +40,8 @@ describe.skipIf(process.platform === 'win32' || !resolvePythonPtyRelayExecutable
             expect(sessions.getCustody(terminal.terminalId)).toEqual(custody);
             await expect.poll(() => {
                 const output = sessions.readBytes({ terminalId: terminal.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 });
-                return output.ok ? Buffer.concat(output.chunks.map(chunk => chunk.bytes)).toString('utf8') : output.errorCode;
+                if (!output.ok) return output.errorCode;
+                return output.mode === 'bytes' ? Buffer.concat(output.chunks.map(chunk => chunk.bytes)).toString('utf8') : output.reason;
             }).toContain('SERVICE_READY');
             expect(service.terminalView).toMatchObject({ terminalId: terminal.terminalId, terminalKey: 'service-fixture', interactive: true });
             expect(await service.readNativeLogs?.()).toMatchObject({ kind: 'page', page: { text: expect.stringContaining('SERVICE_READY') } });

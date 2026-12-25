@@ -72,7 +72,7 @@ it('admits only the agent Session requester’s DataForSEO Account through the A
                     plugin: { id: pluginId, version: canonical.version },
                     contribution: { id: descriptor.id, qualifiedId: `${pluginId}/connectedAccountDescriptors/${descriptor.id}` },
                     surface: 'plugin', invokedAtMs: Date.now(), signal, services: createUnavailablePluginServices(),
-                    account, credentials, configuration: { revision, values: {},
+                    account, credentials, configuration: { revision, values: {}, getSecret: async () => null,
                         target: { kind: 'account', account, modeId: authentication.defaultModeId } },
                 }, { signal });
             },

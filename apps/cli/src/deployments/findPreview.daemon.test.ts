@@ -1,3 +1,4 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -54,11 +55,11 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                     pluginId: ingested.manifest.id,
                     manifest: ingested.manifest,
                     pluginRootPath: '/virtual/deploy-cloudflare',
-                    sourceSpec: { kind: 'bundled' },
+                    sourceSpec: { kind: 'bundled', locator: 'happier.deploy.cloudflare', trustPolicy: 'local_trusted', installPolicy: 'link' },
                 }],
                 diagnosticsByPluginId: {},
             },
-            provenance: 'bundled',
+            provenance: () => 'first_party',
         }));
         try {
             const envHeader = createDeploymentEnvironmentHeaderV1({
@@ -187,8 +188,8 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
             });
 
             // 2. Typed provider refusal -> preserved unchanged as failure, NEVER downgraded to unmatched
-            const refusal = {
-                ok: false as const,
+            const refusal: ActionExecuteResult = {
+                ok: false,
                 errorCode: 'deployment_access_denied',
                 error: 'deployment_access_denied',
                 failureCause: { phase: 'deployment.provider.observe', errorClass: 'Error', errorCode: 'forbidden', httpStatus: 403 },

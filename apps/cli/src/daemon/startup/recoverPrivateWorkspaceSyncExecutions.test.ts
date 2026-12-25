@@ -61,7 +61,7 @@ async function fixture() {
     bootstrap: async () => { throw new Error('Unexpected target bootstrap'); } });
   onTestFinished(async () => { await adapter.releaseAllPrivateExecutions?.(); });
   let agentIsolation: Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning' | 'status'> = {
-    enabled: false, status: { kind: 'off' },
+    enabled: false, status: { kind: 'disabled' },
   };
   const boundary: RequesterSessionMachineAdmissionBoundary = { machineId: 'machine', daemonToken: 'custodian-token',
     isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }),
@@ -128,7 +128,7 @@ it('recovers a shared Source under its exact Use admission and refuses a changed
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId })).toBeNull();
 
   // While Agent Isolation is off, the exact Use admission recovers and passes transfer checks.
-  f.setAgentIsolation({ enabled: false, status: { kind: 'off' } });
+  f.setAgentIsolation({ enabled: false, status: { kind: 'disabled' } });
   await f.recover();
   const retained = f.adapter.resolvePrivateExecution?.({ relationshipId });
   expect(retained?.execution.credentials.token).toBe('requester-guest');

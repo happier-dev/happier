@@ -1084,7 +1084,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       const named: unknown[] = [];
       try {
         await harness.coordinator.submit(ref, { source: 'prompt',
-          restartRuntime: { run: async () => { named.push(harness.coordinator.readReplacementPersonalModelSelection()?.ref); } },
+          restartRuntime: { required: true, run: async () => { named.push(harness.coordinator.readReplacementPersonalModelSelection()?.ref); } },
           runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } });
       } finally { await harness.coordinator.dispose(); }
       return named;
@@ -1642,7 +1642,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: next }), 'runtime_readback');
     await harness.coordinator.dispose();
   });
-  it.each([{ status: 403, retryable: false }])('returns the observed model and Home $status refusal after asynchronous active-model publication fails', async ({ status, retryable }) => {
+  it.each([{ status: 403 as const, retryable: false }])('returns the observed model and Home $status refusal after asynchronous active-model publication fails', async ({ status, retryable }) => {
     let runtimeModelId = 'old';
     let observe!: (modelId: string) => void;
     const old = provider('pc_work', 'old');

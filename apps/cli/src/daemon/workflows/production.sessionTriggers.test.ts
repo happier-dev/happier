@@ -253,8 +253,8 @@ describe('scoped workflow claim admission', () => {
         origin: { kind: 'automation', automationId: 'automation-1' } });
       const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
         storage: { ...storage, execute: async operation => {
-          if (operation.operation === 'run-key.census' && operation.runId === previous?.runId) {
-            return createPlainWorkflowRunKeyCensusFixture({ runId: operation.runId, accountId });
+          if (operation.operation === 'run-key.census' && previous && operation.runId === previous.runId) {
+            return createPlainWorkflowRunKeyCensusFixture({ runId: previous.runId, accountId });
           }
           if (operation.operation === 'observation.reserve') {
             const { key } = operation;

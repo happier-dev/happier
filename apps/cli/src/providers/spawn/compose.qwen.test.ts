@@ -1,3 +1,4 @@
+import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +36,8 @@ describe('registered Qwen Provider settings', () => {
           endpoint: { endpointTemplateId: 'custom', normalizedUrl: 'https://provider.example/v1', protocol: 'openai-responses', publicHeaders: { 'X-Project': 'Happier' } },
           runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:qwen-native-settings' },
         credential: { kind: 'apiKey', transport, value: 'selected-provider-fixture' } });
-      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: join(base, 'materialized') });
+      const composed = await composeProviderBindingMaterialization({
+        materialization: AgentProviderBindingMaterializationV1Schema.parse(materialization), materializationBaseDir: join(base, 'materialized') });
       cleanup = composed.cleanup;
       if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected Qwen settings file');
       fixture = createAcpMcpPolicyFixture({ agent: declaration, pluginId: PLUGIN_MANIFEST.id,

@@ -191,7 +191,7 @@ describe("W76 Plugin availability account executable publication concurrency cos
               graph: {
                 ...p1a.artifact.graph,
                 artifactId: "missing-file",
-                files: [{ relativePath: "does-not-exist/index.html", digest: "c".repeat(64), byteSize: 10 }],
+                files: [{ relativePath: "does-not-exist/index.html", digest: `sha256:${"c".repeat(64)}`, byteSize: 10 }],
               },
               slots: [{ ...p1a.artifact.slots[0]!, contributionId: "org-example-broken-missing-file", artifactId: "missing-file" }],
             }],

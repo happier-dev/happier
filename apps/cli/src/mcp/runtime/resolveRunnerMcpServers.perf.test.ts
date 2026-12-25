@@ -69,7 +69,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
       preparationId: 'prep-1',
       items: [],
       discoverNativeServers,
-      materialize: async servers => servers.map(server => ({ name: server.name, transport: server.transport })),
+      materialize: async servers => servers.map(server => ({ ...server })),
       dispose: async () => undefined,
     };
     const fixture = await openCodeModeMcpFixture({
@@ -310,7 +310,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
       preparationId: 'prep-overlap',
       items: [],
       discoverNativeServers,
-      materialize: async servers => servers.map(server => ({ name: server.name, transport: server.transport })),
+      materialize: async servers => servers.map(server => ({ ...server })),
       dispose: async () => undefined,
     };
 

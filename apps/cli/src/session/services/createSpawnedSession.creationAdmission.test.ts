@@ -1,3 +1,4 @@
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
@@ -938,7 +939,7 @@ describe('canonical Session creation admission', () => {
         }), '/repo');
         const materialized = await materializeMcpServerConfigRecord({ resolved, tmpDir: root, processEnv: {
           externalPrincipalId: 'forged', sourceMessageId: '<forged>',
-        }, session: { sessionId: birth.sessionId, ...(variant === 'missing' ? {} : { attestedContext: birth.attestedContext }) },
+        }, session: { sessionId: birth.sessionId, ...(variant === 'missing' ? {} : { attestedContext }) },
           deps: { resolveRemoteBridgeCommand: async () => {
             const invocation = await resolveNodeBackedMcpServerCommand({
               distEntrypointSegments: ['mcp', 'bridges', 'remoteMcpStdioBridge.mjs'],
@@ -1082,7 +1083,7 @@ describe('canonical Session creation admission', () => {
     if (!requester) throw new Error('Managed Template requester custody was not admitted');
     onTestFinished(() => requester.dispose());
     const parentInput = envelope.input;
-    if (parentInput === null || typeof parentInput !== 'object' || Array.isArray(parentInput)) {
+    if (!isJsonObject(parentInput)) {
       throw new Error('Managed Template invocation must have an object input');
     }
     const execution = await invokeHostReviewedChildV1({ parent: { actionId: 'template.instantiate', input: parentInput },

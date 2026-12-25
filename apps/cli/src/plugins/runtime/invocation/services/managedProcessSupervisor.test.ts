@@ -1913,7 +1913,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             };
         });
         const requests: Array<{ path: string; authorization: string | null }> = [];
-        const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+        const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
             requests.push({
                 path: new URL(String(input)).pathname,
                 authorization: new Headers(init?.headers).get('authorization'),
@@ -3282,7 +3282,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
 
     it('bounds an unresponsive HTTP probe by the requested startup deadline', async () => {
         const exec = createExec();
-        const fetch = vi.fn(async (_input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
+        const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
         }));
         const host = createManagedServiceProcessSupervisorHost({

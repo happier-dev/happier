@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createActionExecutor,
   ActionDefinitionV1Schema,
-  ActionInvokeInputSchema,
-  invokeHostReviewedChildV1,
   materializeWorkflowAcceptedSnapshotV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
@@ -941,7 +939,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       frozenChildren: approved.accepted.frozenChildren,
       workDepth: approved.accepted.workDepth,
       source: approved.accepted.source,
-      origin: { kind: 'automation', automationId: 'auto-1', cause: approvedOrigin.kind === 'automation' ? approvedOrigin.cause : undefined },
+      ...(approvedOrigin.kind === 'automation' ? { automationCause: approvedOrigin.cause } : {}),
       hasApprovedOperation: true,
     });
     expect(approvedResult).toMatchObject({ state: 'succeeded' });
@@ -1151,7 +1149,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       frozenChildren: directAccepted.frozenChildren,
       workDepth: directAccepted.workDepth,
       source: directAccepted.source,
-      origin,
+      automationCause: origin.cause,
       hasApprovedOperation: true,
     });
     expect(directResult).toEqual({ state: 'succeeded' });

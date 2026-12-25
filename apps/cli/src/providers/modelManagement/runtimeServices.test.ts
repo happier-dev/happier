@@ -1538,7 +1538,7 @@ describe('runtime provider model-management composition', () => {
       featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => { snapshotReads += 1; return null; },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
-      readConnectedPoolBrokerSelection: async target => target.groupId === 'pool' && borrowedMemberKey
+      readConnectedPoolBrokerSelection: async target => target.kind === 'group' && target.groupId === 'pool' && borrowedMemberKey
         ? { borrowedMemberKey } : null,
       modelSettingsMutation: unexpectedModelSettingsMutation });
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No personal catalog HTTP read for Connected Pool source'));

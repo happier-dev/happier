@@ -561,9 +561,9 @@ describe('Collection candidate preparation runtime owner', () => {
                     ...dependencies,
                     http: {
                         ...dependencies.http!,
-                        async post(url, body) {
+                        async post(url, body, config) {
                             if (admitted || !url.endsWith('/collection-writers/claim')) {
-                                return await dependencies.http!.post(url, body);
+                                return await dependencies.http!.post(url, body, config);
                             }
                             return { status: 200, data: { intent: { pluginId, desiredVersion: null, enabled: true,
                                 offlineUiHosting: 'disabled', writableCollections: [{ pluginId, collectionId, schemaVersion: writable.schemaVersion, contractDigest: writable.contractDigest }], revision: '1' },

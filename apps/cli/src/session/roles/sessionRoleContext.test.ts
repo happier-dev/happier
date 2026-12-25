@@ -436,7 +436,7 @@ describe('session role prompt-plan context', () => {
     };
     // Another person's overrides never serve this requester.
     answer = () => ({ kind: 'role_overrides', accountId: 'someone-else', overrides: { status: 'ready', overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'OTHER_OVERRIDE' } } } });
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('OTHER_OVERRIDE') } } } });
     await expect(ownerFor().resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
     expect(getActiveAccountSettingsSnapshot()).toBeNull();
 

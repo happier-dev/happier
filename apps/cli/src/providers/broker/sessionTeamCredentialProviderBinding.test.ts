@@ -50,7 +50,7 @@ type ExactOpenBroker = NonNullable<Parameters<typeof openExactSessionTeamCredent
 const prepareSpawnEnv: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'spawnEnv' });
 const prepareConfigFile: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'configFile' });
 const materializeEmptySpawnEnv: ProviderAdapter['materialize'] = () => ({ v: 1, kind: 'spawnEnv', env: [] });
-const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (input) => ({
+const materializeBrokerAuthoritySpawnEnv = (input: Parameters<ProviderAdapter['materialize']>[0]) => ({
   v: 1,
   kind: 'spawnEnv',
   env: [{
@@ -58,7 +58,7 @@ const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (inpu
     value: input.credential.kind === 'apiKey' ? input.credential.value : null,
     source: 'provider',
   }],
-});
+}) as const satisfies ReturnType<ProviderAdapter['materialize']>;
 const selectedTeamNativeConfig = 'default_model = "selected-team-model"\n';
 const materializeBrokerAuthorityConfigFile: ProviderAdapter['materialize'] = input => ({
   v: 1,

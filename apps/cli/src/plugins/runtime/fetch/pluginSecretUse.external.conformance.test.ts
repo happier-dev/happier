@@ -2,7 +2,7 @@ import { fixture, ref, sentinel } from './pluginSecretUseHttp.testkit';
 import { createServer } from 'node:http';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -199,11 +199,14 @@ it('redacts saved secret material at the authenticated hosted MCP output and log
     };
     try {
         await runWithServerHttpBaseUrl('https://external-secret-home.example', async () => {
+            const attachments: Parameters<Parameters<NonNullable<typeof runtime.registry.materializePluginMcpServers>>[0]['addDisposable']>[0][] = [];
+            onTestFinished(async () => { for (const attachment of attachments) await attachment.dispose(); });
             const [projected] = await runtime.registry.materializePluginMcpServers!({
                 scope: { kind: 'session', sessionId: 'secret-use-session' },
                 directory: runtime.happyHomeDir, signal: new AbortController().signal,
                 servers: [{ id: mcpPluginItemIdV1({ pluginId, localId }), name: 'Variables',
                     transport: { kind: 'http', url: 'http://127.0.0.1' }, scope: { sessionId: 'secret-use-session', directory: runtime.happyHomeDir } }],
+                addDisposable: attachment => { attachments.push(attachment); },
             });
             if (projected?.transport.kind !== 'http') throw new Error('Missing hosted MCP endpoint');
             await client.connect(new StreamableHTTPClientTransport(new URL(projected.transport.url), {

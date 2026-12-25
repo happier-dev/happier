@@ -1,3 +1,4 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -715,7 +716,7 @@ describe('createPluginSessionHookManagementHost', () => {
             if (result.kind !== 'response') throw new Error(`Unexpected relay result: ${result.kind}`);
             return { status: 200, data: result.response };
         });
-        const deliver = (requestId: string, input: unknown) => {
+        const deliver = (requestId: string, input: JsonValue) => {
             const envelope = { v: 1 as const, requestId, input, target };
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
                 serverIdentityId: 'srv_hook_requester_home', accountId: principal.accountId, authentication: principal.authentication,

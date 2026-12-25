@@ -1,3 +1,4 @@
+import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1083,9 +1084,8 @@ describe('global dynamic resource per-call approvalContext isolation', () => {
                 seenApprovalContexts.push(input.approvalContext);
                 const tag = (input.approvalContext as { surface?: string } | undefined)?.surface ?? 'none';
                 return {
-                    actions: {
-                        execute: async () => ({ tag }),
-                    } as never,
+                    readAction: async () => ({ ok: true, result: { tag } }),
+                    observeAction: async () => { throw new Error('This resource reads its Action once per read'); },
                 };
             },
             dynamicProducers: [{
@@ -1093,8 +1093,9 @@ describe('global dynamic resource per-call approvalContext isolation', () => {
                 localId: 'target-options',
                 runtime: {
                     read: async (options) => {
-                        const res = await options.actions.execute({ pluginId: 'acme.brokered', localId: 'options' }, {}) as { tag: string };
-                        return new TextEncoder().encode(JSON.stringify({ tag: res.tag, query: options.query ?? null }));
+                        const res = await options.readAction({ pluginId: 'acme.brokered', localId: 'options' }, {});
+                        if (!res.ok || !isRecord(res.result)) throw new Error('Expected the bound Action result');
+                        return new TextEncoder().encode(JSON.stringify({ tag: res.result.tag, query: options.query ?? null }));
                     },
                     observe: () => ({ dispose() {} }),
                 },
@@ -1110,19 +1111,19 @@ describe('global dynamic resource per-call approvalContext isolation', () => {
             pluginId: 'acme.brokered',
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
-            query: { account: 'team-1' },
+            query: { fieldPath: 'team-1' },
             requesterContext: { approvalContext: approvalA },
         }).read('target-options');
-        expect(JSON.parse(new TextDecoder().decode(queriedA.bytes))).toEqual({ tag: 'ui', query: { account: 'team-1' } });
+        expect(JSON.parse(new TextDecoder().decode(queriedA.bytes))).toEqual({ tag: 'ui', query: { fieldPath: 'team-1' } });
 
         // 2. Subsequent queried read without approvalContext must see undefined (zero leakage)
         const queriedNone = await owner.bind({
             pluginId: 'acme.brokered',
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
-            query: { account: 'personal-1' },
+            query: { fieldPath: 'personal-1' },
         }).read('target-options');
-        expect(JSON.parse(new TextDecoder().decode(queriedNone.bytes))).toEqual({ tag: 'none', query: { account: 'personal-1' } });
+        expect(JSON.parse(new TextDecoder().decode(queriedNone.bytes))).toEqual({ tag: 'none', query: { fieldPath: 'personal-1' } });
 
         // 3. Unqueried read with approvalContext B must NOT cache into globalContext
         const unqueriedB = await owner.bind({

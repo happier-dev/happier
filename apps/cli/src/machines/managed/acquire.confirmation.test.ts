@@ -221,6 +221,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
         else if (command.includes('effect-internal')) {
             const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(String(request.input).trim()));
             if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
+            if ('preparation' in frame) throw new Error('Unexpected preparation frame');
             const result = frame.mode === 'check'
                 ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
                 : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });

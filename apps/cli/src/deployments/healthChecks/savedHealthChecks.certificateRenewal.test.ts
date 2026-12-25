@@ -234,6 +234,8 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
                 tlsPeer: { url: 'https://app.example.test/', ...servedLeaf },
             })),
             requestStream: vi.fn(),
+            prepareRead: vi.fn(),
+            openWebSocket: vi.fn(),
         };
         const published: unknown[] = [];
         const host = createSavedHealthChecksHost({
@@ -286,6 +288,8 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
                 tlsPeer: { url: 'https://app.example.test/', ...servedLeaf },
             })),
             requestStream: vi.fn(),
+            prepareRead: vi.fn(),
+            openWebSocket: vi.fn(),
         };
         const host = createSavedHealthChecksHost({
             serverId: 'local',
@@ -338,6 +342,8 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
                 tlsPeer: { url: 'https://app.example.test/', ...servedLeaf },
             })),
             requestStream: vi.fn(),
+            prepareRead: vi.fn(),
+            openWebSocket: vi.fn(),
         };
         const onDomainResult = vi.fn();
         const host = createSavedHealthChecksHost({
@@ -374,6 +380,8 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
                 tlsPeer: { url: 'https://app.example.test/', ...servedLeaf },
             })),
             requestStream: vi.fn(),
+            prepareRead: vi.fn(),
+            openWebSocket: vi.fn(),
         };
         const host = createSavedHealthChecksHost({
             serverId: 'local',

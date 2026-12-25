@@ -88,7 +88,7 @@ function createFakeDisposable(): Disposable {
 
 class FakePty implements PtyProcess {
   public readonly pid: number;
-  public readonly ownedProcessGroupId: number | null;
+  public ownedProcessGroupId: number | null;
   public readonly writes: string[] = [];
   public readonly resizes: Array<Readonly<{ cols: number; rows: number }>> = [];
   public killCount = 0;

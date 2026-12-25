@@ -82,7 +82,7 @@ it.skipIf(process.platform !== 'linux')('keeps daemon-written direct children pr
             await cachePublished;
             cacheWatcher?.close();
             const { ToolTraceWriter } = await import('../../agent/tools/trace/toolTrace');
-            new ToolTraceWriter({ filePath: trace }).record({ v: 1, ts: 1, direction: 'inbound',
+            new ToolTraceWriter({ filePath: trace }).record({ v: 2, ts: 1, direction: 'inbound',
                 sessionId: 'synthetic-session', protocol: 'acp', kind: 'tool-result', payload: { content: 'synthetic-private-content' } });
         };
         const member = join(home, 'member');

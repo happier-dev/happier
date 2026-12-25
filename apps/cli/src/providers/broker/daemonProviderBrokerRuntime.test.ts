@@ -449,7 +449,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       teamId: 'team-1',
       custodianAccountId: 'custodian-account',
       sourceOwnerDisplayName: null,
-      displayName: 'Shared Codex',
+      displayName: { content: { t: 'plain', v: 'Shared Codex' }, recipientEnvelope: null },
       enabled: true,
       revision: 7,
       deliveryPolicy: { preferredAllowedModes: ['brokered'] },

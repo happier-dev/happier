@@ -281,7 +281,7 @@ it.each([
             eventDeclarationRelease: { release: { pluginId: setup.pluginId, version: plugin.manifest.version },
                 archiveDigestSha256: `sha256:${'a'.repeat(64)}` }, definitions: [{ ...selector, eventRef,
             sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef:
-                fixture?.registry.resolveCurrentPluginMaterializationRef(setup.pluginId) },
+                fixture?.registry.resolveCurrentPluginMaterializationRef?.(setup.pluginId) },
             payloadSchema: event.declaration.payloadSchema,
             storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
                 binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef }, definition: {
@@ -420,6 +420,7 @@ it.each([
                     execute: async operation => {
                         if (!admission) return { ok: true, result: { kind: 'verified',
                             operationId: operation.operationAcceptance!.operationId, manifests: [] } };
+                        if (!operation.signal) throw new Error('The backup operation has no lifetime signal');
                         const snapshotId = 'a'.repeat(64), treeId = 'b'.repeat(64), checksum = 'c'.repeat(64);
                         // Hold only native process IO. The real backup evidence owner produces the terminal result.
                         const result = await runDeploymentBackupV1({ environmentId: 'environment', signal: operation.signal,

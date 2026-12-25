@@ -1024,8 +1024,6 @@ describe('managed database attachment at the deployment owner', () => {
                 readConnectedAccountPurposes: () => ({ owner: purposeOwner }) };
             const context: ActionExecutorContext = { ...stored.request.context, authority: 'present_user', surface: 'cli' };
             const createService = (approvalContext = context) => createDeploymentDatabasesServiceForHost({ seed: {
-                plugin: { id: 'happier.database.workbench', version: '0.0.0' },
-                contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
                 occurrenceId: 'workbench', correlationId: 'supabase-direct', surface: 'cli', signal: new AbortController().signal,
                 approvalContext, isOccurrenceCurrent: () => true,
                 databaseEngines: createDatabaseEnginesService({ targets: [], registry: { targetRegistrations: [],

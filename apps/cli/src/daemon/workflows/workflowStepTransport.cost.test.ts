@@ -201,7 +201,6 @@ describe('W10-A CLI workflow startup & session transport cost contracts', () => 
         runAdmittedObservedWorkflowSessionStartup({
           creationKey: `workflow:par:${idx}`,
           runStartupScope: startupScope,
-          signal: controller.signal,
           request: {
             credentials,
             serverId: 'server-1',

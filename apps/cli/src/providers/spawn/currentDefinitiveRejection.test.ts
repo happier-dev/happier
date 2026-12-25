@@ -36,6 +36,7 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
         const snapshot = { ...fixture.snapshot, connectedPurposeCatalog: { status: 'ready' as const, revision: 1,
           record: { key: 'purposes' as const, value: purposeBindings } } };
         setActiveAccountSettingsSnapshot(snapshot);
+        if (!snapshot.scopeKey) throw new Error('Expected the fixture Account settings scope');
         const purposePublication = { scopeKey: snapshot.scopeKey,
           lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), key: 'purposes' as const };
         const deps = { getActiveAccountSettingsSnapshot,

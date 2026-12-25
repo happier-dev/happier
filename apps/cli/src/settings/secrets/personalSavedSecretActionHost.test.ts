@@ -1,3 +1,4 @@
+import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -111,7 +112,8 @@ describe('personal Saved Secret key rotation', () => {
             const path = new URL(String(url)).pathname;
             started.add(path);
             if (path.endsWith('/resources/materials')) {
-                const selected = config?.params?.resourceIds as string[] | undefined;
+                const selected = isRecord(config?.params) && Array.isArray(config.params.resourceIds)
+                    ? config.params.resourceIds.map(String) : undefined;
                 reads.push(selected);
                 return { status: 200, data: { resources: resources.filter(row => 'resourceId' in row && (!selected || selected.includes(row.resourceId))) } };
             }
@@ -147,7 +149,8 @@ describe('personal Saved Secret key rotation', () => {
     it('reads each selected export resource at acquisition and settlement and preserves per-item refusals', async () => {
         const fixture = await finiteFixture();
         const foreign = fixture.resources[3]!;
-        if ('resourceId' in foreign) foreign.entry = { ...foreign.entry, ownerAccountId: 'another-person', relationship: 'recipient' };
+        if (!('resourceId' in foreign)) throw new Error('Expected a saved secret');
+        fixture.resources[3] = { ...foreign, entry: { ...foreign.entry, ownerAccountId: 'another-person', relationship: 'recipient' } };
         let writes = 0;
         const source = await createSecretSourceHostFixture({ runtime: {
             async acquire() { return { ok: true, value: 'synthetic-fixture' }; },
@@ -575,7 +578,7 @@ describe('personal Saved Secret key rotation', () => {
                 referrer: { kind: 'deploymentEnvironment', id: environment.id, displayName: 'Private Staging' } }] } });
         const censusReads = vi.mocked(axios.get).mock.calls.filter(([url, config]) =>
             new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
-            && config?.params?.includeReferenceCensus === true);
+            && isRecord(config?.params) && config.params.includeReferenceCensus === true);
         expect(censusReads).toHaveLength(1);
         expect(JSON.stringify(result)).not.toContain('dummy-test-key');
         expect(vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/profile')).toHaveLength(1);

@@ -63,7 +63,7 @@ it('retains the confirmed Starter continuation after losing the submitting proce
                         ? null : { ok: false, errorCode: 'source_access_denied', error: 'source_access_denied' },
                     resolveRequestHeaders: async () => ({}),
                 }),
-                machineId, runActionOperation: runtime.runActionOperation,
+                runActionOperation: runtime.runActionOperation,
                 filesystemActionExecute: ({ actionId, input }) => executeConfiguredFilesystemEffect({
                     workingDirectory: directory, accessPolicy: { kind: 'restrictedRoots', roots: [directory] },
                 }, { actionId, input }),

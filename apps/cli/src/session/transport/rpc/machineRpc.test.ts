@@ -556,7 +556,11 @@ describe('callMachineRpc', () => {
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
           sessionMembership: { turns: [...targets.keys()].map(sessionId => ({ sessionId, turnId: 'turn', executions: ['happier'] })) },
         } }],
-        resolveSession: async sessionId => ({ machineId: targets.get(sessionId)!.id, cwd: '/repo' }),
+        resolveSession: async sessionId => {
+          const target = [...targets].find(([id]) => id === sessionId)?.[1];
+          if (!target) throw new Error('Unexpected Session read');
+          return { machineId: target.id, cwd: '/repo' };
+        },
         readMachine: (machineId, request) => callMachineRpc({
           credentials, machineId, method: RPC_METHODS.SCM_WORK_EVIDENCE_READ, request,
           authorization: { kind: 'scm.workEvidence', sessionIds: request.sessions.map(session => session.sessionId) },

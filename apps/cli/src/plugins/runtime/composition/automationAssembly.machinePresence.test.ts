@@ -293,7 +293,7 @@ it.each(['poll', 'push'] as const)('offers an MCP event the Workflow could not a
     } satisfies Sep3415CheckpointStore;
     const assembly = assembleAutomationRuntime({
         credentials: { token: 'token', encryption: null },
-        activationTargets: declared.contributes.activationTargets,
+        activationTargets: declared.contributes.activationTargets ?? [],
         activatedPluginIds: new Set([pluginId]), resolveCurrentMaterialization: () => caller,
         readPluginOccurrenceId: () => 'occurrence',
         readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' }),

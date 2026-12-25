@@ -26,6 +26,7 @@ import {
   type WorkflowMaterializedLeafV1,
   type WorkflowProgressEnvelopeV1,
   type WorkflowStepExecutionSelection,
+  type WorkflowResultContract,
   type WorkflowValueReference,
 } from '@happier-dev/protocol/workflows';
 import { abortAutomationRunForAuthoritativeCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -96,6 +97,8 @@ async function admitPreparedInput(params: Parameters<WorkflowStepExecutor>[0]): 
   }
   await params.beforeInputAdmission();
 }
+
+type TypedStepSchema = Extract<WorkflowResultContract, { kind: 'json' }>['schema'];
 
 describe('workflow coordinator', () => {
   it.each([
@@ -3512,7 +3515,7 @@ describe('workflow coordinator', () => {
         reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE },
       { name: 'an invalid reply without the mask', secrets: ['postgres'], reply: 'maybe',
         schema: { type: 'object' as const }, reason: 'invalid_result_contract' },
-    ])('fails a typed Session step with the masking cause: $name', async ({ secrets, reply, schema, reason }) => {
+    ] satisfies readonly Readonly<{ name: string; secrets: string[]; reply: string; schema: TypedStepSchema; reason: string }>[])('fails a typed Session step with the masking cause: $name', async ({ secrets, reply, schema, reason }) => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const text = storedReply(secrets, reply);
       const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,

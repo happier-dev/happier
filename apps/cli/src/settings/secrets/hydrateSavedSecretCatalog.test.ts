@@ -1,3 +1,4 @@
+import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import axios from 'axios';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -1425,7 +1426,7 @@ describe('Saved Secret catalog hydration', () => {
       // observed, a synchronous reader still sees the material withdrawn.
       vi.mocked(axios.get).mockImplementation(async (_url, config) => {
         expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
-        return { status: 200, data: { resources: config?.params?.resourceIds ? [row] : [row, unrelatedRow] } };
+        return { status: 200, data: { resources: isRecord(config?.params) && config.params.resourceIds ? [row] : [row, unrelatedRow] } };
       });
       await hydrateSavedSecretCatalog({ token });
       await refreshSavedSecretCatalogForOperation({

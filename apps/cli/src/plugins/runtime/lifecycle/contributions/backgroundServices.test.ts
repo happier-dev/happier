@@ -915,7 +915,7 @@ describe('deployment telemetry collector Home materialization', () => {
                     manifestPath: join(happyHomeDir, 'happier.plugin.json'),
                     daemonEntryPath: join(happyHomeDir, 'daemon.mjs'),
                     sourceSpec: { kind: 'package', locator: '@happier-dev/plugins-telemetry',
-                        trustPolicy: 'bundled_trusted', installPolicy: 'copy' },
+                        trustPolicy: 'local_trusted', installPolicy: 'copy' },
                     activationEvents: [], manifest: ingested.manifest,
                 }],
             });
@@ -989,8 +989,8 @@ describe('deployment telemetry collector Home materialization', () => {
             try {
                 await expect(registry.invoke({ pluginId, localId: 'inspect', surface: 'cli', input: {},
                     approvalContext: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'other-admitted-account',
-                        machineAdmission: { actorAccountId: 'other-admitted-account', machineId: 'collector-machine',
-                            installationId: 'collector-installation' } },
+                        machineAdmission: { actorAccountId: 'other-admitted-account', custodianAccountId: 'collector-owner',
+                            machineId: 'collector-machine', installationId: 'collector-installation', role: 'use', encryptionMode: 'plain' } },
                 })).resolves.toMatchObject({ status: 'executed',
                     value: { accountId: 'other-admitted-account', present: false, rowPresent: false } });
             } finally { registry.dispose(); }

@@ -1,3 +1,4 @@
+import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -167,8 +168,8 @@ describe('daemon machine setup operation canonical Home identity projection', ()
     const port = createMetadataPort({
       adminAccess: { version: 1, mode: 'ask', administratorUsername: 'ops.admin' },
     });
-    const observation = {
-      version: 1 as const,
+    const observation: MachineAdminAccessObservationV1 = {
+      version: 1,
       observedAt: Date.now(),
       daemonUid: 1000,
       daemonUsername: 'happier',
@@ -193,7 +194,7 @@ describe('daemon machine setup operation canonical Home identity projection', ()
         },
       },
       getMachineClient: () => ({
-        updateDaemonState: async () => 'updated',
+        updateDaemonState: async () => 'published',
         resolveMachineSetupRuntime: async () => null,
         callConnectedClientRpc: async () => { throw new Error('unused'); },
         isMachineControlRegistrationReady: () => true,
@@ -341,8 +342,8 @@ describe('daemon machine setup operation canonical Home identity projection', ()
     const preauthorized = { version: 1 as const, mode: 'preauthorized' as const };
     const port = createMetadataPort({ adminAccess: ask });
     const target = { serverId: localProfileId, machineId, installationId: installation.installationId, custodianAccountId: accountId };
-    const observation = {
-      version: 1 as const,
+    const observation: MachineAdminAccessObservationV1 = {
+      version: 1,
       observedAt: Date.now(),
       daemonUid: 1000,
       daemonUsername: 'happier',

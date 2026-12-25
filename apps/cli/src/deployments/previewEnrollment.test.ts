@@ -800,7 +800,7 @@ it('stops watching pull requests when the last preview closes after previews wer
             readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
     }).update(WorkflowTriggerUpdateRequestV1Schema.parse(Object.fromEntries(Object.entries(last.input).map(([name, binding]) => [name, readRecord(binding).value]))),
         { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
-            actionCaller: { kind: 'workflowRun', runId: 'close', authorization: { principal: { kind: 'user' }, admittedPermissionCeiling: 'default' } },
+            actionCaller: { kind: 'workflowRun', runId: 'close', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
             agentStartContext: { caller: { kind: 'originless', runId: 'close', runDepth: 0 }, baseline: { machineId: 'controller', directory: '~' },
                 ledSubtreeSessionIds: [], roles: {}, callerPermissionCeiling: 'default', workDepthLimit: 3, allowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null } } });
     expect(reconcile.mock.calls[0]?.[1].triggers).toEqual([expect.objectContaining({ triggerId: savedTrigger.triggers[0]!.id, enabled: false })]);
