@@ -1417,6 +1417,41 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('says that the queries belong to no linked database and opens the Environment to link it', async () => {
+    const evidenceIdentity = 'retained-unlinked-n-plus-one';
+    const { invoke } = collector(call => {
+      const result = answers(call);
+      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !isTraceAnswer(result)) return result;
+      if (call.input && typeof call.input === 'object' && 'workflowFindingId' in call.input) {
+        return { ok: false, status: 'unavailable', code: 'capture_source_unavailable', reason: 'database_binding_unavailable' };
+      }
+      return { ...result, findings: [{ ...result.findings[0], kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries', evidenceIdentity,
+        normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 } }] };
+    });
+    router.spies.push.mockClear();
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    const screen = await renderScreen(panel(invoke, setUpDetail('reader')));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:traces');
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces');
+      await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
+      await settle();
+      await screen.pressByTestIdAsync(`project-deployments.telemetry.request.automate:${evidenceIdentity}`);
+      await settle();
+      expect(alert).toHaveBeenCalledOnce();
+      const [, reason, buttons] = alert.mock.calls[0]!;
+      expect(reason).toBe(t('deploymentTelemetry.request.databaseNotLinked'));
+      buttons?.find(button => button.text === t('projects.deployments.openEnvironment'))?.onPress?.();
+      expect(router.spies.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        pathname: '/deployments/[projectSourceId]',
+        params: expect.objectContaining({ deploymentEnvironment: source.environmentId, deploymentTab: 'overview' }),
+      }));
+    } finally { await screen.unmount(); alert.mockRestore(); }
+  });
+
   it.each(['trace', 'log'] as const)('shows the collector refusal in the App request %s', async kind => {
     const refusal = { ok: false, status: 'failed', code: 'telemetry_collector_read_failed',
       reason: 'The collector refused the read.', cause: { source: 'platform', code: '503', message: 'The collector is restarting.' } };

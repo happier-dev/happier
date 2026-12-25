@@ -73,6 +73,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createDeploymentActions } from './deploymentActions';
+import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
 import {
   TelemetryCaptureTransportContext,
@@ -652,9 +653,9 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     onOpenChange: setOpenTraceId,
     render: (request) => reads ? (
       <TelemetryRequestDetail key={request.id} reads={reads} lifetime={lifetime} active={active} request={request}
-        locale={locale} onAddCheck={canAddCheck ? setAddingCheck : undefined} />
+        locale={locale} onAddCheck={canAddCheck ? setAddingCheck : undefined} environment={environment} />
     ) : null,
-  }), [openTraceId, reads, lifetime, active, locale, canAddCheck]);
+  }), [openTraceId, reads, lifetime, active, locale, canAddCheck, environment]);
   const queryDetail = React.useMemo<CaptureListDetail<DatabaseCaptureSummaryV1>>(() => ({
     openId: openQueryId,
     onOpenChange: setOpenQueryId,
@@ -718,6 +719,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       onBack={() => setOpenTrace(null)}
       backLabel={tab === 'logs' ? t('deploymentTelemetry.tabs.logs') : t('deploymentTelemetry.request.backToCalls')}
       onAddCheck={canAddCheck ? setAddingCheck : undefined}
+      environment={environment}
     />
   ) : tab === 'llmCalls' && reads && readPrices ? (
     <TelemetryAppLlmCalls key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
@@ -995,6 +997,8 @@ export function TelemetryRequestDetail(props: Readonly<{
   onAddCheck?: (route: KeyFlowRoute) => void;
   /** The local checkout whose app made this request. */
   checkout?: TelemetryBriefCheckout;
+  /** The Environment whose app made this request. */
+  environment?: Pick<DeploymentEnvironmentDetailV1['environment'], 'id' | 'serverId' | 'projectSourceId'>;
 }>) {
   const { reads, lifetime, active, locale, onAddCheck } = props;
   const traceId = props.request.traceId ?? null;
@@ -1083,7 +1087,7 @@ export function TelemetryRequestDetail(props: Readonly<{
       ) : (
         <>
           {findings?.map(finding => <TraceFindingRow key={finding.evidenceIdentity}
-            finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} checkout={props.checkout} />)}
+            finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} checkout={props.checkout} environment={props.environment} />)}
           <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
           <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
         </>
@@ -1093,13 +1097,14 @@ export function TelemetryRequestDetail(props: Readonly<{
   );
 }
 
-function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime, checkout }: Readonly<{
+function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime, checkout, environment }: Readonly<{
   finding: DatabaseCaptureFindingDetailV1;
   requestLabel: string;
   traceId: string | null;
   reads: TelemetryCaptureReads;
   lifetime: ServerAccountScopeLifetime | null;
   checkout?: TelemetryBriefCheckout;
+  environment?: Pick<DeploymentEnvironmentDetailV1['environment'], 'id' | 'serverId' | 'projectSourceId'>;
 }>) {
   const dismissal = React.useMemo(() => buildProductionCaptureFindingDismissalInputV1(finding), [finding]);
   const [dismissedFinding, setDismissedFinding] = React.useState<typeof dismissal>();
@@ -1168,8 +1173,14 @@ function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime, chec
       if (!seed) throw new HappyError('capture_source_unavailable', false, { code: 'capture_source_unavailable' });
       open(seed);
     } catch (error) {
-      if (!signal.aborted) alertActionFailure({ ...telemetryCaptureFailure(error),
-        reason: t('plugins.database.insights.workflowUnavailable') });
+      if (signal.aborted) return;
+      const failure = telemetryCaptureFailure(error);
+      const unlinked = failure.context.reason === 'database_binding_unavailable' ? environment : undefined;
+      alertActionFailure({ ...failure,
+        reason: t(unlinked ? 'deploymentTelemetry.request.databaseNotLinked' : 'plugins.database.insights.workflowUnavailable'),
+        ...(unlinked ? { recovery: { label: t('projects.deployments.openEnvironment'), onPress: () => router.push(deploymentEnvironmentRoute({
+          serverId: unlinked.serverId, projectSourceId: unlinked.projectSourceId, environmentId: unlinked.id, tab: 'overview',
+        })) } } : {}) });
     } finally {
       retirement.dispose();
       workflowRead.current = null;
