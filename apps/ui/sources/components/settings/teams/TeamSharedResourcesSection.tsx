@@ -25,8 +25,8 @@ import type { TeamSectionContext } from './teamSectionContext';
 import { teamReadFailureLabel } from './teamMutationPresentation';
 import { TeamReadFailureRows } from './TeamReadFailureRows';
 import { useTeamReadFailureAction } from './useTeamReadFailureAction';
-import { creatableTeamSharedKinds } from './shared/TeamSharedKindScreen';
-import { TEAM_SHARED_KIND_PRESENTATION, TEAM_SHARED_PAGE_SIZE, readExactTeamSharedKind, readTeamSharedListKind, type ExactTeamKind, type TeamSharedListKind } from './shared/teamSharedKindPresentation';
+import { creatableTeamSharedKinds, TeamSharedNewMenu } from './shared/TeamSharedKindScreen';
+import { TEAM_SHARED_KIND_PRESENTATION, TEAM_SHARED_PAGE_SIZE, readExactTeamSharedKind, readTeamSharedListKind, type ExactTeamKind } from './shared/teamSharedKindPresentation';
 import { teamCredentialsPath, teamSessionsPath, teamSharedCollectionPath, teamSharedKindPath } from './teamsRoutes';
 
 /**
@@ -39,8 +39,8 @@ const LOADING_ROWS = 1;
 export type TeamSharedOverviewRow =
   | TeamSharedResourceSummaryRowV1
   | Readonly<{ kind: ExactTeamKind; status: 'available'; count: number }>
-  /** No number is known here: more than one page is shared, or nothing yet of a kind this viewer can create. */
-  | Readonly<{ kind: TeamSharedListKind | SplitBucket; status: 'uncounted' }>;
+  /** Shared, but more than one page: how many of this exact kind isn't known here. */
+  | Readonly<{ kind: ExactTeamKind | SplitBucket; status: 'uncounted' }>;
 
 /** The Home counts these as one; their first page tells a Doc from a Preset, a Role or a Skill. */
 type SplitBucket = 'otherArtifacts' | 'prompts';
@@ -124,7 +124,8 @@ export const TeamSharedResourcesSection = React.memo(
       return true;
     } : undefined, [openBeside, context.team.name]);
     return (
-      <TeamSharedResourcesView teamName={context.team.name} serverId={address.serverId} address={address} summary={summary} bucketPages={bucketPages} creatableKinds={creatableKinds}
+      <TeamSharedResourcesView teamName={context.team.name} serverId={address.serverId} address={address} summary={summary} bucketPages={bucketPages}
+        action={creatableKinds.length > 0 ? <TeamSharedNewMenu context={context} kinds={creatableKinds} testID="team-overview-shared-new" /> : undefined}
         destinationOf={destinationOf} onOpen={open} onOpenRow={onOpenRow} selectedKey={besidePage?.openKey ?? null} />
     );
   },
@@ -147,8 +148,8 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
     address?: TeamAddress;
     summary: TeamSharedSummaryState;
     bucketPages?: Readonly<Record<SplitBucket, BucketPage>>;
-    /** Kinds this viewer can create for the Team: each has a row even when the Team has none, so the first can be made. */
-    creatableKinds?: readonly TeamSharedListKind[];
+    /** The section's New, for a viewer who can create something for the Team. */
+    action?: React.ReactNode;
     destinationOf: (row: TeamSharedOverviewRow) => KindDestination | null;
     onOpen: (destination: KindDestination) => void;
     /** Opens the row's list beside the page instead; false leaves the row to `onOpen`. */
@@ -159,23 +160,17 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
 ) {
     const language = usePreferredLanguage();
     const failureAction = useTeamReadFailureAction(props.address);
-    const { bucketPages, creatableKinds } = props;
-    const { kinds } = props.summary;
+    const { bucketPages } = props;
+    const rows = React.useMemo(() => props.summary.kinds.filter(isListed)
+      .flatMap((row): readonly TeamSharedOverviewRow[] => row.status === 'available' && (row.kind === 'otherArtifacts' || row.kind === 'prompts')
+        ? splitBucketRows(row, row.kind, bucketPages?.[row.kind]) : [row])
+      .sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order),
+    [props.summary.kinds, bucketPages]);
     const hasAnswer = props.summary.status === 'ready' || props.summary.status === 'refreshing';
-    // Last-known kinds stay in place while a refresh runs, including "nothing shared yet".
-    const known = hasAnswer || kinds.length > 0;
-    const rows = React.useMemo(() => {
-      const listed = kinds.filter(isListed)
-        .flatMap((row): readonly TeamSharedOverviewRow[] => row.status === 'available' && (row.kind === 'otherArtifacts' || row.kind === 'prompts')
-          ? splitBucketRows(row, row.kind, bucketPages?.[row.kind]) : [row]);
-      const present = new Set<string>(listed.map(row => row.kind));
-      const toCreate = known ? (creatableKinds ?? []).filter(kind => !present.has(kind)) : [];
-      return [...listed, ...toCreate.map((kind): TeamSharedOverviewRow => ({ kind, status: 'uncounted' }))]
-        .sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order);
-    }, [kinds, known, bucketPages, creatableKinds]);
     const failurePrefix = 'team-overview-shared-failed';
     const loadingWithNothing = isTeamSharedResourcesSummaryPending(props.summary);
-    const empty = known && rows.length === 0;
+    // Last-known kinds stay in place while a refresh runs, including "nothing shared yet".
+    const empty = (hasAnswer || props.summary.kinds.length > 0) && rows.length === 0;
 
     return (
       <ItemGroup
@@ -184,6 +179,7 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
         description={t('teams.overview.shared.description', {
           team: props.teamName,
         })}
+        action={props.action}
       >
         {loadingWithNothing ? (
           <ReservedShape shapeTestID="team-overview-shared-reserve" shape={<SharedEmptyRow teamName={props.teamName} />}>
@@ -278,7 +274,7 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
       showDivider={showDivider}
       icon={<Icon name={presentation.icon} />}
       title={title}
-      subtitle={collection?.pluginId ?? (count === undefined && presentation.description ? t(presentation.description) : undefined)}
+      subtitle={collection?.pluginId}
       accessibilityLabel={count === undefined ? undefined : t('teams.overview.shared.countA11y', { kind: label, count })}
       detail={count === undefined ? undefined : String(count)}
       mode={destination ? 'interactive' : 'info'}

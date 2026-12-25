@@ -193,36 +193,60 @@ describe('Team overview: Shared with this Team', () => {
     await screen.unmount();
   });
 
-  it.each(['page', 'pane'] as const)('lets a manager make the Team\'s first item of every kind it can hold in the %s', async (surface) => {
-    detailsPane.available = surface === 'pane';
+  const manager = { body: teamSummaryFixture({
+    capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
+  }) };
+  const NEW = 'team-overview-shared-new';
+  const CREATABLE = ['workflows', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'botTemplates'] as const;
+
+  it.each([
+    ['one kind shared', 1, ['team-overview-shared:machines']],
+    ['nothing shared', 0, ['team-overview-shared-empty']],
+  ] as const)('lets a manager create any kind the Team can hold from one menu, without a row per empty kind (%s)', async (_state, count, rows) => {
     const serverId = await addHome([
-      { kind: 'machines', status: 'available', count: 1 },
+      { kind: 'machines', status: 'available', count },
       { kind: 'workflows', status: 'available', count: 0 },
       { kind: 'prompts', status: 'available', count: 0 },
       { kind: 'otherArtifacts', status: 'available', count: 0 },
     ]);
-    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
-      capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
-    }) });
-    harness.answer(serverId, '/v1/artifacts', { body: artifactPage([]) });
+    harness.answer(serverId, '/v1/teams/get', manager);
     const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
-    await vi.waitFor(() => expect(ids(screen).filter(id => id.startsWith('team-overview-shared:'))).toEqual([
-      'workflows', 'machines', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'botTemplates',
-    ].map(kind => `team-overview-shared:${kind}`)));
-    expect(screen.getTextContent()).toContain(t('promptLibrary.surface.promptsLinkDescription'));
-    await screen.pressByTestIdAsync('team-overview-shared:documents');
-    if (surface === 'page') {
-      expect(routerPush).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/team-1/shared?kind=documents`);
-      const { WorkspaceRouteBody } = await import('@/app/(app)/settings/teams/[serverId]/[teamId]/shared');
-      routeParams.current = { serverId, teamId: 'team-1', kind: 'documents' };
-      await screen.update(<WorkspaceRouteBody />);
-    }
-    const create = surface === 'pane' ? 'team-overview-shared-pane-new' : 'team-shared-kind-new';
-    await vi.waitFor(() => expect(ids(screen)).toContain(create));
-    await screen.pressByTestIdAsync(create);
+    await vi.waitFor(() => expect(ids(screen)).toEqual(expect.arrayContaining([NEW, ...rows])));
+    expect(ids(screen).filter(id => id.startsWith('team-overview-shared:') || id === 'team-overview-shared-empty')).toEqual(rows);
+
+    await screen.pressByTestIdAsync(NEW);
+    await vi.waitFor(() => expect(ids(screen).filter(id => id.startsWith(`${NEW}:`) && !id.endsWith(':scroll-frame'))).toEqual(
+      CREATABLE.map(kind => `${NEW}:${kind}`),
+    ));
+    await screen.pressByTestIdAsync(`${NEW}:documents`);
+    await vi.waitFor(() => expect(routerPush).toHaveBeenCalled());
     const editor = new URL(String(routerPush.mock.lastCall?.[0]), 'https://happier.test');
     expect(editor.pathname).toBe('/settings/prompts/docs/new');
+    expect(editor.searchParams.get('serverId')).toBe(serverId);
     expect(editor.searchParams.get('teamId')).toBe('team-1');
+    await screen.unmount();
+  });
+
+  it('starts a kind without an editor of its own in its dialog, for this Team', async () => {
+    const serverId = await addHome([]);
+    harness.answer(serverId, '/v1/teams/get', manager);
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><InPanes serverId={serverId} teamId="team-1" /></ModalProvider>);
+    await vi.waitFor(() => expect(ids(screen)).toContain(NEW));
+    await screen.pressByTestIdAsync(NEW);
+    await vi.waitFor(() => expect(ids(screen)).toContain(`${NEW}:approvalProfiles`));
+    await screen.pressByTestIdAsync(`${NEW}:approvalProfiles`);
+    await vi.waitFor(() => expect(ids(screen)).toContain('approval-profile-create.name'));
+    await screen.pressByTestIdAsync('approval-profile-create.cancel');
+    expect(routerPush).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
+  it('offers no New to a member who may not create for the Team', async () => {
+    const serverId = await addHome([{ kind: 'machines', status: 'available', count: 1 }]);
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-shared:machines'));
+    expect(ids(screen)).not.toContain(NEW);
     await screen.unmount();
   });
 

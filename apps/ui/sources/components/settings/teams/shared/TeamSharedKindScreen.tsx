@@ -32,6 +32,7 @@ import {
   machinePoolCollectionHref,
   machinePresetCollectionHref,
 } from '@/components/settings/machines/collection/machineCollectionModel';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { Item } from '@/components/ui/lists/Item';
@@ -202,42 +203,82 @@ function teamSharedKindCreate(context: TeamSectionContext, kind: TeamSharedKindL
     : undefined;
 }
 
-/** The kinds this viewer can create for the Team, each through its own list's New action. */
+/** The kinds this viewer can create for the Team. */
 export function creatableTeamSharedKinds(context: TeamSectionContext): readonly TeamSharedListKind[] {
   return TEAM_SHARED_LIST_KINDS.filter(kind => teamSharedKindCreate(context, kind) !== undefined);
 }
 
-export function TeamSharedKindNewAction({ context, kind, testID }: NewActionProps) {
-  const router = useRouter();
-  const create = teamSharedKindCreate(context, kind);
-  if (!create) return null;
-  if (create === 'approvalProfile') return <TeamApprovalProfileNew context={context} testID={testID} />;
-  if (create === 'botTemplate') return <TeamBotTemplateNew context={context} testID={testID} />;
-  return <SectionActionButton testID={testID} icon="plus" title={t('common.create')}
-    onPress={() => router.pushRetainingCurrent(teamArtifactCreatePath(create.href, context.address) as never)} />;
-}
-
-function TeamBotTemplateNew({ context, testID }: Pick<NewActionProps, 'context' | 'testID'>) {
+/** Starts a new item of a kind for this Team: in its editor, or in the dialog a kind without one begins with. */
+function useTeamSharedKindStart(context: TeamSectionContext) {
   const router = useRouter();
   const execution = useMountedActionExecution(context.scope);
-  return <SectionActionButton testID={testID} icon="plus" title={t('botTemplates.createTemplate')} onPress={() => {
-    showBotTemplateDraftNew(context.scope, { kind: 'team', teamId: context.address.teamId }, execution, (draft) => {
-      router.pushRetainingCurrent(buildBotTemplateEditorRoute(draft));
-    });
-  }} />;
+  const { execute, ready } = execution;
+  const isReady = (kind: TeamSharedKindListKey) => TEAM_SHARED_KIND_PRESENTATION[kind].create !== 'approvalProfile' || ready;
+  const start = (kind: TeamSharedKindListKey) => {
+    const create = teamSharedKindCreate(context, kind);
+    if (!create) return;
+    if (create === 'approvalProfile') {
+      showNewApprovalProfile({
+        scope: context.scope,
+        profileRows: getApprovalProfileCatalogRows(context.scope),
+        ownerChoice: { serverId: context.address.serverId, selected: { kind: 'team', teamId: context.address.teamId } },
+        write: (input) => executeActionPolicyWrite(execute, input),
+        onCreated: () => undefined,
+      });
+    } else if (create === 'botTemplate') {
+      showBotTemplateDraftNew(context.scope, { kind: 'team', teamId: context.address.teamId }, execution, (draft) => {
+        router.pushRetainingCurrent(buildBotTemplateEditorRoute(draft));
+      });
+    } else {
+      router.pushRetainingCurrent(teamArtifactCreatePath(create.href, context.address) as never);
+    }
+  };
+  return { isReady, start };
 }
 
-function TeamApprovalProfileNew({ context, testID }: Pick<NewActionProps, 'context' | 'testID'>) {
-  const { execute, ready } = useMountedActionExecution(context.scope);
-  return <SectionActionButton testID={testID} icon="plus" title={t('common.create')} disabled={!ready} onPress={() => {
-    showNewApprovalProfile({
-      scope: context.scope,
-      profileRows: getApprovalProfileCatalogRows(context.scope),
-      ownerChoice: { serverId: context.address.serverId, selected: { kind: 'team', teamId: context.address.teamId } },
-      write: (input) => executeActionPolicyWrite(execute, input),
-      onCreated: () => undefined,
-    });
-  }} />;
+export function TeamSharedKindNewAction(props: NewActionProps) {
+  return teamSharedKindCreate(props.context, props.kind) ? <TeamSharedKindNewButton {...props} /> : null;
+}
+
+function TeamSharedKindNewButton({ context, kind, testID }: NewActionProps) {
+  const { isReady, start } = useTeamSharedKindStart(context);
+  return <SectionActionButton testID={testID} icon="plus" disabled={!isReady(kind)}
+    title={t(TEAM_SHARED_KIND_PRESENTATION[kind].create === 'botTemplate' ? 'botTemplates.createTemplate' : 'common.create')}
+    onPress={() => start(kind)} />;
+}
+
+/** The overview's New: every kind this viewer can create for the Team, as the Members page's "Add member" opens its ways. */
+export function TeamSharedNewMenu({ context, kinds, testID }: Readonly<{
+  context: TeamSectionContext;
+  kinds: readonly TeamSharedListKind[];
+  testID: string;
+}>) {
+  const [open, setOpen] = React.useState(false);
+  const { isReady, start } = useTeamSharedKindStart(context);
+  return (
+    <DropdownMenu
+      testID={`${testID}-menu`}
+      open={open}
+      onOpenChange={setOpen}
+      items={kinds.map((kind) => ({
+        id: kind,
+        testID: `${testID}:${kind}`,
+        title: t(TEAM_SHARED_KIND_PRESENTATION[kind].title),
+        icon: <Icon name={TEAM_SHARED_KIND_PRESENTATION[kind].icon} />,
+        disabled: !isReady(kind),
+      }))}
+      onSelect={(id) => start(id as TeamSharedListKind)}
+      placement="bottom"
+      popoverAnchorAlign="end"
+      matchTriggerWidth={false}
+      showCategoryTitles={false}
+      popoverPortalWebTarget="body"
+      popoverAccessibilityLabel={t('common.create')}
+      trigger={({ toggle }) => (
+        <SectionActionButton testID={testID} icon="plus" title={t('common.create')} expanded={open} onPress={toggle} />
+      )}
+    />
+  );
 }
 
 /** The kind's existing share flow ("Share a source with Acme"), from the kind presentation owner; none when it has none. */
