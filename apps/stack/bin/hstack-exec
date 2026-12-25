@@ -331,9 +331,9 @@ serve() { # checkout-id folder wait size places command...
         console.log(file, text);
       }'
   } | cksum | tr ' ' -)
-  installed=$mirror/deps-$state
+  installed=$mirror/installed-$state
   # The five used last stay: checkouts of other versions take turns. Each takes 0.5 GB, the rest are links to pnpm's store.
-  for old in $(ls -t "$mirror"/deps-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +5); do
+  for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +5); do
     old=${old%.ok}; (lock -n 7 && rm -rf "$old.ok" "$old") 7>"$old.lock"
   done
   exec 7>"$installed.lock"
