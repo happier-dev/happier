@@ -358,6 +358,21 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.needsAttention', tone: 'bad', action: 'retry' });
     });
 
+    it('starts a link again on Retry when its server was out of reach', async () => {
+        mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: 'relationship-1', enabled: true } });
+        const summary = createSummary(0);
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow
+            summary={{ ...summary, status: { ...summary.status!, state: 'error', errorCode: 'workspace_target_unavailable' } }} />);
+
+        expect(statusOf(screen)).toMatchObject({ text: 'files.pane.workspaceUnavailableReason', action: 'retry' });
+        const line = screen.findAll((node) => node.props.testID === 'workspace-sync-relationship-relationship-1-status' && 'model' in node.props)[0];
+        await act(async () => { line?.props.onRetry(); });
+        expect(mountedExecuteSpy).toHaveBeenCalledWith('workspace.sync.relationship.enable', {
+            controllerMachineId: 'machine-alpha',
+            relationshipId: 'relationship-1',
+        });
+    });
+
     it('uses the existing details destination when its host surface has no pane callback', async () => {
         const summary = createSummary(0);
         const screen = await renderScreen(

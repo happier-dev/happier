@@ -62,6 +62,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.seedFromSharedMachineRefused'
     | 'workspaceSync.error.dependenciesUnavailable'
     | 'sessionHandoff.failure.partialLinked'
+    | 'files.pane.workspaceUnavailableReason'
     | 'workspaceSync.error.needsAttention';
 
 /**
@@ -175,6 +176,7 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'controller_unavailable':
         case 'peer_unavailable':
             return 'workspaceSync.error.machineOffline';
+        case 'workspace_target_unavailable': return 'files.pane.workspaceUnavailableReason';
         case 'machines_unreachable': return 'workspaceSync.error.machinesUnreachable';
         case 'machines_unreachable_no_relay': return 'workspaceSync.error.machinesUnreachableNoRelay';
         case 'target_bootstrap_required':

@@ -1321,6 +1321,50 @@ describe('WorkspaceSyncController', () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
+  it.each(['cold', 'running'])('keeps other links working while the server of a %s link is out of reach', async (previous) => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-server-away-'));
+    const alphaRoot = join(fixture, 'alpha');
+    const otherRoot = join(fixture, 'other');
+    await Promise.all([mkdir(alphaRoot), mkdir(otherRoot)]);
+    const other = { ...definition, relationshipId: 'r2', alphaWorkspaceRefId: 'c', betaWorkspaceRefId: 'd' };
+    let reachable = previous === 'running';
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({
+        rehydrate: vi.fn(async () => []),
+        ensure: vi.fn(async (relationship) => ({ ...status, relationshipId: relationship.relationshipId })),
+      }),
+      lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'm1',
+      resolveWorkspaceRef: (id) => id === 'a'
+        ? { machineId: 'm1', rootPath: alphaRoot }
+        : id === 'c'
+          ? { machineId: 'm1', rootPath: otherRoot }
+          : { machineId: 'm2', rootPath: `/remote/${id}` },
+      prepareRelationshipTarget: async () => undefined,
+      recoverConflictResolutionAtTarget: async ({ relationshipId }) => {
+        if (relationshipId === 'r1' && !reachable) {
+          throw Object.assign(new Error('The server this folder is on can’t be reached'), { code: 'workspace_target_unavailable' });
+        }
+        return { status: 'settled' };
+      },
+    });
+    try {
+      if (previous === 'running') await controller.rehydrateFromSettings([definition]);
+      reachable = false;
+      await expect(controller.rehydrateFromSettings([definition, other])).resolves.toEqual(expect.arrayContaining([
+        previous === 'running'
+          ? expect.objectContaining({ relationshipId: 'r1', state: 'watching' })
+          : expect.objectContaining({ relationshipId: 'r1', state: 'error', errorCode: 'workspace_target_unavailable' }),
+        expect.objectContaining({ relationshipId: 'r2', state: 'watching' }),
+      ]));
+      reachable = true;
+      await expect(controller.resume('r1')).resolves.toMatchObject({ state: 'watching' });
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
   it('publishes pause, resume, and terminate status transitions through its canonical status callback', async () => {
     const published: WorkspaceSyncStatusV1[] = [];
     const adapter = completeAdapter({

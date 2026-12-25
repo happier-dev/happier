@@ -2998,8 +2998,21 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           try {
             await this.recoverConflictResolutionForRelationship(relationship);
           } catch (error) {
+            const id = relationship.relationshipId;
             const code = readErrorCode(error);
-            if (!isRecoveryHoldCode(code)) throw error;
+            if (!isRecoveryHoldCode(code)) {
+              if (!stagedPrevious.has(id)) {
+                // A link already running here settled its recovery when it started.
+                if (!this.conflictRecoveryPending.has(id)) continue;
+                throw error;
+              }
+              // As with preparation above: this link waits, the others start.
+              await this.closeActiveIngress(id);
+              await this.releaseRelationshipOwnership(id);
+              pendingFences.delete(id);
+              failedPreparations.set(id, code ?? 'action_failed');
+              continue;
+            }
             holdPausedRelationshipIds.add(relationship.relationshipId);
             recoveryHoldCodes.set(relationship.relationshipId, code ?? 'workspace_sync_recovery_needed');
           }
