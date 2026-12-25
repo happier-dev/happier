@@ -476,7 +476,7 @@ function HomeOverviewOwnershipRows({ context, owners, people, more, admins }: Re
                         subtitle={person.viewer && person.named
                             ? t('homeGovernance.overviewPage.ownerYou')
                             : homeRoleLabel('owner')}
-                        leftElement={<Avatar id={row.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
+                        leftElement={<Avatar id={row.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.profile.avatarUrl ?? null} />}
                         mode="info"
                         showChevron={false}
                     />

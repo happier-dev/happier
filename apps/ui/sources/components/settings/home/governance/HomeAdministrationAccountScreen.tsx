@@ -328,7 +328,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 testID="home-account-header"
                 alwaysShowTitle
                 title={name}
-                leading={<Avatar id={detail.accountId} size={44} imageUrl={detail.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
+                leading={<Avatar id={detail.accountId} size={44} imageUrl={detail.profile.avatarUrl ?? null} />}
                 meta={[
                     ...(person.hint ? [{ key: 'hint', text: person.hint }] : []),
                     ...(detail.profile.username ? [{ key: 'username', text: `@${detail.profile.username}` }] : []),

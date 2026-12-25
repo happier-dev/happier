@@ -510,7 +510,6 @@ function ActivityMark(props: RowProps) {
       id={actor.avatar.id}
       imageUrl={actor.avatar.imageUrl ?? null}
       size={MARK_PX}
-      monogram={actor.name ?? undefined}
     />
   ) : (
     <Icon name="person" size={14} />

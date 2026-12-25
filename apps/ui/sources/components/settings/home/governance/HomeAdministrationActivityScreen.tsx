@@ -41,7 +41,7 @@ export const HomeActivityRow = React.memo(function HomeActivityRow(props: Readon
         <Item
             testID={`home-activity-row:${props.event.id}`}
             leftElement={row.actorAccount
-                ? <Avatar id={row.actorAccount.id} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.actorAccount.avatarUrl} monogram={row.actor} />
+                ? <Avatar id={row.actorAccount.id} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.actorAccount.avatarUrl} />
                 : <Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
             title={`${row.actor} ${row.verb}`}
             titleLines={0}

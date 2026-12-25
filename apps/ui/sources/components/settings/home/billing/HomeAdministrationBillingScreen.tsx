@@ -482,7 +482,6 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
           id={row.accountId}
           size={PAGE_LIST_METRICS.rowIdentityMarkPx}
           imageUrl={row.profile.avatarUrl ?? null}
-          monogram={person.named ? person.name : null}
         />
       }
       subtitle={homeBillingQueueSubtitle(row, props.plans, props.locale, issue)}

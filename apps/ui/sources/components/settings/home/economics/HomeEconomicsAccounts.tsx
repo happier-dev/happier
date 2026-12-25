@@ -35,7 +35,7 @@ const HIGHEST_COST_SHOWN = 6;
 const AVATAR_PX = 24;
 const DASH = '—';
 
-type AccountName = Readonly<{ name: string; monogram: string | null; avatarUrl: string | null }>;
+type AccountName = Readonly<{ name: string; avatarUrl: string | null }>;
 
 /** An Account's name as the console says it, from that Account's display profile. */
 export function useHomeEconomicsAccountName(context: HomeAdministrationContext, accountId: string | null): AccountName | null {
@@ -45,8 +45,7 @@ export function useHomeEconomicsAccountName(context: HomeAdministrationContext, 
 }
 
 function accountName(viewerAccountId: string, accountId: string, profile: AccountDisplayProfileV1 | undefined): AccountName {
-    const name = resolveAccountDisplayName({ accountId, profile, viewerAccountId });
-    return { name: name.name, monogram: name.named ? name.name : null, avatarUrl: profile?.avatarUrl ?? null };
+    return { name: resolveAccountDisplayName({ accountId, profile, viewerAccountId }).name, avatarUrl: profile?.avatarUrl ?? null };
 }
 
 /**
@@ -197,7 +196,7 @@ function AccountTable(props: Readonly<{
             people,
             ids: props.rows.map((row) => row.accountId),
             leads: props.rows.map((row, index) => (
-                <Avatar id={row.accountId} size={AVATAR_PX} imageUrl={people[index]!.avatarUrl} monogram={people[index]!.monogram} />
+                <Avatar id={row.accountId} size={AVATAR_PX} imageUrl={people[index]!.avatarUrl} />
             )),
             cells: props.rows.map((row, index) => {
                 const margin = row.netRevenueCents - row.costCents;

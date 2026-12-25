@@ -197,7 +197,7 @@ function EconomicsAccountHeader(props: Readonly<{
       alwaysShowTitle
       title={who?.name ?? ''}
       description={t('homeGovernance.economics.accountDescription', { month: props.month.label })}
-      leading={<Avatar id={accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={who?.avatarUrl ?? null} monogram={who?.monogram ?? null} />}
+      leading={<Avatar id={accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={who?.avatarUrl ?? null} />}
       actionsPlacement="page"
       actions={(
         <View style={styles.headerActions}>

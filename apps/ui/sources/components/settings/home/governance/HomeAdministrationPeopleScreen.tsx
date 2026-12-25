@@ -108,7 +108,7 @@ const PeopleRosterRow = React.memo(function PeopleRosterRow(props: Readonly<{
         <Item
             testID={`home-people-row:${row.accountId}`}
             title={person.name}
-            leftElement={<Avatar id={row.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
+            leftElement={<Avatar id={row.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.profile.avatarUrl ?? null} />}
             subtitle={billing === 'subtitle' ? homeBillingPhoneSubtitle(role, props.plan, props.plans ?? null) : role}
             {...(billing === 'subtitle' && props.nearLimit ? {
                 bottomElement: <PeopleNearLimitLine />, bottomElementInset: 'text' as const,

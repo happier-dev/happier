@@ -117,8 +117,7 @@ const MachineRow = React.memo(function MachineRow(props: Readonly<{
       testID={`home-compute-machine:${machine.managedId}`}
       mode="info"
       title={person.name}
-      leftElement={<Avatar id={machine.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={machine.profile.avatarUrl ?? null}
-        monogram={person.named ? person.name : null} />}
+      leftElement={<Avatar id={machine.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={machine.profile.avatarUrl ?? null} />}
       subtitle={`${props.provider} · ${homeComputeSizeText(machine.size)}`}
       subtitleAccessory={<Text variant="meta" style={styles.quiet}>{state}</Text>}
       subtitleLines={2}

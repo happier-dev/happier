@@ -143,7 +143,7 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                         });
                         return (
                             <View key={item.accountId} style={styles.person} testID={`${TEST_ID}-person:${item.accountId}`}>
-                                <Avatar id={item.accountId} size={PERSON_MARK_PX} monogram={person.named ? person.name : null} />
+                                <Avatar id={item.accountId} size={PERSON_MARK_PX} />
                                 <View style={styles.personText}>
                                     {canManageAccounts && group.status !== 'automatic' ? (
                                         <TextLinkButton
