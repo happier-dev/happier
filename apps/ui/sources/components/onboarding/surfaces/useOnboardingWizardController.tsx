@@ -397,7 +397,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         welcomeAuthenticationRef.current?.controller.abort();
         welcomeAuthenticationRef.current = null;
     }, []);
-    /** Homes this page has begun signing in to, by itself or by hand: it doesn't start there by itself again. */
+    /** Homes this page has begun signing in to by itself: it does so once. */
     const attemptedHomes = React.useRef(new Set<string>());
     const runWelcomeAuthenticationAction = React.useCallback(async (
         request: WelcomeAuthenticationMethod,
@@ -411,14 +411,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         const homeGeneration = getActiveServerSnapshot().generation;
         welcomeAuthenticationRef.current = active;
         try {
-            if (!automatic && request.authority.purpose === 'home') {
-                const target = resolveHomeAuthenticationTarget(request.authority.target);
-                if (target) {
-                    attemptedHomes.current.add(target.serverIdentityId);
-                    await TokenStorage.clearHomeDeliberateSignOut({ serverUrl: target.canonicalServerUrl, serverId: target.serverId });
-                }
-                if (controller.signal.aborted) return;
-            }
             await action(request, {
                 signal: controller.signal,
                 ...(automatic ? { automatic } : {}),

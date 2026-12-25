@@ -1540,6 +1540,8 @@ describe('OnboardingWizardSurface', () => {
 
         expect(started).toEqual(['github']);
         expect(screen.findByTestId('welcome-provider-primary')).not.toBeNull();
+        // Only a finished sign-in ends the sign-out, so a reload doesn't start the certificate either.
+        expect(await TokenStorage.readHomeAutomaticSignInIntent({ serverUrl, serverId: profileId })).toBe('signed_out');
     });
 
     it('uses the provider execution tuple for the New here primary action', async () => {
