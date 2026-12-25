@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_FREE_LIMITS_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { describe, expect, it } from 'vitest';
 
 import { isSessionRetentionEnforcing } from '../retentionNotice';
@@ -45,6 +46,16 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         expect(isSessionRetentionEnforcing(readRetentionPolicyFromEnv({
             ...scheduledEnv, HAPPIER_SERVER_RETENTION__DRY_RUN: 'true',
         }), now)).toBe(false);
+    });
+
+    it('removes only the cloud copy on the Cloud catalog when no session mode is set, and keeps the operator\'s own mode', () => {
+        const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+        const inactivityDays = HAPPIER_CLOUD_FREE_LIMITS_V1.sessionRetentionDays;
+        expect(readRetentionPolicyFromEnv(env).domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays });
+        expect(readRetentionPolicyFromEnv({ ...env, HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive' }).domains.sessions)
+            .toEqual({ mode: 'delete_inactive', inactivityDays });
+        expect(readRetentionPolicyFromEnv({ ...env, HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'keep_forever' }).domains.sessions)
+            .toEqual({ mode: 'keep_forever' });
     });
 
     it('defaults to previewing session retention without a scheduled start', () => {

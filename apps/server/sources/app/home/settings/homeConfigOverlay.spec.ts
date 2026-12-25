@@ -196,6 +196,16 @@ describe('projectHomeSettings', () => {
         expect(source).toMatchObject({ value: 'oauth_user_token', source: 'home', declaration: { default: 'github_app' } });
     });
 
+    it('shows the operator of a Cloud catalog Home what its unset retention rules do', () => {
+        const mode = 'HAPPIER_SERVER_RETENTION__SESSIONS__MODE';
+        const days = 'HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS';
+        const read = (env: Record<string, string>) => Object.fromEntries(
+            projectHomeSettings({ env, persisted: {}, persistedSecretKeys: [] }).map(row => [row.key, row.value]));
+        expect(read({ HAPPIER_PLANS__CONFIG: 'cloud' })).toMatchObject({ [mode]: 'remove_cloud_copy', [days]: 60 });
+        expect(read({ HAPPIER_PLANS__CONFIG: 'cloud', [mode]: 'delete_inactive' })).toMatchObject({ [mode]: 'delete_inactive', [days]: 60 });
+        expect(read({})).toMatchObject({ [mode]: 'keep_forever', [days]: null });
+    });
+
     it('preserves explicit and persisted backend precedence while reporting the runtime fallback', () => {
         const env = { HAPPIER_SERVER_FLAVOR: 'full', HAPPY_FILES_BACKEND: ' DiSk ' };
         const startup = buildStartupHomeEnv({ env, stored: { values: {}, secrets: {} }, registry: SERVER_CONFIG_REGISTRY, now: new Date(0) });

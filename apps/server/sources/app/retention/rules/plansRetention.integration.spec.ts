@@ -51,6 +51,39 @@ describe('plan retention through the production sweep', () => {
     }, 120_000);
     afterAll(async () => { await close?.(); });
 
+    it('keeps an unused Cloud Free Session in its owner\'s list when no session mode is set', async () => {
+        const cloudEnv = {
+            HAPPIER_PLANS__CONFIG: 'cloud',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: env.HAPPIER_SERVER_RETENTION__STARTS_AT,
+        };
+        const policy = readRetentionPolicyFromEnv(cloudEnv);
+        if (policy.domains.sessions.mode === 'keep_forever') throw new Error('Cloud must limit unused Sessions');
+        const { mode, inactivityDays } = policy.domains.sessions;
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const metadata = JSON.stringify({ path: '/work/app', machineId: randomUUID(), claudeSessionId: 'fixture-claude' });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata, encryptionMode: 'plain', currentStorageState: 'hosted',
+            lastActiveAt: daysAgo(100), updatedAt: daysAgo(100),
+        } });
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content } });
+        await recordDeliveredSessionRetentionNotice({
+            mode, startsAt: policy.startsAt!, noticeDays: policy.noticeDays!, retentionDays: inactivityDays,
+        }, account.id, daysAgo(31));
+
+        await runRetentionSweep({ policy, env: cloudEnv, now });
+
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const retained = { id: session.id, currentStorageState: 'machine_only', cloudCopyLeftAt: now.getTime() };
+            const list = await app.inject({ url: '/v2/sessions', headers });
+            expect(list.json().sessions).toContainEqual(expect.objectContaining(retained));
+            const detail = await app.inject({ url: `/v2/sessions/${session.id}`, headers });
+            // The metadata names the computer and the Agent's own conversation: the App opens the Session from there.
+            expect(detail.json()).toMatchObject({ session: { ...retained, metadata } });
+        });
+    });
+
     it('expires Cloud Free tool output only after the rollout start and the Account notice window', async () => {
         const cloudEnv = {
             ...env,

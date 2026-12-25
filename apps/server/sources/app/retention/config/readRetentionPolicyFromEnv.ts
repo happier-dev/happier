@@ -10,6 +10,7 @@ import type {
     RetentionPolicy,
     SessionRetentionPolicy,
 } from './retentionPolicyTypes';
+import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
 import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
 import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
 import { RETENTION_SERVER_CONFIG as CONFIG } from '@/app/retention/config/retentionServerConfig';
@@ -81,7 +82,8 @@ function readSessionPolicy(params: {
     env: NodeJS.ProcessEnv; modeKey: string; durationKey: string; cloudDays?: number;
 }): SessionRetentionPolicy {
     const value = String(params.env[params.modeKey] ?? '').trim().toLowerCase()
-        || (params.cloudDays === undefined ? 'keep_forever' : 'delete_inactive');
+        // Happier Cloud ends only its own copy; deleting whole Sessions is always the operator's explicit choice.
+        || (params.cloudDays === undefined ? 'keep_forever' : 'remove_cloud_copy');
     if (!value || value === 'keep_forever') return KEEP_FOREVER_POLICY;
     const mode = INACTIVE_SESSION_RETENTION_MODES.find(candidate => candidate === value);
     if (!mode) {
@@ -115,6 +117,17 @@ function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
         return [definition.id, policy] as const;
     });
     return Object.freeze(Object.fromEntries(entries)) as RetentionDomainPolicies;
+}
+
+/** What a domain's unset mode or days key means on the Cloud catalog; undefined for any other key or Home. */
+export function readCloudRetentionDomainDefault(env: NodeJS.ProcessEnv, key: string): string | number | undefined {
+    const domain = readRetentionDomainDefinitions()
+        .find(({ policyConfig }) => policyConfig.modeKey === key || policyConfig.durationKey === key);
+    if (!domain || !isCloudPlansCatalog(env)) return undefined;
+    const policy = readDomainPolicies({ [FEATURE_ENV_KEYS.plansConfig]: 'cloud' })[domain.id];
+    if (domain.policyConfig.modeKey === key) return policy.mode;
+    if (policy.mode === 'keep_forever') return undefined;
+    return policy.mode === 'delete_older_than' ? policy.days : policy.inactivityDays;
 }
 
 /** Cloud's audit-retention ceiling is shared by the sweep and Home's settings projection. */

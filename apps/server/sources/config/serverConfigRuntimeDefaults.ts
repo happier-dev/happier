@@ -4,7 +4,7 @@ import { type ServerConfigEntry, type ServerConfigValue } from '@happier-dev/pro
 import { resolveDefaultAuthOffboardingEnabled } from '@/app/auth/authPolicy';
 import { resolveAuthEmailSmtpPort } from '@/app/auth/email/authEmailSmtpConfig';
 import { resolveGitHubAuthRestrictionsFromEnv, shouldStoreGithubAccessToken } from '@/app/auth/providers/github/restrictions';
-import { readRetentionSwitches } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { readCloudRetentionDomainDefault, readRetentionSwitches } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { resolveSentryEnvironment } from '@/app/monitoring/sentryEnvironment';
 import { resolveLightDataDir, resolveLightDatabaseDir, resolveLightFilesDir, resolveLightPublicUrl } from '@/flavors/light/env';
 import { getFilesBackendFromEnv, getSocketAdapterFromEnv, resolveDefaultFilesBackend, resolveDefaultSocketAdapter, resolveServerFlavorFromEnv, shouldApplyLightDefaultEnv } from './backends';
@@ -75,6 +75,6 @@ export function readServerConfigRuntimeValue(entry: ServerConfigEntry, env: Serv
         case 'PUBLIC_URL':
             return shouldApplyLightDefaultEnv(env, flavor) ? resolveLightPublicUrl(env) : readServerConfig(env, entry);
         default:
-            return readServerConfig(env, entry);
+            return (readServerConfigRaw(env, entry) ? undefined : readCloudRetentionDomainDefault(env, entry.key)) ?? readServerConfig(env, entry);
     }
 }

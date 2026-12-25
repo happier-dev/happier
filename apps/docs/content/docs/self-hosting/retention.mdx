@@ -31,9 +31,9 @@ The session rule is intentionally conservative.
 
 Set `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` to choose what happens to eligible inactive sessions.
 
-- `keep_forever` is the default. The inactivity rule keeps sessions and their content.
+- `keep_forever` is the default on a self-hosted server. The inactivity rule keeps sessions and their content.
 - `delete_inactive` permanently deletes the session and its stored content from the server. The session disappears from the owner's list. This includes eligible rows kept by earlier cloud-copy removal.
-- `remove_cloud_copy` is available in 0.3 and is intended for Happier Cloud. It removes the cloud transcript, turns, and shares, and leaves the session in the owner's list as machine-only. A session with an external transcript link can still open from its originating machine while the machine and local transcript are available.
+- `remove_cloud_copy` is available in 0.3 and is the default with the Happier Cloud plan catalog (`HAPPIER_PLANS__CONFIG=cloud`). It removes the cloud transcript, turns, and shares, and leaves the session in the owner's list as machine-only. A session with an external transcript link can still open from its originating machine while the machine and local transcript are available.
 
 A stored Home `delete_inactive` setting without a retention policy contract version is read as `remove_cloud_copy`. Editing the duration preserves cloud-copy removal. To permanently delete eligible Sessions, explicitly choose **Delete sessions** in Home administration → Data. Saving that mode starts a new notice window.
 
