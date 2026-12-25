@@ -447,7 +447,14 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                 accountSigningSecretKey: signing.secretKey, contentPublicKey: predecessor.publicKey,
             })),
         } });
+        let beforeNextCreate: (() => Promise<unknown>) | undefined;
         await withAuthenticatedTestApp(app => {
+            app.addHook("preHandler", async request => {
+                if (request.method !== "POST" || request.url !== "/v1/sessions") return;
+                const change = beforeNextCreate;
+                beforeNextCreate = undefined;
+                await change?.();
+            });
             featuresRoutes(app);
             registerAccountEncryptionRoutes(app);
             machinesRoutes(app);
@@ -503,6 +510,12 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                     envelope: decodeBase64(envelope, "base64"), contentRoot: root, purpose: "session",
                 }) !== null).toBe(true);
                 expect(await db.session.count({ where: { accountId } })).toBe(1);
+
+                // The Account's own content moves to the current format after this start read the Account.
+                beforeNextCreate = () => db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+                const next = await getOrCreateSessionByTag({ ...args, tag: randomUUID() });
+                expect(next.created).toBe(true);
+                expect(await db.session.count({ where: { accountId } })).toBe(2);
             });
         }, { authentication: "real" });
     });

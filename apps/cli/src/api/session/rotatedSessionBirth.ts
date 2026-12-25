@@ -1,6 +1,7 @@
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
@@ -13,13 +14,23 @@ import type { StoredCredentials } from '@/persistence';
 import { requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
 import { SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
+/** Home's refusal of a Session prepared in an older format, with the key format that Session had. */
+export type OlderSessionFormatRefusal = Readonly<{ format: 'plain' | 'legacy' | 'self' | 'other'; error: HttpStatusError }>;
+
 /**
- * The Account can move to the current key format while a start prepares a Session with the older one. Home then
- * refuses that Session and stores nothing, so the creator may read the Account again and prepare it once more.
+ * The Account moves to the current formats in two steps, first new Session keys, then its own content such as the
+ * Session's private metadata, and either can happen while a start prepares a Session. Home then refuses that Session
+ * and stores nothing, so the creator may read the Account again and prepare it once more, once for each step.
  */
-export function isOlderSessionKeyRefusal(format: string, error: unknown): error is HttpStatusError {
-  return format === 'legacy' && error instanceof HttpStatusError
-    && 'code' in error && error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE;
+export function readOlderSessionFormatRefusal(prepared: Readonly<{
+  format: OlderSessionFormatRefusal['format'];
+  writePolicy: AdmittedAccountWritePolicy;
+  previous: OlderSessionFormatRefusal | undefined;
+}>, error: unknown): OlderSessionFormatRefusal | null {
+  const { format, writePolicy, previous } = prepared;
+  if ((format !== 'legacy' && writePolicy.writeRule !== 'predecessor') || previous?.format === format) return null;
+  return error instanceof HttpStatusError && 'code' in error && error.code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE
+    ? { format, error } : null;
 }
 
 export async function resolveSessionBirthEncryption(params: Readonly<{
@@ -29,8 +40,8 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
   homeId: string | null | undefined;
   custody: 'local-root' | 'public-recipient';
   predecessorRejoinCandidate?: boolean;
-  /** Home's refusal of the older key format. The second preparation uses the current format or reports this. */
-  olderKeyRefusal?: HttpStatusError;
+  /** The next preparation uses the current key format or reports this. */
+  olderFormatRefusal?: OlderSessionFormatRefusal;
   signal?: AbortSignal;
 }>) {
   const { currentness } = params;
@@ -41,7 +52,8 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
   });
   if (format.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
   const keepsOlderKey = format.kind === 'self' && params.predecessorRejoinCandidate && !currentness.rotatedContentKeyFingerprint;
-  if (params.olderKeyRefusal && (format.kind === 'plain' || format.kind === 'legacy' || keepsOlderKey)) throw params.olderKeyRefusal;
+  if (params.olderFormatRefusal && params.olderFormatRefusal.format !== 'plain'
+    && (format.kind === 'plain' || format.kind === 'legacy' || keepsOlderKey)) throw params.olderFormatRefusal.error;
   if (format.kind !== 'self') return { format: format.kind, credentials: params.credentials } as const;
   if (keepsOlderKey) {
     // The existing tag route can rejoin retained rows with a predecessor candidate.

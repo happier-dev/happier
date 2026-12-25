@@ -17,7 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAuthenticationHttpStatusError, createHttpStatusError, type HttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -26,7 +26,7 @@ import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
-import { createSessionContentRootUpgradePendingError, isOlderSessionKeyRefusal, resolveSessionBirthEncryption, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
+import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefusal, resolveSessionBirthEncryption, resolveSessionLaunchInstallation, type OlderSessionFormatRefusal } from '@/api/session/rotatedSessionBirth';
 import { buildSessionMetadataEnvelopeCreateFields, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -193,7 +193,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   prepareCreationAuthorizationProof?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1['prepareRequestProof'];
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
-}>, olderKeyRefusal?: HttpStatusError): Promise<{
+}>, olderFormatRefusal?: OlderSessionFormatRefusal): Promise<{
   session: V2SessionByIdResponse['session'];
   created: boolean;
   creationConfirmed: boolean;
@@ -233,7 +233,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
     homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
     custody: 'local-root', predecessorRejoinCandidate: params.retainedSessionId !== undefined,
-    ...(olderKeyRefusal ? { olderKeyRefusal } : {}), signal: params.signal,
+    ...(olderFormatRefusal ? { olderFormatRefusal } : {}), signal: params.signal,
   });
   const selfLaunch = format === 'self' ? await resolveSessionLaunchInstallation({
     credentials, serverId: birthServerId, launchMachineId: params.launchMachineId, signal: params.signal,
@@ -323,9 +323,10 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       validateStatus: () => true,
     });
   } catch (error) {
-    if (olderKeyRefusal || !isOlderSessionKeyRefusal(format, error)) throw error;
-    // The caller's held Account observation led to the refused format, so the second try reads its own.
-    return await getOrCreateSessionByTag({ ...params, accountEncryptionCurrentness: undefined }, error);
+    const formatRefusal = readOlderSessionFormatRefusal({ format, writePolicy: accountWritePolicy, previous: olderFormatRefusal }, error);
+    if (!formatRefusal) throw error;
+    // The caller's held Account observation led to the refused format, so the next try reads its own.
+    return await getOrCreateSessionByTag({ ...params, accountEncryptionCurrentness: undefined }, formatRefusal);
   }
 
   const initialTriggerError = readSessionCreationInitialTriggerError(response.data, response.status);

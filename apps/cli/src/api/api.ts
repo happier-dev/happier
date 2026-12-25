@@ -232,7 +232,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
-import { createSessionContentRootUpgradePendingError, isOlderSessionKeyRefusal, resolveSessionBirthEncryption } from '@/api/session/rotatedSessionBirth';
+import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefusal, resolveSessionBirthEncryption, type OlderSessionFormatRefusal } from '@/api/session/rotatedSessionBirth';
 import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
@@ -649,7 +649,7 @@ export class ApiClient {
     /** Machine chosen by admitted requester custody for the daemon's installation proof. */
     localBirthMachineId?: string,
     signal?: AbortSignal,
-  }, olderKeyRefusal?: HttpStatusError): Promise<SessionCreateOrLoadResult | null> {
+  }, olderFormatRefusal?: OlderSessionFormatRefusal): Promise<SessionCreateOrLoadResult | null> {
     const environment = sessionProcessEnvironment();
     opts.signal?.throwIfAborted();
     const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(opts.metadata.sessionCreationCorrespondenceV1);
@@ -769,7 +769,7 @@ export class ApiClient {
       // The controller runs the Agent for managed files and for its own sandbox. It holds the Account's secret, as for any Session.
       custody: managedCreation && !(managedCreation.controller?.machineId === this.localMachineId && usesLocalMachineAccountRoot && holdsAccountContentRoot) ? 'public-recipient' : 'local-root',
       predecessorRejoinCandidate: !usesLocalMachineAccountRoot && !usesRequesterAccountRoot,
-      ...(olderKeyRefusal ? { olderKeyRefusal } : {}), signal: opts.signal,
+      ...(olderFormatRefusal ? { olderFormatRefusal } : {}), signal: opts.signal,
     });
     const launchInstallationId = format === 'self' ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
     if (format === 'self' && (!localBirthMachineId || !launchInstallationId)) throw createSessionContentRootUpgradePendingError();
@@ -1130,9 +1130,9 @@ export class ApiClient {
         if (opts.signal?.aborted) {
           throw unresolvedCreationError ?? opts.signal.reason ?? error;
         }
-        if (!olderKeyRefusal && !unresolvedCreationError && isOlderSessionKeyRefusal(format, error)) {
-          return await this.getOrCreateSession(opts, error);
-        }
+        const formatRefusal = unresolvedCreationError ? null
+          : readOlderSessionFormatRefusal({ format, writePolicy: accountWritePolicy, previous: olderFormatRefusal }, error);
+        if (formatRefusal) return await this.getOrCreateSession(opts, formatRefusal);
         // A new Account's first start can arrive before this computer has confirmed its key to Home.
         if (!awaitedOwnKeyConfirmation && !unresolvedCreationError && usesLocalMachineAccountRoot && this.ownMachineClient
           && error instanceof HttpStatusError && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {

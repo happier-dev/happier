@@ -22,6 +22,8 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionCreation';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ApiClient } from './api';
 import * as sessionKeyOpener from './client/openSessionDataEncryptionKey';
 import {
@@ -401,7 +403,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       sharedMetadata: { ciphertext: string }; ownerMetadata: Parameters<typeof createSessionRecordFixture>[0]['ownerMetadata'] };
 
     /** A Home that enrolls the Account after the first preparation read it and before the first create arrives. */
-    async function startEnrollingHome(afterEnrollment: 'current' | 'older' | 'plain', acceptCurrent = true) {
+    async function startEnrollingHome(afterEnrollment: 'current' | 'older' | 'plain', acceptCurrent = true, metadataMove?: 'finishes' | 'never finishes') {
       const secret = new Uint8Array(32).fill(17);
       const token = terminalToken(accountId);
       const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
@@ -420,17 +422,23 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
           recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const } },
       };
       const births: Birth[] = [];
-      mockGet.mockImplementation(async () => ({ status: 200, data: births.length === 0 ? older : answers[afterEnrollment] }));
+      mockGet.mockImplementation(async () => ({ status: 200, data: births.length === 0 ? older
+        : births.length > 1 && metadataMove === 'finishes' ? { ...answers.current, version: 3, accountScopedWriteV2At: 3 } : answers[afterEnrollment] }));
       mockPost.mockImplementation(async (_url: string, body: Birth) => {
         births.push(body);
         if (readKeyFormat(body) !== ENCRYPTED_DATA_KEY_SELF_TAG) return { status: 409, data: refusal };
         if (!acceptCurrent) return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
+        if (metadataMove && !hasCurrentMetadata(body)) return { status: 409, data: refusal };
         return { status: 200, data: { created: true, machineAccessBindingCommittedFor: 'installed-machine',
           session: createSessionRecordFixture({ id: 'first-session', share: null, encryptionMode: 'e2ee',
             metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
             metadataLayoutVersion: 1, dataEncryptionKey: body.dataEncryptionKey }) } };
       });
       return { births, older, credentials: { token, encryption: { type: 'legacy' as const, secret } } };
+    }
+    function hasCurrentMetadata(birth: Birth) {
+      const metadata = SessionOwnerMetadataEnvelopeV1Schema.parse(birth.ownerMetadata);
+      return metadata.t === 'encrypted' && metadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX);
     }
     function readKeyFormat(birth: Birth) {
       const envelope = birth.dataEncryptionKey === null ? null : decodeEncryptedDataKeyEnvelopeV1Base64(birth.dataEncryptionKey);
@@ -470,6 +478,20 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       await expect(creators[creator](home)).resolves.toBe('first-session');
       expect(home.births.map(birth => [birth.tag, readKeyFormat(birth)])).toEqual([
         ['first-start', ENCRYPTED_DATA_KEY_LEGACY_TAG], ['first-start', ENCRYPTED_DATA_KEY_SELF_TAG],
+      ]);
+    });
+
+    it.each([
+      { creator: 'daemon', move: 'finishes' }, { creator: 'tagged', move: 'finishes' },
+      { creator: 'daemon', move: 'never finishes' }, { creator: 'tagged', move: 'never finishes' },
+    ] as const)('prepares its metadata once more when that format changes after the key ($creator, $move)', async ({ creator, move }) => {
+      const home = await startEnrollingHome('current', true, move);
+      const start = creators[creator](home);
+      if (move === 'finishes') await expect(start).resolves.toBe('first-session');
+      else await expect(start).rejects.toMatchObject({ code: refusal.code });
+      expect(home.births.map(birth => [birth.tag, readKeyFormat(birth), hasCurrentMetadata(birth)])).toEqual([
+        ['first-start', ENCRYPTED_DATA_KEY_LEGACY_TAG, false], ['first-start', ENCRYPTED_DATA_KEY_SELF_TAG, false],
+        ['first-start', ENCRYPTED_DATA_KEY_SELF_TAG, move === 'finishes'],
       ]);
     });
 

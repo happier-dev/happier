@@ -626,10 +626,12 @@ it does not establish that the Home is offline. Permanent refusals do not reques
 another observation, and no Session-create request is sent without currentness.
 Authentication refusals retain their existing status-based handling. These
 diagnostics carry no response body, request headers or Account identity.
-When the Home refuses a new Session because the Account moved to the current key
-format while the start was being prepared, the CLI reads fresh authority once,
-prepares the Session again in the current format and sends it once more under the
-same creation tag. The App does the same for its Voice Session. Neither repeats
+An Account moves to the current formats in two steps: first new Session keys, then
+its own content, such as a Session's private metadata. When the Home refuses a new
+Session because one of them happened while the start was being prepared, the CLI
+reads fresh authority, prepares the Session again in the current format and sends it
+once more under the same creation tag, once for each step. The App does this for the
+key format of its Voice Session. Neither repeats
 with an older or readable form, and a second refusal of the format is reported as
 it is. When the Home still waits for this computer to confirm the new key, a
 Session the daemon creates waits for the daemon's own confirmation and is sent

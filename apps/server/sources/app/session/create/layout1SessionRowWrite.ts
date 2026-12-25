@@ -122,7 +122,7 @@ export class SessionOwnerEnvelopeError extends Error {
     }
 }
 
-/** Fresh encrypted Sessions use the Account's admitted key format. A rejoin keeps its stored key. */
+/** Fresh Sessions use the Account's admitted formats, for the Session key and for its owner's own content. A rejoin keeps what it stored. */
 export class SessionOwnerKeyRetiredError extends Error {
     constructor() {
         super("session-owner-key-retired");
@@ -238,7 +238,11 @@ export async function insertLayout1SessionRowInTx(
     if (prepared.displayProjectionV1 != null && !display?.ok) throw new SessionOwnerEnvelopeError();
     if (!areAccountScopedWritesAllowedForFencedRow(params.ownerAccount, readSessionOwnerContentWrites(
         prepared.ownerMetadata, display?.ok ? display.projection.owner : undefined,
-    ))) throw new SessionOwnerEnvelopeError();
+    ))) {
+        // The Account's own content already uses the current format: its creator may prepare this Session again.
+        if (params.ownerAccount.accountScopedWriteV2At !== null) throw new SessionOwnerKeyRetiredError();
+        throw new SessionOwnerEnvelopeError();
+    }
     if (prepared.originSessionId !== undefined) {
         const originAccess = await resolveSessionAccessForOperation(tx, {
             accountId: prepared.accountId,
