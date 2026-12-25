@@ -1380,7 +1380,7 @@ function SessionInfoContent({
       {!contentUnavailable ? (
         <View style={foldAnotherMachine ? stylesheet.folded : undefined}>
           <WorkspaceSyncRelationshipList
-            workspaceRefId={workspaceDisplay.workspaceRefId}
+            workspaceRefId={workspaceDisplay.syncWorkspaceRefId}
             onAddMachine={addMachineToWorkspace}
           />
         </View>

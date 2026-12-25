@@ -31,6 +31,8 @@ export type SessionWorkspaceDisplayPresentation = Readonly<{
     subtitleEllipsizeMode: WorkspaceDisplayEllipsizeMode;
     hasCustomLabel: boolean;
     workspaceRefId: string | null;
+    /** The folder whose sync links belong to this Session; also set for a private copy that a sync keeps up to date. */
+    syncWorkspaceRefId: string | null;
     workspaceScope: WorkspaceScopeBase | null;
 }>;
 
@@ -46,12 +48,13 @@ export type SessionWorkspaceDisplayInput = Readonly<{
 }>;
 
 type SessionWorkspaceDisplayPath = Readonly<{
+    directoryKind: 'path' | 'managed';
     workspaceScope: WorkspaceScopeBase | null;
     fallbackPathLabel: string;
 }>;
 
-export function resolveSessionWorkspaceDisplayPath(input: SessionWorkspaceDisplayInput): SessionWorkspaceDisplayPath | null {
-    if (readSessionDirectoryKind(input.metadata) === 'managed') return null;
+export function resolveSessionWorkspaceDisplayPath(input: SessionWorkspaceDisplayInput): SessionWorkspaceDisplayPath {
+    const directoryKind = readSessionDirectoryKind(input.metadata) === 'managed' ? 'managed' : 'path';
     const rawRootPath = input.machineTarget?.basePath ?? input.metadata?.path ?? null;
     const homeDir = normalizeId(input.metadata?.homeDir) || undefined;
     const canonicalRootPath = normalizeSessionPathForProjectGrouping(rawRootPath, homeDir);
@@ -62,21 +65,23 @@ export function resolveSessionWorkspaceDisplayPath(input: SessionWorkspaceDispla
         ? { serverId, machineId, rootPath }
         : null;
     const fallbackPathLabel = rootPath ? formatSessionPath(rootPath, normalizeWorkspaceRootPath(homeDir) ?? homeDir) : '';
-    return { workspaceScope, fallbackPathLabel };
+    return { directoryKind, workspaceScope, fallbackPathLabel };
 }
 
 export function presentSessionWorkspaceDisplay(
-    path: SessionWorkspaceDisplayPath | null,
+    path: SessionWorkspaceDisplayPath,
     workspaceRef: WorkspaceRefV1 | null,
     displayMode?: WorkspacePathDisplayModeV1 | null,
 ): SessionWorkspaceDisplayPresentation {
-    if (!path) {
+    const syncWorkspaceRefId = workspaceRef?.id ?? null;
+    if (path.directoryKind === 'managed') {
         return {
             directoryKind: 'managed',
             displayTitle: t('session.folderless.privateToSession'),
             subtitleEllipsizeMode: 'tail',
             hasCustomLabel: false,
             workspaceRefId: null,
+            syncWorkspaceRefId,
             workspaceScope: null,
         };
     }
@@ -87,6 +92,7 @@ export function presentSessionWorkspaceDisplay(
             fallbackPathDisplayMode: displayMode,
         }, workspaceRef),
         directoryKind: 'path',
+        syncWorkspaceRefId,
         workspaceScope: path.workspaceScope,
     };
 }
@@ -95,6 +101,6 @@ export function resolveSessionWorkspaceDisplayPresentation(input: SessionWorkspa
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
 }>): SessionWorkspaceDisplayPresentation {
     const path = resolveSessionWorkspaceDisplayPath(input);
-    const match = path?.workspaceScope ? findWorkspaceRefByScope(input.workspaceRefs, path.workspaceScope) : null;
+    const match = path.workspaceScope ? findWorkspaceRefByScope(input.workspaceRefs, path.workspaceScope) : null;
     return presentSessionWorkspaceDisplay(path, match, input.workspacePathDisplayModeV1);
 }

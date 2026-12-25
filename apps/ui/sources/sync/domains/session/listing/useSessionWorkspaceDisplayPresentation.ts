@@ -9,7 +9,7 @@ export function useSessionWorkspaceDisplayPresentation(input: SessionWorkspaceDi
     const { serverId, metadata, machineTarget, workspacePathDisplayModeV1 } = input;
     const path = useMemo(() => resolveSessionWorkspaceDisplayPath({ serverId, metadata, machineTarget }),
         [serverId, metadata, machineTarget]);
-    const workspaceRef = useWorkspaceRefsSelector(refs => path?.workspaceScope ? findWorkspaceRefByScope(refs, path.workspaceScope) : null);
+    const workspaceRef = useWorkspaceRefsSelector(refs => path.workspaceScope ? findWorkspaceRefByScope(refs, path.workspaceScope) : null);
     return useMemo(() => presentSessionWorkspaceDisplay(path, workspaceRef, workspacePathDisplayModeV1),
         [path, workspaceRef, workspacePathDisplayModeV1]);
 }

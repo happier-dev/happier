@@ -76,6 +76,8 @@ describe('resolveSessionWorkspaceDisplayPresentation', () => {
         expect(presentation.directoryKind).toBe('managed');
         expect(presentation.workspaceScope).toBeNull();
         expect(presentation.workspaceRefId).toBeNull();
+        // A copy that a sync keeps up to date still shows its links and conflicts in its Session.
+        expect(presentation.syncWorkspaceRefId).toBe('workspace-ref-1');
         expect(presentation.displayTitle).not.toContain('3f9a');
         expect(presentation.displayTitle).not.toBe('Leaked');
     });

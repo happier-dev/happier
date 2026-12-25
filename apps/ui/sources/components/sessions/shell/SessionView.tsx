@@ -1661,22 +1661,22 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             : null,
         machineTarget: headerMachineTarget,
     });
-    const headerWorkspaceSyncSummaries = useWorkspaceSyncRelationshipSummaries(headerWorkspaceDisplay.workspaceRefId, currentSessionRouteServerId ?? undefined);
+    const headerWorkspaceSyncSummaries = useWorkspaceSyncRelationshipSummaries(headerWorkspaceDisplay.syncWorkspaceRefId, currentSessionRouteServerId ?? undefined);
     const headerWorkspaceSyncAttention = React.useMemo(
-        () => headerWorkspaceDisplay.workspaceRefId
+        () => headerWorkspaceDisplay.syncWorkspaceRefId
             ? resolveWorkspaceSyncSetAttention(
                 headerWorkspaceSyncSummaries,
-                headerWorkspaceDisplay.workspaceRefId,
+                headerWorkspaceDisplay.syncWorkspaceRefId,
             )
             : null,
-        [headerWorkspaceDisplay.workspaceRefId, headerWorkspaceSyncSummaries],
+        [headerWorkspaceDisplay.syncWorkspaceRefId, headerWorkspaceSyncSummaries],
     );
     const openHeaderWorkspaceSyncConflicts = React.useCallback(() => {
         const currentSet = headerWorkspaceSyncSummaries.find((summary) => summary.relationship.enabled);
         if (currentSet) {
-            pane.openDetailsTab(createWorkspaceSyncConflictDetailsTab(currentSet, headerWorkspaceDisplay.workspaceRefId), { intent: 'pinned' });
+            pane.openDetailsTab(createWorkspaceSyncConflictDetailsTab(currentSet, headerWorkspaceDisplay.syncWorkspaceRefId), { intent: 'pinned' });
         }
-    }, [headerWorkspaceDisplay.workspaceRefId, headerWorkspaceSyncSummaries, pane]);
+    }, [headerWorkspaceDisplay.syncWorkspaceRefId, headerWorkspaceSyncSummaries, pane]);
 
     // Phase 2.2 — plugin-UI projection + open handler for the session header
     // action menu (closing finding #11; the header action menu was previously
