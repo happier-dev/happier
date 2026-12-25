@@ -13,6 +13,7 @@ import {
   createProviderProbeRequestFingerprintV1,
   encryptSecretStringV1,
   type ProviderCredentialTransportV1,
+  sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
 
 import { resolveProviderConnectionForMachine } from '../registry';
@@ -20,6 +21,7 @@ import type { ResolvedProviderContribution } from '@/plugins/projection/registry
 import { readProviderSettingsForCli } from '../settings/read';
 import { createProviderOperationLifetime } from '../operationLifetime';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderProbeHttpClient, ProviderProbeCancelledError, type ProviderProbeTransport } from '../probe/client';
@@ -350,19 +352,11 @@ describe('provider probe authorization port', () => {
   });
 
   it('captures one admitted credential across legacy Machine admission DNS and same-Account edits while keeping credential forms inside its opaque lease', async () => {
-    const key = new Uint8Array(32).fill(7);
     const rawSecret = 'raw secret/value';
-    const encryptedValue = {
-      _isSecretValue: true as const,
-      encryptedValue: encryptSecretStringV1(
-        rawSecret,
-        key,
-        (length) => new Uint8Array(length).fill(3),
-      ),
-    };
-    const settings = AccountSettingsSchema.parse({ secrets: [{
-      id: 'secret-a', name: 'Probe key', kind: 'apiKey', encryptedValue, createdAt: 1, updatedAt: 1,
-    }] });
+    const savedKey = { resourceId: 'secret-a', ownerAccountId: 'account-a', relationship: 'owner' as const, displayName: 'Probe key',
+      kind: 'apiKey' as const, revision: 1, materialStatus: 'ready' as const, encryptionMode: 'plain' as const, capabilities: { use: true },
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'secret-a', mode: 'plain',
+        content: { v: 1, name: 'Probe key', kind: 'apiKey', value: rawSecret } }) };
     const baseSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
       v: 1, id: 'pc_gateway', source: { kind: 'custom', template: {
         v: 1, name: 'Gateway', endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://gateway.internal/v1',
@@ -372,7 +366,7 @@ describe('provider probe authorization port', () => {
           destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
       } }, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
       revision: 1, createdAt: 1, updatedAt: 1,
-    }], secretBindingsByConnectionId: { pc_gateway: { account: { apiKey: 'secret-a' } } } });
+    }], secretBindingsByConnectionId: { pc_gateway: { account: { apiKey: formatSharedSavedSecretRefV1('secret-a') } } } });
     const registry = { providersByContributionKey: new Map() };
     const connection = resolveProviderConnectionForMachine({ connectionId: 'pc_gateway', machineId: 'machine-a',
       providerSettings: baseSettings, registry, dnsEvidenceByEndpointUrl: new Map([['https://gateway.internal/v1', ['10.0.0.1']]]) });
@@ -381,8 +375,8 @@ describe('provider probe authorization port', () => {
       v: 1, connectionId: 'pc_gateway', machineId: 'machine-a', endpointSetFingerprint: connection.record.legacyGrantFingerprints!.endpointSetFingerprint,
       connectionSecurityFingerprint: connection.record.legacyGrantFingerprints!.connectionSecurityFingerprint, confirmedAt: 1,
     }] });
-    let current: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [key], scopeKey: 'account-a',
+    let current: ActiveAccountSettingsSnapshot = { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready', savedSecretResources: [savedKey], scopeKey: 'account-a',
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog } };
     let enterDns!: () => void;
     let releaseDns!: () => void;
@@ -405,7 +399,7 @@ describe('provider probe authorization port', () => {
       const renamed = ProviderSettingsV1Schema.parse({ ...providerSettings, connections: providerSettings.connections.map(connection => ({
         ...connection, displayName: 'Renamed Gateway', revision: connection.revision + 1,
       })) });
-      current = { ...current, settings: AccountSettingsSchema.parse({}), settingsVersion: 2,
+      current = { ...current, savedSecretResources: [], settingsVersion: 2,
         providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(renamed).catalog } };
       releaseDns();
       const authorized = await pending;
