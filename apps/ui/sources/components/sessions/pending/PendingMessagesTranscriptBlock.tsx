@@ -585,7 +585,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleDeliverAndResume = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
             // Resuming alone leaves a blocked message blocked. This press starts the Session, so none is asked for beside it.
-            if (message.pendingDeliveryStatus === 'blocked' && !message.recipient) {
+            if (getPendingMessageVisualState(message).kind === 'blocked' && !message.recipient) {
                 try {
                     if (!await executePendingRecovery('session.pending.action.set', message,
                         { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false })) return;
