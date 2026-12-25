@@ -6,10 +6,12 @@ import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
+export type AnsweredPendingRequests = Readonly<{ address: SessionAddress; requestIds: ReadonlySet<string> }>;
 export type PendingNavigationInvocation = Readonly<{
     excluding?: SessionAddress | null;
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
     excludingItem?: InboxItemFocus | null;
+    excludingAnsweredRequests?: AnsweredPendingRequests;
     /** Opens the chosen Needs you row in the detail pane it was answered in, keeping the list beside it. */
     openItem?: (focus: InboxItemFocus) => void;
     /** The move an answer makes by itself: nobody asked for Next, so finding none now is not worth a warning. */
@@ -28,7 +30,7 @@ export type PendingNavigationLanding = Readonly<{
 
 let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigationResult>) | null = null;
 let landing: PendingNavigationLanding | null = null;
-let answered: Readonly<{ address: SessionAddress; requestId?: string; token: number }> | null = null;
+let answered: Readonly<{ address: SessionAddress; requestId?: string; requestIds?: ReadonlySet<string>; token: number }> | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
 type NeedsYouPaneSubject = Readonly<{ kind: InboxItemFocus['kind']; serverId: string; id: string }>;
@@ -116,7 +118,7 @@ const sessionSubject = (address: SessionAddress): NeedsYouPaneSubject => ({ kind
  * Next capsule is offered above the composer.
  */
 function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface | undefined,
-    exclusion: Pick<PendingNavigationInvocation, 'excluding' | 'excludingItem'>): void {
+    exclusion: Pick<PendingNavigationInvocation, 'excluding' | 'excludingItem' | 'excludingAnsweredRequests'>): void {
     const pane = needsYouPane !== null && needsYouPane.subject.kind === subject.kind && needsYouPane.subject.id === subject.id
         && needsYouPane.subject.serverId === subject.serverId ? needsYouPane : null;
     if (pane === null && surface !== 'needs_you') return;
@@ -132,13 +134,16 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
     if (landing !== null && landing.requestId === requestId && areSessionAddressesEqual(address, landing.address)) {
         landing = null;
     }
-    answered = { address, requestId, token: nextToken++ };
+    const previousIds = answered && areSessionAddressesEqual(address, answered.address) ? answered.requestIds : undefined;
+    const requestIds = new Set(previousIds).add(requestId);
+    answered = { address, requestId, requestIds, token: nextToken++ };
     emit();
     if (options?.moveOn !== false) moveOnFromSessionAnswer(address, surface);
 }
 
 export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
-    moveOnFrom(sessionSubject(address), surface, { excluding: address });
+    if (!answered?.requestIds || !areSessionAddressesEqual(address, answered.address)) return;
+    moveOnFrom(sessionSubject(address), surface, { excluding: null, excludingAnsweredRequests: { address, requestIds: answered.requestIds } });
 }
 
 export function markSessionAttentionSettled(address: SessionAddress): void {

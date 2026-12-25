@@ -7,6 +7,7 @@ import { isSessionPersonallyTrackedForViewer } from '@/sync/domains/session/read
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
+import type { AnsweredPendingRequests } from './pendingNavigationRuntime';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus } from '@/components/inbox/inboxItemNavigation';
 
@@ -30,6 +31,7 @@ export async function nextPendingRequest(params: Readonly<{
     onScreenApprovalIds?: ReadonlySet<string>;
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
     excludingItem?: InboxItemFocus | null;
+    excludingAnsweredRequests?: AnsweredPendingRequests;
     signal?: AbortSignal;
 }>): Promise<NextPendingRequestResult> {
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
@@ -40,15 +42,23 @@ export async function nextPendingRequest(params: Readonly<{
     let unavailableCount = 0;
     for (const item of items) {
         const focus = item.focus;
-        const candidate = focus.kind === 'session' ? candidates.find(candidate => areSessionAddressesEqual(candidate.address,
-            { serverId: focus.serverId, sessionId: focus.id })) : undefined;
+        const address = focus.kind === 'session' ? { serverId: focus.serverId, sessionId: focus.id } : null;
+        const candidate = address ? candidates.find(candidate => areSessionAddressesEqual(candidate.address, address)) : undefined;
         // The Inbox admits every other kind of attention, including blocked or unreadable Sessions.
         // Only an answerable request needs the existing exact-request landing and detail read.
-        if (!candidate) return { kind: 'item', item, unavailableCount };
-        const selected = await selectRequest({ ...params, candidates: [candidate] });
+        const answered = params.excludingAnsweredRequests;
+        const answeredIds = answered && areSessionAddressesEqual(answered.address, address) ? answered.requestIds : undefined;
+        if (!candidate) {
+            if (answeredIds) continue;
+            return { kind: 'item', item, unavailableCount };
+        }
+        const selected = await selectRequest({ ...params, candidates: [candidate], answeredIds });
         if (selected.kind === 'unavailable' && selected.reason === 'cancelled') return selected;
         if (selected.kind === 'target') return { ...selected, item, unavailableCount: unavailableCount + selected.unavailableCount };
-        if (selected.kind === 'none') return { kind: 'item', item, unavailableCount };
+        if (selected.kind === 'none') {
+            if (answeredIds) continue;
+            return { kind: 'item', item, unavailableCount };
+        }
         unavailableCount++;
     }
     const entry = params.inbox.actionOperationEntries[0];
@@ -61,6 +71,7 @@ async function selectRequest(params: Readonly<{
     nowMs: number;
     signal?: AbortSignal;
     candidates: ReturnType<typeof buildPendingNavigationFromSource>;
+    answeredIds?: ReadonlySet<string>;
 }>): Promise<RequestTarget | Extract<NextPendingRequestResult, { kind: 'none' | 'unavailable' }>> {
     const { candidates } = params;
     const details = await Promise.all(candidates.map(async candidate => {
@@ -90,6 +101,7 @@ async function selectRequest(params: Readonly<{
             continue;
         }
         for (const request of result.requests) {
+            if (params.answeredIds?.has(request.id)) continue;
             const reason = resolvePendingRequestAttentionReasonV1(request);
             if (attention.reasons.includes(reason) && isPendingNavigationRequestAnswerable(session, request)) {
                 targets.push({ address: candidate.address, requestId: request.id, requestKind: request.kind,

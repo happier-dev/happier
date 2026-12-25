@@ -7,7 +7,7 @@ afterEach(() => { unregister?.(); setFocusedSessionId(null); });
 function recordNavigation(): unknown[] {
     const navigated: unknown[] = [];
     unregister = registerPendingNavigationRuntime(async options => {
-        navigated.push(options.excluding);
+        navigated.push(options.excludingAnsweredRequests ?? options.excluding);
         return { status: 'opened' };
     });
     return navigated;
@@ -27,7 +27,7 @@ it('moves Inbox → Needs you on to its next item after an answer there', async 
     const address = { serverId: 'home', sessionId: 'answered' };
     markSessionPendingAnswer(address, 'request', 'needs_you');
     await Promise.resolve();
-    expect(navigated).toEqual([address]);
+    expect(navigated).toEqual([{ address, requestIds: new Set(['request']) }]);
 });
 it('keeps the page where the open Session was settled', async () => {
     const navigated = recordNavigation();
@@ -46,11 +46,11 @@ it('moves on after an answer or Settle in the Needs you detail pane, and only fo
     markSessionAttentionSettled(pane);
     markSessionAttentionSettled(other);
     await Promise.resolve();
-    expect(navigated).toEqual([pane, pane]);
+    expect(navigated).toEqual([{ address: pane, requestIds: new Set(['request']) }, pane]);
     await hook.unmount();
     markSessionAttentionSettled(pane);
     await Promise.resolve();
-    expect(navigated).toEqual([pane, pane]);
+    expect(navigated).toEqual([{ address: pane, requestIds: new Set(['request']) }, pane]);
 });
 
 it('opens the next row in the Needs you pane itself, by the same rule for a Session answer and an action approval', async () => {
@@ -71,5 +71,7 @@ it('opens the next row in the Needs you pane itself, by the same rule for a Sess
     markSessionPendingAnswer({ serverId: 'home', sessionId: 'listed' }, 'request', 'needs_you');
     markInboxItemDecided(approval);
     await Promise.resolve();
-    expect(invocations.slice(1)).toEqual([{ excluding: { serverId: 'home', sessionId: 'listed' }, afterAnswer: true }]);
+    expect(invocations.slice(1)).toEqual([{ excluding: null, excludingAnsweredRequests: {
+        address: { serverId: 'home', sessionId: 'listed' }, requestIds: new Set(['request']),
+    }, afterAnswer: true }]);
 });

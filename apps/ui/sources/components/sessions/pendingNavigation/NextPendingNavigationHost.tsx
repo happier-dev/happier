@@ -103,12 +103,14 @@ export function NextPendingNavigationHost() {
             const readyFrame = frameRef.current;
             source = readyFrame.readSource();
             const excluding = options.excluding === undefined ? getFocusedSessionAddress() : options.excluding;
+            const onScreenSession = options.excludingAnsweredRequests?.address ?? excluding;
             const selected = await nextPendingRequest({
                 source,
                 inbox,
                 nowMs: Date.now(),
                 excluding,
-                onScreenApprovalIds: excluding ? readOpenApprovalIdsForSession(storage.getState(), excluding) : undefined,
+                onScreenApprovalIds: onScreenSession ? readOpenApprovalIdsForSession(storage.getState(), onScreenSession) : undefined,
+                excludingAnsweredRequests: options.excludingAnsweredRequests,
                 excludingItem: options.excludingItem,
                 signal: controller.signal,
             });
