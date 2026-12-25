@@ -438,7 +438,8 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                 ]);
                 expect(outcome, JSON.stringify({ migrations })).toBe(options?.refusesFirst ? 'settled' : 'reviewed');
                 const review = show.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
-                options?.inspectReview?.(review?.[0].chrome?.subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
+                const chrome = review?.[0].chrome;
+                options?.inspectReview?.(chrome?.kind === 'card' ? chrome.subtitle : undefined, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
             } finally {
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
             }

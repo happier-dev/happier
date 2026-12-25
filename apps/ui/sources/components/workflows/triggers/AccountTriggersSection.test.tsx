@@ -2669,7 +2669,7 @@ describe('Account Workflow Library and settings', () => {
             const rows = await renderAccountScreen(<>{screen.findByType(TriggerPopover).props.setRows?.(when)}</>);
             try {
                 const { props } = rows.findAllByType(FieldSelect).find(node => node.props.testID === 'workflows-column-new-trigger-funded-provisioning')!;
-                if (act_) await act(async () => act_(props));
+                if (act_) await act(async () => act_(props as React.ComponentProps<typeof FieldSelect>));
                 return props.subtitle;
             } finally { await rows.unmount(); }
         };

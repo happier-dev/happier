@@ -272,7 +272,7 @@ describe('managed Machine inventory', () => {
                 });
                 commits.reset();
                 for (const name of ['Alpha', 'Beta', 'Gamma']) {
-                    current = { ...current, launch: { ...current.launch!, name } };
+                    current = ManagedMachineV1Schema.parse({ ...current, launch: { ...current.launch!, name } });
                     await act(async () => publishHomeAccountChange(serverId, [current.id]));
                     await waitForHomeGovernance(() => expect(detail.getCurrent().machinesByServerId[serverId]?.[0]?.launch?.name).toBe(name));
                 }

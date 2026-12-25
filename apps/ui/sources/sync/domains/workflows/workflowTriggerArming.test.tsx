@@ -26,8 +26,8 @@ import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from 
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ManagedMachinePresetV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
     createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1, digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, PrivateProvisionBrokerArmWithdrawalV1Schema, verifyPrivateProvisionBrokerArmV1,
