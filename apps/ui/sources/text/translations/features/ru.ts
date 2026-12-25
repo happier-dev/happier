@@ -15681,7 +15681,6 @@ const pluginSettingsPresentationTranslations = { ru: {
             chooseMachineInstalled: 'Выберите машину в заголовке, чтобы увидеть её плагины.',
             chooseMachineDetail: 'Выберите машину в заголовке, чтобы управлять этим плагином на ней.',
             chooseMachineDevelopment: 'Выберите машину в заголовке, чтобы разрабатывать на ней плагины.',
-            chooseMachineBrowse: 'Выберите машину в заголовке, чтобы просмотреть плагины, которые она может установить.',
             openAsPage: 'Открыть страницей',
             detailInstalledLabel: 'Установленный плагин',
             detailListingLabel: 'Карточка плагина',

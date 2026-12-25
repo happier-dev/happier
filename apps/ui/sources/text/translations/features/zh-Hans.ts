@@ -15531,7 +15531,6 @@ const pluginSettingsPresentationTranslations = { 'zh-Hans': {
             chooseMachineInstalled: '在页眉中选择一台机器以查看它的插件。',
             chooseMachineDetail: '在页眉中选择一台机器以在其上管理此插件。',
             chooseMachineDevelopment: '在页眉中选择一台机器以在其上开发插件。',
-            chooseMachineBrowse: '在页眉中选择一台机器以浏览它可以安装的插件。',
             openAsPage: '以页面打开',
             detailInstalledLabel: '已安装的插件',
             detailListingLabel: '插件详情',

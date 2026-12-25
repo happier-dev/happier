@@ -30,26 +30,6 @@ describe('Plugins page without a chosen machine', () => {
         expect(marks()).toHaveLength(0);
     });
 
-
-    it('asks for a machine instead of claiming Browse found nothing', async () => {
-        const { DiscoverStatusSummary } = await import('./PluginMarketplaceSections');
-        const screen = await renderScreen(<DiscoverStatusSummary loading={false} error={null} stale={false} entryCount={0}
-            sourceStatuses={[]} diagnostics={[]} nonInstallable={[]} selectedSourceTitle={null} noTarget />);
-        const text = screen.getTextContent();
-        expect(text).toContain('settingsPlugins.surfaces.chooseMachineBrowse');
-        expect(text).not.toContain('settingsPlugins.discover.status.empty');
-    });
-
-    it('says what the Home needs instead of asking to choose when it has no Machine', async () => {
-        const { DiscoverStatusSummary } = await import('./PluginMarketplaceSections');
-        const screen = await renderScreen(<DiscoverStatusSummary loading={false} error={null} stale={false} entryCount={0}
-            sourceStatuses={[]} diagnostics={[]} nonInstallable={[]} selectedSourceTitle={null} noTarget
-            noTargetMessage="settingsPlugins.targetSelection.noMachine" />);
-        const text = screen.getTextContent();
-        expect(text).toContain('settingsPlugins.targetSelection.noMachine');
-        expect(text).not.toContain('settingsPlugins.surfaces.chooseMachineBrowse');
-    });
-
     it('asks for a machine instead of rendering an empty Installed list', async () => {
         const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
         const screen = await renderScreen(<InstalledPluginsSection collectionState="noTarget" installedPlugins={[]}

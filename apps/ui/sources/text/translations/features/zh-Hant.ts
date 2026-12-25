@@ -15551,7 +15551,6 @@ const pluginSettingsPresentationTranslations = { 'zh-Hant': {
             chooseMachineInstalled: '在頁首選擇一台機器以查看它的外掛程式。',
             chooseMachineDetail: '在頁首選擇一台機器以在其上管理此外掛程式。',
             chooseMachineDevelopment: '在頁首選擇一台機器以在其上開發外掛程式。',
-            chooseMachineBrowse: '在頁首選擇一台機器以瀏覽它可以安裝的外掛程式。',
             openAsPage: '以頁面開啟',
             detailInstalledLabel: '已安裝的外掛程式',
             detailListingLabel: '外掛程式詳情',

@@ -1075,10 +1075,6 @@ export function DiscoverStatusSummary(props: Readonly<{
     diagnostics: readonly PluginMarketplaceDiscoverDiagnostic[];
     nonInstallable: readonly PluginMarketplaceNonInstallableListing[];
     selectedSourceTitle: string | null;
-    /** No machine is chosen yet: nothing was searched, so no result count is claimed. */
-    noTarget?: boolean;
-    /** Said instead of asking to choose when the Home has no Machine to choose (the header leads to adding one). */
-    noTargetMessage?: string;
     /** The query the results answer; null means no query has returned yet. */
     searchText?: string | null;
     onClearSearch?: () => void;
@@ -1092,7 +1088,7 @@ export function DiscoverStatusSummary(props: Readonly<{
     const styles = sectionStylesheet;
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const searched = (props.searchText ?? '').trim().length > 0;
-    const waitingForQuery = props.searchText === null && !props.loading && props.error === null && !props.noTarget;
+    const waitingForQuery = props.searchText === null && !props.loading && props.error === null;
     // One issue per source (and one for the index), however many ways the daemon reported it.
     const issues = React.useMemo(
         () => buildPluginMarketplaceDiscoverIssues({ sourceStatuses: props.sourceStatuses, diagnostics: props.diagnostics,
@@ -1110,9 +1106,7 @@ export function DiscoverStatusSummary(props: Readonly<{
     // no-match whether or not a Machine is chosen yet (`searched` is the query the results answer).
     const noMatch = searched && !props.loading && props.error === null
         && props.entryCount === 0 && props.nonInstallable.length === 0 && !sourceFailureWithoutResults;
-    const message = props.noTarget && props.entryCount === 0 && !props.loading
-        ? props.noTargetMessage ?? t('settingsPlugins.surfaces.chooseMachineBrowse')
-        : props.loading
+    const message = props.loading
         ? props.selectedSourceTitle === null
             ? t('settingsPlugins.discover.status.loading')
             : t('settingsPlugins.discover.status.loadingSource', { source: props.selectedSourceTitle })

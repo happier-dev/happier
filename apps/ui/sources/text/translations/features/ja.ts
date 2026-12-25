@@ -15591,7 +15591,6 @@ const pluginSettingsPresentationTranslations = { ja: {
             chooseMachineInstalled: 'ヘッダーでマシンを選ぶと、そのプラグインが表示されます。',
             chooseMachineDetail: 'ヘッダーでマシンを選ぶと、そのマシンでこのプラグインを管理できます。',
             chooseMachineDevelopment: 'ヘッダーでマシンを選ぶと、そのマシンでプラグインを開発できます。',
-            chooseMachineBrowse: 'ヘッダーでマシンを選ぶと、インストールできるプラグインを探せます。',
             openAsPage: 'ページで開く',
             detailInstalledLabel: 'インストール済みのプラグイン',
             detailListingLabel: 'プラグインの掲載',

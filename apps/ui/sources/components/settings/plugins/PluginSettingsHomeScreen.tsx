@@ -312,7 +312,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 <>
                 {host === 'app' ? <StoreProjectScopeChip /> : null}
                 {needsMachine ? (
-                    <RoundButton testID="settings.plugins.addMachine" title={addMachine.label}
+                    <RoundButton testID="settings.plugins.addMachine" title={addMachine.label} display="secondary"
                         leading={<AddGlyph />} onPress={addMachine.onPress} />
                 ) : (
                     <MachineAdministrationTargetSelector
@@ -322,8 +322,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         groupTitle={t('settingsPlugins.administrationMachineTitle')}
                     />
                 )}
-                {/* Adding installs on the chosen Machine: until one is chosen the chip is the page's one ask. */}
-                {noTarget || addInBody ? null : <RoundButton testID="settings.plugins.add" title={t('common.add')}
+                {/* Finding a plugin needs no Machine: its listing asks for one at Install. */}
+                {addInBody ? null : <RoundButton testID="settings.plugins.add" title={t('common.add')}
                     leading={<AddGlyph />} onPress={openAdd} />}
                 </>
             )}
@@ -378,7 +378,6 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             store={settingsHost ? () => router.push(buildPluginsHomeRoute('app', { view: 'browse' })) : null}
             discover={activeView === 'discover' ? {
                 searchText: state.discoverSearchText,
-                searchable: state.canRunDiscoverActions,
                 onChangeSearchText: state.setDiscoverSearchText,
                 onSubmitSearch: state.canRefreshDiscover ? state.refreshDiscover : undefined,
                 sources: state.discoverSources,
@@ -518,8 +517,6 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     diagnostics={state.discoverDiagnostics}
                                     nonInstallable={state.discoverNonInstallable}
                                     selectedSourceTitle={selectedDiscoverSourceTitle}
-                                    noTarget={noTarget}
-                                    noTargetMessage={needsMachine ? t('settingsPlugins.targetSelection.noMachine') : undefined}
                                     // The query the shown results answer, not the draft typed since.
                                     searchText={state.discoverResultsSearchText}
                                     onClearSearch={state.clearDiscoverSearch}
@@ -577,7 +574,6 @@ type InstalledToolbarState = Readonly<{
 
 type DiscoverToolbarState = Readonly<{
     searchText: string;
-    searchable: boolean;
     onChangeSearchText: (text: string) => void;
     onSubmitSearch: (() => void) | undefined;
     sources: ReadonlyArray<Readonly<{ id: string; title: string }>>;
@@ -665,7 +661,6 @@ function PluginsToolbar(props: Readonly<{
                             value={props.discover.searchText}
                             onChangeText={props.discover.onChangeSearchText}
                             onSubmitEditing={props.discover.onSubmitSearch}
-                            editable={props.discover.searchable}
                             placeholder={t('settingsPlugins.discoverSearchPlaceholder')}
                             style={styles.search}
                         />

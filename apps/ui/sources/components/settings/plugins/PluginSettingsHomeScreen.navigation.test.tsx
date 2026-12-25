@@ -92,7 +92,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         discoverNextCursor: null,
         loadMoreDiscover: () => {},
         runCatalogAction: () => {},
-        canRunDiscoverActions: true,
+        canRunDiscoverActions: mocks.targetChosen,
         developmentPlugins: [],
         developmentCreateAvailable: false,
         developmentSourceInstallAvailable: false,
@@ -216,7 +216,7 @@ describe('Settings > Plugins information architecture', () => {
         }
     });
 
-    it('offers no installed search, filter, view choice or Add until a Machine is chosen: none of them could act', async () => {
+    it('offers no installed search, filter or view choice until a Machine is chosen, and Add from the start', async () => {
         mocks.targetChosen = false;
         mocks.installedPlugins = [
             { pluginId: 'acme.alpha', title: 'Alpha', description: null, version: '1', enabled: false, source: { kind: 'npm', locator: 'a' }, install: { mode: 'copy', manifestVersion: '1' }, compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [] },
@@ -225,8 +225,10 @@ describe('Settings > Plugins information architecture', () => {
         expect(screen.findByTestId('settings.plugins.marketplace.installed.search')).toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.statusFilter')).toBeNull();
         expect(screen.findAll((node) => typeof node.props?.testID === 'string' && node.props.testID.startsWith('settings.plugins.collectionView'))).toHaveLength(0);
-        expect(screen.findByTestId('settings.plugins.add')).toBeNull();
-        // The Machine chip stays: it is the one thing the page asks for.
+        // Finding a plugin needs no Machine; its listing asks for one at Install.
+        await act(async () => { screen.pressByTestId('settings.plugins.add'); });
+        const { Modal } = await import('@/modal');
+        expect((vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { chrome?: { testID?: string } } | undefined)?.chrome?.testID).toBe('plugins.add');
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(1);
     });
 
@@ -249,13 +251,15 @@ describe('Settings > Plugins information architecture', () => {
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
 
-    it('leads Browse to adding a Machine, not to an empty chooser, when the inventory is empty', async () => {
+    it('browses, searches and adds with no Machine, and leads to adding one instead of an empty chooser', async () => {
         mocks.targetChosen = false;
         mocks.emptyMachineInventory = true;
         // Browse is the app host's view; Settings Plugins always shows Installed.
         mocks.pathname = '/plugins';
         mocks.activeView = 'discover';
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        expect(screen.findByTestId('settings.plugins.add')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.search')?.props.editable).not.toBe(false);
         expect(screen.findByTestId('settings.plugins.addMachine')).not.toBeNull();
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });

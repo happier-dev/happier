@@ -15671,7 +15671,6 @@ const pluginSettingsPresentationTranslations = { pl: {
             chooseMachineInstalled: 'Wybierz maszynę w nagłówku, aby zobaczyć jej wtyczki.',
             chooseMachineDetail: 'Wybierz maszynę w nagłówku, aby zarządzać na niej tą wtyczką.',
             chooseMachineDevelopment: 'Wybierz maszynę w nagłówku, aby tworzyć na niej wtyczki.',
-            chooseMachineBrowse: 'Wybierz maszynę w nagłówku, aby przeglądać wtyczki, które może zainstalować.',
             openAsPage: 'Otwórz jako stronę',
             detailInstalledLabel: 'Zainstalowana wtyczka',
             detailListingLabel: 'Karta wtyczki',

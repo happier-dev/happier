@@ -108,7 +108,6 @@ export const english = {
         chooseMachineInstalled: 'Choose a machine in the header to see its plugins.',
         chooseMachineDetail: 'Choose a machine in the header to manage this plugin on it.',
         chooseMachineDevelopment: 'Choose a machine in the header to develop plugins on it.',
-        chooseMachineBrowse: 'Choose a machine in the header to browse plugins it can install.',
         openAsPage: 'Open as page',
         detailInstalledLabel: 'Installed plugin',
         detailListingLabel: 'Plugin listing',

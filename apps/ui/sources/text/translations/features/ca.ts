@@ -15638,7 +15638,6 @@ const pluginSettingsPresentationTranslations = { ca: {
             chooseMachineInstalled: 'Tria una màquina a la capçalera per veure’n els connectors.',
             chooseMachineDetail: 'Tria una màquina a la capçalera per gestionar-hi aquest connector.',
             chooseMachineDevelopment: 'Tria una màquina a la capçalera per desenvolupar-hi connectors.',
-            chooseMachineBrowse: 'Tria una màquina a la capçalera per explorar els connectors que pot instal·lar.',
             openAsPage: 'Obre com a pàgina',
             detailInstalledLabel: 'Connector instal·lat',
             detailListingLabel: 'Fitxa del connector',

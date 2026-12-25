@@ -15669,7 +15669,6 @@ const pluginSettingsPresentationTranslations = { fr: {
             chooseMachineInstalled: 'Choisis une machine dans l’en-tête pour voir ses plugins.',
             chooseMachineDetail: 'Choisis une machine dans l’en-tête pour y gérer ce plugin.',
             chooseMachineDevelopment: 'Choisis une machine dans l’en-tête pour y développer des plugins.',
-            chooseMachineBrowse: 'Choisis une machine dans l’en-tête pour parcourir les plugins qu’elle peut installer.',
             openAsPage: 'Ouvrir en page',
             detailInstalledLabel: 'Plugin installé',
             detailListingLabel: 'Fiche du plugin',
