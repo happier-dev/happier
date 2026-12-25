@@ -25,6 +25,7 @@ import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 
 import { createWorkspaceNavigationAdapter, workspaceMoveKeepsTab, type WorkspaceMove, type WorkspaceTemporaryPageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
+import { setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
@@ -651,6 +652,15 @@ export function WorkspaceProvider(props: Readonly<{
             dispatchBrowserBackToLayerStack,
         });
     }, [owner.isReady, hostsRoute, runtime, props.appWindow]);
+
+    // An open workspace holds its page's address against Expo's parent index. Once its Account
+    // is gone, that index is where the person is, so the address goes with the workspace.
+    const workspaceOpen = props.enabled || hostsMobileWeb;
+    const workspaceWasOpen = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (workspaceWasOpen.current && !hostsRoute) setAdmittedWorkspaceEntryHref(null);
+        workspaceWasOpen.current = workspaceOpen;
+    }, [hostsRoute, workspaceOpen]);
 
     // The phone records what is on screen as its one preview (or the tab it already is). It never
     // writes browser history: tab switches move the phone's stack, and only explicit opens become synced tabs.

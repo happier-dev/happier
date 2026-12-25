@@ -2460,6 +2460,40 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { expect(navigation().openHref('/settings')).toBe(true); });
         expect(location.pathname).toBe('/settings');
     });
+    it.each(['shell', 'phone'] as const)('gives up the open page address once the %s workspace has no Account left', async presentation => {
+        boundary.platform = 'web';
+        boundary.pathname = '/settings';
+        const location = {
+            origin: 'https://workspace.test', pathname: boundary.pathname, search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
+        const history = { state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                this.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://workspace.test');
+                location.pathname = next.pathname; location.search = next.search;
+            },
+            pushState(state: unknown, unused: string, href: string) { this.replaceState(state, unused, href); },
+            go: () => {},
+        };
+        installBrowserBoundary({ innerWidth: presentation === 'phone' ? 390 : 1440, location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const element = (signedIn: boolean) => <WorkspaceProvider enabled={signedIn && presentation === 'shell'}
+            phone={signedIn && presentation === 'phone'} catalog={catalog}>{navigation => React.createElement('WorkspaceOwner', { navigation })}</WorkspaceProvider>;
+        const screen = await renderScreen(element(true));
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        await act(async () => { expect(navigation().openHref('/settings/teams/home-a/team-1')).toBe(true); });
+        // While the workspace is open, Expo's parent index must not replace the page's address.
+        await act(async () => history.replaceState(history.state, '', '/'));
+        expect(location.pathname).toBe('/settings/teams/home-a/team-1');
+        // Leaving the Home withdraws the Account; Expo then publishes Welcome at the root.
+        await screen.update(element(false));
+        await act(async () => history.replaceState(history.state, '', '/'));
+        expect(location.pathname).toBe('/');
+    });
     it('does not promote a generic chrome header over the destination identity', async () => {
         boundary.pathname = '/session/A1/info';
         storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: {} });
