@@ -68,6 +68,17 @@ export function buildRequesterTargetPhaseContext(
   };
 }
 
+/** The signed request of the person whose own name this TARGET phase travels in, if it is one. */
+export function readSignedCopyRequest(
+  context: RpcHandlerContext | undefined,
+  target: Pick<WorkspaceSyncTargetRoutingV1, 'phase'>,
+) {
+  const signed =
+    context?.callerInputAuthorization ??
+    context?.localActionContext?.externalActionExecutionAuthorization;
+  return isSignedWorkspaceSyncRequesterPhaseV1(target, signed) ? signed : undefined;
+}
+
 /**
  * A person's own signed review or retirement of their linked copy, as it reaches the TARGET: in their name and for
  * this link only. Undefined for the SOURCE owner's own request, which the installed writer already carries.
@@ -79,10 +90,8 @@ export function buildSignedCopyTargetPhaseContext(
     sourceRootPath: string;
   }>,
 ): RpcHandlerContext | undefined {
-  const signed =
-    context?.callerInputAuthorization ??
-    context?.localActionContext?.externalActionExecutionAuthorization;
-  if (!context || !signed || !isSignedWorkspaceSyncRequesterPhaseV1(input.target, signed)) return undefined;
+  const signed = readSignedCopyRequest(context, input.target);
+  if (!context || !signed) return undefined;
   // The signed request travels, never its in-process Account executor or the sign-in sealed for the SOURCE alone.
   const { requesterAccountContext: _sealedForSource, ...authorization } =
     ExternalActionExecutionAuthorizationV1Schema.parse(signed);

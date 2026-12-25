@@ -272,7 +272,7 @@ function projectInspectEndpointOutcome(error: unknown): Exclude<WorkspaceSyncCon
   const code = readErrorCode(error);
   if (code === 'conflict_changed') return 'changed';
   if (code === 'workspace_file_unsupported') return 'unsupported';
-  if (code === 'approval_required' || code === 'not_authenticated') return 'revoked';
+  if (code === 'approval_required' || code === 'not_authenticated' || code === 'workspace_copy_not_owned') return 'revoked';
   if (code !== undefined && INSPECT_UNREACHABLE_CODES.has(code)) return 'unreachable';
   if (code === 'workspace_root_unsafe' && process.platform !== 'linux') {
     // R1's confined entry observer is Linux-only; other platforms cannot
@@ -1739,7 +1739,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
       // Only file versions have bounded text previews; every other entry
       // kind is already fully described by its canonical observation.
-      const preview = await this.readInspectPreview(primary.relationshipId, primary.side, valid.path, selected.observation, signal);
+      const preview = await this.readInspectPreview(primary.relationshipId, primary.side, valid.path, selected.observation, signal, context);
       if (preview) version.preview = { workspaceRefId: selected.workspaceRefId, preview };
     }
     type PreservationOption = NonNullable<WorkspaceSyncConflictInspectRpcResultV1['preservationOptions']>[number];
@@ -1920,6 +1920,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     path: string,
     expected: WorkspaceSyncEntryExpectationV1,
     signal?: AbortSignal,
+    context?: RpcHandlerContext,
   ): Promise<ReadWorkspaceSyncFileResultV1 | undefined> {
     if (expected.kind !== 'file') return undefined;
     const preview = await this.readFile({
@@ -1928,7 +1929,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       path,
       expectedDigest: expected.digest,
       maxBytes: WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES,
-    }, signal);
+    }, signal, context);
     if (preview.status === 'changed' || preview.status === 'missing') {
       throw Object.assign(new Error('Workspace sync preview selection changed'), { code: 'conflict_changed' });
     }

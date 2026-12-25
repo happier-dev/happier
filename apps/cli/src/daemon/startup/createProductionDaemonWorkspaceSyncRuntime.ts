@@ -3907,7 +3907,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           terminate: async (id, signal) => { requireOwned(id); return controller.terminate(id, signal); },
           listConflicts: async (request, signal) => { requireOwned(request.relationshipId); return controller.listConflicts(request, signal); },
           listRelationships: (request, signal) => controller.listRelationships(request, signal, ids, definitions),
-          inspectConflict: (request, signal) => controller.inspectConflict(request, signal, ids),
+          inspectConflict: (request, signal, _admittedIds, requestContext) => controller.inspectConflict(request, signal, ids, requestContext),
           resolveConflict: async (request, signal, receipt) => {
             request.relationshipIds.forEach(requireOwned);
             return controller.resolveConflict(request, signal, receipt);

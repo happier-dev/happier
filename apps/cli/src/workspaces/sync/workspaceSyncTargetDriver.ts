@@ -221,6 +221,9 @@ export function createSignedRemoteRequesterDriver(
     if (!retained.execution.callTargetPhase) throw compositionError('workspace_sync_unavailable', 'Private Sync target transport is unavailable');
     return retained.execution.callTargetPhase;
   };
+  /** The person's own signed look reaches the TARGET as that person; the retained link would send it as the SOURCE's owner. */
+  const isOwnSignedLook = async (context: RpcHandlerContext | undefined) => context !== undefined
+    && (await import('@/daemon/startup/requesterTargetPhaseContext')).readSignedCopyRequest(context, { phase: 'inspect' }) !== undefined;
   const inspectRetainedTarget = async (
     method: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ,
     wire: WorkspaceSyncTargetEntryObserveV1 | WorkspaceSyncTargetFileReadV1,
@@ -315,13 +318,13 @@ export function createSignedRemoteRequesterDriver(
       })));
     },
     async readFile(request, context, localOnly) {
-      if (localOnly || request.targetMachineId === localMachineId) return base.readFile(request, context, localOnly);
+      if (localOnly || request.targetMachineId === localMachineId || await isOwnSignedLook(request.context)) return base.readFile(request, context, localOnly);
       return ReadWorkspaceSyncFileResultV1Schema.parse(await inspectRetainedTarget(
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ, buildFileReadWire(request), request.targetMachineId, request.signal,
       ));
     },
     async observeEntry(request, context, localOnly) {
-      if (localOnly || request.targetMachineId === localMachineId) return base.observeEntry(request, context, localOnly);
+      if (localOnly || request.targetMachineId === localMachineId || await isOwnSignedLook(request.context)) return base.observeEntry(request, context, localOnly);
       return WorkspaceSyncEntryExpectationV1Schema.parse(await inspectRetainedTarget(
         RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE, buildEntryObserveWire(request), request.targetMachineId, request.signal,
       ));

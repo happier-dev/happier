@@ -1707,6 +1707,12 @@ export function isWorkspaceSyncRelationshipWriteActionId(value: unknown): value 
   return value === 'workspace.sync.relationship.create' || value === 'workspace.sync.relationship.replace';
 }
 
+/** A person's look at one file of their Sync links; it reads both computers and changes neither. */
+export const WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 = 'workspace.sync.conflict.inspect';
+export function isWorkspaceSyncConflictInspectActionIdV1(value: unknown): value is typeof WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 {
+  return value === WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1;
+}
+
 /** Seed proof shape only. The Home and SOURCE still verify the admitted operands. */
 export function readWorkspaceSyncSeedProofKindV1(actionId: string | undefined): 'writer_target' | 'project_source' | undefined {
   if (actionId === SESSION_HANDOFF_ACTION_ID_V1 || isWorkspaceSyncRelationshipWriteActionId(actionId)) return 'writer_target';

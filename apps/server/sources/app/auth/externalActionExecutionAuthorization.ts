@@ -12,7 +12,7 @@ import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app
 import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -8002,7 +8002,8 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     // The original request names the folder: another person's Machine is then admitted as for a direct Sync link,
     // by what this person may do there now and not by what the handoff was admitted with.
     // A review needs what the link itself needed; ending one's own link needs no more than Can use.
-    const review = copyRequest && isProjectWorkerCopyInspectActionIdV1(verified.binding.actionId);
+    const review = copyRequest && (isProjectWorkerCopyInspectActionIdV1(verified.binding.actionId)
+        || isWorkspaceSyncConflictInspectActionIdV1(verified.binding.actionId));
     const directLinkTarget = relationshipWrite || review
         || !project && !copyRequest && routing.source.originalActionEnvelope !== undefined && routing.target.phase !== 'release';
     const target = !project && !directLinkTarget && !copyRequest
@@ -8573,7 +8574,8 @@ export async function verifyExternalActionMachineRpcExecution(
             request.workspaceSyncTargetRouting ? { routing: request.workspaceSyncTargetRouting,
                 machineId: request.method.slice(0, request.method.indexOf(':')) } : undefined, request.workspaceSyncSourceExecution, machines);
         if (!admitted || execution.effectActionId !== admitted.verified.effectActionId
-            || request.method !== `${admitted.targetRoute?.parentMachineId ?? routing.target.targetMachineId}:${readWorkspaceSyncTargetMethodV1(routing.target.phase)}`) return null;
+            || !isWorkspaceSyncSourceWriterTargetMethodV1(routing.target.phase, request.method,
+                admitted.targetRoute?.parentMachineId ?? routing.target.targetMachineId)) return null;
         const signer = request.workspaceSyncTargetRouting ? admitted.target : admitted.writer;
         if (execution.installationId !== signer.installationId) return null;
         const writer = await readPrefetchedOrDbMachine(signer.machineId, machines);
@@ -8915,4 +8917,4 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { doesSignedWorkspaceSyncCopyRequestMatchRoutingV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSignedCopyRequestV1';
 import { isProjectWorkerCopyInspectActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
-import { isHandoffTargetNamedByOriginalRequestV1, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
+import { isHandoffTargetNamedByOriginalRequestV1, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';

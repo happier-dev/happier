@@ -2921,8 +2921,8 @@ export function createWorkspaceSyncTargetAuthority(
     request: unknown; signal?: AbortSignal; context?: RpcHandlerContext; local: () => Promise<TResult>; parse: (raw: unknown) => TResult }>) => {
     const isLocal = isExecutionHere(input.workspace);
     const sourceWorkspace = isLocal ? undefined : findRelationshipSourceWorkspace(input.relationshipId, input.workspace);
-    const send = sourceWorkspace && resolveInstalledWriterTargetSender(input.context, 'inspect', input.relationshipId,
-      sourceWorkspace, input.workspace);
+    const send = sourceWorkspace && (await resolveRequesterTargetSender(input.context, 'inspect', input.relationshipId, sourceWorkspace, input.workspace)
+      ?? resolveInstalledWriterTargetSender(input.context, 'inspect', input.relationshipId, sourceWorkspace, input.workspace));
     if (send) return input.parse(await send(input.method, input.request, input.signal));
     return await callAtTarget({ machineId: resolveWorkspaceSyncExecutionMachineIdV1(input.workspace), method: input.method,
       request: input.request, signal: input.signal, isLocal, local: input.local, parse: input.parse });

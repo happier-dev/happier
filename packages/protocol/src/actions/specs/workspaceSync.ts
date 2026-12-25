@@ -1,6 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS } from '../actionIds.js';
+import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS } from '../actionIds.js';
 import { WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictsListActionInputV1Schema, WorkspaceSyncConflictInspectActionInputV1Schema, WorkspaceSyncRelationshipsListActionInputV1Schema, WorkspaceSyncRelationshipsListActionOutputV1Schema, WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1, WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipDisableActionInputV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionInputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionInputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipTerminateActionInputV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, computeWorkspaceSyncPolicyDigest } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
@@ -287,7 +287,9 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncConflictsListActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.conflict.inspect', returnsContent: 'files', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
+    id: WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, returnsContent: 'files', executionPlacement: 'account', sideEffectClass: 'read', approval: {result: 'required'},
+    // The controller computer reads the other folder in this person's name, so their signed request goes there.
+    originalExecution: { accountRoot: 'allowed', requesterCredentials: 'none', machineAdmission: 'requester_use' },
     title: 'Inspect workspace sync conflict',
     description: 'Inspect the current endpoint versions of a linked workspace path. Reads current bytes, not history; coverage can be partial.',
     safety: 'safe',

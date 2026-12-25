@@ -371,13 +371,13 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 destinationInstallationId = route.parentInstallationId;
             } else if (signedRequesterPhase
                 && receiver.id === target.machineId && receiver.installationId === target.installationId) {
-                if (method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
+                if (!isWorkspaceSyncSourceWriterTargetMethodV1(writerRouting.target.phase, method, target.machineId)
                     || !isStampedMachineAdmissionCurrent(context, target)) {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
                 return reply.send({ v: 1, ok: true });
             } else if (receiver.id !== writer.machineId || receiver.installationId !== writer.installationId
-                || method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
+                || !isWorkspaceSyncSourceWriterTargetMethodV1(writerRouting.target.phase, method, target.machineId)
                 || !isDeepStrictEqual(context, writerRouting.source.sourceContext.machineAdmission)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }

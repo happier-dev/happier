@@ -2,7 +2,7 @@ import { createServedMachineActionRelay, servedMachineActionRelayInstallationPub
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
+import { answerSignedConflictInspectForTests, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -141,12 +141,16 @@ describe('workspace sync UI operations', () => {
         vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
         await getServerFeaturesSnapshot({ serverId: actionServerId, force: true });
         artifacts.clear();
-        // The committed-copy inspection is Home-admitted; its receiving daemon is this suite's own Machine boundary.
+        // A look at a copy or a conflict is Home-admitted; its receiving daemon is this suite's own Machine boundary.
         const relay = await createServedMachineActionRelay({
             homes: [{ serverId: actionServerId, serverUrl: 'https://workspace-sync-action.test', serverIdentityId: 'srv_workspace-sync', accountId: 'workspace-sync-account' }],
-            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect'],
-            execute: (_actionId, payload, { machineId }) => machineRpcWithServerScope({ machineId,
-                serverUrl: 'https://workspace-sync-action.test', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, payload }),
+            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect'],
+            execute: (actionId, input, { machineId }) => {
+                const answer = (method: string, payload: unknown) => machineRpcWithServerScope({ machineId,
+                    serverUrl: 'https://workspace-sync-action.test', method, payload });
+                return actionId === 'workspace.sync.conflict.inspect' ? answerSignedConflictInspectForTests(input, answer)
+                    : answer(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, input);
+            },
         });
         setRuntimeFetch(async (url, init) => {
             const pathname = new URL(String(url)).pathname;

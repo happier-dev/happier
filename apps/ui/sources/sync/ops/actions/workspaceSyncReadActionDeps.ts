@@ -1,3 +1,5 @@
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -7,6 +9,7 @@ import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAcc
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { assertWorkspaceSyncRpcSuccess } from '@/sync/ops/workspaceSync';
+import { createUiAccountAction } from './accountActionDeps';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 /** Subordinate read delivery for the admitted Actions; explicit controllers need no graph fetch. */
@@ -26,10 +29,10 @@ export function createUiWorkspaceSyncReadActionDeps(account?: LazyActionAccountC
             input.controllerMachineId, RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST,
             { relationshipId: input.relationshipId, limit: input.limit, ...(input.cursor ? { cursor: input.cursor } : {}) }, signal,
         )),
-        workspaceSyncConflictInspect: async ({ input, signal }) => {
+        workspaceSyncConflictInspect: async ({ input, context, signal }) => {
+            if (!account) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
             let controllerMachineId = input.controllerMachineId;
             if (!controllerMachineId) {
-                if (!account) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
                 const rows = await createUiProjectAccountRowsClient(account).read(signal);
                 if (rows.status !== 'ready' || rows.coverage !== 'complete') {
                     throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
@@ -37,9 +40,13 @@ export function createUiWorkspaceSyncReadActionDeps(account?: LazyActionAccountC
                 controllerMachineId = resolveWorkspaceSyncReadControllerV1({ ...input, serverId: account.serverId,
                     workspaceRefs: rows.workspaceRefs, relationships: rows.relationships, context: workspaceRefResolutionContextV1() });
             }
-            return WorkspaceSyncConflictInspectRpcResultV1Schema.parse(await read(controllerMachineId,
-                RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT, { workspaceRefId: input.workspaceRefId,
-                    path: input.path, ...(input.preview ? { preview: input.preview } : {}) }, signal));
+            // The controller reads the other folder in this person's name, so their signed request goes to it.
+            const result = await createUiAccountAction({ account })({ actionId: WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1,
+                input: { ...input, controllerMachineId }, ...(signal ? { signal } : {}),
+                context: { ...context, externalActionTarget: { kind: 'machine', machineId: controllerMachineId } } });
+            const failure = ActionExecuteFailureSchema.safeParse(result);
+            if (failure.success) throw createActionExecuteFailureError(failure.data);
+            return WorkspaceSyncConflictInspectRpcResultV1Schema.parse(result);
         },
     };
 }

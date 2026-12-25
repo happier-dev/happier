@@ -1,5 +1,8 @@
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { createMachineFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
+import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from './externalActionAccountHttpBoundary';
 import { applyProjectAccountRowsFixture } from '../fixtures/projectAccountRows';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from './homeGovernanceHarness';
 import { installSessionActionRpcBoundary } from './sessionActionRpcBoundary';
@@ -28,10 +31,22 @@ export function createWorkspaceSyncRelationshipsListFixture(statuses: readonly W
         ...(statusRevision !== undefined ? { statusRevision } : {}) };
 }
 
+/** The controller computer's own answer to a signed conflict look: the same operation its Machine RPC serves. */
+export async function answerSignedConflictInspectForTests(input: unknown, respond: (method: string, payload: unknown) => unknown): Promise<unknown> {
+    const { controllerMachineId: _controller, ...payload } = input as Readonly<Record<string, unknown>>;
+    const answer = await respond(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT, payload);
+    if (answer && typeof answer === 'object' && 'errorCode' in answer) {
+        throw Object.assign(new Error('error' in answer ? String(answer.error) : String(answer.errorCode)), { rpcErrorCode: answer.errorCode,
+            ...('failureCause' in answer ? { failureCause: answer.failureCause } : {}) });
+    }
+    return answer;
+}
+
 /** Workspace sync fixtures stop at HTTP/Socket transport; scope and domain owners remain real. */
 export function createWorkspaceSyncHarness(respond: (request: WorkspaceSyncRpcRequest) => unknown) {
     const home = createHomeGovernanceHarness();
     const accountId = 'workspace-sync-account';
+    const serverIdentityId = 'srv_workspace_sync';
     let serverId = '';
     installHomeGovernanceBoundaries(home);
     const requests = installSessionActionRpcBoundary((request, context) => {
@@ -70,16 +85,34 @@ export function createWorkspaceSyncHarness(respond: (request: WorkspaceSyncRpcRe
     }
 
     return {
-        home, accountId, get serverId() { return serverId; }, seedProject, ready,
+        home, accountId, serverIdentityId, get serverId() { return serverId; }, seedProject, ready,
         async reset() {
             await ready;
             await home.reset();
             requests.length = 0;
             const profileId = await home.addHome({ name: 'Workspace Home', serverUrl: 'https://workspace-sync.test',
-                accountId, currentAccount: true });
+                accountId, currentAccount: true, serverIdentityId });
             serverId = profileId;
-            for (const id of ['machine-a', 'machine-b', 'machine-c', 'machine-z']) {
-                home.answer(profileId, `/v1/machines/${id}`, { body: { machine: createPlainMachineRowFixture({ id, accountId }) } });
+            const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+            const machineIds = ['machine-a', 'machine-b', 'machine-c', 'machine-z'];
+            const rowOf = (id: string) => createPlainMachineRowFixture({ id, accountId,
+                machine: createMachineFixture({ id, activeAt: Date.now(), installationPublicKey }) });
+            for (const id of machineIds) home.answer(profileId, `/v1/machines/${id}`, { body: { machine: rowOf(id) } });
+            home.answer(profileId, 'POST /v1/machines/read-batch', { select: async input => ({
+                body: await createMachineReadBatchResponseFixture(input, id => machineIds.includes(id) ? rowOf(id) : null).json() }) });
+            // A look at a conflict is the person's signed request; the controller computer is this harness's own boundary.
+            const serverUrl = 'https://workspace-sync.test';
+            const actionId = WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1;
+            const relay = await createServedMachineActionRelay({ machineIds, actionIds: [actionId],
+                homes: [{ serverId: profileId, serverUrl, serverIdentityId, accountId }],
+                execute: (_actionId, input, target) => answerSignedConflictInspectForTests(input, (method, payload) =>
+                    respond({ machineId: target.machineId, method, payload, signal: new AbortController().signal, serverUrl })) });
+            for (const path of [`/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`]) {
+                home.answer(profileId, `POST ${path}`, { select: async (body, request) => {
+                    const response = await relay.handle({ url: new URL(request.url), method: 'POST', headers: new Headers(request.init?.headers), body });
+                    if (!response) throw new Error('Expected the controller computer to answer the conflict look');
+                    return { status: response.status, body: await response.json() };
+                } });
             }
             const { storage } = await import('@/sync/domains/state/storage');
             storage.getState().activateProfileScope({ serverId, accountId });

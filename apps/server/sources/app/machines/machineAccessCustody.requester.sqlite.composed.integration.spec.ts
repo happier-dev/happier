@@ -435,7 +435,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         { foreignSource: true, previewOnly: false, separateTargetOwner: true, scenario: 'previews and retires the retained requester copy when SOURCE and TARGET belong to two other people' },
         { foreignSource: true, previewOnly: true, accessChangedOn: 'source', scenario: 'refuses preview once the requester can no longer manage the shared SOURCE' },
         { foreignSource: true, previewOnly: true, accessChangedOn: 'target', scenario: 'refuses preview once the requester can no longer manage the shared TARGET, whatever the SOURCE owner may do there' },
-        { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'admits retained Sync conflict Inspect for the Manage share holder through real Home' },
+        { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'shows a Sync conflict to the person who linked the folders when SOURCE and TARGET belong to two other people' },
         { foreignSource: false, previewOnly: false, currentRequester: 'remove-files', scenario: 'retires a fresh Manage-grant copy with files using current requester custody after the Worker Session stops' },
         { foreignSource: false, previewOnly: false, currentRequester: 'keep-files', scenario: 'retires a fresh Manage-grant copy keeping files using current requester custody' },
     ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, currentRequester, separateTargetOwner, accessChangedOn }) => {
@@ -657,11 +657,6 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         } }) });
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
-        // Looking at conflicts still reads the TARGET in the SOURCE owner's name, which needs their access there.
-        if (conflictInspect) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
-            actorAccountId: targetCustodian.id, machineId: target.id,
-            principal: { kind: 'account', accountId: custodian.id }, level: 'admin',
-        }))).toMatchObject({ kind: 'saved' });
         if (foreignSource) expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: source.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         // This scenario creates a new owned copy. The general Sync fixture
@@ -699,21 +694,25 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         if (!graph.relationships[0]) throw new Error('Missing committed relationship');
         if (conflictInspect) {
             const inspectConflict = (preview?: Readonly<{ workspaceRefId: string; expected: WorkspaceSyncEntryExpectationV1 }>) =>
-                callExactMachineRpc({ machineId: source.id, credentials: { token: requesterToken, encryption: null },
-                    serverUrl: setup.installed.serverHttpBaseUrl, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT,
-                    request: { workspaceRefId: setup.sourceRef.id, path: 'payload.txt', ...(preview ? { preview } : {}) } });
+                dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.inspect', requestId: randomUUID(),
+                    input: { controllerMachineId: source.id, workspaceRefId: setup.sourceRef.id, path: 'payload.txt', ...(preview ? { preview } : {}) },
+                    target: { kind: 'machine', machineId: source.id }, credentials: { token: requesterToken, encryption: null },
+                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
+                    authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
+            const readConflict = async (preview?: Parameters<typeof inspectConflict>[0]) => {
+                const execution = await inspectConflict(preview);
+                if (!execution.ok) throw new Error(JSON.stringify(execution));
+                return WorkspaceSyncConflictInspectRpcResultV1Schema.parse(execution.result);
+            };
             const beforeInspect = forwarded.length;
             await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'different target version');
             recordPreviewRows = true;
-            const observation = await inspectConflict();
-            expect(observation).toMatchObject({ path: 'payload.txt', coverage: { complete: true } });
-            const inspected = WorkspaceSyncConflictInspectRpcResultV1Schema.parse(observation);
+            const inspected = await readConflict();
+            expect(inspected).toMatchObject({ path: 'payload.txt', coverage: { complete: true } });
             expect(inspected.versions).toHaveLength(2);
             const targetVersion = inspected.versions.find(version => version.endpointWorkspaceRefIds.includes(setup.targetRef.id));
             expect(targetVersion?.entry).toMatchObject({ kind: 'file' });
-            const preview = WorkspaceSyncConflictInspectRpcResultV1Schema.parse(await inspectConflict({
-                workspaceRefId: setup.targetRef.id, expected: targetVersion!.entry,
-            }));
+            const preview = await readConflict({ workspaceRefId: setup.targetRef.id, expected: targetVersion!.entry });
             expect(preview.versions).toEqual(expect.arrayContaining([expect.objectContaining({
                 preview: { workspaceRefId: setup.targetRef.id,
                     preview: expect.objectContaining({ status: 'text', text: 'different target version' }) },
@@ -731,10 +730,16 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 request: { relationshipId: graph.relationships[0].relationshipId, workspaceRefId: setup.targetRef.id, path: 'payload.txt' },
             })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN', failureCause: { phase: 'rpc.admission.machine' } });
             expect(forwarded).toHaveLength(beforeRawRead);
+            // Without access to the TARGET the person still sees the SOURCE side, and that the other one is missing.
+            await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
+                principal: { kind: 'account', accountId: requester.id } }));
+            const oneSided = await readConflict();
+            expect(oneSided.coverage.complete).toBe(false);
+            expect(oneSided.versions.flatMap(version => version.endpointWorkspaceRefIds)).toEqual([setup.sourceRef.id]);
             await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: source.id,
                 principal: { kind: 'account', accountId: requester.id } }));
             const beforeRefusal = forwarded.length;
-            await expect(inspectConflict()).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+            expect(await inspectConflict()).toMatchObject({ ok: false });
             expect(forwarded).toHaveLength(beforeRefusal);
             return;
         }

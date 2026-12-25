@@ -7,6 +7,8 @@ import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { WorkspaceSyncRelationshipsListRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { readRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -47,13 +49,14 @@ export function createCliWorkspaceSyncActionDeps(
     if (denied) throw Object.assign(new Error(denied.errorCode), { code: denied.errorCode });
     return resolveWorkspaceSyncReadControllerV1({ ...input, workspaceRefs, relationships, serverId: currentServerId });
   };
-  const dispatchOriginalRelationshipControl = async <T>(
+  const dispatchOriginalControllerAction = async <T>(
     actionId:
       | 'workspace.sync.relationship.terminate'
       | 'workspace.sync.relationship.disable'
       | 'workspace.sync.relationship.enable'
-      | 'workspace.sync.relationship.flush',
-    input: Readonly<{ controllerMachineId: string; relationshipId: string }>,
+      | 'workspace.sync.relationship.flush'
+      | typeof WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1,
+    input: Readonly<{ controllerMachineId: string }>,
     outputSchema: Readonly<{ parse: (value: unknown) => T }>,
     context: ActionExecutorContext | undefined,
     signal?: AbortSignal,
@@ -145,7 +148,7 @@ export function createCliWorkspaceSyncActionDeps(
       if (!params.credentials) return notSupported();
       const denied = await projectHomeAdmission(serverId ?? actionHomeId);
       if (denied) return denied;
-      const dispatched = await dispatchOriginalRelationshipControl(
+      const dispatched = await dispatchOriginalControllerAction(
         'workspace.sync.relationship.terminate',
         input,
         WorkspaceSyncRelationshipTerminateActionOutputV1Schema,
@@ -169,7 +172,7 @@ export function createCliWorkspaceSyncActionDeps(
       if (!params.credentials) return notSupported();
       const denied = await projectHomeAdmission(serverId ?? actionHomeId);
       if (denied) return denied;
-      const dispatched = await dispatchOriginalRelationshipControl(
+      const dispatched = await dispatchOriginalControllerAction(
         'workspace.sync.relationship.disable',
         input,
         WorkspaceSyncRelationshipDisableActionOutputV1Schema,
@@ -193,7 +196,7 @@ export function createCliWorkspaceSyncActionDeps(
       if (!params.credentials) return notSupported();
       const denied = await projectHomeAdmission(serverId ?? actionHomeId);
       if (denied) return denied;
-      const dispatched = await dispatchOriginalRelationshipControl(
+      const dispatched = await dispatchOriginalControllerAction(
         'workspace.sync.relationship.enable',
         input,
         WorkspaceSyncRelationshipEnableActionOutputV1Schema,
@@ -217,7 +220,7 @@ export function createCliWorkspaceSyncActionDeps(
       if (!params.credentials) return notSupported();
       const denied = await projectHomeAdmission(serverId ?? actionHomeId);
       if (denied) return denied;
-      const dispatched = await dispatchOriginalRelationshipControl(
+      const dispatched = await dispatchOriginalControllerAction(
         'workspace.sync.relationship.flush',
         input,
         WorkspaceSyncRelationshipFlushActionOutputV1Schema,
@@ -271,11 +274,18 @@ export function createCliWorkspaceSyncActionDeps(
       }));
     },
     workspaceSyncConflictInspect: async ({ input, context, signal }) => {
-      const machineId = await resolveWorkspaceSyncReadController(input, signal);
+      // A signed request already runs on the computer it names; the asking person's folder list is not this Account's.
+      const signedHere = context?.externalActionExecutionAuthorization !== undefined && input.controllerMachineId !== undefined
+        && params.machineActionDirectTargetTransport?.machineId === input.controllerMachineId;
+      const machineId = signedHere ? input.controllerMachineId! : await resolveWorkspaceSyncReadController(input, signal);
+      const dispatched = await dispatchOriginalControllerAction(WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1,
+        { ...input, controllerMachineId: machineId }, WorkspaceSyncConflictInspectRpcResultV1Schema, context, signal);
+      if (dispatched && 'ok' in dispatched) throw createActionExecuteFailureError(dispatched);
+      if (dispatched) return dispatched;
       return WorkspaceSyncConflictInspectRpcResultV1Schema.parse(await callMachineAction({
         machineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT,
-        context, effectActionId: 'workspace.sync.conflict.inspect',
+        context, effectActionId: WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1,
         request: {
           workspaceRefId: input.workspaceRefId,
           path: input.path,

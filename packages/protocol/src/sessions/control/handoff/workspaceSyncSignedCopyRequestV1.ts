@@ -1,26 +1,34 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '../../../actions/externalActionApi.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../../../actions/externalActionExecutionAuthorization.js';
 import { ProjectWorkerCopyRetireInputV1Schema } from '../../../actions/specs/projectWorkers.js';
+import { isWorkspaceSyncConflictInspectActionIdV1 } from '../../../actions/actionIds.js';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1, readWorkspaceSyncCopyRetirementReceiptV1 } from '../../../actions/specs/projectWorkersActionIdsV1.js';
 import { isSignedWorkspaceSyncRequesterPhaseV1, type WorkspaceSyncSourceWriterTargetRoutingV1 } from '../../../rpc/socket.js';
 import { isSignedAtRoutedWorkspaceSyncSourceV1, WorkspaceSyncCommittedCopyPreviewV1Schema } from './workspaceSyncCommittedCopyV1.js';
+import { WorkspaceSyncConflictInspectActionInputV1Schema } from './workspaceSyncSchemas.js';
 
 /**
  * A linked copy's review or retirement travels as the person who signed it: for exactly the link and the computers
- * their readable request names. A sealed request is opened by the admitted source, and an approval names its saved
+ * their readable request names, and a look at a conflict for the source it names. A sealed request is opened by the admitted source, and an approval names its saved
  * request; for both the target compares the link and both folders with the copy it holds.
  */
 export function doesSignedWorkspaceSyncCopyRequestMatchRoutingV1(authorization: ExternalActionExecutionAuthorizationV1,
   routing: WorkspaceSyncSourceWriterTargetRoutingV1): boolean {
   const { binding } = authorization;
   const review = isProjectWorkerCopyInspectActionIdV1(binding.actionId);
-  if (!review && readWorkspaceSyncCopyRetirementReceiptV1(binding) === null
+  const conflict = isWorkspaceSyncConflictInspectActionIdV1(binding.actionId);
+  if (!review && !conflict && readWorkspaceSyncCopyRetirementReceiptV1(binding) === null
     || !isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization) || !isSignedAtRoutedWorkspaceSyncSourceV1(authorization, routing)) return false;
-  if (!review && !isProjectWorkerCopyRetireActionIdV1(binding.actionId)) return true;
+  if (!review && !conflict && !isProjectWorkerCopyRetireActionIdV1(binding.actionId)) return true;
   const envelope = routing.source.originalActionEnvelope;
   if (!envelope || routing.source.operationId !== binding.requestId
     || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope })) return false;
   if (envelope.v === 2) return true;
+  if (conflict) {
+    // The request names the source and a folder, not each link of that folder. The target finds the link in what it holds.
+    const inspected = WorkspaceSyncConflictInspectActionInputV1Schema.safeParse(envelope.input);
+    return inspected.success && (inspected.data.controllerMachineId ?? binding.machineId) === routing.source.sourceMachineId;
+  }
   const named = review ? WorkspaceSyncCommittedCopyPreviewV1Schema.safeParse(envelope.input)
     : ProjectWorkerCopyRetireInputV1Schema.safeParse(envelope.input);
   return named.success && named.data.machineId === routing.source.sourceMachineId

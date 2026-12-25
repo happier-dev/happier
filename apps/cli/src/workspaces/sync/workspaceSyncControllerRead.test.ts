@@ -505,6 +505,7 @@ describe('WorkspaceSyncController selected-path inspection', () => {
       ['unreachable', Object.assign(new Error('gone'), { code: 'target_unavailable' })],
       ['unsupported', Object.assign(new Error('kind'), { code: 'workspace_file_unsupported' })],
       ['revoked', Object.assign(new Error('denied'), { code: 'approval_required' })],
+      ['revoked', Object.assign(new Error('no longer shared'), { code: 'workspace_copy_not_owned' })],
     ] as const;
     for (const [outcome, error] of cases) {
       const observeEntryAtTarget = vi.fn(async (): Promise<never> => { throw error; });

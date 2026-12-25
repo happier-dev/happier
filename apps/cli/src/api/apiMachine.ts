@@ -5416,9 +5416,9 @@ export class ApiMachineClient {
             const workspaceSyncSourceWriterTargetRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
                 source: input.context.workspaceSyncSourceRouting, target: input.routing,
                 sourceWriter: { machineId: this.machine.id, installationId: installation.installationId } });
-            if (input.method !== readWorkspaceSyncTargetMethod(input.routing.phase)
+            if (!isWorkspaceSyncSourceWriterTargetMethodV1(input.routing.phase, input.method)
                 || !doesWorkspaceSyncTargetRequestMatchRouting(input.request, { ...input.routing,
-                    targetContext: workspaceSyncSourceWriterTargetRouting.source.sourceContext })) {
+                    targetContext: workspaceSyncSourceWriterTargetRouting.source.sourceContext }, input.method)) {
                 throw Object.assign(new Error('Workspace target authority is unavailable'), { code: 'peer_unavailable' });
             }
             // Home never routes a daemon's signed call back to its own socket: a

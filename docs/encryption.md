@@ -457,6 +457,12 @@ person's own target refuses it meanwhile. For an encrypted person the rows are o
 Home or of the other computer isn't enough. A dishonest Home can bring back a link the person deleted, between
 exactly the two folders it had. It can't make a new link or change a folder.
 
+A person with Full access to both computers can look at a Sync conflict there, also when
+the owners of the two computers have no access to each other. The look travels as that
+person's own signed request, and the receiving computer admits them as when the link was
+made. The request doesn't bind the file: while it is valid, the computer that sends it
+chooses the path inside the link. The receiving computer serves only files the link syncs.
+
 The sign-in in those credentials depends on whose Machine receives them. The
 person's own Machine gets the sign-in that started the work. For another person's
 Machine, the App and the CLI first ask the Home for one, at

@@ -639,7 +639,7 @@ describe('workspace conflict comparison', () => {
             const opened = vi.mocked(router.push).mock.lastCall![0];
             if (typeof opened !== 'object' || !opened.params || typeof opened.params.draftId !== 'string') throw new Error('expected_authored_draft');
             expect(opened.pathname).toBe('/new');
-            const scope = { serverId: workspace.serverId, accountId: workspace.accountId };
+            const scope = { serverId: workspace.serverIdentityId, accountId: workspace.accountId };
             expect(readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })).toMatchObject({
                 selectedMachineId: 'machine-a', selectedPath: '/hub',
             });

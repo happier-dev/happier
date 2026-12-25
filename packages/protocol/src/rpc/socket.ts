@@ -44,7 +44,7 @@ import {
 } from '../sessions/permissions/v1.js';
 import { SocketRpcSessionBrowserAuthorizationContextSchema, type SocketRpcSessionBrowserAuthorizationContext } from '../sessions/access/sessionBrowserAccessV1.js';
 export { SocketRpcSessionBrowserAuthorizationContextSchema, isSocketRpcSessionBrowserAuthorizationContext, type SocketRpcSessionBrowserAuthorizationContext } from '../sessions/access/sessionBrowserAccessV1.js';
-import { isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isProjectWorkerCopyInspectActionIdV1, readWorkspaceSyncCopyRetirementReceiptV1 } from '../actions/specs/projectWorkersActionIdsV1.js';
 import type { SessionFollowSourceKeyPrepareAuthorizationV1 } from '../sessions/follow/sessionFollowSourceKeyPreparationV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -354,7 +354,7 @@ export function isSignedWorkspaceSyncHandoffReleaseV1(
 
 /**
  * A cleanup phase that carries its person's own signed request: Home and the target computer then admit that person,
- * as they did when the link was made. A handoff or a link's creation releases, a review previews, and a retirement
+ * as they did when the link was made. A handoff or a link's creation releases, a look at the copy or at a conflict inspects, and a retirement
  * inspects, reads dependencies and removes. The source owner's own link requests keep the installed writer's transport,
  * which already names the same person.
  */
@@ -367,7 +367,7 @@ export function isSignedWorkspaceSyncRequesterPhaseV1(
   if (!routing || !binding || binding.accountId === binding.custodianAccountId) return false;
   const phase = 'target' in routing ? routing.target.phase : routing.phase;
   if (phase === 'release') return isWorkspaceSyncRelationshipWriteActionId(binding.actionId);
-  return phase === 'inspect' && isProjectWorkerCopyInspectActionIdV1(binding.actionId)
+  return phase === 'inspect' && (isProjectWorkerCopyInspectActionIdV1(binding.actionId) || isWorkspaceSyncConflictInspectActionIdV1(binding.actionId))
     || (phase === 'inspect' || phase === 'dependencies' || phase === 'remove') && readWorkspaceSyncCopyRetirementReceiptV1(binding) !== null;
 }
 

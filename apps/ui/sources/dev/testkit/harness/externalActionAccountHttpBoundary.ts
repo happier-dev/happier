@@ -477,10 +477,11 @@ export async function createServedMachineActionRelay(params: Readonly<{
                 try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId }); }
                 catch (error) { return { [relayedFailure]: { errorCode: readRpcErrorCode(error) ?? 'action_failed',
                     error: error instanceof Error ? error.message : 'action_failed',
+                    ...(error instanceof Error && 'failureCause' in error ? { failureCause: error.failureCause } : {}),
                     ...(error instanceof Error && 'details' in error ? { details: error.details } : {}) } }; }
             },
             failure: (result: unknown) => result && typeof result === 'object' && relayedFailure in result
-                ? (result as { [relayedFailure]: { errorCode: string; error: string; details?: unknown } })[relayedFailure] : null };
+                ? (result as { [relayedFailure]: { errorCode: string; error: string; failureCause?: unknown; details?: unknown } })[relayedFailure] : null };
         boundaries.set(`${new URL(home.serverUrl).origin}|${actionId}|${machineId}`, await createExternalActionAccountHttpBoundary(
             params.requesterInvocation === 'none' ? { ...relayed, requesterInvocation: 'none' } : relayed));
     }))));
