@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
-import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS } from "@/storage/globalLock";
+import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs } from "@/storage/globalLock";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
 const DAY_MS = 86_400_000;
@@ -58,8 +58,8 @@ it.each(["page failure", "process loss"] as const)("recovers from %s before the 
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     };
 
-    const teamDelegate = db.team;
-    const findTeamPage = teamDelegate.findMany;
+    const accountDelegate = db.account;
+    const findAccountPage = accountDelegate.findMany;
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(startedAt);
@@ -67,8 +67,8 @@ it.each(["page failure", "process loss"] as const)("recovers from %s before the 
     let pageFailed = false;
     if (interruption === "page failure") {
         // Keep Prisma's delegate intact after injecting one driver failure.
-        teamDelegate.findMany = new Proxy(findTeamPage, { apply(target, receiver, args) {
-            if (pageFailed) return Reflect.apply(target, receiver, args);
+        accountDelegate.findMany = new Proxy(findAccountPage, { apply(target, receiver, args) {
+            if (pageFailed || args[0]?.where?.plan?.gt !== "") return Reflect.apply(target, receiver, args);
             pageFailed = true;
             scheduledTimer.mockClear();
             throw new Error("fixture: database temporarily unavailable");
@@ -84,29 +84,31 @@ it.each(["page failure", "process loss"] as const)("recovers from %s before the 
             expect(lostWorker).not.toBeNull();
         }
         worker = startBillingReconciliationWorker({ env, fetchImpl });
-        if (interruption === "page failure") {
-            await vi.waitFor(() => expect(pageFailed).toBe(true));
-            expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ planEndsAt: renewed });
-        }
-        // SQL acquires or frees the lease before the worker schedules its next
-        // wake. Do not fast-forward the clock during those requests.
+        if (interruption === "page failure") await vi.waitFor(() => expect(pageFailed).toBe(true));
+        // Observe the retry being armed before advancing past the stale lease.
+        // Match the remaining delay because waiting also advances the fake clock.
+        const lostLeaseExpiresAt = startedAt.getTime() + MIN_GLOBAL_LOCK_TTL_MS;
         await vi.waitFor(() => {
-            expect(scheduledTimer.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > MIN_GLOBAL_LOCK_TTL_MS / 2)).toBe(true);
+            expect(scheduledTimer.mock.calls.some(([, delayMs]) => interruption === "page failure"
+                ? delayMs === MIN_GLOBAL_LOCK_TTL_MS
+                : delayMs != null && delayMs >= lostLeaseExpiresAt - Date.now() && delayMs <= MIN_GLOBAL_LOCK_TTL_MS)).toBe(true);
         }, { timeout: 5_000 });
-        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ planEndsAt: expired });
+        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({
+            planEndsAt: interruption === "page failure" ? renewed : expired,
+        });
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ planEndsAt: expired });
 
         await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
         await vi.waitFor(async () => {
-            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ planEndsAt: renewed });
+            expect(await readGlobalLockExpiryMs(billingSweepLockKey)).toBe(today + DAY_MS);
         }, { timeout: 5_000 });
-        await vi.waitFor(() => {
-            expect(scheduledTimer.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > MIN_GLOBAL_LOCK_TTL_MS * 2)).toBe(true);
-        }, { timeout: 5_000 });
-        await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS * 2);
-        expect(reads).toEqual([account.id, team.id]);
+        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ planEndsAt: renewed });
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ planEndsAt: renewed });
+        // Teams come first, so a retry compares them again: that only reads what Polar says.
+        expect(reads).toEqual(interruption === "page failure" ? [team.id, team.id, account.id] : [team.id, account.id]);
     } finally {
         await worker?.stop();
-        teamDelegate.findMany = findTeamPage;
+        accountDelegate.findMany = findAccountPage;
         scheduledTimer.mockRestore();
         vi.useRealTimers();
         await db.team.delete({ where: { id: team.id } });
