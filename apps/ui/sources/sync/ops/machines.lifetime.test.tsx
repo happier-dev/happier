@@ -75,7 +75,8 @@ describe('mounted machine request lifetime', () => {
                 }
                 else controller.abort();
                 await vi.waitFor(() => expect(settled).toBe(true));
-                expect(fixture.emissions.some(event => event.event === 'rpc-cancel')).toBe(true);
+                // A replaced sign-in closes its connection, and the Home cancels what that connection asked for.
+                expect(fixture.emissions.some(event => event.event === (kind === 'switch_retire' ? 'disconnect' : 'rpc-cancel'))).toBe(true);
             } finally { reply.resolve(); await pending; account?.dispose(); await credentialWrite?.rollback(); }
         },
     );

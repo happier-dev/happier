@@ -46,6 +46,7 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
         return socket;
     });
     vi.spyOn(socket, 'disconnect').mockImplementation(() => {
+        if (origin) transportsByOrigin.get(origin)?.emissions.push({ event: 'disconnect', payload: null });
         socket.connected = false;
         for (const listener of socket.listeners('disconnect')) listener('io client disconnect');
         return socket;
