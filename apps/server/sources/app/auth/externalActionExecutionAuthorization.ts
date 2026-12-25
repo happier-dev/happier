@@ -7486,7 +7486,7 @@ type WorkspaceSyncProjectSourceAdmission = Readonly<{
 }>;
 
 type WorkspaceSyncHandoffWriterTargetAdmission = Readonly<{
-    verified: VerifiedWorkspaceSyncSource;
+    verified: VerifiedExternalActionExecutionRequest;
     writer: Extract<MachineAdmission, { kind: 'admitted' }>;
     target: Extract<MachineAdmission, { kind: 'admitted' }>;
     physicalTarget: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncEndpointInTx>>>;
@@ -8011,7 +8011,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     const reusedWriter = matchesWriter(resolvedSourceAccess)
         ?? matchesWriter(resolvedTargetAccess)
         ?? (relationshipWrite && routing.sourceWriter.machineId === routing.source.sourceMachineId
-            ? matchesWriter(verified.sourceMachineAdmission) : null)
+            ? matchesWriter(relationshipSource?.verified.sourceMachineAdmission) : null)
         ?? (project ? matchesWriter(projectSource?.receivingMachineAdmission) : null);
     const writer = reusedWriter ?? await resolveMachineAdmissionWithPrefetch({ actorAccountId: writerActorAccountId,
         machineId: routing.sourceWriter.machineId, requiredRole: 'manage' }, machines);
