@@ -1,5 +1,6 @@
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
+import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, readSessionOpenApproval, readSessionOpenApprovals, type SessionOpenApproval } from '../domains/session/listing/sessionOpenApprovalRows';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
@@ -405,11 +406,11 @@ export function useStoragePathsSelector<T>(
   return useStoreWithEqualityFn(source, select, equal);
 }
 
-/** Exact depth-4 leaf paths for Home-qualified session list rows (and optionally their archive operations). */
+/** Exact leaf paths for Home-qualified session list rows (and optionally the archive operations and open requests they show). */
 export function buildSessionListRowLeafSubscriptionPaths(
   itemKeys: readonly Readonly<{ serverId: string; sessionId: string }>[],
   resolveScopeId?: ReturnType<typeof captureServerProfileScopeResolver>,
-  includeArchiveOperations = true,
+  includeRowOverlays = true,
 ): readonly (readonly PropertyKey[])[] {
   if (itemKeys.length === 0) return EMPTY_STORAGE_PATHS;
   const homeKeysByServerId = new Map<string, readonly string[]>();
@@ -424,6 +425,7 @@ export function buildSessionListRowLeafSubscriptionPaths(
       homeKeys = resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId);
       homeKeysByServerId.set(serverId, homeKeys);
     }
+    if (includeRowOverlays) paths.push(['state', 'artifactApprovalArtifactsBySessionId', sessionId]);
     for (const homeKey of homeKeys) {
       if (seenLeafKeys) {
         const dedupeKey = `${homeKey.length}:${homeKey}:${sessionId}`;
@@ -431,7 +433,7 @@ export function buildSessionListRowLeafSubscriptionPaths(
         seenLeafKeys.add(dedupeKey);
       }
       paths.push(['state', 'sessionListRowsByServerId', homeKey, sessionId]);
-      if (includeArchiveOperations) paths.push(['state', 'sessionArchiveOperations', homeKey, sessionId]);
+      if (includeRowOverlays) paths.push(['state', 'sessionArchiveOperations', homeKey, sessionId]);
     }
   }
   return paths.length > 0 ? paths : EMPTY_STORAGE_PATHS;
@@ -1224,7 +1226,16 @@ export function useSessionListRenderableWithServerScope(
     (state) => Boolean(targetServerId && normalizedSessionId
       && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)),
   );
-  return projectSessionArchiveRow(row, pending);
+  const openApprovalPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (normalizedSessionId ? [['state', 'artifactApprovalArtifactsBySessionId', normalizedSessionId]] : EMPTY_STORAGE_PATHS),
+    [normalizedSessionId],
+  );
+  const openApproval = useStoragePathsSelector(
+    openApprovalPaths,
+    (state) => (targetServerId && normalizedSessionId
+      ? readSessionOpenApproval(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId) : null),
+  );
+  return projectSessionArchiveRow(projectSessionOpenApprovalRow(row, openApproval), pending);
 }
 
 /** One fact of a Home-qualified list row; a reader subscribes to that fact, not to the whole row. */
@@ -1327,6 +1338,7 @@ export function useSessionListRowsByServerId<T>(
     // The row delta revision at which `previous.rows` was still current, and the archive overlay it saw.
     let previousRevision: number | null = null;
     let previousArchiveOperations: StorageState['sessionArchiveOperations'];
+    let previousOpenApprovals: readonly SessionOpenApproval[] | undefined;
     return (state: StorageState) => {
       const revision = state.sessionListRenderableDelta?.revision ?? null;
       let rows = selectedServerIds?.length === 0 ? EMPTY_SESSION_LIST_ROWS_BY_SERVER_ID : state.sessionListRowsByServerId;
@@ -1338,25 +1350,28 @@ export function useSessionListRowsByServerId<T>(
         }
         rows = selected;
       }
-      const projected = projectSessionArchiveRowsByServerId(rows,
+      const openApprovals = readSessionOpenApprovals(state);
+      const projected = projectSessionArchiveRowsByServerId(projectSessionOpenApprovalRowsByServerId(rows, openApprovals),
         readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId));
       // A caller may allocate nested results. Produce that snapshot only when its admitted row buckets change.
       const archiveOperations = state.sessionArchiveOperations;
       if (previous && shallow(previous.rows, projected)) {
         previousRevision = revision;
         previousArchiveOperations = archiveOperations;
+        previousOpenApprovals = openApprovals;
         return previous.value;
       }
-      // Exactly the next revision with the same archive overlay: its row lists name every changed row.
+      // Exactly the next revision with the same row overlays: its row lists name every changed row.
       const delta = state.sessionListRenderableDelta;
       const changes = previous && delta && previousRevision !== null && delta.revision === previousRevision + 1
-        && archiveOperations === previousArchiveOperations
+        && archiveOperations === previousArchiveOperations && openApprovals === previousOpenApprovals
         ? { previousRows: previous.rows, sessionIds: new Set([...delta.changedSessionIds, ...delta.removedSessionIds]) }
         : null;
       const value = select ? select(projected, changes) : projected;
       previous = { rows: projected, value };
       previousRevision = revision;
       previousArchiveOperations = archiveOperations;
+      previousOpenApprovals = openApprovals;
       return value;
     };
   }, [selectedServerIds, select, serverProfilesGeneration]);
@@ -1644,8 +1659,10 @@ export function useSessionListRowRenderablesForItems(
   const select = React.useMemo(() => {
     let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
     let previousArchiveOperations: StorageState['sessionArchiveOperations'] | undefined;
+    let previousOpenApprovals: readonly SessionOpenApproval[] | undefined;
     return (state: StorageState) => {
       const previous = previousMap.current;
+      const openApprovals = readSessionOpenApprovals(state);
       if (itemKeys.length === 0) {
         previousRows = state.sessionListRowsByServerId;
         previousArchiveOperations = state.sessionArchiveOperations;
@@ -1653,11 +1670,13 @@ export function useSessionListRowRenderablesForItems(
         return emptySessionListRowRenderablesByKey;
       }
       if (previousRows === state.sessionListRowsByServerId
-        && previousArchiveOperations === state.sessionArchiveOperations) {
+        && previousArchiveOperations === state.sessionArchiveOperations
+        && previousOpenApprovals === openApprovals) {
         return previous;
       }
       previousRows = state.sessionListRowsByServerId;
       previousArchiveOperations = state.sessionArchiveOperations;
+      previousOpenApprovals = openApprovals;
       const next = new Map<string, SessionListRenderableSession>();
       for (const itemKey of itemKeys) {
         const row = readSessionListRowForServerId(
@@ -1666,7 +1685,8 @@ export function useSessionListRowRenderablesForItems(
           itemKey.sessionId,
           resolveScopeId,
         );
-        const projected = projectSessionArchiveRow(projectors.get(itemKey.key)!(row),
+        const projected = projectSessionArchiveRow(projectSessionOpenApprovalRow(projectors.get(itemKey.key)!(row),
+          readSessionOpenApproval(state, itemKey, resolveScopeId)),
           readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
         if (!projected) continue;
         next.set(itemKey.key, projected);

@@ -4,9 +4,12 @@ import { act } from 'react-test-renderer';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
-import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createSessionOwnerViewerFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
+import { readSessionListRowWorkStatus } from '@/sync/domains/session/listing/sessionListAttentionPlacement';
+import { useSessionListRenderableWithServerScope, useSessionListRowRenderablesForItems, useSessionListRowsByServerId } from './hooks';
 import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import {
     useEnabledAutomationsCountForSession,
@@ -541,6 +544,45 @@ describe('session detail scoped projections', () => {
             await hook.unmount();
         } finally {
             storage.setState(previousState);
+        }
+    });
+});
+
+describe('Session list rows of Sessions with an open request', () => {
+    it('marks the asking Session as waiting for its person until the request is settled', async () => {
+        const previous = storage.getState();
+        const serverId = 'waiting-home';
+        const row = (id: string) => {
+            const session = createSessionFixture({ id });
+            return { ...buildSessionListRenderableFromSession({ ...session, viewer: createSessionOwnerViewerFixture(session) }), serverId };
+        };
+        const secret = (status: string) => artifact('secret-request', { title: 'Request a secret', serverId, askingSessionId: 'asks',
+            sessionId: 'about', sessions: ['about'], kind: 'approval_request.v1', approvalStatus: status } as never);
+        const items = ['asks', 'about'].map(sessionId => ({ type: 'session' as const, serverId, sessionId }));
+        storage.setState({ isDataReady: true, sessionListRowsByServerId: { [serverId]: { asks: row('asks'), about: row('about') } } });
+        const hook = await renderHook(() => ({
+            list: useSessionListRowsByServerId([serverId])[serverId]!,
+            rows: useSessionListRowRenderablesForItems(items),
+            one: useSessionListRenderableWithServerScope(serverId, 'asks'),
+        }));
+        const needsYou = () => {
+            const { list, rows, one } = hook.getCurrent();
+            const read = (value: Parameters<typeof readSessionListRowWorkStatus>[0]) =>
+                readSessionListRowWorkStatus(value, Date.now()).status.attentionType;
+            const key = (id: string) => buildSessionListServerScopedRowKey(serverId, id)!;
+            return { list: read(list.asks!), rows: read(rows.get(key('asks'))!), one: read(one!),
+                about: [read(list.about!), read(rows.get(key('about'))!)] };
+        };
+        try {
+            const quiet = needsYou();
+            expect(quiet.list).not.toBe('approval');
+            await act(async () => publishApprovalTestState({ artifacts: { 'secret-request': secret('open') } }));
+            expect(needsYou()).toEqual({ list: 'approval', rows: 'approval', one: 'approval', about: quiet.about });
+            await act(async () => publishApprovalTestState({ artifacts: { 'secret-request': secret('executed') } }));
+            expect(needsYou()).toEqual(quiet);
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
         }
     });
 });

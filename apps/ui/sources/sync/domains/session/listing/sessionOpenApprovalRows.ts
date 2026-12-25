@@ -1,0 +1,76 @@
+import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '../../server/serverProfiles';
+import { normalizeSessionAddress, type SessionAddress } from '../sessionAddress';
+import { createSessionListRowOverlay } from './sessionArchiveState';
+import type { SessionListRenderableSession } from './sessionListRenderable';
+
+/** A request the Inbox lists (a secret, an Action) that this Session asked and still waits for. */
+export type SessionOpenApproval = SessionAddress & Readonly<{ observedAt: number }>;
+type ListedApprovals = Readonly<Record<string, ListedOpenApproval>>;
+type ApprovalState = Readonly<{ artifactListedOpenApprovals?: ListedApprovals }>;
+
+const NO_OPEN_APPROVALS: readonly SessionOpenApproval[] = Object.freeze([]);
+const approvalByArtifact = new WeakMap<DecryptedArtifact, SessionOpenApproval | null>();
+const approvalsByListing = new WeakMap<ListedApprovals, readonly SessionOpenApproval[]>();
+
+function readAskingSession(entry: ListedOpenApproval): SessionOpenApproval | null {
+    const known = approvalByArtifact.get(entry.artifact);
+    if (known !== undefined) return known;
+    const header = entry.artifact.header;
+    // A request about another Session names the one that asked on its own.
+    const sessionId = typeof header?.askingSessionId === 'string' ? header.askingSessionId : entry.source.sessionId;
+    const serverId = [entry.artifact.sourceServerId, entry.source.serverIdentityId, entry.source.serverId]
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const address = serverId && sessionId ? normalizeSessionAddress(serverId, sessionId) : null;
+    const approval = address ? { ...address, observedAt: entry.artifact.createdAt } : null;
+    approvalByArtifact.set(entry.artifact, approval);
+    return approval;
+}
+
+export function readSessionOpenApprovals(state: ApprovalState): readonly SessionOpenApproval[] {
+    const listed = state.artifactListedOpenApprovals;
+    if (!listed) return NO_OPEN_APPROVALS;
+    let approvals = approvalsByListing.get(listed);
+    if (!approvals) {
+        const found = Object.values(listed).flatMap(entry => readAskingSession(entry) ?? []);
+        approvals = found.length > 0 ? found : NO_OPEN_APPROVALS;
+        approvalsByListing.set(listed, approvals);
+    }
+    return approvals;
+}
+
+export function readSessionOpenApproval(
+    state: ApprovalState,
+    address: SessionAddress,
+    resolveScopeId: ProfileScopeResolver = resolveServerProfileScopeIdForIdentifier,
+): SessionOpenApproval | null {
+    return readSessionOpenApprovals(state).find(approval => approval.sessionId === address.sessionId
+        && resolveScopeId(approval.serverId) === resolveScopeId(address.serverId)) ?? null;
+}
+
+const waitingRows = new WeakMap<SessionListRenderableSession, SessionListRenderableSession>();
+
+/** Such a Session waits exactly as it does for a permission, so its row carries the permission's own facts. */
+export function projectSessionOpenApprovalRow<T extends SessionListRenderableSession | null>(
+    row: T,
+    approval: SessionOpenApproval | null,
+): T | SessionListRenderableSession {
+    if (!row || !approval || row.archivedAt != null) return row;
+    let projected = waitingRows.get(row);
+    if (!projected) {
+        projected = {
+            ...row,
+            hasPendingPermissionRequests: true,
+            hasPendingUserActionRequests: row.hasPendingUserActionRequests ?? false,
+            pendingRequestObservedAt: row.pendingRequestObservedAt ?? approval.observedAt,
+            ...(row.viewer ? { viewer: { ...row.viewer,
+                attention: addSessionPersonalAttentionReasonV1(row.viewer.attention, 'permission_required') } } : {}),
+        };
+        waitingRows.set(row, projected);
+    }
+    return projected;
+}
+
+export const projectSessionOpenApprovalRowsByServerId = createSessionListRowOverlay<SessionOpenApproval>(projectSessionOpenApprovalRow);

@@ -66,30 +66,39 @@ export function projectSessionArchiveRow(
 }
 
 type Rows = Readonly<Record<string, SessionListRenderableSession>>;
-const pendingRowBuckets = new WeakMap<Rows, Readonly<{ operations: readonly SessionArchiveOperation[]; rows: Rows }>>();
-export function projectSessionArchiveRowsByServerId(
-    source: SessionListRowStateByServerId,
-    operations: readonly SessionArchiveOperation[],
-): SessionListRowStateByServerId {
-    if (operations.length === 0) return source;
-    const resolveScopeId = captureServerProfileScopeResolver();
-    let result: Record<string, Rows> | null = null;
-    for (const [serverId, rows] of Object.entries(source)) {
-        const canonicalId = resolveScopeId(serverId);
-        const pending = operations.filter(operation => resolveScopeId(operation.serverId) === canonicalId
-            && rows[operation.sessionId] !== undefined);
-        if (pending.length === 0) continue;
-        const cached = pendingRowBuckets.get(rows);
-        let projected = cached?.operations.length === pending.length
-            && cached.operations.every((operation, index) => operation === pending[index]) ? cached.rows : null;
-        if (!projected) {
-            const next = { ...rows };
-            for (const operation of pending) next[operation.sessionId] = projectSessionArchiveRow(rows[operation.sessionId], true)!;
-            projected = next;
-            pendingRowBuckets.set(rows, { operations: pending, rows: projected });
+
+/**
+ * Projects client-held facts of single Sessions onto their Homes' row buckets. Untouched rows, buckets and
+ * the whole source keep their identity; a touched bucket keeps its projection until its rows or facts change.
+ */
+export function createSessionListRowOverlay<T extends SessionAddress>(
+    projectRow: (row: SessionListRenderableSession, fact: T) => SessionListRenderableSession,
+): (source: SessionListRowStateByServerId, facts: readonly T[]) => SessionListRowStateByServerId {
+    const projectedBuckets = new WeakMap<Rows, Readonly<{ facts: readonly T[]; rows: Rows }>>();
+    return (source, facts) => {
+        if (facts.length === 0) return source;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        let result: Record<string, Rows> | null = null;
+        for (const [serverId, rows] of Object.entries(source)) {
+            const canonicalId = resolveScopeId(serverId);
+            const pending = facts.filter(fact => rows[fact.sessionId] !== undefined
+                && resolveScopeId(fact.serverId) === canonicalId);
+            if (pending.length === 0) continue;
+            const cached = projectedBuckets.get(rows);
+            let projected = cached?.facts.length === pending.length
+                && cached.facts.every((fact, index) => fact === pending[index]) ? cached.rows : null;
+            if (!projected) {
+                const next = { ...rows };
+                for (const fact of pending) next[fact.sessionId] = projectRow(rows[fact.sessionId]!, fact);
+                projected = next;
+                projectedBuckets.set(rows, { facts: pending, rows: projected });
+            }
+            result ??= { ...source };
+            result[serverId] = projected;
         }
-        result ??= { ...source };
-        result[serverId] = projected;
-    }
-    return result ?? source;
+        return result ?? source;
+    };
 }
+
+export const projectSessionArchiveRowsByServerId = createSessionListRowOverlay<SessionArchiveOperation>(
+    row => projectSessionArchiveRow(row, true)!);
