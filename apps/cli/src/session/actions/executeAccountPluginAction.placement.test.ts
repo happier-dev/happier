@@ -463,7 +463,7 @@ it('sends a matching Session Agent Account Action to the invoking App and refuse
         entryPath: resolve(import.meta.dirname, '../../../../../packages/plugin-sdk/fixtures/account-actions/src/index.ts'),
         manifestExport: null,
         manifest: { ...manifest, contributes: { ...manifest.contributes,
-            actions: manifest.contributes?.actions?.map(action => action.id === 'echo' && action.execution && 'target' in action.execution && action.execution.target === 'account'
+            actions: manifest.contributes?.actions?.map(action => action.id === 'echo' && typeof action.execution === 'object' && action.execution && 'target' in action.execution && action.execution.target === 'account'
                 ? { ...action, execution: { ...action.execution, invokingUi: true,
                     agentInvokingUi: { when: { op: 'eq', path: 'key', value: 'compose' } } } } : action),
         } },

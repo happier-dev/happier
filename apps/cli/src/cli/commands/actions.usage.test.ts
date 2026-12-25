@@ -1,4 +1,5 @@
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import type { SignedRootActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -28,7 +29,8 @@ it('accepts every option its own usage line shows, for every Action', () => {
   const refused: string[] = [];
   for (const actionId of ActionIdSchema.options) {
     const spec = getActionSpec(actionId);
-    const compiled = { kind: 'local' as const, actionId, spec, ...compileActionCliFields(spec) };
+    // Every Action's usage line is read, also of those a signed request can't name.
+    const compiled = { kind: 'local' as const, actionId: actionId as SignedRootActionId, spec, ...compileActionCliFields(spec) };
     const [, usage = ''] = refusal(() => resolveInvokeActionInput(['invoke', actionId, '--unknown-option'], compiled)).split('\n');
     const shown = [...usage.matchAll(/\[(--[a-z-]+)( <[^>]+>)?\]/gu)];
     expect(shown.length, `${actionId}: ${usage}`).toBeGreaterThan(5);

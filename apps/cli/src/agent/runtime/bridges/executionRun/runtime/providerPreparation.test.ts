@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { ProviderCatalogFingerprintV1Schema, ProviderObservationAuthorizationFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -13,7 +14,8 @@ it.each([
 ] as const)('says that the loaded list lacks a refused model when the daemon prepared a Session\'s Run, %s', (_case, facts, provider) => withTempDir('happier-run-explain-', async happyHomeDir => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_router');
     await createProviderRuntimeStateStore({ happyHomeDir, machineId: 'machine' }).update(state => ({ ...state, catalogs: [{
-        key: { machineId: 'machine', connectionId, catalogFingerprint: 'catalog:v1:a', observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+        key: { machineId: 'machine', connectionId, catalogFingerprint: ProviderCatalogFingerprintV1Schema.parse('catalog:v1:a'),
+        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1Schema.parse('observation-authorization:v1:a') },
         state: { catalogObservationId: 'a', snapshot: { models: [{ id: 'real/model', name: 'Real' }], observedAt: 10, stale: false }, staleProbeModels: [] },
         lastAccessedAt: 11 }] }));
     // The daemon's answer as it crosses into the Session's process: facts only, no functions.

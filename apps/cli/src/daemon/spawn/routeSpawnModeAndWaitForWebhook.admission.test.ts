@@ -140,7 +140,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             directory, options: spawnOptions, trackedSpawnOptions: spawnOptions,
             normalizedExistingSessionId: 'session-native-admission', effectiveResume: '',
             effectiveBackendTargetV2: backendTarget,
-            directoryCreated: false, extraEnvForChildWithMessage: {}, processEnv: { ...process.env }, happyHomeDir: homeDir,
+            directoryCreated: false, extraEnvForChildWithMessage: {}, processEnv: { ...process.env }, withholdsHostEnvironment: false, happyHomeDir: homeDir,
             trackedSessionsByKey, spawnAwaiterByKey, spawnResultResolverByKey, spawnWebhookTimeoutByKey,
             // Plain launch readiness comes from the canonical webhook owner, never a fixture Session resolver.
             resolveCanonicalTrackedSessionId: () => { throw new Error('Plain routing must not consult the terminal-host Session resolver'); },

@@ -588,7 +588,7 @@ describe('managed inventory CLI Home adapter', () => {
     app.post('/v1/machines/managed/controller/report', async request => {
       const report = ManagedControllerReportV1Schema.parse(request.body);
       retained = { ...retained, ...(report.result.kind === 'bound' && 'resource' in report.result
-        ? { allocation: 'bound', resource: report.result.resource, nativeOperationRef: undefined }
+        ? { allocation: 'bound' as const, resource: report.result.resource, nativeOperationRef: undefined }
         : report.result.kind === 'unknown' && 'recovery' in report.result ? { recovery: report.result.recovery } : {}),
         ...(report.observation ? { observation: report.observation } : {}) };
       return { machine: retained };

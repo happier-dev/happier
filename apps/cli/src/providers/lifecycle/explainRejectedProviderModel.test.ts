@@ -1,3 +1,5 @@
+import { ProviderCatalogFingerprintV1Schema, ProviderObservationAuthorizationFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { expect, it } from 'vitest';
 
@@ -6,7 +8,7 @@ import { createProviderRuntimeStateStore } from '../runtimeState';
 import { explainRejectedProviderModel } from './explainRejectedProviderModel';
 
 const machineId = 'machine-a';
-const connectionId = 'pc_router';
+const connectionId = ProviderConnectionIdSchema.parse('pc_router');
 const bindingFor = (id: string) => SessionProviderBindingMetadataV1Schema.parse({ v: 1, connectionId, contributionKey: null, connectionRevision: 1,
   model: { id, name: id }, protocol: 'openai-chat', materialization: 'spawnEnv', compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding',
   displaySnapshot: { providerName: 'Router', connectionName: 'My Router', connectionRole: 'named', connectionDisplayNameMode: 'custom' } });
@@ -15,7 +17,8 @@ const rejected = { phase: 'turn' as const, failureReason: 'unclassified_provider
 const withLoadedList = (models: readonly { id: string; name: string; aliases?: string[] }[] | null, run: (happyHomeDir: string) => Promise<void>) =>
   withTempDir('happier-model-list-', async happyHomeDir => {
     if (models) await createProviderRuntimeStateStore({ happyHomeDir, machineId }).update(state => ({ ...state, catalogs: [{
-      key: { machineId, connectionId, catalogFingerprint: 'catalog:v1:a', observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+      key: { machineId, connectionId, catalogFingerprint: ProviderCatalogFingerprintV1Schema.parse('catalog:v1:a'),
+        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1Schema.parse('observation-authorization:v1:a') },
       state: { catalogObservationId: 'observation-a', snapshot: { models: [...models], observedAt: 10, stale: false }, staleProbeModels: [] }, lastAccessedAt: 11,
     }] }));
     await run(happyHomeDir);

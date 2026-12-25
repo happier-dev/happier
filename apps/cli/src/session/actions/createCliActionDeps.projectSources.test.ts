@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createServer, type Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
