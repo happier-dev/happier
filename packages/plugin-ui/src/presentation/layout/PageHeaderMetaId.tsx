@@ -5,7 +5,7 @@ import { useHappierCopyFeedback } from '../interaction/copyFeedback.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../text/middleEllipsis.js';
-import { HappierText } from '../text/Text.js';
+import { HappierText, type HappierTextProps } from '../text/Text.js';
 
 /** How a page header copies an address, path or id from its meta line. */
 export type HappierPageHeaderMetaIdCopy = Readonly<{
@@ -35,10 +35,11 @@ export function HappierPageHeaderMetaId(props: HappierPageHeaderMetaIdCopy & Rea
 }
 
 /** The one line that gives up its middle, in the portable text owner; a host keeps the same shape with its own. */
-export function HappierMiddleEllipsisText(props: Readonly<{ value: string; style?: HappierStyleProp; testID?: string }>) {
-  const split = Platform.OS === 'web' ? splitForWebMiddleEllipsis(props.value) : null;
-  if (split === null) return <HappierText testID={props.testID} style={props.style} numberOfLines={1} ellipsizeMode="middle">{props.value}</HappierText>;
-  return <HappierText testID={props.testID} style={[props.style, HAPPIER_MIDDLE_ELLIPSIS_STYLE.row]}>
+export function HappierMiddleEllipsisText({ value, style, ...props }: Pick<HappierTextProps, 'variant' | 'tone' | 'tabularNumbers' | 'accessibilityLabel' | 'testID'>
+  & Readonly<{ value: string; style?: HappierStyleProp }>) {
+  const split = Platform.OS === 'web' ? splitForWebMiddleEllipsis(value) : null;
+  if (split === null) return <HappierText {...props} style={style} numberOfLines={1} ellipsizeMode="middle">{value}</HappierText>;
+  return <HappierText {...props} style={[style, HAPPIER_MIDDLE_ELLIPSIS_STYLE.row]}>
     <HappierText style={split.headStyle} numberOfLines={1} ellipsizeMode="tail">{split.head}</HappierText>
     <HappierText style={split.tailStyle} numberOfLines={1}>{split.tail}</HappierText>
   </HappierText>;

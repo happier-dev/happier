@@ -42,6 +42,7 @@ import {
 } from '../presentation/layout/PageSection.js';
 import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HappierPageHeader } from '../presentation/layout/PageHeader.js';
+import { HappierMiddleEllipsisText } from '../presentation/layout/PageHeaderMetaId.js';
 import {
   CollectionTitleLineLendContext, CollectionToolbarCompactContext, CollectionToolbarOverflowContext,
   CollectionToolbarStatusOutletContext, type CollectionToolbarFitReport,
@@ -1698,8 +1699,10 @@ export function CollectionCellText(props: Readonly<{
   children: ReactNode;
   tone?: 'secondary' | 'muted';
   tabular?: boolean;
-  /** An id or path: the mono face, as an identifier title (`titleIdentifier`) draws it. */
+  /** An id or path: the mono face, as an identifier title (`titleIdentifier`) draws it. On one line it gives up its middle. */
   identifier?: boolean;
+  /** `middle` for words told apart by their end ("Work / Client"); other words are cut at their end. */
+  ellipsizeMode?: 'middle' | 'tail';
   numberOfLines?: number;
   testID?: string;
   accessibilityLabel?: string;
@@ -1708,14 +1711,15 @@ export function CollectionCellText(props: Readonly<{
   const monoFamily = useOptionalHappierUiTypography()?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT;
   const identifier = props.identifier === true;
   const style = useMemo(() => identifier ? [cellStyle, { fontFamily: monoFamily }] : cellStyle, [cellStyle, identifier, monoFamily]);
-  return (
-    <HappierText variant="meta" tone={props.tone ?? 'secondary'} numberOfLines={props.numberOfLines ?? 1} tabularNumbers={props.tabular === true}
-      style={style}
-      {...(props.testID === undefined ? {} : { testID: props.testID })}
-      {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}>
-      {props.children}
-    </HappierText>
-  );
+  const text = {
+    variant: 'meta', tone: props.tone ?? 'secondary', tabularNumbers: props.tabular === true, style,
+    ...(props.testID === undefined ? {} : { testID: props.testID }),
+    ...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel }),
+  } as const;
+  const numberOfLines = props.numberOfLines ?? 1;
+  return numberOfLines === 1 && typeof props.children === 'string' && (props.ellipsizeMode ?? (identifier ? 'middle' : 'tail')) === 'middle'
+    ? <HappierMiddleEllipsisText {...text} value={props.children} />
+    : <HappierText {...text} numberOfLines={numberOfLines}>{props.children}</HappierText>;
 }
 
 function TableCells<Item>(props: Readonly<{

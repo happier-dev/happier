@@ -1457,7 +1457,9 @@ describe('ExternalSessionsBrowseScreen', () => {
         const candidateItem = screen.findByTestId('direct-session-candidate:codex-session-1');
         expect(candidateItem).toBeTruthy();
         expect(findVisibleRowText(candidateItem, 'Existing Codex Session')).toBeTruthy();
-        expect(findVisibleRowText(candidateItem, '/tmp/worktree')).toBeTruthy();
+        // The path is drawn as its start and its end, so a narrow row gives up what is between them.
+        expect(findVisibleRowText(candidateItem, '/tmp')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, '/worktree')).toBeTruthy();
         expect(findVisibleRowText(candidateItem, 'status.workingExternally')).toBeTruthy();
         expect(findVisibleRowText(candidateItem, 'codex-session-1')).toBeFalsy();
         expect(findVisibleRowText(candidateItem, 'MacBook Pro')).toBeFalsy();
@@ -1596,10 +1598,10 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.getTextContent()).toContain('~/projects/happier');
+            expect(screen.getTextContent()).toMatch(/~\/projects\s?\/happier/);
         });
 
-        expect(screen.getTextContent()).toContain('~/projects/happier');
+        expect(screen.getTextContent()).toMatch(/~\/projects\s?\/happier/);
         expect(screen.getTextContent()).not.toContain('C:\\Users');
     });
 
@@ -1679,7 +1681,9 @@ describe('ExternalSessionsBrowseScreen', () => {
         const candidateItem = screen.findByTestId('direct-session-candidate:claude-session-1');
         expect(candidateItem).toBeTruthy();
         expect(findVisibleRowText(candidateItem, 'Recent Claude Session')).toBeTruthy();
-        expect(findVisibleRowText(candidateItem, '/tmp/claude-project')).toBeTruthy();
+        // The path is drawn as its start and its end, so a narrow row gives up what is between them.
+        expect(findVisibleRowText(candidateItem, '/tmp')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, '/claude-project')).toBeTruthy();
         expect(findVisibleRowText(candidateItem, 'status.recentlyActive')).toBeTruthy();
         expect(candidateItem?.props.accessibilityLabel).toMatch(/\d+(?:m|h|d|w|mo|y)/);
     });

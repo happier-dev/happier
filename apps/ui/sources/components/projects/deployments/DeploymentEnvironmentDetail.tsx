@@ -83,6 +83,7 @@ import type { DeploymentCiInput } from './DeploymentCiToken';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Typography } from '@/constants/Typography';
@@ -3114,7 +3115,7 @@ function EnvironmentServiceRows(
     fields: [
       ...(anyReached ? [{ key: 'reachedAt', title: t('projects.deployments.overviewStatus.columnReachedAt'), minWidth: 160, priority: 3,
         listColumn: true, render: (item: EnvironmentServiceItem) => item.serves.length > 0
-          ? <Text variant="meta" style={[styles.mono, styles.cellQuiet]} numberOfLines={1}>{item.serves.join(', ')}</Text>
+          ? <MiddleEllipsisText variant="meta" style={[styles.mono, styles.cellQuiet]} value={item.serves.join(', ')} />
           : <Text variant="meta" style={styles.cellQuiet}>—</Text> }] : []),
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
       ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),

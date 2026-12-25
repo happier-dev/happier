@@ -7,6 +7,7 @@ import { Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import {
   Collection,
+  CollectionCellText,
   type CollectionAnatomy,
   type CollectionField,
 } from '@happier-dev/plugin-ui';
@@ -361,3 +362,45 @@ it.each(['mouse', 'finger'] as const)(
     }
   },
 );
+
+const PATHS = ['~/work/runtime-finish-1224/live1/first-client-portal', '~/work/runtime-finish-1224/live1/second-billing-service'];
+const PATH_ANATOMY: CollectionAnatomy<string> = {
+  title: (path) => `Session ${PATHS.indexOf(path)}`,
+  glyph: () => null,
+  accessibilityLabel: (path) => path,
+  testID: (path) => `row:${path}`,
+  columnTitles: { title: 'Session' },
+  fields: [
+    { key: 'folder', title: 'Folder', minWidth: 176, maxWidth: 260, priority: 2, render: (path) => <CollectionCellText identifier>{path}</CollectionCellText> },
+    { key: 'updated', title: 'Updated', minWidth: 90, priority: 3, render: () => '3w' },
+  ],
+};
+function PathTable() {
+  const model = useHappierCollection<string>({ items: PATHS, keyOf: (path) => path, openKey: null, onOpenChange: () => {} });
+  return <CoreCollectionScope>
+    <Collection<string> testID="paths" model={model} anatomy={PATH_ANATOMY} accessibilityLabel="Sessions" presentation="table" detail="none"
+      scroll="page" minListWidth={560} minDetailWidth={560} preferredListRatio={1} />
+  </CoreCollectionScope>;
+}
+
+it('shows the end of a path inside its column: the end tells two rows apart', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View style={{ width: 700, height: 400 }}><PathTable /></View>));
+    const ends = ['/first-client-portal', '/second-billing-service'];
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 800, height: 500 }, texts: ['Folder', 'Updated', ...ends], settle: (replay) => act(replay),
+    });
+    const [folder, updated] = [layout.textRects('Folder')[0]!, layout.textRects('Updated')[0]!];
+    for (const end of ends) {
+      const rect = layout.textRects(end)[0]!;
+      expect.soft(rect.left, end).toBeGreaterThanOrEqual(folder.left);
+      expect.soft(rect.right, end).toBeLessThanOrEqual(updated.left);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

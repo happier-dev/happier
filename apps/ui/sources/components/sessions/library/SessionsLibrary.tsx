@@ -250,7 +250,9 @@ export function SessionsLibrary() {
             ...(!grouped ? [{ key: 'folder', title: t('sessionsList.library.folder'), minWidth: 140, priority: 1, defaultHidden: true,
                 render: (row: SessionsLibraryRow) => {
                     const path = row.folder?.path.map(segment => segment.title).join(' / ');
-                    return path && row.folder?.withLead ? t('sessionsList.library.folderWithLead', { path }) : path;
+                    return path ? <CollectionCellText ellipsizeMode="middle">
+                        {row.folder?.withLead ? t('sessionsList.library.folderWithLead', { path }) : path}
+                    </CollectionCellText> : null;
                 } }] : []),
             { key: 'usage', title: t('sessionsList.library.usage'), subtitle: t('session.rightPanel.resources.columnSoFar'), minWidth: 155, align: 'end', priority: 1, defaultHidden: true, visibleOnly: true, render: row => {
                 const { serverId } = row.item;

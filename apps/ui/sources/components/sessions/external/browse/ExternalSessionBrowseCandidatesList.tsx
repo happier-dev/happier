@@ -43,6 +43,7 @@ import {
     resolveStatusPillVariantForState,
     StatusPill,
 } from '@/components/ui/status/StatusPill';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { queryRanges } from '@/components/ui/text/queryRanges';
@@ -66,6 +67,8 @@ import { isExternalSessionBrowseCandidateOfflineInert } from './resolveExternalS
 type AppTheme = Theme;
 
 const styles = StyleSheet.create((theme: AppTheme) => ({
+    subtitle: { flexDirection: 'row', minWidth: 0, maxWidth: '100%' },
+    subtitleTime: { flexShrink: 0 },
     root: {
         flex: 1,
         minHeight: 0,
@@ -218,39 +221,14 @@ function renderBrowseCandidateSubtitle(
         ...Typography.default('regular'),
         ...subtitleMetrics,
     } as const;
+    const secondaryColor = { color: context.theme.colors.text.secondary };
+    if (!identity.secondaryLabel) return <Text style={[subtitleTextStyle, secondaryColor]} numberOfLines={1}>{relativeTime}</Text>;
+    // Rows are told apart by the end of their folder, so a narrow line gives up the path's middle.
     return (
-        <Text style={subtitleTextStyle} numberOfLines={1}>
-            {relativeTime ? (
-                <Text
-                    style={[
-                        subtitleTextStyle,
-                        { color: context.theme.colors.text.secondary },
-                    ]}
-                >
-                    {relativeTime}
-                </Text>
-            ) : null}
-            {relativeTime && identity.secondaryLabel ? (
-                <Text
-                    style={[
-                        subtitleTextStyle,
-                        { color: context.theme.colors.text.secondary },
-                    ]}
-                >
-                    {' · '}
-                </Text>
-            ) : null}
-            {identity.secondaryLabel ? (
-                <Text
-                    style={[
-                        subtitleTextStyle,
-                        { color: context.theme.colors.text.tertiary },
-                    ]}
-                >
-                    {identity.secondaryLabel}
-                </Text>
-            ) : null}
-        </Text>
+        <View style={styles.subtitle}>
+            {relativeTime ? <Text style={[subtitleTextStyle, secondaryColor, styles.subtitleTime]} numberOfLines={1}>{`${relativeTime} ·\u00a0`}</Text> : null}
+            <MiddleEllipsisText style={[subtitleTextStyle, { color: context.theme.colors.text.tertiary }]} value={identity.secondaryLabel} />
+        </View>
     );
 }
 

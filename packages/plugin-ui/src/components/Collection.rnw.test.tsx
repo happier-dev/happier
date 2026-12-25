@@ -134,6 +134,7 @@ import type { HappierCollectionGrouping } from '../presentation/collection/colle
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import {
   HostCollection as Collection,
+  CollectionCellText,
   CollectionLoadingRows,
   type CollectionAnatomy,
   type CollectionProps,
@@ -777,6 +778,27 @@ describe('Collection table', () => {
       expect([...table!.querySelectorAll('span')].some((node) => node.textContent === 'GET ' && node.style.fontFamily === '')).toBe(true);
       view.measure(360);
       expect(routeNode()).toBeDefined();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the end of a path in its column, and cuts any other words at their end', async () => {
+    const path = '/home/person/work/client-portal-with-a-long-name';
+    const columns = { ...anatomy, fields: [
+      { key: 'folder', title: 'Folder', minWidth: 100, priority: 2, render: () => <CollectionCellText identifier testID="folder">{path}</CollectionCellText> },
+      { key: 'place', title: 'Place', minWidth: 100, priority: 2, render: () => <CollectionCellText ellipsizeMode="middle" testID="place">Work / Client</CollectionCellText> },
+      { key: 'note', title: 'Note', minWidth: 100, priority: 1, render: () => <CollectionCellText testID="note">{path}</CollectionCellText> },
+    ] };
+    const view = mount({ anatomy: columns, detail: 'none', reducedMotion: true });
+    try {
+      view.measure(1200);
+      const runs = (id: string) => [...view.query(id)!.children].map((node) => node.textContent);
+      expect(runs('folder')).toEqual(['/home/person/work', '/client-portal-with-a-long-name']);
+      expect(runs('place').at(-1)).toBe('/ Client');
+      expect(view.query('folder')!.style.fontFamily).not.toBe('');
+      expect(runs('note')).toEqual([]);
+      expect(view.query('note')!.textContent).toBe(path);
     } finally {
       view.unmount();
     }

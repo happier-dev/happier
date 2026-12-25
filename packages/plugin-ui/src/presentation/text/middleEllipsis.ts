@@ -51,7 +51,7 @@ type MiddleEllipsisTailStyle = typeof TAIL | typeof TAIL_FROM_START;
 
 /** The two runs' layout on the web: the head shrinks and the tail keeps its width, or a path's root stays and the rest shrinks from its start. */
 export const HAPPIER_MIDDLE_ELLIPSIS_STYLE = Object.freeze({
-  row: Object.freeze({ display: 'flex', flexDirection: 'row', overflow: 'hidden', minWidth: 0 } as const),
+  row: Object.freeze({ display: 'flex', flexDirection: 'row', overflow: 'hidden', minWidth: 0, maxWidth: '100%' } as const),
   head: HEAD,
   headWhole: HEAD_WHOLE,
   tail: TAIL,
