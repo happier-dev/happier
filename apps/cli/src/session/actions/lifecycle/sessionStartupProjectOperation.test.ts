@@ -6,6 +6,7 @@ import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/acti
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
@@ -187,6 +188,23 @@ describe('resume native startup observation', () => {
             kind: 'launch_error', code: 'acp_session_start_failed',
             failureCause: { phase: 'authentication', providerErrorCode: 'acp_authenticate_timeout' },
         } });
+    });
+
+    it.each([
+        ['alone when the Agent gave only the code behind it', 'agent_tool_list_unsupported', undefined, ''],
+        ["with the Agent's own reason", 'acp_authenticate_timeout', 'No answer', ': acp_authenticate_timeout: No answer'],
+    ] as const)('says why a start was refused in its sentence, %s', async (_case, providerErrorCode, providerErrorMessage, detail) => {
+        const spawn = createSessionStartupProjectSpawn({
+            context: undefined,
+            stopSession: async () => true,
+            spawnSession: async () => ({ type: 'success', sessionId: 'refused-session' }),
+            awaitAgentSessionOpen: async () => ({ status: 'runner_exited', code: 'agent_tool_list_unsupported',
+                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode,
+                    ...(providerErrorMessage ? { providerErrorMessage } : {}) } }),
+        });
+        const message = `${readSessionStartupFailurePreview('agent_tool_list_unsupported')}${detail}`;
+        await expect(spawn({ directory: '/repo', existingSessionId: 'refused-session' })).resolves.toMatchObject({
+            errorMessage: message, errorDetail: { code: 'agent_tool_list_unsupported', message } });
     });
 
     it('preserves a successfully opened resume without a project setup operation', async () => {

@@ -125,13 +125,15 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             const failureCause = opened.status === 'construction_failed' ? opened.failure.failureCause : opened.failureCause;
             const agentId = code === 'agent_cli_not_runnable' && options.backendTarget?.kind === 'backend'
                 ? options.backendTarget.backendId : undefined;
-            const preview = readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
-                failureCause)
+            const sentence = readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
+                failureCause);
+            const preview = sentence
                 ?? (opened.status === 'construction_failed'
                     ? 'Agent native Session construction failed'
                     : 'Agent runner exited before native Session startup completed');
             // These are the native owner's sanitized diagnostics, retained before runner retirement.
-            const diagnostic = [failureCause?.providerErrorCode, failureCause?.providerErrorMessage]
+            // The sentence already says what this failure's own code means.
+            const diagnostic = [sentence && failureCause?.providerErrorCode === code ? undefined : failureCause?.providerErrorCode, failureCause?.providerErrorMessage]
                 .filter(value => value !== undefined).join(': ');
             const message = diagnostic ? `${preview}: ${diagnostic}` : preview;
             const failure = { type: 'error' as const, sessionId: result.sessionId,
