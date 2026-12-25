@@ -35,6 +35,8 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
         installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') };
     const commands: string[] = [];
     let registered: Readonly<{ machineId: string; token: string }> | undefined;
+    /** What the provider's computer does on `daemon restart`: the test decides what the new daemon reports. */
+    const daemon: { restart?: () => Promise<void> } = {};
 
     const enrolled = (machineId: string, pairingAuthentication: 'hostedPlain' | 'restrictedBootstrap') => JSON.stringify({
         kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true, homeServerIdentityId: homeId,
@@ -70,16 +72,18 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
     }
 
     return {
-        facts, commands,
+        facts, commands, daemon,
         registration: () => registered,
         async run(command: string, stdin = ''): Promise<string> {
             const platform = answerPlatformProbe(command);
             if (platform !== undefined) return platform;
             const name = ['installation-public-key', 'enroll-remote', 'daemon'].find(item => command.includes(item));
-            commands.push(name ?? command);
+            const restarts = name === 'daemon' && /\brestart\b/.test(command);
+            commands.push(restarts ? command : name ?? command);
             if (name === 'installation-public-key') return JSON.stringify(facts);
             if (name === 'enroll-remote') return await enroll(stdin);
             if (name !== 'daemon' || !registered) throw new Error(`Unexpected guest command: ${command}`);
+            if (restarts) { await daemon.restart?.(); return JSON.stringify({ ok: true, status: 'restarted' }); }
             const { machineId } = registered;
             await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), daemonStateVersion: 1 } });
             emitHostedPresetWake({ kind: 'machine', machineId });

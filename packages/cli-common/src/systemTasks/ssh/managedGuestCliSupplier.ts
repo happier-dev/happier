@@ -2,6 +2,7 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
 import { ManagedGuestCliBuildTargetV1Schema, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
 import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManagedGuestCliRelease } from '../../firstPartyRuntime/resolveManagedGuestCliRelease.js';
@@ -152,13 +153,13 @@ async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCl
     }
     const payload = selectManagedGuestCliPayload({ guestCli: identity, homeUrl: guestHomeUrl, target });
     return { kind: 'guest-download' as const, payload, channel, target,
-      identity: `home-payload:${payload.sha256}`, versionId: `local-${payload.sha256}` };
+      identity: `home-payload:${payload.sha256}`, versionId: homeGuestCliVersionIdV1(payload) };
   }
   // Match enrollment: the Home's pinned export takes precedence over controller material.
   if (identity.payloads) {
     const payload = selectManagedGuestCliPayload({ guestCli: identity, homeUrl: input.homeUrl, target });
     return { kind: 'home-archive' as const, payload, channel, target,
-      identity: `home-payload:${payload.sha256}`, versionId: `local-${payload.sha256}` };
+      identity: `home-payload:${payload.sha256}`, versionId: homeGuestCliVersionIdV1(payload) };
   }
   const local = await input.readLocalPayload?.(target);
   if (!local || local.target.os !== target.os || local.target.arch !== target.arch) {
@@ -232,7 +233,7 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
   tracePromotion?: boolean;
 }>): RemoteSelfDownloadFirstPartyInstallPlan {
   const payload = input.guestCliPayload;
-  const versionId = `local-${payload.sha256}`;
+  const versionId = homeGuestCliVersionIdV1(payload);
   return {
     binaryPath: resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir }),
     versionId, source: 'home-payload', command: buildRemoteSelfDownloadFirstPartyInstallCommand({
@@ -298,7 +299,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
     if (guestCliPayload) {
       if (!input.transferArchive) throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted install transport cannot deliver this Home archive.');
       const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel: input.channel,
-        versionId: `local-${guestCliPayload.sha256}`, remoteHomeDir: input.remoteHomeDir });
+        versionId: homeGuestCliVersionIdV1(guestCliPayload), remoteHomeDir: input.remoteHomeDir });
       // Retain one compressed archive per install root. The advertised digest
       // is the lookup key. A private hard link pins the checked bytes for this
       // attempt even if another admitted version replaces the slot.

@@ -6,6 +6,8 @@ import {
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -974,4 +976,210 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await worker.stop();
         }
     }, 90_000);
+
+    describe('a quiet computer whose Happier is older than the Home\'s', () => {
+        const oldFolder = `/root/.happier/cli-dev/versions/local-${'b'.repeat(64)}`, homeFolder = `/root/.happier/cli-dev/versions/local-${'a'.repeat(64)}`;
+
+        /** A running computer of the Home, two minutes quiet, whose daemon reports this Happier. */
+        async function createQuietComputer(options: Readonly<{ version?: string; folder?: string; env?: Record<string, string>;
+            answer?: (url: string, init: RequestInit | undefined, next: () => Promise<Response>) => Promise<Response> }> = {}) {
+            for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000 }));
+            const presetId = randomUUID();
+            await createHomePreset({ accountId: account.id, presetId });
+            const { run } = await admitRunForPreset(account.id, presetId);
+            const web = createE2bWeb(homeId);
+            const onError = vi.fn();
+            let made = false;
+            const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, onError, fetch: async (url, init) => {
+                const next = () => web.request(url, init);
+                return made && options.answer ? await options.answer(String(url), init, next) : await next();
+            } });
+            const said = () => onError.mock.calls.map(([error]) => error?.stack).join('\n');
+            await vi.waitFor(async () => {
+                expect((await db.hostedSandboxLease.findFirst({ where: { accountId: account.id } }))?.status, said()).toBe('running');
+            }, { timeout: 20_000 });
+            await worker.settled();
+            expect(said()).toBe('');
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const machineId = managed.enrolledMachineId!, idleSince = new Date(Date.now() - 120_000);
+            const sandbox = [...web.sandboxes.values()][0]!;
+            const report = async (folder: string, activity: Readonly<{ managedActivityKind: string; managedActivityIdleSince: Date | null }>) => {
+                await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), ...activity,
+                    metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', arch: 'x64', happyCliVersion: options.version ?? '0.3.0',
+                        homeDir: '/root', happyHomeDir: '/root/.happier', happyLibDir: folder }) } });
+                emitHostedPresetWake({ kind: 'machine', machineId });
+            };
+            // The new daemon connects and is idle from then on.
+            sandbox.guest.daemon.restart = () => report(homeFolder, { managedActivityKind: 'idle', managedActivityIdleSince: new Date() });
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince,
+                observation: { ...managed.observation as object, observedAt: idleSince.getTime() } } });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            sandbox.guest.commands.length = 0;
+            made = true;
+            return { account, managed, machineId, sandbox, web, worker, said, report,
+                lease: () => db.hostedSandboxLease.findFirstOrThrow({ where: { accountId: account.id } }),
+                restarts: () => sandbox.guest.commands.filter(command => /\bdaemon\b.*\brestart\b/s.test(command)),
+                becomeQuiet: async () => {
+                    await report(options.folder ?? oldFolder, { managedActivityKind: 'idle', managedActivityIdleSince: idleSince });
+                    worker.wake();
+                } };
+        }
+        const isPackage = (url: string) => new URL(url).pathname.startsWith('/v1/runtime/guest-cli/payloads/');
+
+        it('gets the Home\'s Happier before it is stopped, on the included hours it already held', async () => {
+            const computer = await createQuietComputer();
+            try {
+                const { expiresAt } = await computer.lease();
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.state, computer.said()).toBe('paused'), { timeout: 20_000 });
+                await computer.worker.settled();
+                expect(computer.said()).toBe('');
+                expect(computer.restarts()).toHaveLength(1);
+                expect(computer.restarts()[0]).not.toContain('service');
+                expect(await computer.lease()).toMatchObject({ status: 'hibernated', expiresAt });
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+
+        it.each([
+            ['runs the Home\'s Happier already', { folder: homeFolder }],
+            ['has a newer one than the Home', { version: '99.0.0' }],
+            ['has one that a person put there', { folder: '/srv/happier/apps/cli' }],
+        ])('is only stopped when it %s', async (_name, options) => {
+            const computer = await createQuietComputer(options);
+            try {
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.state, computer.said()).toBe('paused'), { timeout: 20_000 });
+                expect(computer.sandbox.guest.commands).toEqual([]);
+                expect(computer.said()).toBe('');
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+
+        it('is only stopped when its hours are nearly used up', async () => {
+            const computer = await createQuietComputer();
+            try {
+                await db.hostedSandboxLease.updateMany({ data: { expiresAt: new Date(Date.now() + 60_000) } });
+                const { expiresAt } = await computer.lease();
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.state, computer.said()).toBe('paused'), { timeout: 20_000 });
+                expect(computer.sandbox.guest.commands).toEqual([]);
+                expect(await computer.lease()).toMatchObject({ status: 'hibernated', expiresAt });
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+
+        it.each(['fails', 'hangs'])('is stopped all the same when the install %s, and the package is not tried again at the next stop', async trouble => {
+            let copies = 0;
+            const computer = await createQuietComputer({ env: { HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS: '3000' }, answer: async (url, init, next) => {
+                if (!isPackage(url)) return await next();
+                copies += 1;
+                if (trouble === 'fails') return new Response(null, { status: 500 });
+                return await new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
+            } });
+            try {
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.state).toBe('paused'), { timeout: 20_000 });
+                await computer.worker.settled();
+                expect(computer.restarts()).toEqual([]);
+                expect(copies).toBe(1);
+                // Somebody starts it, and it gets quiet once more.
+                await db.managedMachine.update({ where: { id: computer.managed.id }, data: { desired: 'start', desiredWhen: 'now', intentRevision: { increment: 1 } } });
+                computer.worker.wake();
+                await vi.waitFor(() => expect(computer.sandbox.state).toBe('running'), { timeout: 20_000 });
+                await computer.worker.settled();
+                const { observation } = await db.managedMachine.findUniqueOrThrow({ where: { id: computer.managed.id } });
+                await db.managedMachine.update({ where: { id: computer.managed.id }, data: { observation: { ...observation as object, observedAt: Date.now() - 120_000 } } });
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.state).toBe('paused'), { timeout: 20_000 });
+                expect(copies).toBe(1);
+            } finally { await computer.worker.stop(); }
+        }, 90_000);
+
+        it('lets the daemon restart finish after a slow install, and still stops when the new daemon never says that it is idle', async () => {
+            const computer = await createQuietComputer({ env: { HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS: '3000' }, answer: async (url, init, next) => {
+                if (isPackage(url)) await new Promise(resolve => setTimeout(resolve, 2_000));
+                const response = await next();
+                init?.signal?.throwIfAborted();
+                return response;
+            } });
+            try {
+                let finished = false;
+                computer.sandbox.guest.daemon.restart = async () => {
+                    await new Promise(resolve => setTimeout(resolve, 2_000));
+                    finished = true;
+                };
+                await computer.becomeQuiet();
+                await vi.waitFor(async () => {
+                    // It is connected all the time.
+                    await db.machine.update({ where: { id: computer.machineId }, data: { active: true, lastActiveAt: new Date() } });
+                    expect(computer.sandbox.state, computer.said()).toBe('paused');
+                }, { timeout: 20_000, interval: 500 });
+                expect(finished).toBe(true);
+                expect(computer.said()).toBe('');
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+
+        it('is not looked at without pause when the new daemon never knows whether it is idle', async () => {
+            const computer = await createQuietComputer({ env: { HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS: '3000' } });
+            let sweeps = 0;
+            const stopObserving = observeSqliteRequests({ before: ({ model, action }) => { if (model === 'ManagedMachine' && action === 'findMany') sweeps += 1; } });
+            try {
+                computer.sandbox.guest.daemon.restart = () => computer.report(homeFolder, { managedActivityKind: 'unknown', managedActivityIdleSince: null });
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.restarts(), computer.said()).toHaveLength(1), { timeout: 20_000 });
+                // Past the time in which the new daemon had to answer.
+                await new Promise(resolve => setTimeout(resolve, 7_000));
+                sweeps = 0;
+                await new Promise(resolve => setTimeout(resolve, 2_000));
+                expect(sweeps).toBeLessThan(5);
+                expect(computer.sandbox.state).toBe('running');
+                expect(computer.said()).toBe('');
+            } finally {
+                stopObserving();
+                await computer.worker.stop();
+            }
+        }, 60_000);
+
+        it('stays on for a message that arrives while its daemon restarts', async () => {
+            const computer = await createQuietComputer();
+            try {
+                const { account, machineId, sandbox } = computer;
+                const answer = sandbox.guest.daemon.restart!;
+                sandbox.guest.daemon.restart = async () => {
+                    const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}' } });
+                    await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: '' } });
+                    await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId: 'hello', authorAccountId: account.id, messageRole: 'user', position: 1,
+                        requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Hello' } } } } });
+                    await answer();
+                };
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.restarts(), computer.said()).toHaveLength(1), { timeout: 20_000 });
+                await computer.worker.settled();
+                expect(computer.said()).toBe('');
+                expect(sandbox.state).toBe('running');
+                await computer.report(homeFolder, { managedActivityKind: 'busy', managedActivityIdleSince: null });
+                await computer.worker.settled();
+                expect(computer.said()).toBe('');
+                expect(sandbox.state).toBe('running');
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+
+        it.each(['starts', 'starts and ends'])('keeps its daemon and stays on when work %s while Happier is copied', async work => {
+            const computer = await createQuietComputer({ answer: async (url, _init, next) => {
+                if (isPackage(url)) {
+                    await computer.report(oldFolder, { managedActivityKind: 'busy', managedActivityIdleSince: null });
+                    if (work === 'starts and ends') await computer.report(oldFolder, { managedActivityKind: 'idle', managedActivityIdleSince: new Date() });
+                }
+                return await next();
+            } });
+            try {
+                await computer.becomeQuiet();
+                await vi.waitFor(() => expect(computer.sandbox.guest.commands).toContain('installation-public-key'), { timeout: 20_000 });
+                await computer.worker.settled();
+                expect(computer.restarts()).toEqual([]);
+                expect(computer.sandbox.state).toBe('running');
+                expect(computer.said()).toBe('');
+            } finally { await computer.worker.stop(); }
+        }, 60_000);
+    });
 });

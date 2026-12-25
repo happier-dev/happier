@@ -67,7 +67,7 @@ export function createE2bWeb(homeId: string) {
         const { process: command } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
         const shell: string = command.args.join(' ');
         // Putting Happier on a new computer: the unpacking itself has its own tests.
-        const unpacking = !/uname -s; uname -m|installation-public-key|enroll-remote/.test(shell) && !/\bdaemon\b.*\bstart\b/s.test(shell);
+        const unpacking = !/uname -s; uname -m|installation-public-key|enroll-remote/.test(shell) && !/\bdaemon\b.*\b(?:re)?start\b/s.test(shell);
         const stdout = unpacking ? (shell.includes('mktemp -d') && !shell.includes('sha256') ? '/root/.happier/bootstrap-upload.one\n' : '')
             : await sandbox.guest.runE2b(command);
         return new Response(Buffer.concat([frame({ event: { start: { pid: 1 } } }),

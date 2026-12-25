@@ -519,6 +519,21 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
     });
   });
 
+  it('replaces the running daemon on a computer without a background service', { timeout: 120_000 }, async () => {
+    const previousPid = daemonPid!;
+    const child = spawnHappyCLI(['daemon', 'restart', '--json'], { cwd: process.cwd(), env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const captured = captureChildOutput(child);
+    expect(await waitForChildExit(child, 90_000), captured.output()).toBe(0);
+    expect(captured.output()).toContain('"status":"restarted"');
+    // Already when the command answers, the previous daemon is gone and the new one takes its place.
+    expect(isProcessAlive(previousPid)).toBe(false);
+    const replacement = await readDaemonState();
+    expect(replacement?.pid).not.toBe(previousPid);
+    expect(isProcessAlive(replacement!.pid)).toBe(true);
+    expect(await checkIfDaemonRunningAndCleanupStaleState()).toBe(true);
+    daemonPid = replacement!.pid;
+  });
+
   it('should track both daemon-spawned and terminal sessions', { timeout: 60_000 }, async () => {
     // Spawn a real happy process that looks like it was started from terminal
     const terminalHappyProcess = spawnHappyCLI([

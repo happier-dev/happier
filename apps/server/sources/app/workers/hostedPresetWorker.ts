@@ -18,7 +18,7 @@ import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/manag
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
-import { readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
+import { hasMachineWorkSinceInTx, readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent';
@@ -44,8 +44,6 @@ import type { HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
-import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
-import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
@@ -55,7 +53,8 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
-import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
+import { findHostedGuestUpdate, updateHostedGuest } from './hostedGuestUpdate';
+import { openHostedServerGuest, readHostedHomeAddress } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -541,11 +540,23 @@ function observedRunningAt(row: Pick<StoredManagedMachine, 'observation'>): numb
     return observation?.power === 'running' && typeof observation.observedAt === 'number' ? observation.observedAt : 0;
 }
 
+/**
+ * Quiet computers that get the Home's Happier before they are stopped. Only this Home process remembers them: after its
+ * restart a computer counts its quiet time again, and a package that failed is tried once more.
+ */
+type HostedGuestUpdates = Readonly<{
+    /** Per computer, the package that was tried last. It isn't tried at every stop, whether it worked or not. */
+    tried: Map<string, string>;
+    /** Per computer, since when it had been quiet, until its new daemon has answered. */
+    running: Map<string, Readonly<{ quietSince: number; startedAt: number; restarted: boolean }>>;
+}>;
+
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch; hearingSince: number;
     machineIds?: readonly string[];
     activeRunIds?: ReadonlySet<string>;
     nextRenewAt: Map<string, number>; retryDelayMs: number;
+    guestUpdates: HostedGuestUpdates;
     now?: () => Date;
     stopHostedMachine?: HostedMachinePower;
     wakeStoppedMachine?: HostedMachinePower;
@@ -668,6 +679,16 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
                         ? { kind: machine.managedActivityKind } : null;
+                const update = input.guestUpdates.running.get(row.id);
+                // Work ends the quiet time that the update belongs to.
+                if (update?.restarted && (activity?.kind === 'busy' || row.desired !== 'start')) input.guestUpdates.running.delete(row.id);
+                // The restarted daemon counts from its own start, but nothing happened on this computer: it was quiet before.
+                const answered = update?.restarted && activity?.kind === 'idle' && (activity.since !== update.quietSince || now >= update.startedAt + 2 * presenceTimeoutMs);
+                const quietActivity = !update?.restarted || activity?.kind !== 'idle' ? activity
+                    : answered ? { kind: 'idle' as const, since: update.quietSince } : null;
+                // Its heartbeats alone don't wake this sweep.
+                const answerBy = update?.restarted && !answered ? update.startedAt + 2 * presenceTimeoutMs : undefined;
+                if (answerBy !== undefined && now < answerBy) consider(answerBy);
 
                 let decision: RowPlan['decision'];
                 let leaseWakeAt: number | undefined;
@@ -736,7 +757,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         // A computer known to be stopped has nothing to say; only a running one gets time to report back.
                         hearingSince: isManagedMachineObservedAsleep(row) ? 0 : input.hearingSince,
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
-                        activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
+                        activity: quietActivity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
+                    if (answered && decision.kind !== 'retain' && await inReadSnapshot(tx => hasMachineWorkSinceInTx(tx, { homeId: row.homeId,
+                        managedId: row.id, enrolledMachineId: row.enrolledMachineId!, since: update.startedAt }))) {
+                        // The new daemon is about to take it, and counts its own quiet time afterwards.
+                        input.guestUpdates.running.delete(row.id);
+                        decision = { kind: 'retain', nextAt: now + ('afterMs' in retention ? retention.afterMs : 0) };
+                    }
                     if (decision.kind !== 'retain' && decision.reason === 'quiet' && retention.kind === 'unused' && row.machinePoolId && row.presetId
                         && takesMachinePoolWork(row.custodianAccountId, machine)
                         // One whose stop was cut off is finished, not kept.
@@ -744,10 +771,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         const kept = `${row.machinePoolId}:${row.presetId}`;
                         const spare = spareComputers.get(kept) ?? await readMachinePoolSpareComputers(row.machinePoolId, row.presetId);
                         spareComputers.set(kept, spare - 1);
-                        if (spare <= 0) decision = { kind: 'retain', nextAt: now + retention.afterMs };
+                        if (spare <= 0) {
+                            decision = { kind: 'retain', nextAt: now + retention.afterMs };
+                            if (update?.restarted) input.guestUpdates.running.delete(row.id);
+                        }
                     }
                     if (lease && decision.kind === 'retain') {
-                        const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow)
+                        // An update uses only time that was held already.
+                        const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow) && (!update || activity?.kind === 'busy')
                             ? await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now: new Date(leaseNow) }), sandboxReserveTx)
                                 .catch((error: unknown) => { if (error instanceof SandboxCreditError) return undefined; throw error; }) : undefined;
                         if (extended) {
@@ -912,6 +943,53 @@ async function runHostedLifecycleSweep(input: Readonly<{
             });
             return stoppedAt;
         };
+        /**
+         * The computer sleeps next, so nobody waits while it gets the Home's Happier. True when it isn't to be stopped now: its new
+         * daemon has yet to answer, or somebody uses it again. Whatever goes wrong, the computer is stopped as without an update.
+         */
+        const updateQuietGuest = async (row: HostedLifecycleRow, quietSince: number): Promise<boolean> => {
+            const { tried, running } = input.guestUpdates;
+            // The install, and then the restart, each get the time after which the Home calls a computer silent. A slow
+            // install never cuts the restart off, which could leave the computer without a daemon.
+            const overdue = new AbortController();
+            const startLimit = () => setTimeout(() => overdue.abort(new ManagedMachineError('provider_unavailable')), presenceTimeoutMs);
+            let limit = startLimit();
+            const io = { env: process.env, fetch: input.fetch, signal: AbortSignal.any([input.signal, overdue.signal]) };
+            const startedAt = Date.now();
+            let restarting = false;
+            const isUsedAgain = () => inReadSnapshot(async tx => {
+                const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { intentRevision: true,
+                    enrolledMachine: { select: { managedActivityKind: true, managedActivityIdleSince: true } } } });
+                return current?.intentRevision !== row.intentRevision || current.enrolledMachine?.managedActivityKind === 'busy'
+                    // Work that came and ended meanwhile began a new quiet time. A restarted daemon begins one without any work.
+                    || !restarting && current.enrolledMachine?.managedActivityIdleSince?.getTime() !== quietSince
+                    || await hasMachineWorkSinceInTx(tx, { homeId: row.homeId, managedId: row.id, enrolledMachineId: row.enrolledMachineId!, since: startedAt });
+            });
+            running.set(row.id, { quietSince, startedAt, restarted: false });
+            try {
+                const update = await findHostedGuestUpdate(row, io);
+                if (!update || tried.get(row.id) === update.versionId) return false;
+                tried.set(row.id, update.versionId);
+                if (!await updateHostedGuest(row, { ...io, mayRestart: async () => {
+                    if (await isUsedAgain()) return false;
+                    restarting = true;
+                    clearTimeout(limit);
+                    limit = startLimit();
+                    return true;
+                } })) {
+                    tried.delete(row.id);
+                    return true;
+                }
+                running.set(row.id, { quietSince, startedAt, restarted: true });
+                return true;
+            } catch (error) {
+                input.onError(error);
+                return await isUsedAgain();
+            } finally {
+                clearTimeout(limit);
+                if (!running.get(row.id)?.restarted) running.delete(row.id);
+            }
+        };
         /** The next thing to do for the files of a computer that is off: keep them at its provider, or delete them. */
         const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
             const nextAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt) ?? deleteAt;
@@ -1014,6 +1092,19 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         retryRunWhenGone: stopReason === 'silent',
                     });
                     input.nextRenewAt.delete(row.id);
+                    const updating = input.guestUpdates.running.get(row.id);
+                    // Its own update stops it, or lets it go on.
+                    if (stopReason === 'quiet' && updating && !updating.restarted) return;
+                    input.guestUpdates.running.delete(row.id);
+                    const quietSince = row.enrolledMachine?.managedActivityIdleSince?.getTime();
+                    const heldUntil = leaseByManagedId?.get(row.id)?.expiresAt.getTime();
+                    if (stopReason === 'quiet' && !updating && quietSince !== undefined && RetentionV1Schema.parse(row.retention).kind === 'unused'
+                        && (!isFunded || heldUntil !== undefined && heldUntil - leaseNow > 2 * presenceTimeoutMs)) {
+                        input.changePower(row.enrolledMachineId!, async () => {
+                            if (!await updateQuietGuest(row, quietSince)) await stop();
+                        });
+                        return;
+                    }
                     if (!isFunded) {
                         input.changePower(row.enrolledMachineId!, stop);
                         return;
@@ -1097,13 +1188,6 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         });
         // An encrypted Account's own device makes these servers; the Home has no way to finish one for it.
         if (target.transport === 'ssh' && escrow) throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
-        const readHome = async () => {
-            const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-            const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
-            const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
-            if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
-            return { descriptor, applicationUrl };
-        };
         const { PLUGIN: plugin } = provider;
         // Legacy hosted aliases resolve through the bundled target. Retain its
         // canonical identity with the provider's qualified native result.
@@ -1115,14 +1199,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalized }) : content.data;
         const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
             expectedIntentRevision: managed.intentRevision };
-        // Before anything is rented: a Home without an address or a secret of its own could not finish the server.
-        const home = target.transport === 'ssh' ? await readHome() : undefined;
-        // A provider reached over SSH signs in with the person's own saved key.
-        if (home && !ref) throw new ManagedMachineError('provider_unavailable');
-        const server = home && ref && { keys: deriveHostedServerSshKeys(env, managed.id), credentialRef: ref, correlation,
-            ...(managed.enrolledMachineId ? { enrolledMachineId: managed.enrolledMachineId } : {}),
-            homeTarget: { ...resolveHomeTargetFromDescriptor({ descriptor: home.descriptor, authority: 'trusted_enrollment' as const }),
-                applicationUrl: home.applicationUrl } };
+        const server = target.transport === 'ssh' ? await openHostedServerGuest({ env, managedId: managed.id, credentialRef, correlation,
+            enrolledMachineId: managed.enrolledMachineId }) : undefined;
         signal.throwIfAborted();
         if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
             throw new ManagedMachineError('intent_changed');
@@ -1134,7 +1212,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             ...policy,
             retainedResult: opened.nativeResult,
             recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
-            guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => (await readHome()).applicationUrl,
+            guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => (await readHostedHomeAddress(env)).applicationUrl,
                 ...(server ? { server } : {}) },
             async reportResult(nativeResult, preparationExecution) {
                 const dataKey = escrow ? decodeBase64(escrow.copyDataKey) : undefined;
@@ -1285,6 +1363,7 @@ export function startHostedPresetWorker(options: Readonly<{
     /** Usage limits that reset until then have had their start. */
     let resetsStartedUntil = 0;
     const nextRenewAt = new Map<string, number>();
+    const guestUpdates: HostedGuestUpdates = { tried: new Map(), running: new Map() };
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
     const onError = options.onError ?? ((error: unknown) => warn(
@@ -2052,7 +2131,7 @@ export function startHostedPresetWorker(options: Readonly<{
         const sweep = (machineIds?: readonly string[]) => runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
             ...(machineIds ? { machineIds } : {}),
             activeRunIds: new Set(jobs.keys()),
-            fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
+            fetch: options.fetch ?? fetch, nextRenewAt, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
             destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onMachineReady, onError });

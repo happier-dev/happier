@@ -1207,6 +1207,17 @@ export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ hom
     });
 }
 
+/** Whether this running computer got a message or other work since then. Its daemon, restarted meanwhile, may not have said so yet. */
+export async function hasMachineWorkSinceInTx(tx: Tx, input: Readonly<{ homeId: string; managedId: string; enrolledMachineId: string; since: number }>): Promise<boolean> {
+    const { homeId, enrolledMachineId, since } = input;
+    if (await tx.session.findFirst({ where: { accessKeys: { some: { machineId: enrolledMachineId } }, pendingMessages: { some: { createdAt: { gte: new Date(since) } } } },
+        select: { id: true } })) return true;
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [enrolledMachineId]);
+    return (await readAcceptedWorkWakeTargetsInTx(tx, { homeId, managedIdByGuest: new Map([[enrolledMachineId, input.managedId]]),
+        originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map(),
+        asleepSince: new Map([[enrolledMachineId, since]]) })).length > 0;
+}
+
 /** Consumes the installed controller's admission in this transaction. */
 export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
