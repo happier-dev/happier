@@ -2434,13 +2434,13 @@ jobs:
 
   cli:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
-    name: CLI Tests (unit + integration) / part ${{ matrix.part }}/2
+    name: CLI Tests (unit + integration) / part ${{ matrix.part }}/8
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -2452,7 +2452,9 @@ jobs:
       HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
       HAPPIER_NO_BROWSER_OPEN: "1"
       HAPPIER_CLI_VITEST_PART: ${{ matrix.part }}
-      HAPPIER_CLI_VITEST_PARTS: "2"
+      HAPPIER_CLI_VITEST_PARTS: "8"
+      # Three processes per part: one for all its files ran the hosted machine out of memory.
+      HAPPIER_CLI_VITEST_SHARDS: "24"
       TMPDIR: /tmp
     steps:
       - name: Checkout
