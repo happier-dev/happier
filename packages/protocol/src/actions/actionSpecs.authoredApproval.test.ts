@@ -57,7 +57,7 @@ describe('Plans and Support checkout', () => {
     expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['billing.manage.open']?.safeParse({ opened: true, url: 'https://example.test/portal' }).success).toBe(false);
   }, 60_000);
 
-  it('lets a requester approve opening an offer in their connected app from CLI and MCP', async () => {
+  it('opens an offer in the connected app after an approval from MCP and at once for a typed command', async () => {
     const [{ getActionSpec }, { resolveActionSurfaceAvailability }, { isApprovalRequiredByActionsSettings },
       { ActionsSettingsV1Schema }] = await Promise.all([
       import('./actionSpecs.js'), import('./actionSurfaceAvailability.js'), import('./actionApprovalPolicy.js'),
@@ -68,7 +68,8 @@ describe('Plans and Support checkout', () => {
     for (const surface of ['cli', 'mcp'] as const) {
       expect(resolveActionSurfaceAvailability({ actionId: spec.id, surface, requireToolBinding: surface === 'mcp' }).available)
         .toBe(true);
-      expect(isApprovalRequiredByActionsSettings(spec.id, settings, { surface })).toBe(true);
+      // Opening an offer buys nothing; a typed command is the person's yes.
+      expect(isApprovalRequiredByActionsSettings(spec.id, settings, { surface }), surface).toBe(surface === 'mcp');
     }
     expect(spec.inputSchema?.safeParse({ offerId: 'supporter', interval: 'once', storeProductId: 'supporter_once_us' }).success).toBe(true);
     expect(spec.outputSchema?.safeParse({ opened: true, url: 'https://buy.polar.sh/session' }).success).toBe(false);

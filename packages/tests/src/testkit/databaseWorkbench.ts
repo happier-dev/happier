@@ -95,6 +95,8 @@ await ensureWorkspacePackagesBuiltForComponent(process.argv[1], { env: process.e
     stderrPath: join(testDir, `${packageName}-plugin.workspace-build.stderr.log`),
     // The workspace publisher owns admission and build completion.
     timeoutMs: null,
+    // The log file stays on the computer that ran the test; say here why a build failed.
+    echoStderrLine: () => true,
   });
 }
 
