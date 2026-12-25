@@ -37,6 +37,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const readPage = delegate.findMany;
         const readExact = delegate.findFirst;
         const pages = vi.spyOn(delegate, 'findMany').mockImplementation(readPage);
+        // Definition bodies come from the page query; a page without bodies is another read.
+        const bodyPages = () => pages.mock.calls.filter(([args]) => JSON.stringify(args).includes('templateCiphertext'));
         const exact = vi.spyOn(delegate, 'findFirst').mockImplementation(readExact);
         try {
             await withAuthenticatedTestApp(automationRoutes, async app => {
@@ -48,7 +50,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 expect(new Set(page.automations.map(row => row.id))).toEqual(new Set(rows.map(row => row.id)));
                 expect(page.automations.every(row => row.templateCiphertext === AUTOMATION_TEMPLATE_V02_PLAIN)).toBe(true);
                 expect(page.nextCursor).toBeNull();
-                expect(pages).toHaveBeenCalledTimes(1);
+                expect(bodyPages()).toHaveLength(1);
                 expect(exact).not.toHaveBeenCalled();
                 const first = await app.inject({ method: 'POST', url: '/v3/automations/query', headers,
                     payload: { details: true, limit: 40 } });
@@ -61,7 +63,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 expect(secondPage.nextCursor).toBeNull();
                 expect(new Set([...firstPage.automations, ...secondPage.automations].map(row => row.id)))
                     .toEqual(new Set(rows.map(row => row.id)));
-                expect(pages).toHaveBeenCalledTimes(3);
+                expect(bodyPages()).toHaveLength(3);
                 expect(exact).not.toHaveBeenCalled();
                 const publicPage = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload: {} });
                 expect(publicPage.statusCode).toBe(200);

@@ -79,6 +79,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1", HAPPIER_FEATURE_WORKFLOWS__ENABLED: "1",
             },
         });
+        // Computers are bound to an Account under the Home's own identity.
+        await getOrCreateServerIdentityId();
         app = createAuthenticatedTestApp({ authentication: "real" });
         machinesRoutes(app);
         registerAccountSignInRoutes(app);

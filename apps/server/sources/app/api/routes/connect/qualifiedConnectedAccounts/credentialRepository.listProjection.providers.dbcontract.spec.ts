@@ -167,8 +167,8 @@ describe('qualified Connected Account list payload admission', () => {
         expect(readColumns.flat()).not.toContain('token');
         expect(readColumns.flat()).not.toContain('configurationContent');
         expect(await listQualifiedConnectedAccountsInTx(storage, { accountId: account.id, services: [] })).toEqual([]);
-        expect(readColumns).toHaveLength(2);
-        expect(readRowCounts).toEqual([expected.length, 0]);
+        // Nothing selected needs no read.
+        expect(readColumns).toHaveLength(1);
     });
 
     it('selects exact qualified refs without inventory rows or exceeding the portable SQL bind boundary', async () => {

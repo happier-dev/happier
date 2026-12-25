@@ -8,6 +8,13 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/sessions/organization/batch";
 
+/** A list decides access in SQL; a write reads the grants through the model. The lock statement names every reader and decides nothing. */
+function readsOwnSessionGrants(request: Readonly<{ model?: string; action: string; args?: unknown }>, accountId: string): boolean {
+    const args = JSON.stringify(request.args, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value) ?? "";
+    return args.includes(accountId) && (request.model === "SessionGrant" && request.action === "findMany"
+        || request.model === undefined && args.includes("SessionShare") && !args.includes("FOR NO KEY UPDATE"));
+}
+
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("Session appearances PostgreSQL contract", () => {
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
@@ -58,14 +65,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         await app.ready();
         const headers = { "x-test-user-id": viewer.id };
         // Count the real Prisma requests per route call; all IO stays real.
-        const reads = { directShares: 0, memberships: 0 };
+        const reads = { directShares: 0 };
         const measure = async <T>(run: () => T): Promise<Awaited<T>> => {
             reads.directShares = 0;
-            reads.memberships = 0;
             const stop = observePrismaRequests(db, { before(request) {
-                if (request.action !== "findMany") return;
-                if (request.model === "SessionGrant") reads.directShares += 1;
-                if (request.model === "TeamMembership") reads.memberships += 1;
+                if (readsOwnSessionGrants(request, viewer.id)) reads.directShares += 1;
             } });
             try { return await run(); } finally { stop(); }
         };
@@ -79,7 +83,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
 
             const snapshot = await measure(() => app.inject({ method: "GET", url: "/v2/session-organization?includeSessionAppearances=true", headers }));
             expect(snapshot.statusCode).toBe(200);
-            expect(reads).toEqual({ directShares: 1, memberships: 1 });
+            expect(reads).toEqual({ directShares: 1 });
 
             const created = await measure(() => app.inject({ method: "PUT", url: `/v2/session-organization/appearances/${sharedSessionId}`, headers,
                 payload: { display: { t: "plain", v: { color: "teal" } } } }));
@@ -87,7 +91,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             expect(created.json().appearance).toMatchObject({ sessionId: sharedSessionId });
             // One decision inside the mutation transaction, shared by the target check and the
             // appearance-limit count; the route runs no separate admission transaction.
-            expect(reads).toEqual({ directShares: 1, memberships: 1 });
+            expect(reads).toEqual({ directShares: 1 });
 
             // A Session the viewer cannot read stays refused.
             const foreign = randomUUID();
@@ -113,16 +117,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         registerSessionOrganizationRoutes(app);
         await app.ready();
         const headers = { "x-test-user-id": viewer.id };
-        const reads = { directShares: 0, memberships: 0 };
+        const reads = { directShares: 0 };
         const measure = async (method: "POST" | "PUT", url: string, payload: object) => {
             reads.directShares = 0;
-            reads.memberships = 0;
-            // Access decisions read the viewer's own grants and memberships; the cursor lock's
-            // Session-audience read (all recipients of the Session) is not an access decision.
             const stop = observePrismaRequests(db, { before(request) {
-                if (request.action !== "findMany" || !(JSON.stringify(request.args, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value) ?? "").includes(viewer.id)) return;
-                if (request.model === "SessionGrant") reads.directShares += 1;
-                if (request.model === "TeamMembership") reads.memberships += 1;
+                if (readsOwnSessionGrants(request, viewer.id)) reads.directShares += 1;
             } });
             try { return await app.inject({ method, url, headers, payload }); } finally { stop(); }
         };
@@ -152,7 +151,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 const response = await measure(method, url, payload);
                 expect({ route, status: response.statusCode }).toEqual({ route, status: 200 });
                 if (method === "POST") expect({ route, ok: response.json().results[0].ok }).toEqual({ route, ok: true });
-                expect({ route, ...reads }).toEqual({ route, directShares: 1, memberships: 1 });
+                expect({ route, ...reads }).toEqual({ route, directShares: 1 });
             }
             for (const [route, build] of gestures) {
                 const [method, url, payload] = build(foreignSessionId);

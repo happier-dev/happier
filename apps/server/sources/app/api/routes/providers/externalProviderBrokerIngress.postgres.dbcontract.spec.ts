@@ -164,8 +164,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('external Provid
             console.info('External broker entitlement reads', JSON.stringify(observed));
             expect(observed).toEqual({
                 open: [
-                    { stage: 'catalog', transactions: 4, eligibilityCalls: 1, duplicateProbes: 0, entitlementReads: 1 },
-                    { stage: 'first inference', transactions: 4, eligibilityCalls: 1, duplicateProbes: 0, entitlementReads: 1 },
+                    { stage: 'catalog', transactions: 3, eligibilityCalls: 1, duplicateProbes: 0, entitlementReads: 1 },
+                    { stage: 'first inference', transactions: 3, eligibilityCalls: 1, duplicateProbes: 0, entitlementReads: 1 },
                     { stage: 'established inference', transactions: 3, eligibilityCalls: 1, duplicateProbes: 0, entitlementReads: 1 },
                 ],
                 later: { inferenceEntitlementReads: 0, catalogEntitlementReads: 0 },

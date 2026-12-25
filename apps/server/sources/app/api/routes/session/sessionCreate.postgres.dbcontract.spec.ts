@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -20,6 +21,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         initDbPostgres();
         await db.$connect();
         connected = true;
+        // A Home decides an Account's Session key format under its own identity.
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { if (connected) await db.$disconnect(); });
 

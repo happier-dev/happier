@@ -16,7 +16,6 @@ const reset = {
     source: { bindingKind: "account", ref: { service: { pluginId: "happier.agent.codex", localId: "openai" }, accountId: "account" } },
     recordId: "paug_v1_abcdefgh", meterId: "weekly", witness: { id: "accepted-history-entry", observedAtMs: 1000 },
 } as const;
-const held = { v: 1, kind: "reset_start", reset } as const;
 const query = { v: 1, storage: "active", includeInactive: true,
     scope: "my_work", attention: "any", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 20 } as const;
 
@@ -57,14 +56,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
             machineId: machine.id, data: "key" }))).toMatchObject({ ok: true });
         const localId = randomUUID();
         const params = { actorUserId: account.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id, localId };
+        const witnessId = `${reset.witness.id}-${account.id}`;
         await db.providerAccountUsageRecord.create({ data: { accountId: account.id, recordId: reset.recordId,
             providerId: "openai", accountSubjectId: "account", subjectKind: "account", quotaScope: "account", quotaScopeIdKey: "",
             recordKeyJson: {}, payloadMode: "plain_json_v1", status: "ok",
-            history: { create: { id: `${reset.witness.id}-${account.id}`, observedAt: new Date(reset.witness.observedAtMs), payload: {} } } } });
+            history: { create: { id: witnessId, observedAt: new Date(reset.witness.observedAtMs), payload: {} } } } });
         expect(await enqueuePendingMessage({ ...params, targetMachineId: machine.id, requestedAction: { v: 1, kind: "enqueue" },
             content: { t: "plain", v: { role: "user", content: { type: "text", text: "private pending content" } } } })).toMatchObject({ ok: true });
-        expect(await updatePendingRequestedAction({ ...params, requestedAction: held })).toMatchObject({ ok: true });
-        return { account, session, machine, localId, close: async () => {
+        expect(await updatePendingRequestedAction({ ...params, requestedAction: { v: 1, kind: "reset_start", reset: { ...reset, witness: { ...reset.witness, id: witnessId } } } })).toMatchObject({ ok: true });
+        return { account, session, machine, localId, witnessId, close: async () => {
             await db.accessKey.deleteMany({ where: { accountId: account.id, machineId: machine.id, sessionId: session.id } });
             await db.session.delete({ where: { id: session.id } });
             await db.machine.delete({ where: { id: machine.id } });
@@ -137,7 +137,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
                     await tx.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: f.session.id, localId: f.localId } },
                         data: { requestedAction: { v: 1, kind: "enqueue" } } });
                 }, read);
-                expect(result.before).toEqual({ entries: [{ sessionId: f.session.id, localId: f.localId, reset, authorityCurrent: true }] });
+                expect(result.before).toEqual({ entries: [{ sessionId: f.session.id, localId: f.localId,
+                    reset: { ...reset, witness: { ...reset.witness, id: f.witnessId } }, authorityCurrent: true }] });
                 expect(result.after).toEqual({ entries: [], unboundEntries: [{ sessionId: f.session.id, localId: f.localId, authorityCurrent: false }] });
                 expect(result.activity).toEqual({ backendXid: null, predicateLocks: 0 });
                 expect(JSON.stringify(result)).not.toContain("private pending content");
@@ -163,9 +164,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
                     return SessionListQueryResponseV1Schema.parse(response.json());
                 };
                 const result = await acrossCommit("SessionPin", tx => tx.session.update({ where: { id: f.session.id },
-                    data: { metadata: JSON.stringify({ t: "plain", v: { name: "after" } }) } }), read);
-                expect(result.before.sessions).toMatchObject([{ id: f.session.id, metadata: JSON.stringify({ t: "plain", v: { name: "before" } }) }]);
-                expect(result.after.sessions).toMatchObject([{ id: f.session.id, metadata: JSON.stringify({ t: "plain", v: { name: "after" } }) }]);
+                    data: { metadata: JSON.stringify({ t: "plain", v: { name: "after" } }), metadataVersion: { increment: 1 } } }), read);
+                // List rows name the metadata revision; the document itself is read per Session.
+                expect(result.before.sessions).toMatchObject([{ id: f.session.id, metadataVersion: 0 }]);
+                expect(result.after.sessions).toMatchObject([{ id: f.session.id, metadataVersion: 1 }]);
                 expect(result.activity).toEqual({ backendXid: null, predicateLocks: 0 });
                 await db.session.update({ where: { id: f.session.id }, data: { archivedAt: new Date() } });
                 expect((await read()).sessions).toEqual([]);

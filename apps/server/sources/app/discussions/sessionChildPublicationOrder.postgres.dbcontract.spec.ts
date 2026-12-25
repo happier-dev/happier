@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import { encodeBase64 } from "privacy-kit";
-import { sealEncryptedDataKeyEnvelopeV1, type DiscussionCreateRequestV1 } from "@happier-dev/protocol";
+import { type DiscussionCreateRequestV1 } from "@happier-dev/protocol";
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { applySessionDataKeyEnvelopes } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { bindDiscussionParticipantSessionInTx, inviteDiscussionParticipant, removeDiscussionParticipant } from "./accessService";
 import { createDiscussion } from "./mutations";
 
@@ -150,40 +149,45 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Session child p
     });
 
     it("waits for the Session before replacing an existing recipient key-envelope child", async () => {
-        const binding = createSignedAccountContentBinding();
-        const owner = await db.account.create({ data: {
-            ...binding, contentPublicKey: Buffer.from(binding.contentPublicKey),
-            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig), encryptionMode: "e2ee",
-        } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: JSON.stringify({ t: "encrypted", c: "" }), encryptionMode: "e2ee",
         } });
-        const envelope = () => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-            recipientPublicKey: binding.contentPublicKey, randomBytes: length => tweetnacl.randomBytes(length) });
-        const replacement = new Uint8Array(envelope());
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id,
+            accountId: recipient.id, accessLevel: "view" } });
+        const { v: _version, ...previous } = await sealSessionGrantEnvelopeFixture(recipient.id, tweetnacl.randomBytes(32));
+        const { v: _replacementVersion, ...replacement } = await sealSessionGrantEnvelopeFixture(recipient.id, tweetnacl.randomBytes(32));
+        // Only somebody who holds the Session's key may hand it on.
+        const { v: _ownerVersion, ...held } = await sealSessionGrantEnvelopeFixture(owner.id, tweetnacl.randomBytes(32));
         await db.sessionDataKeyEnvelope.create({ data: {
-            sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey: Buffer.from(envelope()),
+            sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey: Buffer.from(held.encryptedDataKey, "base64"),
+            recipientContentPublicKeyFingerprint: held.recipientContentPublicKeyFingerprint ?? null,
+        } });
+        await db.sessionDataKeyEnvelope.create({ data: {
+            sessionId: session.id, recipientAccountId: recipient.id, encryptedDataKey: Buffer.from(previous.encryptedDataKey, "base64"),
+            recipientContentPublicKeyFingerprint: previous.recipientContentPublicKeyFingerprint ?? null,
         } });
         try {
             const result = await whileSessionParentIsHeld({
                 sessionId: session.id,
                 write: () => applySessionDataKeyEnvelopes({ actorAccountId: owner.id, sessionId: session.id, authentication,
-                    entries: [{ recipientAccountId: owner.id, encryptedDataKey: encodeBase64(replacement) }] }),
+                    entries: [{ recipientAccountId: recipient.id, ...replacement }] }),
                 probe: async peer => {
                     expect(await peer.$queryRaw`SELECT "recipientAccountId" FROM "SessionDataKeyEnvelope"
-                        WHERE "sessionId" = ${session.id} AND "recipientAccountId" = ${owner.id} FOR UPDATE NOWAIT`)
-                        .toEqual([{ recipientAccountId: owner.id }]);
+                        WHERE "sessionId" = ${session.id} AND "recipientAccountId" = ${recipient.id} FOR UPDATE NOWAIT`)
+                        .toEqual([{ recipientAccountId: recipient.id }]);
                 },
             });
             expect(result).toEqual({ ok: true, appliedCount: 1 });
             const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({
-                where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: owner.id } },
+                where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: recipient.id } },
             });
-            expect(new Uint8Array(stored.encryptedDataKey)).toEqual(replacement);
-            expect(await db.accountChange.count({ where: { accountId: owner.id, kind: "session", entityId: session.id } })).toBe(1);
+            expect(Buffer.from(stored.encryptedDataKey).toString("base64")).toBe(replacement.encryptedDataKey);
+            expect(await db.accountChange.count({ where: { accountId: recipient.id, kind: "session", entityId: session.id } })).toBe(1);
         } finally {
             await db.session.delete({ where: { id: session.id } });
-            await db.account.delete({ where: { id: owner.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, recipient.id] } } });
         }
     });
 });

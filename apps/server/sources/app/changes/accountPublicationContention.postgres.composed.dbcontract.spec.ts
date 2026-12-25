@@ -120,7 +120,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             artifactsRoutes(app);
             changesRoutes(app);
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-            const approvalStore = createCliApprovalsArtifactStore({ credentials: { token: 'fixture', encryption: null },
+            // The command line names its approvals after the Account in its token.
+            const fixtureToken = `e30.${Buffer.from(JSON.stringify({ sub: account.id })).toString('base64url')}.e30`;
+            const approvalStore = createCliApprovalsArtifactStore({ credentials: { token: fixtureToken, encryption: null },
                 serverId: 'home', serverHttpBaseUrl: origin, getAccountEncryptionMode: async () => 'plain' });
             const approvals = await runWithServerHttpBaseUrl(origin, async () => Promise.all(sessions.map(async session => {
                 const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,

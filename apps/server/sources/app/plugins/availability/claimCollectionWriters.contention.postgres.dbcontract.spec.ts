@@ -40,6 +40,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         vi.stubEnv("HAPPIER_DB_TX_RETRY_BASE_DELAY_MS", "0");
         vi.stubEnv("HAPPIER_DB_TX_RETRY_MAX_DELAY_MS", "0");
         vi.stubEnv("HAPPIER_DB_TX_RETRY_JITTER_FACTOR", "0");
+        // One holder, four waiting writers and the observer each keep a connection, on any machine size.
+        const url = new URL(supplied);
+        url.searchParams.set("connection_limit", "10");
+        process.env.DATABASE_URL = url.toString();
         initDbPostgres();
         await db.$connect();
         connected = true;
@@ -51,6 +55,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
             await db.pluginCollectionContract.deleteMany({ where: { pluginId: { in: pluginIds } } });
             await db.$disconnect();
         }
+        process.env.DATABASE_URL = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
         vi.unstubAllEnvs();
     });
 

@@ -11,7 +11,7 @@ import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandi
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { applyUsageGrantsInTx, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE } from "@/app/plans/usageGrants";
-import { db } from "@/storage/db";
+import { db, getDbProviderFromEnv } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -678,6 +678,9 @@ describe("Home billing mutations", () => {
     });
 
     it("completes both pages of a resumed bulk grant in its admitted UTC month", async () => {
+        const sqlite = getDbProviderFromEnv(process.env, "sqlite") === "sqlite";
+        const removeInterruption = () => sqlite ? db.$executeRaw`DROP TRIGGER IF EXISTS "interrupt_bulk_second_page"`
+            : db.$executeRaw`ALTER TABLE "UsageGrant" DROP CONSTRAINT IF EXISTS "interrupt_bulk_second_page"`;
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         const app = Fastify({ logger: false });
@@ -700,9 +703,11 @@ describe("Home billing mutations", () => {
             await db.account.createMany({ data: [...firstPage, lastOwner].map(id => ({
                 id, publicKey: id, plan: "plus", planSource: source, encryptionMode: "plain",
             })) });
-            await db.$executeRaw`CREATE TRIGGER "interrupt_bulk_second_page" BEFORE INSERT ON "UsageGrant"
+            if (sqlite) await db.$executeRaw`CREATE TRIGGER "interrupt_bulk_second_page" BEFORE INSERT ON "UsageGrant"
                 WHEN NEW."ownerId" = 'billing-bulk-month-z'
                 BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`;
+            else await db.$executeRaw`ALTER TABLE "UsageGrant" ADD CONSTRAINT "interrupt_bulk_second_page"
+                CHECK ("ownerId" <> 'billing-bulk-month-z')`;
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -716,7 +721,7 @@ describe("Home billing mutations", () => {
             expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length);
             expect(await db.usageGrantBatch.findUnique({ where: { id: batchId }, select: { cursor: true } }))
                 .toEqual({ cursor: firstPage.at(-1) });
-            await db.$executeRaw`DROP TRIGGER "interrupt_bulk_second_page"`;
+            await removeInterruption();
             vi.setSystemTime(new Date("2026-02-01T00:01:00Z"));
             const complete = await apply();
             expect(complete.statusCode, complete.body).toBe(200);
@@ -727,7 +732,7 @@ describe("Home billing mutations", () => {
             expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length + 1);
         } finally {
             vi.useRealTimers();
-            await db.$executeRaw`DROP TRIGGER IF EXISTS "interrupt_bulk_second_page"`;
+            await removeInterruption();
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = saved;

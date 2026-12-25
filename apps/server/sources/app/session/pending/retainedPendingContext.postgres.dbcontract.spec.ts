@@ -248,7 +248,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
         }
         expect(await enqueue(humanId)).toMatchObject({ ok: true });
         if (scenario === 'successor') {
-            expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false });
+            // A notice nobody can account for keeps its reason and never holds back a person's message.
+            expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: humanId } });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                sessionId: session.id, localId: quietId } } }))
+                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' });
             expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
             return;
         }

@@ -87,7 +87,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Selected Sessio
             await client.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
                 v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
             } } });
-            expect((await resolve(subjects)).value).toEqual({ v: 1, principals: [], creationDecision: null });
+            // The answer says which sign-in the Team asks for.
+            expect((await resolve(subjects)).value).toMatchObject({ v: 1, principals: [], creationDecision: null,
+                creationRefusal: { code: "session_access_authentication_required", teamId: team.id } });
             expect((await resolve(subjects, true)).value.principals).toHaveLength(121);
             await client.teamGroup.update({ where: { id: groups[0]!.id }, data: { archivedAt: new Date() } });
             const filtered = await resolve([
@@ -96,7 +98,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Selected Sessio
                 subjects[2]!, subjects[2]!,
             ], true);
             expect(filtered.value.principals).toEqual([{ kind: "group", teamId: team.id, groupId: groups[1]!.id,
-                name: groups[1]!.name, teamName: team.name }]);
+                name: { kind: "available", label: { content: { t: "plain", v: "Group 1" }, recipientEnvelope: null } }, teamName: team.name }]);
             // A selected set can exceed PostgreSQL's bind boundary. Missing IDs
             // exercise the real query shape without seeding an unrelated inventory.
             const beyondBindBoundary = await resolve([
