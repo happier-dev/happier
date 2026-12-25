@@ -1,11 +1,12 @@
 import axios from 'axios';
-import { x25519 } from '@noble/curves/ed25519';
 import { z } from 'zod/mini';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent,
     WorkBoardV1Schema, buildHomeHubArtifactIdV1, buildWorkBoardItemKeyV1, createActionExecutor, createWorkBoardV1 } from '@happier-dev/protocol';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { buildWidgetSurfaceArtifactIdV1 } from '@happier-dev/protocol/widgets';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -20,7 +21,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccoun
 const advertiseKindIndexing = () => vi.stubGlobal('fetch', async (url: unknown) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json({
-        features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {} });
+        features: { artifacts: { queryHints: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_board-home' } } });
     throw new Error(`unexpected_fetch:${path}`);
 });
 const coarseKindOf = (storedKind: string | undefined) => storedKind?.split(':')[1];
@@ -29,14 +30,16 @@ describe('CLI Board Actions through the Artifact owner', () => {
     it.each([['plain', false], ['plain', true], ['e2ee', false], ['e2ee', true]] as const)(
         'round-trips Board create/list/edit/delete through the existing %s Artifact codec (Home read unavailable: %s)', async (mode, initiallyUnavailable) => {
         advertiseKindIndexing();
-        const secret = new Uint8Array(32).fill(7);
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials = { token, encryption: mode === 'plain' ? null
-            : { type: 'dataKey' as const, machineKey: secret, publicKey: x25519.getPublicKey(secret) } };
+            : (await createEnrolledAccountFixture({ homeId: 'srv_board-home', accountId: 'owner' })).encryption };
+        const currentness = await createAccountSealCurrentnessFixture(credentials, 'srv_board-home');
         const privateRevisionMetadata = {
             provenance: z.optional(z.nullable(z.string())),
             provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
             kind: z.optional(z.string()),
+            updateOperationId: z.optional(z.string()),
+            expectedOwnerContentPublicKeyFingerprint: z.optional(z.string()),
         };
         const createSchema = z.strictObject({ id: z.string(), header: z.string(), body: z.string(), dataEncryptionKey: z.string(),
             ...privateRevisionMetadata });
@@ -55,6 +58,7 @@ describe('CLI Board Actions through the Artifact owner', () => {
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             expect(new URL(url).origin).toBe('https://board-home.test');
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
