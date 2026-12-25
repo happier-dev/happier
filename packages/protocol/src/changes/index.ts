@@ -658,15 +658,15 @@ export function readSessionRetainedTranscriptRevisionV1(
 
 /**
  * Whether a transcript row was revised after `afterCursor`. Session coalescing replaces a revision
- * hint with a later append hint but retains the revision's own Account cursor, so a reader that
- * consumed the revision sees a plain append. Other kinds keep no such fact and stay conservative.
+ * hint with a later append, metadata or lifecycle hint but retains the revision's own Account
+ * cursor, so a reader that consumed the revision sees only the later write and one that did not
+ * still learns of it. Other kinds keep no such fact and stay conservative.
  */
 export function readSessionTranscriptRevisedV1(
   change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
 ): boolean {
-  if (!readSessionTranscriptChangeHintV1(change)) return false;
-  const record = change.hint as Record<string, unknown>;
-  if (change.kind !== 'session' || typeof record.lastMessageSeq !== 'number') return true;
+  if (readSessionTranscriptChangeHintV1(change)
+    && (change.kind !== 'session' || typeof (change.hint as Record<string, unknown>).lastMessageSeq !== 'number')) return true;
   return readSessionRetainedTranscriptRevisionV1(change, afterCursor);
 }
 

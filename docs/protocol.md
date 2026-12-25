@@ -381,7 +381,8 @@ Session coalescing replaces a revision hint with a later append hint, so the
 coalesced row also retains the revision's own Account cursor as
 `transcriptRevisedAtCursor` (server-written; a writer cannot supply it).
 `readSessionTranscriptRevisedV1(change, after)` reports a revision only when
-the row is itself a revision or that cursor lies above `after`. The daemon
+the row is itself a revision or that cursor lies above `after`, also when a
+later metadata or lifecycle write left no Message hint. The daemon
 hands only such rows to the Memory revision reader; a plain append reaches
 Memory through its Session change and pushed transcript seq. Share rows carry
 no such fact and stay conservative.

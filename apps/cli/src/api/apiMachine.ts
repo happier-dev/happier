@@ -8613,12 +8613,14 @@ export class ApiMachineClient {
                             signal.throwIfAborted();
                         }
                     }
-                    const transcript = readSessionTranscriptChangeHintV1(change);
-                    if (!transcript || !sessionId || removedSessionIds.has(sessionId)) continue;
+                    if (!sessionId || removedSessionIds.has(sessionId)) continue;
                     // A plain append reaches Memory through its Session change (pushed
                     // transcript seq). Only a row revision since this read invalidates
-                    // retained rows; coalescing keeps that revision's own cursor.
+                    // retained rows; coalescing keeps that revision's own cursor, also
+                    // when a later metadata or lifecycle write no longer names a row.
                     if (!readSessionTranscriptRevisedV1(change, after)) continue;
+                    const transcript = readSessionTranscriptChangeHintV1(change)
+                        ?? { seq: readSessionMemoryPushedFactsV1(change, after).transcriptSeq ?? 0 };
                     signal.throwIfAborted();
                     for (const listener of this.sessionTranscriptRevisionListeners) {
                         await listener({ sessionId, ...transcript, cursor: change.cursor });

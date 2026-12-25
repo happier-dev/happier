@@ -5060,14 +5060,23 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                     { cursor: 13, kind: 'session', entityId: 'session-coalesced', changedAt: 3,
                         hint: { lastMessageSeq: 9, transcriptRevisedAtCursor: 11 } },
                     { cursor: 14, kind: 'session', entityId: 'session-appended', changedAt: 4,
-                        hint: { lastMessageSeq: 4 } }], nextCursor: 14,
-                sessionAccessWitness: { v: 1, throughCursor: 14,
+                        hint: { lastMessageSeq: 4 } },
+                    // The answer grew at 15, then the end of its turn replaced the note that named it.
+                    { cursor: 16, kind: 'session', entityId: 'session-ended', changedAt: 5,
+                        hint: { metadataVersion: 2, transcriptSeq: 6, transcriptRevisedAtCursor: 15 } },
+                    // Its last growth was read before this page.
+                    { cursor: 17, kind: 'session', entityId: 'session-renamed', changedAt: 6,
+                        hint: { metadataVersion: 3, transcriptSeq: 2, transcriptRevisedAtCursor: 1 } }], nextCursor: 17,
+                sessionAccessWitness: { v: 1, throughCursor: 17,
                     entries: [{ sessionId: 'session-edited', cursor: 12, status: 'available' },
                         { sessionId: 'session-coalesced', cursor: 13, status: 'available' },
-                        { sessionId: 'session-appended', cursor: 14, status: 'available' }] },
+                        { sessionId: 'session-appended', cursor: 14, status: 'available' },
+                        { sessionId: 'session-ended', cursor: 16, status: 'available' },
+                        { sessionId: 'session-renamed', cursor: 17, status: 'available' }] },
             } };
             throw new Error(`unexpected url: ${url}`);
         });
+        readAccountChangesCursor.mockResolvedValue(10);
         const order: string[] = [];
         const revisions: unknown[] = [];
         writeAccountChangesCursor.mockClear();
@@ -5082,8 +5091,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await (client as unknown as { syncChangesOnConnect: (opts: { reason: 'live' }) => Promise<void> })
                 .syncChangesOnConnect({ reason: 'live' });
             expect(revisions).toEqual([{ sessionId: 'session-edited', seq: 8, messageId: 'message-edited', cursor: 12 },
-                { sessionId: 'session-coalesced', seq: 9, cursor: 13 }]);
-            expect(order).toEqual(['revision', 'revision', 'cursor']);
+                { sessionId: 'session-coalesced', seq: 9, cursor: 13 },
+                { sessionId: 'session-ended', seq: 6, cursor: 16 }]);
+            expect(order).toEqual(['revision', 'revision', 'revision', 'cursor']);
         } finally { dispose(); await client.shutdown(); }
     });
 
