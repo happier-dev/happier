@@ -21,9 +21,12 @@ describe('selected Profile environment at daemon launch', () => {
   const cases = [
     { name: 'a legacy value', stored: legacy, allowed: true },
     { name: 'a V2 value', stored: { ...slim, extraEnvironmentVariables: [endpoint] }, allowed: false },
+    // A saved secret may use an Agent's own name; a picked account or Provider replaces it (resolveSpawnChildEnvironment).
     { name: 'a V2 secret requirement', stored: { ...slim, envVarRequirements: [
       { name: reservedName, kind: 'secret', required: false },
-    ] }, allowed: false },
+    ] }, allowed: true },
+    { name: 'a V2 value beside a secret requirement of that name', stored: { ...slim, extraEnvironmentVariables: [endpoint],
+      envVarRequirements: [{ name: reservedName, kind: 'secret', required: false }] }, allowed: false },
     { name: 'a V2 config requirement', stored: { ...slim, envVarRequirements: [
       { name: reservedName, kind: 'config', required: false },
     ] }, allowed: false },
