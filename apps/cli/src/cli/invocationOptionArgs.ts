@@ -1,5 +1,5 @@
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-key';
 import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import { argvBeforeOptionTerminator } from './processArgs';
 

@@ -19,7 +19,6 @@ import { readStartedByArg } from '@/cli/readStartedByArg';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { applyDaemonAutostartEnvForInvocation, shouldEnsureDaemonForInvocation } from '@/daemon/daemonAutostartPolicy';
-import { OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
 import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
@@ -149,6 +148,8 @@ async function rejectTmuxInvocation(args: readonly string[], message: string): P
 async function reportInvalidGlobalArguments(args: readonly string[], error: unknown): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
   if (wantsJson(args)) {
+    // Only a refusal reads the policy owner; every command loads this file.
+    const { OrganizationPolicyActionError } = await import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1');
     await printJsonEnvelope(
       {
         ok: false,

@@ -3,7 +3,6 @@ import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol
 import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -1128,6 +1127,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const poolsRead = settleRead(Promise.resolve(profileRead).then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
             if (!result) return [];
             if (!result.ok) throw result.error;
+            const { projectUsagePoolRoster } = await import('@happier-dev/protocol/usage/resolveUsagePageAggregation');
             const groups = result.value.connectedAccountGroupsV4.map(group => {
               const roster = projectUsagePoolRoster(group.members);
               return {

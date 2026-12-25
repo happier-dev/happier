@@ -1,4 +1,4 @@
-import { normalizePluginAccountCollectionMigrationRuntimeProjection as normalizeAccountMigrations, normalizePluginDaemonDatabaseRuntimeProjection as normalizeDaemonDatabases } from '@happier-dev/cli-common/plugins/registration';
+import { normalizePluginAccountCollectionMigrationRuntimeProjection as normalizeAccountMigrations, normalizePluginDaemonDatabaseRuntimeProjection as normalizeDaemonDatabases } from '@happier-dev/cli-common/plugins/registration/authoringProjections';
 import type { PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
 import type { DaemonDatabaseMigration, DaemonDatabaseIncumbentQueryFixture, DaemonDatabaseRetentionCallback } from '@happier-dev/plugin-sdk/storage';
 
