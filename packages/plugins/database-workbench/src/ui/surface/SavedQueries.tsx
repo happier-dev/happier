@@ -24,6 +24,7 @@ import {
   projectPluginActionControlExecutionV1,
   projectPluginActionRejectionV1,
   usePluginHostApi,
+  usePluginHostReadiness,
   usePluginSurfaceActivity,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
@@ -640,7 +641,8 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     const page = await listSavedQueries(host, selection, signal);
     return { ...page, queries: latestSavedQueries(page.queries) };
   }), [host, selection]);
-  const snapshot = useResource(resource, { demand: enabled });
+  const { revision: readmissionRevision } = usePluginHostReadiness();
+  const snapshot = useResource(resource, { demand: enabled, readmissionRevision });
   const pending = React.useRef<AbortController | null>(null);
   const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
   const cancelMore = React.useCallback(() => {

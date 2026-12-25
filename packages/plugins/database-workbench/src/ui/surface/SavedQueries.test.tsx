@@ -1341,6 +1341,32 @@ describe('saved queries in the Databases catalogue', () => {
     expect(executeAction).toHaveBeenCalledTimes(1);
   });
 
+  it('reads a list that failed while the computer was away again when the computer comes back', async () => {
+    let away = true;
+    const executeAction = vi.fn(async () => {
+      if (away) throw new PluginError({ code: 'database_target_unavailable' });
+      return { queries: [] };
+    });
+    const surface = defineUiSurface(() => <span>{useSavedQueryList().status}</span>);
+    const mount = (machineExecutionReady: boolean) => ({ ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }), machineExecutionReady });
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'returning-saved-query-list', mountNonce: 'returning-saved-query-list' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => surface(context),
+      surfaceContext: mount(false),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { executeAction },
+    });
+    cleanups.push(() => page.dispose());
+    await settle();
+    expect(await page.getByText('unavailable')).toBeTruthy();
+    away = false;
+    await act(async () => page.updateSurface(mount(true)));
+    await settle();
+    expect(await page.getByText('ready')).toBeTruthy();
+  });
+
   it('lets the rail advance using only its connection’s saved-query pages', async () => {
     const calls: unknown[] = [];
     const query = {
