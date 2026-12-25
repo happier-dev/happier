@@ -322,7 +322,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         }
                         if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers, invocation.signal));
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs, invocation.signal);
-                        return JSON.stringify('window' in page ? { ...page, coverage: await admission.runtime.ingest.readCoverage(admission.partition) } : page);
+                        return JSON.stringify('window' in page ? { ...page,
+                            coverage: await admission.runtime.ingest.readCoverage(admission.partition, page.window?.since) } : page);
                     },
                     observe(callback) {
                         invalidate = callback;

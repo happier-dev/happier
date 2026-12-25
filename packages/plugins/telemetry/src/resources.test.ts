@@ -383,6 +383,9 @@ describe('capture demanded Resource through real public Actions', () => {
                 });
                 expect(fixture.queryRows).toHaveLength(queryCount + 2);
                 expect(admitTelemetryRead).toHaveBeenCalledTimes(kind === 'environment' ? 1 : 0);
+                // Once the window has moved past the gap, its rows are complete again.
+                vi.setSystemTime(1_151);
+                expect(await read()).toMatchObject({ window: { since: 1_051 }, coverage: { lostObservations: 0, reason: null } });
                 await observation.dispose(); await producer.dispose();
                 await lease.runtime.store.write([log('after-close', 1_040)]);
                 expect(snapshots).toHaveLength(2);
