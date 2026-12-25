@@ -65,7 +65,7 @@ const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.support
 const selectFirstRing = (entry: AccountPlanEntry) => shouldEnableSupporterRingForPurchase(entry.data);
 const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
 
-function hasHostedCheckout(offer: SupporterOfferV1, interval: Interval): boolean {
+export function hasHostedCheckout(offer: SupporterOfferV1, interval: Interval): boolean {
     return offer.accountCheckoutAvailable?.[interval] ?? Boolean(offer.checkoutUrls?.[interval]);
 }
 

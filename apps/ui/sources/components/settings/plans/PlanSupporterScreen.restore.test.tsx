@@ -239,7 +239,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         let restored = false;
         homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: restored ? {
-            ...freeWithStoreOffer(), supporterKind: 'supporter_once',
+            ...freeWithStoreOffer(),
             supporter: { active: true, number: 44, since: Date.now(), recurringSince: null },
         } : freeWithStoreOffer() }) });
         homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
@@ -286,7 +286,8 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         storeSdk.restorePurchases.mockResolvedValue({
             ...restoredCustomer, originalAppUserId: accountId, activeSubscriptions: ['plus.ios'], entitlements: { all: { plus: { isActive: true, identifier: 'plus' } } },
         });
-        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: { ...free, plan } }) });
+        let supporter: AccountPlanResponseV1['supporter'] = free.supporter;
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: { ...free, plan, supporter } }) });
         homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
         const actions = createDefaultActionExecutor();
         const restore = () => actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, { surface: 'ui', serverId, expectedAccountId: accountId });
@@ -300,6 +301,18 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
             plan = monthlyStorePlan;
             expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
+
+            // The one-time Supporter pack has no plan: the Store and the Home each have to call it active.
+            plan = null;
+            const activePack = { active: true, since: 1000, number: 44, recurringSince: null };
+            const packInStore = (isActive: boolean) => storeSdk.restorePurchases.mockResolvedValue({ ...restoredCustomer,
+                originalAppUserId: accountId, entitlements: { all: { supporter: { isActive, identifier: 'supporter' } } } });
+            packInStore(true);
+            expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
+            supporter = activePack;
+            expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
+            packInStore(false);
+            expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
         } finally {
             binding.dispose();
             await homes.reset();

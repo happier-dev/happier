@@ -1699,6 +1699,28 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
+    it.each(["fresh", "left by an erased Account"])("a paid code replaces the code of a checkout nobody paid (%s)", async (origin) => {
+        const app = await buildApp(BASE_ENV, createFakePolar().fetchImpl);
+        const [buyer, erased] = [await createAccountWithSessions(0), await createAccountWithSessions(0)];
+        const number = origin === "fresh" ? 905 : 906;
+        const unpaid = `abcdefabcdefabcdefabcdefabcde${number}`;
+        const paid = `bbcdefabcdefabcdefabcdefabcde${number}`;
+        const facts = { number, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null };
+        const put = (accountId: string, payload: object) => app.inject({
+            method: "PUT", url: "/v1/account/supporter", headers: { "x-test-user-id": accountId }, payload,
+        });
+        if (origin !== "fresh") {
+            expect((await put(erased.accountId, { code: paid, facts })).statusCode).toBe(200);
+            await inTx((tx) => eraseAccountSupporterProfileInTx(tx, erased.accountId));
+        }
+        expect((await put(buyer.accountId, { code: unpaid })).statusCode).toBe(200);
+        const applied = await put(buyer.accountId, { code: paid, facts });
+        expect(applied.statusCode).toBe(200);
+        expect(await db.supporterRecord.findMany({ where: { code: { in: [unpaid, paid] } }, select: { code: true, accountId: true, number: true } }))
+            .toEqual([{ code: paid, accountId: buyer.accountId, number }]);
+        await app.close();
+    });
+
     it("a self-hosted server lets a new Account claim the code an erased Account left, and refuses a code another Account holds", async () => {
         const polar = createFakePolar();
         const app = await buildApp(BASE_ENV, polar.fetchImpl);

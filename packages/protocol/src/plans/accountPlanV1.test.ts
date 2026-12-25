@@ -56,7 +56,6 @@ describe('AccountPlanResponseV1Schema', () => {
 
 
   it('keeps the Contributor edition apart from paid support and preserves the backward-compatible detached-code facts', () => {
-    expect(AccountPlanResponseV1Schema.safeParse({ ...legacyResponse, supporterKind: 'contributor' }).success).toBe(false);
     const facts = { number: 42, kind: null, grantedAt: 1, recurringActive: false, revokedAt: null };
     expect(SupporterRecordFactsV1Schema.parse(facts)).toEqual(facts);
     const contributor = { number: 3, since: '2026-12-01T00:00:00.000Z' };

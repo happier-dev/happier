@@ -61,6 +61,7 @@ describe('PasteSupporterCodeModal', () => {
             lookups.push(code);
             return code === CODE ? { body: facts } : { body: { error: 'not_found' }, status: 404 };
         } });
+        homes.answer(serverId, 'GET /v1/account/supporter', { body: { record: null } });
         homes.answer(serverId, 'PUT /v1/account/supporter', { select: input => {
             stored.push(input);
             return { body: { record: { ...facts, code: CODE } } };

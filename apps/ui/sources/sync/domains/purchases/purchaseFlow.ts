@@ -477,7 +477,7 @@ export async function restoreStorePurchases(accountId: string, transport?: Purch
     const entitlements = restored.entitlements.all;
     const planRestored = data.plan && isCurrentNativeStorePlan(data.plan) && entitlements[data.plan.id]?.isActive === true;
     const supporterRestored = data.supporter.active && data.supporter.number !== null
-        && data.supporterKind === 'supporter_once' && entitlements.supporter?.isActive === true;
+        && entitlements.supporter?.isActive === true;
     return planRestored || supporterRestored ? { restored: true as const } : { restored: false as const };
 }
 
@@ -542,6 +542,17 @@ export async function applySupporterCode(input: string): Promise<SupporterCodeAp
         if (!facts) return 'not_found';
         // A refunded purchase never joins the Account, so it can't block a later code.
         if (supporterCodeStatusOf(facts) === 'revoked') return 'revoked';
+        // The Home lets this code replace one without a number, so a payment it has not heard of yet settles first.
+        const own = (await fetchAccountSupporter()).record;
+        if (own && own.number === null && own.code !== parsed.data) {
+            const ownFacts = await postSupporterLookup(HAPPIER_CLOUD_ORIGIN, own.code);
+            if (ownFacts && supporterCodeStatusOf(ownFacts) === 'applied') {
+                if (!currentness.isCurrent()) return 'failed';
+                await putAccountSupporter({ code: own.code, facts: ownFacts });
+                if (currentness.isCurrent()) await refreshAccountPlan();
+                return 'conflict';
+            }
+        }
         if (!currentness.isCurrent()) return 'failed';
         await putAccountSupporter({ code: parsed.data, facts });
     } catch (error) {

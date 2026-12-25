@@ -340,6 +340,15 @@ describe('purchaseFlow', () => {
         expect(await applySupporterCode(CODE.toUpperCase())).toBe('applied');
     });
 
+    it('keeps the code of a payment this Home has not heard of yet when another code is pasted', async () => {
+        await upsertAndActivateServer({ serverUrl: 'http://self.example.test' });
+        const own = 'cd34'.repeat(8);
+        supporterRecord = { code: own, number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
+        const stored = () => calls.filter((call) => call.method === 'PUT').map((call) => JSON.parse(call.body ?? '{}'));
+        expect(await applySupporterCode(CODE)).toBe('conflict');
+        expect(stored()).toEqual([{ code: own, facts }]);
+    });
+
     it.each([
         ['supporter_record_conflict', 'planSurface.codeConflict'],
         ['supporter_code_in_use', 'planSurface.codeInUse'],

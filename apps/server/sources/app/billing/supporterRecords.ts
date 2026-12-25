@@ -203,8 +203,13 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     code: string;
     facts: SupporterRecordFactsV1 | null;
 }>): Promise<Readonly<{ changed: boolean; lostSupporterGrant?: true; record: SupporterRecordRow }> | "conflict"> {
-    const existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
-    if (existing && existing.code !== params.code) return "conflict";
+    let existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
+    if (existing && existing.code !== params.code) {
+        // Opening a checkout already stores a code. When nobody paid it, it must not keep a paid one out.
+        if (existing.number !== null || params.facts?.kind == null || params.facts.number === null) return "conflict";
+        await tx.supporterRecord.delete({ where: { id: existing.id }, select: { id: true } });
+        existing = null;
+    }
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
     if (!params.facts && existing) return { changed: false, record: existing };
     // Paid support always has a kind. 0.2's first Contributor grants took a Supporter number without one.

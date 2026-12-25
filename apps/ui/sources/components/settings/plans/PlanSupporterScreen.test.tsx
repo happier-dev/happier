@@ -1260,7 +1260,8 @@ describe('PlanSupporterScreen', () => {
         Platform.OS = os;
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const cloud = freeOnCloud([plus]);
-        cloud.offers = { ...cloud.offers!, supporter: { ...cloud.offers!.supporter!, checkoutUrls: { monthly: 'https://buy.example.test/m', once: 'https://buy.example.test/o' } } };
+        // A Home that bills Accounts makes the checkout itself and publishes no fixed link.
+        cloud.offers = { ...cloud.offers!, supporter: { ...cloud.offers!.supporter!, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: false, once: true } } };
         await bindOfferAccount();
         respond = () => Response.json(cloud);
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);

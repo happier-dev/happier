@@ -11,6 +11,7 @@ import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, Bil
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
@@ -587,7 +588,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // The Company / Self-Hosted Server Supporter Pass is the Supporter Pack bought once at Happier Cloud's catalog price,
     // through the same hosted once checkout; App Store and Play builds never offer it (PlanAddOns, Guideline 3.1.1).
     const companyPassPrice = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.companySupporterPass;
-    const companyPass = supporterOffer && supportsHostedCheckout() && supporterOffer.checkoutUrls?.once
+    const companyPass = supporterOffer && supportsHostedCheckout() && hasHostedCheckout(supporterOffer, 'once')
         && supporterOffer.currency === companyPassPrice.currency
         ? {
             amount: formatMinorAmount(companyPassPrice.amountMinor, companyPassPrice.currency),
