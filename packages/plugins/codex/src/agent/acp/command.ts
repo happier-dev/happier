@@ -1,7 +1,7 @@
 import { resolveManagedDependencyCommand } from '@happier-dev/plugin-sdk/managed-services/native';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from '../installables/definition.js';
 import { codexNativeUpstreamConfigOverrides } from '../providerBinding/runtimeConfig.js';
-import { buildCodexUserMcpServerDisableOverrides } from '../runtime/appServer/config/overrides.js';
+import { buildCodexShellSessionOverrides, buildCodexUserMcpServerDisableOverrides } from '../runtime/appServer/config/overrides.js';
 import { resolveCodexTerminalPermissionPolicy } from '../runtime/terminal/permissionPolicy.js';
 
 export type CodexAcpSpawnSpec = { command: string; args: string[] };
@@ -23,7 +23,7 @@ function appendConfigOverridesArgs(
   opts: ResolveCodexAcpSpawnOptions,
 ): CodexAcpSpawnSpec {
   const env = opts.env ?? process.env;
-  const args = [...[...buildCodexUserMcpServerDisableOverrides(env), ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
+  const args = [...[...buildCodexUserMcpServerDisableOverrides(env), ...buildCodexShellSessionOverrides(env), ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
   return { command: spec.command, args };
 }
 

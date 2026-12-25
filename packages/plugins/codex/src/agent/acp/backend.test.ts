@@ -86,11 +86,12 @@ describe('buildCodexNativeAcpRuntimeOptions', () => {
         '[mcp_servers.own-remote]', 'url = "https://mcp.example.test"',
       ].join('\n'));
       const options = buildCodexNativeAcpRuntimeOptions({ kind: 'create', sessionId: 'own-mcp', cwd: '/workspace',
-        launchEnvironment: { values: { CODEX_HOME: codexHome }, unset: [] },
+        launchEnvironment: { values: { CODEX_HOME: codexHome, HAPPIER_SESSION_MCP_CONTEXT_FILE: '/session/context.json' }, unset: [] },
         mcpServers: { docs: { command: 'docs' } } });
 
       expect(options.transport.args).toEqual(expect.arrayContaining([
         'mcp_servers.own-notes.enabled=false', 'mcp_servers.own-remote.enabled=false',
+        'shell_environment_policy.set.HAPPIER_SESSION_MCP_CONTEXT_FILE="/session/context.json"',
       ]));
       expect(options.definition?.mcp.policy).toBe('pass_through');
     } finally { await rm(codexHome, { recursive: true, force: true }); }

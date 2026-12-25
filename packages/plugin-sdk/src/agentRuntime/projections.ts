@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from './sessionIdentity.js';
-export { agentSessionMcpStreamableHttp } from './session.js';
+export { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, agentSessionMcpStreamableHttp } from './session.js';
 export { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 export { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 export { tailLiveToolOutput } from '@happier-dev/protocol/activity/liveToolOutput';

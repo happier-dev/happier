@@ -67,6 +67,9 @@ export type AgentLaunchEnvironment = Readonly<{
   unset: readonly string[];
 }>;
 
+/** Names the Agent's own Session to a `happier` command in the Agent's shell. A path, never a key. */
+export const AGENT_SESSION_MCP_CONTEXT_FILE_ENV = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
+
 /** Private launch data is excluded from MCP configs serialized for other Agent transports. */
 export const agentSessionMcpStreamableHttp = Symbol.for('happier.agentSessionMcpStreamableHttp');
 

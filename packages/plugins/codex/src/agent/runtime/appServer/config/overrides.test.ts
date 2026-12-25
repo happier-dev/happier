@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
-import { buildCodexAppServerConfigOverrides, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
+import { buildCodexAppServerConfigOverrides, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
 
 function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
     const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
@@ -33,6 +33,42 @@ it('switches the user MCP servers off in a form that a Codex without them accept
     } finally {
         await rm(codexHome, { recursive: true, force: true });
     }
+});
+
+describe("the Session's name in the Agent's shell", () => {
+    const contextFile = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
+    const withConfig = async (config: string, check: (env: Record<string, string>) => void) => {
+        const codexHome = await mkdtemp(join(tmpdir(), 'codex-shell-policy-'));
+        try {
+            await writeFile(join(codexHome, 'config.toml'), config);
+            check({ CODEX_HOME: codexHome, [contextFile]: '/session/context.json', HAPPIER_SESSION_MCP_BEARER: 'key' });
+        } finally {
+            await rm(codexHome, { recursive: true, force: true });
+        }
+    };
+
+    it("reaches it whatever the person's own shell policy inherits", async () => {
+        await withConfig('[shell_environment_policy]\ninherit = "core"\n', env => {
+            const config = { [`shell_environment_policy.set.${contextFile}`]: '/session/context.json' };
+            expect(buildCodexShellSessionConfig(env)).toEqual(config);
+            expect(buildCodexAppServerConfigOverrides({}, { processEnv: env }).processConfig).toMatchObject(config);
+        });
+    });
+
+    it("joins the person's own list of allowed names, which would remove it otherwise", async () => {
+        await withConfig('[shell_environment_policy]\ninclude_only = ["PATH", "HOME"]\n', env => {
+            expect(buildCodexShellSessionConfig(env)).toEqual({
+                [`shell_environment_policy.set.${contextFile}`]: '/session/context.json',
+                'shell_environment_policy.include_only': ['PATH', 'HOME', contextFile],
+            });
+        });
+    });
+
+    it('leaves the policy alone outside a Session', async () => {
+        await withConfig('[shell_environment_policy]\ninclude_only = ["PATH"]\n', ({ CODEX_HOME }) => {
+            expect(buildCodexShellSessionConfig({ CODEX_HOME })).toEqual({});
+        });
+    });
 });
 
 describe('buildCodexAppServerConfigOverrides', () => {

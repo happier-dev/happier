@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/mini';
+import type { AGENT_SESSION_MCP_CONTEXT_FILE_ENV } from '@happier-dev/plugin-sdk/agents/runtime';
 
-export const SESSION_MCP_CONTEXT_FILE_ENV = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
+/** The SDK declares the name for the plugins; repeated here so that every `happier` start stays free of the SDK. */
+export const SESSION_MCP_CONTEXT_FILE_ENV: typeof AGENT_SESSION_MCP_CONTEXT_FILE_ENV = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
 
 /** Detection selects transport only. The Session MCP owner decides authority. */
 export function hasSessionMcpContext(): boolean {

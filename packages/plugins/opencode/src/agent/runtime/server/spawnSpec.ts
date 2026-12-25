@@ -1,5 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
-import { isWindowsSystemEnvKey, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, isWindowsSystemEnvKey, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
 import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 
@@ -26,7 +26,8 @@ import {
  * The host replaces rather than merges the child environment, so this list is
  * the whole inheritance. `PATH` is the command lookup the host composed for
  * this Session's native launch; without it the server's shell tool cannot find
- * ordinary commands.
+ * ordinary commands. The Session's context file tells a `happier` command in
+ * that shell which Session it belongs to.
  *
  * `XDG_DATA_HOME` and `OPENCODE_DB` are deliberately absent and must stay
  * absent: OpenCode resolves its data root as
@@ -45,6 +46,7 @@ export const OPENCODE_CHILD_LAUNCH_ENV_KEYS = Object.freeze([
   ...OPENCODE_PROVIDER_OWNED_ENV_KEYS,
   'PATH',
   'XDG_CONFIG_HOME',
+  AGENT_SESSION_MCP_CONTEXT_FILE_ENV,
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 ] as const);
 

@@ -24,23 +24,34 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function readCodexMcpConfig(env: Readonly<Record<string, string | undefined>>, path = join(resolveCodexHome(env), 'config.toml')): Readonly<{
+function readCodexConfig(env: Readonly<Record<string, string | undefined>>, path = join(resolveCodexHome(env), 'config.toml')): Readonly<{
     path: string;
-    entries: Readonly<Record<string, unknown>>;
+    config: Readonly<Record<string, unknown>>;
     warnings: ReadonlyArray<McpDiscoveryWarningV1>;
 }> {
-    if (!existsSync(path)) return { path, entries: {}, warnings: [] };
+    if (!existsSync(path)) return { path, config: {}, warnings: [] };
     let text: string;
     try {
         text = readFileSync(path, 'utf8');
     } catch {
-        return { path, entries: {}, warnings: [{ provider: 'codex', code: 'read_failed', path }] };
+        return { path, config: {}, warnings: [{ provider: 'codex', code: 'read_failed', path }] };
     }
     try {
-        return { path, entries: readRecord(parseToml(text).mcp_servers) ?? {}, warnings: [] };
+        return { path, config: parseToml(text), warnings: [] };
     } catch {
-        return { path, entries: {}, warnings: [{ provider: 'codex', code: 'parse_failed', path }] };
+        return { path, config: {}, warnings: [{ provider: 'codex', code: 'parse_failed', path }] };
     }
+}
+
+function readCodexMcpConfig(env: Readonly<Record<string, string | undefined>>, path?: string) {
+    const { config, ...rest } = readCodexConfig(env, path);
+    return { ...rest, entries: readRecord(config.mcp_servers) ?? {} };
+}
+
+/** The names a person's Codex config lets its shell commands see; empty when it doesn't limit them. */
+export function readCodexShellIncludeOnlyFromConfigToml(env: Readonly<Record<string, string | undefined>>): readonly string[] {
+    const names = readRecord(readCodexConfig(env).config.shell_environment_policy)?.include_only;
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
 }
 
 /** The servers the user's Codex config declares, as quoted TOML keys with the transport each one uses. */

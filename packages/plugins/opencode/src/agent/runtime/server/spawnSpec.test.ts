@@ -34,6 +34,11 @@ describe('buildOpenCodeManagedServerSpawnSpec launch environment', () => {
     for (const key of OPENCODE_DATA_ROOT_OVERRIDE_ENV_KEYS) expect(env).not.toHaveProperty(key);
   });
 
+  it("tells the Agent's shell which Session it belongs to", () => {
+    expect(launchEnvironment({ HAPPIER_SESSION_MCP_CONTEXT_FILE: '/session/context.json', HAPPIER_SESSION_MCP_BEARER: 'key' }))
+      .toEqual({ HAPPIER_SESSION_MCP_CONTEXT_FILE: '/session/context.json', OPENCODE_PERMISSION: expect.any(String) });
+  });
+
   it('keeps the Windows system folders, temp folders and command lookup in their Windows spelling', () => {
     // Platform boundary: Windows environment names are case-insensitive.
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

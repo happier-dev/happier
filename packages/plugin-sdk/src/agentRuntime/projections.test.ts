@@ -322,6 +322,7 @@ function namedExportsFromSpecifier(
 // Settled canonical projections absent from the historical finalProjection fixture.
 // Direct symbol identity and private-export guards below remain authoritative.
 const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
+  'AGENT_SESSION_MCP_CONTEXT_FILE_ENV',
   'AgentConversationOpener',
   'AgentHistoricalSourceTranscriptEvent',
   'AgentSourceTranscriptObservation',
@@ -343,6 +344,7 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'readLegacyCodexRuntimeHandle',
   'readNonBlankOpaqueIdentifier',
   'sessionRuntimeScheduledWakesEqual',
+  'tailLiveToolOutput',
   'AgentAccountSettingsContributionV1',
   'AgentSessionCloudLaunchV1',
   'AgentSessionCompactionCapability',

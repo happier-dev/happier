@@ -1,4 +1,4 @@
-import { agentSessionMcpStreamableHttp, listHappierToolAutoApprovedNamesV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, agentSessionMcpStreamableHttp, listHappierToolAutoApprovedNamesV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionConfigurationSnapshot, AgentSessionMcpLaunchConfig, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -7,7 +7,7 @@ import {
     isFirstPartyHappierMcpBridgeServerName,
 } from '../../../mcp/serverKeys.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
-import { readCodexMcpServerKeysFromConfigToml } from '../../../mcp/configServers.js';
+import { readCodexMcpServerKeysFromConfigToml, readCodexShellIncludeOnlyFromConfigToml } from '../../../mcp/configServers.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
 export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
@@ -138,6 +138,25 @@ export function buildCodexUserMcpServerDisableOverrides(env: Readonly<Record<str
     return serializeTomlConfigEntries(buildCodexUserMcpServerDisableConfig(env));
 }
 
+/**
+ * Codex hands its shell commands only what the person's `shell_environment_policy` lets through. The Session's
+ * name must pass, because a `happier` command there belongs to the Agent. `include_only` filters `set` as well.
+ */
+export function buildCodexShellSessionConfig(env: Readonly<Record<string, string | undefined>>): Record<string, JsonValue> {
+    const contextFile = env[AGENT_SESSION_MCP_CONTEXT_FILE_ENV];
+    if (!contextFile) return {};
+    const includeOnly = readCodexShellIncludeOnlyFromConfigToml(env);
+    return {
+        [`shell_environment_policy.set.${AGENT_SESSION_MCP_CONTEXT_FILE_ENV}`]: contextFile,
+        ...(includeOnly.length ? { 'shell_environment_policy.include_only': [...includeOnly, AGENT_SESSION_MCP_CONTEXT_FILE_ENV] } : {}),
+    };
+}
+
+/** {@link buildCodexShellSessionConfig} as command-line overrides. */
+export function buildCodexShellSessionOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
+    return serializeTomlConfigEntries(buildCodexShellSessionConfig(env));
+}
+
 export function assignInjectedServerKeys(serverNames: readonly string[]): Map<string, string> {
     const assigned = new Map<string, string>();
     const usedKeys = new Set<string>();
@@ -186,7 +205,10 @@ export function buildCodexAppServerConfigOverrides(
 }> {
     const serverNames = listCodexAppServerMcpServerNames(mcpServers, options);
     const injectedKeys = assignInjectedServerKeys(serverNames);
-    const processConfig: Record<string, JsonValue> = buildCodexUnlistedToolConfigRecord(options);
+    const processConfig: Record<string, JsonValue> = {
+        ...buildCodexUnlistedToolConfigRecord(options),
+        ...buildCodexShellSessionConfig(options.processEnv ?? {}),
+    };
     if (options.unlistedTools !== 'deny' && options.sessionsCodeModeEnabled === true) {
         if (options.codexCodeModeEnabled === 'on') processConfig['features.code_mode.enabled'] = true;
         if (options.codexCodeModeEnabled === 'off') processConfig['features.code_mode.enabled'] = false;
