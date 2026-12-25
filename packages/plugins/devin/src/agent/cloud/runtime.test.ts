@@ -32,6 +32,41 @@ it('resolves a valid Devin Cloud environment and refuses an invalid saved ID', a
     expect(DEVIN_CLOUD_UI).not.toHaveProperty('cloudResumeById');
 });
 
+it.each(['create', 'resume'] as const)('says a %s prompt was not sent when Devin refuses the connection', async (kind) => {
+    const signal = new AbortController().signal;
+    const request: HttpService['request'] = async () => {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }) });
+    };
+    const account = { service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'fixture' };
+    const context = {
+        signal,
+        services: { http: createPluginHttpFixture({ request }), connectedAccounts: { materialize: async () => ({
+            kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' }, facts: { organizationId: 'org' },
+        }) } },
+        session: { id: 'happier-session', services: {} },
+    } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal,
+    });
+    const descriptor = await runtime.sessions!.resolveCloudSourceDescriptor!({
+        kind: 'environment', selection: { savedEnvironmentId: 'org/owner/repo' },
+    });
+    const session = await runtime.sessions!.open({
+        ...(kind === 'resume' ? { kind, providerSessionId: 'devin-retained' } : { kind }),
+        sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+        runtimeDescriptorV1: descriptor!, connectedAccounts: [{ purpose: 'devin-rest', account }],
+    }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch((event) => events.push(event));
+    try {
+        await expect(session.send({ inputIds: ['first'], input: { text: 'Start here' }, delivery: { kind: 'newTurn', turnId: 'first' } }))
+            .resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
+        expect(events.map(event => event.kind)).toEqual(['input-rejected']);
+    } finally {
+        await session.dispose();
+    }
+});
+
 it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {
     const signal = new AbortController().signal;
     const posts: Array<{ path: string; text: string }> = [];

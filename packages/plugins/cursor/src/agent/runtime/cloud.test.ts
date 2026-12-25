@@ -25,7 +25,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   async function openFixture(
-    outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
+    outcome: 'success' | 'stalled' | 'ambiguous' | 'refused' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
     { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
@@ -73,6 +73,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             return { status: submitRefusal.status ?? 400, finalUrl: request.url, headers: submitRefusal.headers, body: json(submitRefusal.body) };
           }
           if (outcome === 'ambiguous' && submissions.length === 1) throw new Error('Connection lost after the vendor received the body');
+          if (outcome === 'refused' && submissions.length === 1) throw Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
         const payload = path === '/v1/environments/saved-one' ? { id: 'saved-one', name: 'Named environment' }
@@ -412,6 +413,16 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       expect(result.diagnostic.details).toEqual({ httpStatus: 400, requestId: 'req-cloud-123', vendorCode: 'validation_error' });
       expect(JSON.stringify(result)).not.toContain('synthetic-credential');
       expect(calls.filter(([method, target]) => method === 'POST' && target === path)).toHaveLength(1);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('says a prompt was not sent when Cursor refuses the connection', async () => {
+    const { session, send } = await openFixture('refused');
+    try {
+      await expect(send('first', 'Start here')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
+      await expect(send('second', 'Start here')).resolves.toEqual({ status: 'admitted' });
     } finally {
       await session.dispose();
     }

@@ -366,7 +366,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       } catch (error) {
         if (error instanceof AgentInputImageUnavailableError) return reject(error.toSendResult().diagnostic);
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));
+        const unsent = turn.readUnsentPrompt(error);
         if (accepted) emit({ kind: 'turn-failed', turnId, diagnostic: failure });
+        else if (unsent) return reject(unsent);
         else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);
         else publishAgentSessionInputCustody(input, { kind: 'unknown',
           diagnostic: describeCloudInputCustodyUnknown(failure, providerId !== null, 'the Cursor Cloud Agent') }, emit);

@@ -1,3 +1,4 @@
+import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
@@ -42,6 +43,13 @@ function haveSameOptionValues(
 ): boolean {
   return Object.entries(opened).every(([id, option]) => option.value === (updated[id]?.value ?? null))
     && Object.entries(updated).every(([id, option]) => option.value === (opened[id]?.value ?? null));
+}
+
+/** The refusal for a prompt whose connection never opened. The vendor can't have it, so sending it again is safe. */
+function readUnsentPrompt(error: unknown): PluginDiagnosticData | undefined {
+  return classifyHomeDomainHttpMutationFailureV1({ error, issued: true, aborted: false }) === 'not_dispatched' ? {
+    code: 'cloud_agent_unreachable', message: AGENT_STARTUP_FAILURE_PREVIEWS.cloud_agent_unreachable, severity: 'error',
+  } : undefined;
 }
 
 /** What a failed vendor call says about calling again; undefined when the vendor did answer it. */
@@ -195,5 +203,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, readingAnswered, readingFailed, readTurnRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readFixedConfigurationRefusal };
 }

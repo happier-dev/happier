@@ -149,6 +149,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         // A new Session has only this prompt, so its end is this turn's end.
                         if (!followsUp && state.kind === 'terminal') emit(describeTurnEnd(id, state.outcome));
                     } catch (error) {
+                        const unsent = turn.readUnsentPrompt(error);
+                        if (unsent) return reject(unsent);
                         if (isPluginError(error) && (error.data.effectAttempted === false
                             || error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
                             return reject(providerFailure(error));

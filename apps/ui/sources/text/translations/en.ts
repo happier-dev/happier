@@ -10763,6 +10763,7 @@ const enSession = {
       agent_tool_list_unsupported: "This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.",
       acp_permission_intent_unsupported: "This Agent can’t work in this permission mode. Choose another mode or another Agent.",
       codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
+      cloud_agent_unreachable: "This Agent’s cloud can’t be reached, so your message wasn’t sent. Send it again once the cloud can be reached.",
       cloud_target_not_found: "The saved Cloud environment or computer wasn’t found. Check its ID, then start a new session.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",
       gemini_workspace_trust_required: "Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and choose “Trust folder”, then start the session again. Or choose a permission mode that asks first.",

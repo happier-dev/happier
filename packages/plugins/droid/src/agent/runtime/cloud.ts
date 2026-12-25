@@ -156,6 +156,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           || (sessionId !== null && receipt.sessionId !== sessionId) || (target.kind === 'computer' && receipt.computerId !== target.computerId)) return invalidResponse();
         accepted = { sessionId: receipt.sessionId, computerId: receipt.computerId, messageId: receipt.messageId };
       } catch (error) {
+        const unsent = cloudTurn.readUnsentPrompt(error);
+        if (unsent) return reject(unsent);
         const code = isPluginError(error) ? error.code : null;
         if (isPluginError(error) && error.data.effectAttempted === false) return reject(issue(error.code, error.message));
         if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {

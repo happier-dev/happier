@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { ChildProcess } from 'node:child_process';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol';
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 
@@ -25,6 +26,7 @@ import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runner
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import type { TrackedSession } from '@/daemon/types';
 import * as privateBearerFile from '@/daemon/privateBearerFile';
+import { projectRunnerDaemonPluginServicesFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { prepareRunnerDaemonPluginServices } from './runnerDaemonPluginServices';
 import { encodeRunnerDaemonPluginServiceWireValueV1 } from './agentRuntimeDaemonPluginServicesProtocol';
 import {
@@ -783,6 +785,30 @@ describe('current Agent runtime daemon service authority client', () => {
     })).rejects.toMatchObject({
       code: 'plugin_settings_revision_conflict',
     });
+  });
+
+  it('hands a plugin the network failure of its own request, not a refusal by the daemon', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-agent-service-client-'));
+    roots.push(happyHomeDir);
+    const authority = await createTestAuthority({ happyHomeDir, runner: {
+      pid: 1234, processStartTimeMs: 1_717_171_717_000, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:runner-a',
+    } });
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
+    const request = (failure: unknown) => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        ok: false, error: projectRunnerDaemonPluginServicesFailure(failure),
+      }), { status: 200, headers: { 'content-type': 'application/json' } })));
+      return dispatchCurrentRunnerDaemonPluginService({ authority, timeoutMs: null, operation: {
+        kind: 'plugin_fetch.request_v1', requestId: 'request-1', invocationId: 'invocation-1',
+        request: { url: 'https://vendor.example/messages', method: 'POST', redirect: 'error' },
+      } }).then(() => null, (error: unknown) => error);
+    };
+    const refused = await request(new TypeError('fetch failed', { cause: Object.assign(new Error('PRIVATE'), { code: 'ECONNREFUSED' }) }));
+    expect(refused).toMatchObject({ code: 'ECONNREFUSED' });
+    expect(isPluginError(refused)).toBe(false);
+    const denied = await request(new PluginError({ code: 'plugin_fetch_credential_binding_unavailable' }));
+    expect(denied).toMatchObject({ code: 'plugin_fetch_credential_binding_unavailable' });
+    expect(isPluginError(denied)).toBe(true);
   });
 
   it('recognizes only the narrow proven authority-transition error', () => {

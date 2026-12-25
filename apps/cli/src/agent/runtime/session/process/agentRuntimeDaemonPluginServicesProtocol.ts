@@ -70,6 +70,9 @@ const SafeNonNegativeIntegerSchema =
 const CursorSchema = lazyZodSchema(() => z.string().check(z.maxLength(32_768)));
 const PluginStorageScopeSchema =
     lazyZodSchema(() => z.enum(['ephemeral', 'daemonSession', 'daemon']));
+/** The daemon's service failed with an error that carries no plugin code, such as a refused connection. */
+export const RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE = 'runner_plugin_services_unavailable';
+
 export const RunnerDaemonPluginSettingsScopeV1Schema =
     lazyZodSchema(() => z.enum(['account', 'daemon']));
 export type RunnerDaemonPluginSettingsScopeV1 = z.infer<

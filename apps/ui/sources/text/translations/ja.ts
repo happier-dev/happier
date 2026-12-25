@@ -10399,6 +10399,7 @@ localTailscale: {
         agent_tool_list_unsupported: "この設定では、このエージェントは使えるツールをリストの範囲に限定できません。別の権限モードか別のエージェントを選ぶか、リストなしで開始してください。",
         acp_permission_intent_unsupported: "このエージェントは、この権限モードでは動作できません。別のモードか別のエージェントを選んでください。",
         codex_cloud_github_origin_required: "Codex Cloud を使うには、選択したチェックアウトの origin が GitHub.com を指している必要があります。GitHub のチェックアウトを選ぶか、保存済みの環境 ID を入力してください。",
+        cloud_agent_unreachable: "このエージェントのクラウドに接続できないため、メッセージは送信されていません。接続できるようになったら送り直してください。",
         cloud_target_not_found: "保存済みのクラウド環境またはコンピューターが見つかりませんでした。ID を確認してから、新しいセッションを開始してください。",
         cursor_workspace_trust_required: "Cursor を使うには、先にこのフォルダーを信頼する必要があります。マシン上のこのフォルダーで cursor-agent を実行し、「Trust this workspace」を選んでから、セッションをもう一度開始してください。",
         gemini_workspace_trust_required: "信頼していないフォルダーでは、Gemini は編集を自動で承認できません。マシン上のこのフォルダーで gemini を実行し、「Trust folder」を選んでから、セッションをもう一度開始してください。または、先に確認する権限モードを選んでください。",

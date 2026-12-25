@@ -8477,6 +8477,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               agent_tool_list_unsupported: "在目前的設定下，此 Agent 無法只使用清單中的工具。請選擇其他權限模式或其他 Agent，或不帶清單開始。",
               acp_permission_intent_unsupported: "此 Agent 無法在此權限模式下運作。請選擇其他模式或其他 Agent。",
               codex_cloud_github_origin_required: "Codex Cloud 要求所選工作副本的 origin 指向 GitHub.com。請選擇 GitHub 工作副本，或輸入已儲存的環境 ID。",
+              cloud_agent_unreachable: "無法連線到此 Agent 的雲端，因此你的訊息未傳送。雲端恢復連線後，請重新傳送。",
               cloud_target_not_found: "找不到已儲存的雲端環境或電腦。請檢查其 ID，然後開始新的工作階段。",
               cursor_workspace_trust_required: "Cursor 需要你先信任此資料夾。請在機器上的該資料夾中執行 cursor-agent，選擇「Trust this workspace」，然後重新啟動工作階段。",
               gemini_workspace_trust_required: "在你尚未信任的資料夾中，Gemini 無法自行核准編輯。請在機器上的該資料夾中執行 gemini，選擇「Trust folder」，然後重新啟動工作階段。或者選擇會先詢問的權限模式。",

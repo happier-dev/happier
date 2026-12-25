@@ -64,6 +64,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   gemini_workspace_trust_required: 'Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and trust it, then start the session again. Or choose a permission mode that asks first.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This cloud Agent cannot follow the permission chosen for this message. Choose another permission and edit the message to send it again, or start a new Session on your own computer.',
+  cloud_agent_unreachable: 'This Agent’s cloud can’t be reached, so your message wasn’t sent. Send it again once the cloud can be reached.',
   agent_tool_list_unsupported: 'This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.',
   acp_permission_intent_unsupported: 'This Agent can’t work in this permission mode. Choose another mode or another Agent.',
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',

@@ -302,6 +302,20 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
+  it('says a prompt was not sent when Factory refuses the connection', async () => {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed',
+      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+    try {
+      factory.request.mockRejectedValueOnce(Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloud_agent_unreachable' } });
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it.each(['create', 'resume'] as const)('sends a new message after losing a %s receipt without resending the first', async (kind) => {
     const factory = fixture();
     const { purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;

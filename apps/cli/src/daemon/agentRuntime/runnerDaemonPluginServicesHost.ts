@@ -67,6 +67,7 @@ import {
     RunnerDaemonProviderTransitionPreparationV1Schema,
     decodeRunnerDaemonPluginServiceWireValueV1,
     encodeRunnerDaemonPluginServiceWireValueV1,
+    RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE,
     type RunnerDaemonPluginServiceWireInput,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
@@ -121,7 +122,7 @@ export function projectRunnerDaemonPluginServicesFailure(
     const code = typeof candidateCode === 'string'
         && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
         ? candidateCode
-        : 'runner_plugin_services_unavailable';
+        : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
     const retainedCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(details?.cause);
     const providerError = pluginError && !options?.preserveProviderError
         ? undefined
