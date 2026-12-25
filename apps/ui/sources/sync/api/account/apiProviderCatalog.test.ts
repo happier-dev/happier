@@ -368,7 +368,7 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(await readProviderCatalog(account.scope)).toMatchObject({ status: 'ready', revision: 1 });
         expect({ settingsGets: account.counts.settingsGets, historyGets: account.counts.historyGets,
             currentnessGets: account.counts.currentnessGets, settingsWrites: account.counts.settingsWrites })
-            .toEqual({ settingsGets: 0, historyGets: 0, currentnessGets: 2, settingsWrites: 0 });
+            .toEqual({ settingsGets: 0, historyGets: 0, currentnessGets: 1, settingsWrites: 0 });
     });
     it.each(['absent', 'present'] as const)('still transfers and retires a 0.2 providerSettingsV1 source on an upgraded install (row %s)', async row => {
         const legacy = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1 as const, id: 'pc_legacy',

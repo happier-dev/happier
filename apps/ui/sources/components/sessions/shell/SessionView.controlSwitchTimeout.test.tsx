@@ -4,13 +4,13 @@ import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNaviga
 import { act } from 'react-test-renderer';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { SessionRunnerRuntimeStateV1Schema, SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -245,11 +245,19 @@ const runnerOperations = await import('@/sync/ops/sessionRunnerRestart');
 const sessionRunnerStatusGetSpy = vi.spyOn(runnerOperations, 'getSessionRunnerRuntimeStatusSnapshot');
 const sessionRunnerRestartSpy = vi.spyOn(runnerOperations, 'restartSessionRunnerOnCurrentRuntime');
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
+const runnerStartedAtMs = 1_699_999_000_000;
+/** The Session's own computer, answered and online, as its Home serves it. */
+const readMachine = (id = 'm1') => createHydratedPlainMachineFixture({ id, accountId: 'account-a',
+  machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+const readMachineRow = () => createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a', machine: readMachine() });
 const runtime = installSessionPaneRuntimeTestHarness({
+  additionalRequestOrigins: ['https://session-server'],
   request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
+      id => id === 'm1' ? readMachineRow() : null);
     if ((init?.method ?? 'GET') !== 'GET' || !['/v1/machines', '/v1/machines/m1'].includes(path)) return null;
-    const machine = createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' });
+    const machine = readMachineRow();
     return Response.json(path === '/v1/machines' ? [machine] : { machine });
   },
   rpc: async (method, _input, _targetId) => {
@@ -272,10 +280,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
     if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET) {
       const state = await runnerStatusReply();
       if (!state) throw new RpcError('Runner status unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
-      return SessionRunnerRuntimeStatusV2Schema.parse({ v: 2, state, runnerProcessIdentity: null });
+      const { runner: { pid } } = SessionRunnerRuntimeStateV1Schema.parse(state);
+      // A daemon names the process it tracks; it restarts only that one.
+      return SessionRunnerRuntimeStatusV2Schema.parse({ v: 2, state,
+        runnerProcessIdentity: pid === null ? null : { pid, processStartTimeMs: runnerStartedAtMs } });
     }
     if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET) return await runnerStatusReply();
-    if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART) {
+    if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2) {
       const result = await runnerRestartReply();
       if (result?.ok) runnerStatusReply.mockResolvedValue(null);
       return result;
@@ -323,9 +334,7 @@ describe('SessionView (control switch timeout)', () => {
       await upsertServerProfile({ serverUrl, name: serverId });
       await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, runtime.credentials);
     }
-    shellStorage.getState().applyMachines([createMachineFixture({
-      id: metadata?.machineId ?? 'm1', active: true, activeAt: Date.now(),
-    })], true, { sourceServerId: serverId });
+    shellStorage.getState().applyMachines([createAnsweredMachineFixture(readMachine(metadata?.machineId))], true, { sourceServerId: serverId });
     if (serverId === runtime.serverId) {
       const { sync } = await import('@/sync/sync');
       expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
@@ -588,7 +597,7 @@ describe('SessionView (control switch timeout)', () => {
   it('hides switch-to-remote when the local Claude CLI is logged out', async () => {
     Object.assign(sessionState.session, {
       metadata: {
-        machineId: 'machine-1',
+        machineId: 'm1',
         host: 'mac-mini',
         flavor: 'claude',
       },
@@ -601,9 +610,8 @@ describe('SessionView (control switch timeout)', () => {
     };
 
     const screen = await renderSessionView();
-    const chatList = getChatListProps();
-
-    expect(chatList.onRequestSwitchToRemote).toBeUndefined();
+    // The Machine answers its sign-in state after the Session opens.
+    await vi.waitFor(() => expect(getChatListProps().onRequestSwitchToRemote).toBeUndefined());
 
     await screen.unmount();
   });
@@ -733,6 +741,8 @@ describe('SessionView (control switch timeout)', () => {
       active: true,
       metadata: buildStaleRunnerMetadata(),
     });
+    // The restart first asks the daemon for the runner it is about to replace.
+    runnerStatusReply.mockResolvedValue((buildStaleRunnerMetadata() as Record<string, unknown>)[SESSION_RUNNER_RUNTIME_METADATA_KEY]);
     runnerRestartReply.mockResolvedValueOnce({
       ok: true,
       status: 'restarted',
@@ -768,6 +778,7 @@ describe('SessionView (control switch timeout)', () => {
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
 
+    await vi.waitFor(() => expect(sessionRunnerRestartSpy).toHaveBeenCalled());
     expect(sessionRunnerRestartSpy).toHaveBeenCalledWith({
       signal: expect.any(AbortSignal),
       runtimeState: expect.objectContaining({
@@ -778,9 +789,10 @@ describe('SessionView (control switch timeout)', () => {
           runtimeId: 'runner-runtime-old',
         }),
       }),
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: runnerStartedAtMs },
       serverId: runtime.serverId,
     });
-    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('session-staleRunner-version')).toBeNull());
     expect(getAgentInputProps().statusBadges?.some((badge: { key?: string }) => badge.key === 'stale-session-runner')).toBe(false);
 
     await screen.unmount();
@@ -845,6 +857,7 @@ describe('SessionView (control switch timeout)', () => {
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
 
+    await vi.waitFor(() => expect(sessionRunnerRestartSpy).toHaveBeenCalled());
     expect(sessionRunnerRestartSpy).toHaveBeenCalledWith({
       signal: expect.any(AbortSignal),
       runtimeState: expect.objectContaining({
@@ -856,6 +869,7 @@ describe('SessionView (control switch timeout)', () => {
           runtimeId: 'runner-runtime-old',
         }),
       }),
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: runnerStartedAtMs },
       serverId: runtime.serverId,
     });
 
@@ -945,7 +959,7 @@ describe('SessionView (control switch timeout)', () => {
 
     if (disabled) {
       expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
-      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.unsupported', undefined);
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', undefined);
     } else {
       expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: 's1',
@@ -989,7 +1003,10 @@ describe('SessionView (control switch timeout)', () => {
       'sessions.usageLimitRecovery',
       expect.objectContaining({ scopeKind: 'spawn', serverId: 'session-server' }),
     );
-    expect(getWarningActionBannerProps().actionTestID).toBe('session-usageLimit-recovery-enable');
+    // The card itself waits with the composer for that Home's drafts; every read of the feature names that Home.
+    const recoveryHomes = useFeatureEnabledSpy.mock.calls.filter(([featureId]) => featureId === 'sessions.usageLimitRecovery')
+      .map(([, scope]) => scope?.serverId);
+    expect(new Set(recoveryHomes)).toEqual(new Set(['session-server']));
 
     await screen.unmount();
   });
