@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runWithScmAccountScope } from '@/scm/accountScope';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 import axios, { AxiosHeaders } from 'axios';
 import { createActionExecutor, getActionSpec, ScmDiffSummaryGenerateOutputSchema, ExecutionRunGetResponseSchema, ExecutionRunStartRequestSchema, ProviderBoundModelRefSchema, type ActionExecutorContext, type ActionExecutorDeps, type ScmActionExecute } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -25,6 +26,8 @@ beforeEach(() => {
   }));
 });
 afterEach(() => vi.restoreAllMocks());
+// Saved summaries are kept per Account: in each case one person saves them and asks for everything.
+aroundEach(runTest => runWithScmAccountScope(randomUUID(), runTest));
 const executeScmActionOperation = (params: Parameters<typeof executeScmOperation>[0]) => executeScmOperation({ ...params,
   // The authenticated Home network is replaced; the Session parser and admission are real.
   authorizeSession: async sessionId => sessionId === undefined || Boolean(await fetchSessionById({ reason: 'session-control', token: 'authorized-account', sessionId })),
@@ -316,7 +319,7 @@ describe('saved SCM result Action boundary', () => {
     const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output });
     const context: ActionExecutorContext = {
       surface: 'rpc', authority: 'account_automation', actionCaller: { kind: 'host' },
-      runtimeAccountId: 'requester-account', serverId: configuration.activeServerId, actionRequestId: 'requester-attempt',
+      runtimeAccountId: readScmAccountScope(), serverId: configuration.activeServerId, actionRequestId: 'requester-attempt',
       bypassApprovals: true, callerPermissionMode: 'read-only',
       externalActionTarget: { kind: 'machine', machineId: 'machine' },
       rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session' },

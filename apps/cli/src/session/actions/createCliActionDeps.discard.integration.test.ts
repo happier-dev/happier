@@ -193,7 +193,7 @@ describe('Session comparison discard Machine placement', () => {
             } else {
               if (!entry.previous || !('export' in entry.previous)) throw new Error('Oversized Undo must retain its preimage export');
               const prepared = entry.previous.export;
-              const downloaded = await lifecycle.requestPayloadFile({ transferId: prepared.transferId,
+              const downloaded = await lifecycle.requestPayloadFile({ envelope: null, transferId: prepared.transferId,
                 endpointCandidates: prepared.endpointCandidates, destinationPath: join(fixture.rootPath, `undo-${entry.path}`),
                 expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash });
               bytes = await readFile(downloaded.destinationPath);

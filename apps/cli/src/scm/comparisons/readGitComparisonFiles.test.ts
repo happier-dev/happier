@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, aroundEach } from 'vitest';
+import { runWithScmAccountScope } from '../accountScope';
+import { resolveStoredScmComparisonPath, writeStoredScmComparison } from './comparisonStorage';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { readGitComparisonFiles } from './readGitComparisonFiles';
 import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmComparison } from './captureScmComparison';
@@ -37,6 +39,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('SCM evidence allocation contracts', () => {
+    // Captured comparisons are kept per Account.
+    aroundEach(runTest => runWithScmAccountScope('account', runTest));
     const directories: string[] = [];
     afterEach(async () => {
         vi.mocked(readFile).mockClear();
@@ -86,11 +90,10 @@ describe('SCM evidence allocation contracts', () => {
             }] },
         };
         const metadata = { source: comparison.source, sourceKey: id };
-        const folder = join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons', 'repository');
-        await mkdir(folder, { recursive: true });
-        const file = join(folder, `${id}.json`);
+        const file = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id });
+        await mkdir(dirname(file), { recursive: true });
         directories.push(file);
-        await writeFile(file, JSON.stringify({ comparison, metadata, retainedRefs: [] }));
+        await writeStoredScmComparison(file, { comparison, metadata, retainedRefs: [] });
         vi.mocked(readFile).mockClear();
 
         for (const sessionId of [undefined, randomUUID()]) {
