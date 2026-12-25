@@ -12,6 +12,7 @@ import { bindWorkflowApprovedOperationSteps, matchesApprovedOperationStepV1,
   projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { WorkflowTriggerContextV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowInvocationMembersV1 } from '@happier-dev/protocol/workflows';
@@ -73,6 +74,9 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         actionId = operand.actionId;
         input = operand.input;
       }
+      // Approving a pull request or asking for changes takes the person's own yes to that step. Starting the Run,
+      // approving its start or switching its trigger on doesn't give it, so the Action's own question stays.
+      if (publishesReviewDecisionV1(input)) return null;
       const witness = readWorkflowStepAdmissionWitness(context);
       context.signal?.throwIfAborted();
       if (witness?.kind === 'absent_approved_operation' && witness.runId === runId) return null;

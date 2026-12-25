@@ -112,7 +112,8 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const initiating = readInitiatingActionCallerV1(ctx.actionCaller)?.kind;
           if (publishesReviewDecisionV1(parsed.data) && (initiating === 'workflowRun' || initiating === 'automationRun')
             && !readHostReviewedChildOperationV1(ctx, actionId, parsed.data)) {
-            return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+            return { ok: false, errorCode: 'present_user_required',
+              error: 'Approving a pull request or requesting changes needs your own yes to this step. Set its Action to Ask first, then run the Workflow again.' };
           }
         }
         // A person's own MCP client without a Session is no Agent: it may address one named Review as the signed-in

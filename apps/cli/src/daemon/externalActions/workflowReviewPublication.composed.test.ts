@@ -1,18 +1,27 @@
 import Fastify from 'fastify';
-import { afterEach, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor, TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createPluginInvocationActionsService, type PluginActionsServiceSeed } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -26,6 +35,7 @@ import { publishGithubPullRequestReviewAction } from '../../../../../packages/pl
 import { CONFIGURED_ACCOUNT, configuredInstance, json, OBSERVED_BASE, OBSERVED_HEAD, PULL_REQUEST_PATH, PULL_REQUEST_REF, pullRequestBody,
   REPOSITORY_KEY, REPOSITORY_PATH } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { createStubGithubTransport, readRecordedJsonBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
+import { createDaemonExternalActionContributedApprovalReplay } from './createDaemonExternalActionContributedInvoker';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 
 const localId = GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview;
@@ -38,16 +48,91 @@ afterEach(() => {
 
 type Verdict = 'comment' | 'approve' | 'requestChanges';
 
+function publicationInput(verdict: Verdict) {
+  return { v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    publicationPlan: { target: { providerId: 'github', configuredAccountId: CONFIGURED_ACCOUNT.accountId, subtarget: null,
+      entryRef: { sourceId: `${GITHUB_PLUGIN_ID}/github-forge`, kindId: PULL_REQUEST_REF.kindId,
+        collisionScope: PULL_REQUEST_REF.collisionScope, entryId: PULL_REQUEST_REF.entryId } },
+      baseRevision: OBSERVED_BASE, headRevision: OBSERVED_HEAD, entries: [], verdict: { kind: verdict, body: 'Two things to look at.' } } };
+}
+
+const RUN_ID = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
+type StoredStart = 'by hand' | 'by a trigger' | 'by an Agent the owner said yes to';
+
+/** The widest API token there is, deciding included. */
+const tokenContext = { surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, externalActionCredential: {
+  accountId: 'owner', principalId: 'principal', credentialId: 'credential', grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true } } } as const;
+
+/** The Run as its computer stored it, at the publish step the owner wrote. The step's context and its consent come from here. */
+async function storePublishRun(start: StoredStart, verdict: Verdict) {
+  const input = JSON.parse(JSON.stringify(publicationInput(verdict)));
+  const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'publish', actionId,
+    input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])) }] };
+  const definitionId = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const savedBy = { kind: 'person', accountId: 'owner' };
+  const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
+    materializedLeaves: [{ sourceKey: '$root', blockId: 'publish', kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' },
+      executionTarget: { kind: 'detached_run' }, actionId, actionInput: input,
+      actionContract: { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } }],
+    frozenChildren: {}, workDepth: 0, metadata: null, inputs: {}, machineId: 'machine-local', executionTarget: { kind: 'detached_run' },
+    workspaceTarget: { project: { machineId: 'machine-local', directory: '/repo', checkoutRootPath: '/repo' } },
+    source: start === 'by a trigger' ? { kind: 'automation', automationId: 'on-push', definitionId, revision, savedBy }
+      : { kind: 'saved', definitionId, revision, savedBy },
+    origin: { kind: 'direct', ...(start === 'by an Agent the owner said yes to' ? { startApprovedBy: { accountId: 'owner' },
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'srv_home', accountId: 'owner' },
+        persona: { serverId: 'srv_home', sessionId: 'asking-session' }, origin: null } }
+      : { ...(start === 'by hand' ? { actionPolicy: { surface: 'ui', authority: 'present_user' } } : {}),
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: 'owner' } } }) },
+    // The review of an approved start names its steps, this one among them.
+    ...(start === 'by an Agent the owner said yes to' ? { approvedOperation: { parent: { actionId: 'workflow.run.start', input: {} },
+      approvedBy: { accountId: 'owner' }, steps: [{ actionId, input }] } } : {}),
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } });
+  const triggerId = 'every-night';
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 2_000 } }),
+    occurredAt: 2_000, evidence: { scheduledFor: 2_000 } });
+  const storage = createWorkflowRunStorageTestkit({ runId: RUN_ID, accountId: 'owner', machineId: 'machine-local', state: 'running',
+    origin: { kind: 'direct' }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: RUN_ID, accountId: 'owner' }),
+    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId: RUN_ID }, acceptedSnapshot: accepted })) });
+  const actionRequestId = `${RUN_ID}/publish-step/0`;
+  const content = (execution?: object) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'invocation_progress', accountId: 'owner', runId: RUN_ID, recordId: 'publish-step', sequence: '1',
+      parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'publish', scope: [] }, attempt: '0',
+      logicalInvocationRecordId: 'publish-step', ...(execution ? { execution } : {}) } as never }));
+  await storage.execute({ operation: 'invocations.admit', runId: RUN_ID, parentAttempt: 0, expectedRevision: 0, checkpointEnvelope: '{}',
+    invocations: [{ id: 'publish-step', sequence: '1', parentRecordId: 'root', memberOrdinal: '0', contentEnvelope: content() }] });
+  await storage.execute({ operation: 'invocations.fact', runId: RUN_ID, invocationId: 'publish-step', invocationAttempt: '0',
+    expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'admitting',
+    contentEnvelope: content({ kind: 'action', actionId, actionRequestId, localInputId: 'local', input }) });
+  const reader = createWorkflowApprovedOperationReader({ nativeAccountId: 'owner', resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
+    // Run storage is the boundary; it returns the Run's own admitted origin.
+    storage: { execute: async (request, options) => {
+      const result = await storage.execute(request, options);
+      return start === 'by a trigger' && request.operation === 'get' && result && typeof result === 'object' && 'run' in result ? { ...result,
+        run: { ...WorkflowRunSummaryV1Schema.parse(result.run), origin: { kind: 'automation', automationId: 'on-push', cause } } } : result;
+    } } });
+  return { reader, context: { ...buildWorkflowActionContext({ runId: RUN_ID, source: accepted.source, sourceKey: '$root',
+    authorization: accepted.authorization, ...(accepted.origin ? { origin: accepted.origin } : {}),
+    ...(start === 'by a trigger' ? { automationId: 'on-push', automationCause: cause } : {}) }), actionRequestId } };
+}
+
 /**
  * Runs the real GitHub publish step with the step context of a Run that a schedule started. The Run's starter, trigger and
  * saved version are written here, so how a trigger hands them to its step isn't covered. `approvedBy` is the answer the
  * daemon hands over when it runs the approved step again; storing the question and waiting for it isn't covered.
  */
-async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?: string; requester?: string; approvedBy?: 'person' | 'automaticChecks' }>) {
-  let outcome: Readonly<{ result: unknown; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
+async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?: string; requester?: string; approvedBy?: 'person' | 'automaticChecks';
+  /** The Run comes from its own stored record, with default settings, and its question is stored and answered. */
+  stored?: Readonly<{ start: StoredStart; answer?: 'approve' | 'reject'; answeredWith?: 'token' }>;
+  /** An API token with every grant calls the publish Action itself. */
+  token?: true }>) {
+  let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
   // Unless the test answers the step's question, the person switched that question off for their Workflows.
   await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
-    HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, ...(input.approvedBy ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }) } }, async () => {
+    HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, ...(input.approvedBy || input.stored || input.token ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }) } }, async () => {
     const home = 'https://workflow-review-publication.example.invalid';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
@@ -105,14 +190,28 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         run: async value => await publishGithubPullRequestReviewAction(value, github.context) as unknown as JsonValue });
     const lease: PluginRuntimeRegistryLease = { registry: runtime, source: 'committed', durableRevision: 1, release: async () => {} };
     const questions: unknown[] = [];
-    const workflows = createActionExecutor({ invokeContributedAction: createCommittedContributedActionInvoker({
+    const run = input.stored ? await storePublishRun(input.stored.start, input.verdict) : undefined;
+    let question: TargetActionApprovalRequestV1 | null = null;
+    const readQuestion = async () => question;
+    const workflows = createActionExecutor({ ...(run ? {
+      readApprovedOperation: async request => request.runId ? await run.reader({ ...request, runId: request.runId }) : null,
+      approvalsGet: readQuestion,
+      targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials, acquireRuntimeRegistryLease: async () => lease,
+        isApprovalExecutionOriginCurrent: async () => true,
+        targetActionApprovals: { targetActionApprovalsGet: readQuestion, targetActionApprovalsUpdate: async ({ request }) => {
+          question = TargetActionApprovalRequestV1Schema.parse(request);
+          return { ok: true };
+        } } }),
+    } : {}), invokeContributedAction: createCommittedContributedActionInvoker({
       acquireRuntimeRegistryLease: async () => lease,
+      ...(run ? { requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read: readQuestion,
+        create: async request => { question = request; return { artifactId: 'publish-question' }; } }) } : {}),
       ...(input.approvedBy ? { requestCurrentIntent: async ({ action, fingerprint }) => {
         questions.push({ action: action.qualifiedId, verdict: (action.input as { publicationPlan: { verdict: unknown } }).publicationPlan.verdict });
         return { status: 'approved', fingerprint, artifactId: 'publish-question', personReviewed: input.approvedBy === 'person' };
       } } : {}) }) });
     const requester = input.requester ?? 'owner';
-    const context = buildWorkflowActionContext({ runId: 'run-1', sourceKey: '$root',
+    const context = run?.context ?? buildWorkflowActionContext({ runId: 'run-1', sourceKey: '$root',
       source: { kind: 'saved', definitionId: 'publish-review', revision: 1, savedBy: { accountId: input.savedBy ?? requester } } as never,
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as never,
       origin: { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: requester } } } as never,
@@ -120,14 +219,20 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         triggerRevision: 1, occurredAt: 2_000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2_000 } }),
     }, { serverId: 'srv_home', accountId: requester, installationId: 'installation-1', machineId: 'machine-local' } as never);
     try {
-      const result = await workflows.execute('action.invoke', { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: {
-        v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
-        publicationPlan: { target: { providerId: 'github', configuredAccountId: CONFIGURED_ACCOUNT.accountId, subtarget: null,
-          entryRef: { sourceId: `${GITHUB_PLUGIN_ID}/github-forge`, kindId: PULL_REQUEST_REF.kindId,
-            collisionScope: PULL_REQUEST_REF.collisionScope, entryId: PULL_REQUEST_REF.entryId } },
-          baseRevision: OBSERVED_BASE, headRevision: OBSERVED_HEAD, entries: [], verdict: { kind: input.verdict, body: 'Two things to look at.' } },
-      } }, { ...context, serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: 'machine-local' });
-      outcome = { result, questions, claims, claimResults, reviews, writes: github.requests.filter(request => request.method !== 'GET').length };
+      const result = await workflows.execute('action.invoke', { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: publicationInput(input.verdict) },
+        { ...(input.token ? tokenContext : context), serverId: run ? 'server-external' : 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: 'machine-local' });
+      const countWrites = () => github.requests.filter(request => request.method !== 'GET').length;
+      const answer = async () => {
+        const open = await readQuestion();
+        const asked = open?.summary ?? null;
+        const writesBeforeAnswer = countWrites();
+        if (!open || !input.stored?.answer) return { asked, writesBeforeAnswer };
+        return { asked, writesBeforeAnswer, decided: await workflows.execute('approval.request.decide',
+          { artifactId: 'publish-question', decision: input.stored.answer },
+          { ...(input.stored.answeredWith === 'token' ? tokenContext : { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }), serverIdentityId: 'srv_home', runtimeAccountId: 'owner' }) };
+      };
+      const stored = run ? await answer() : undefined;
+      outcome = { result, ...(stored ? { stored } : {}), questions, claims, claimResults, reviews, writes: countWrites() };
     } finally {
       await runtime.dispose();
       restoreHttp();
@@ -150,7 +255,8 @@ it('publishes a Review as a comment from the owner\'s own triggered Workflow', a
 
 it.each(['approve', 'requestChanges'] as const)('leaves the verdict %s to a present person', async verdict => {
   const { result, claims, writes } = await publishFromWorkflow({ verdict });
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  // The Run shows this message; a bare code would read as advice for API tokens and plugins.
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required', error: expect.stringContaining('Ask first') });
   expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
 });
 
@@ -179,4 +285,35 @@ it('refuses a requester who does not own the publishing sign-in', async () => {
   const { result, claims, writes } = await publishFromWorkflow({ verdict: 'comment', requester: 'guest' });
   expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
   expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
+});
+
+describe('with default settings', () => {
+  it.each(['by hand', 'by a trigger', 'by an Agent the owner said yes to'] as const)('asks before a Run started %s approves, and sends it once after the yes', async start => {
+    const { result, stored, reviews, writes } = await publishFromWorkflow({ verdict: 'approve', stored: { start, answer: 'approve' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'publish-question' } });
+    expect(stored).toMatchObject({ asked: 'Write', writesBeforeAnswer: 0 });
+    expect(reviews, JSON.stringify(stored)).toEqual([expect.objectContaining({ event: 'APPROVE', commit_id: OBSERVED_HEAD })]);
+    expect(writes).toBe(1);
+  });
+
+  it('sends nothing after a no', async () => {
+    const { stored, claims, writes } = await publishFromWorkflow({ verdict: 'requestChanges', stored: { start: 'by hand', answer: 'reject' } });
+    expect(stored).toMatchObject({ asked: 'Write', decided: { ok: true } });
+    expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
+  });
+
+  it('keeps the verdict from an API token, as the answer and as its own call', async () => {
+    const answered = await publishFromWorkflow({ verdict: 'approve', stored: { start: 'by hand', answer: 'approve', answeredWith: 'token' } });
+    expect(answered.stored).toMatchObject({ asked: 'Write', decided: { ok: false, errorCode: 'present_user_required' } });
+    const called = await publishFromWorkflow({ verdict: 'approve', token: true });
+    expect(called.result, JSON.stringify(called.result)).toMatchObject({ ok: false });
+    expect([answered.writes, called.writes]).toEqual([0, 0]);
+  });
+
+  it.each(['by hand', 'by a trigger'] as const)('publishes a comment from a Run started %s without a question', async start => {
+    const { result, stored, reviews } = await publishFromWorkflow({ verdict: 'comment', stored: { start } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'settled' } });
+    expect(stored).toMatchObject({ asked: null });
+    expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT' })]);
+  });
 });
