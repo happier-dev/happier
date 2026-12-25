@@ -93,3 +93,7 @@ conversation begun outside Happier and only opened in 0.2. Both must open after
 the upgrade, the first must answer a new message, and the Home must still hold no
 message of the second. Every case
 ends by checking that the upgraded Home refused no Session write of its App.
+
+A red case also leaves `browser-record.txt`: what each upgraded App asked, which
+messages it was given and how many it showed. It holds times, statuses, sequence
+numbers and id endings, never a sign-in, key or text (`recordBrowser.ts`).

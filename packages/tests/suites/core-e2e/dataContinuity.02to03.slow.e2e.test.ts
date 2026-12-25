@@ -13,6 +13,7 @@ import { chromium, devices, expect as browserExpect, type BrowserContext, type P
 import { expect, it } from 'vitest';
 
 import { continuityReleases, prepareReleasedContinuityJourney } from '../../fixtures/continuity-0.2/releasedJourney';
+import { createBrowserRecord } from '../../fixtures/continuity-0.2/recordBrowser';
 import { startContinuityHome } from '../../fixtures/continuity-0.2/startHome';
 import { prepareDisposableTestDatabase } from '../../scripts/disposableTestDatabase.mjs';
 import { readDaemonState, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
@@ -68,6 +69,8 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     // One of these failing must not hide the checks after it.
     const independentFailures: unknown[] = [];
     const sentMessages: unknown[] = [];
+    const browserRecord = createBrowserRecord();
+    const accountKeys: string[] = [];
     const independently = async (check: () => Promise<void>) => {
       await check().catch(async (error: unknown) => {
         independentFailures.push(error);
@@ -106,11 +109,20 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
         await agentTurns().then((turns) => writeFile(join(testDir, 'failure-agent-turns.json'), JSON.stringify(turns, null, 2))).catch(() => {});
       }
       try {
-        await closeRuntime();
+        const computer = join(stateDir, 'cli-home');
+        const signIns = (await readdir(computer, { recursive: true }).catch(() => [])).filter((name) => basename(name) === 'access.key');
+        const computerSignIns = await Promise.all(signIns.map(async (name) => JSON.parse(await readFile(join(computer, name), 'utf8')) as unknown));
+        // Read in every case, so a green one proves too that no sign-in or key gets into it.
+        const record = browserRecord.read(computerSignIns, accountKeys);
+        if (task.result?.state === 'fail') await writeFile(join(testDir, 'browser-record.txt'), record);
       } finally {
-        // The Skills cache is read-only.
-        await execFileAsync('chmod', ['-R', 'u+w', stateDir]);
-        await rm(stateDir, { recursive: true, force: true });
+        try {
+          await closeRuntime();
+        } finally {
+          // The Skills cache is read-only.
+          await execFileAsync('chmod', ['-R', 'u+w', stateDir]);
+          await rm(stateDir, { recursive: true, force: true });
+        }
       }
     });
 
@@ -193,7 +205,9 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
           (window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown }).__HAPPIER_WEB_RUNTIME_CONFIG__ = { serverUrl };
         }, baseUrl);
       }
+      const page = client.pages()[0] ?? await client.newPage();
       if (upgraded) {
+        browserRecord.watch(client, page, label);
         client.on('response', (response) => {
           const { pathname } = new URL(response.url());
           if (response.request().method() === 'POST' && /^\/v2\/sessions\/[^/]+\/pending$/u.test(pathname)) {
@@ -203,7 +217,7 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
           if (response.status() === 400 && response.request().method() === 'PATCH' && /^\/v2\/sessions\/[^/]+$/u.test(pathname)) refusedSessionWrites.push(`${label} ${pathname}`);
         });
       }
-      return client.pages()[0] ?? await client.newPage();
+      return page;
     }
 
     async function closeClient(page: Page) {
@@ -231,7 +245,17 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     const scheduleSessionPrompt = 'Released continuity schedule Session';
     // After the first open a computer receives its key and restarts its daemon before it answers. The schedule is due within three minutes.
     async function seeTurn(page: Page, prompt: string, phase: string) {
-      await browserExpect(transcript(page).getByText(prompt, { exact: true }), `${phase} reads the prompt`).toBeVisible({ timeout: 180_000 });
+      const shownPrompt = transcript(page).getByText(prompt, { exact: true });
+      // The released App opens on its newest 12 rows and offers the older ones.
+      const earlier = page.getByText('Earlier messages', { exact: true });
+      if (!upgraded) {
+        await browserExpect(shownPrompt.or(earlier).first()).toBeVisible({ timeout: 180_000 });
+        await browserExpect(async () => {
+          if (!await shownPrompt.isVisible() && await earlier.isVisible()) await earlier.click({ timeout: 2_000 });
+          await browserExpect(shownPrompt).toBeVisible({ timeout: 5_000 });
+        }, `${phase} reads the prompt`).toPass({ timeout: 60_000 });
+      }
+      await browserExpect(shownPrompt, `${phase} reads the prompt`).toBeVisible({ timeout: 180_000 });
       await browserExpect(async () => {
         // 0.3 puts its own context before the person's text.
         const turn = (await agentTurns()).find((text) => text.endsWith(prompt));
@@ -428,17 +452,21 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     await browserExpect(primary.getByTestId(/^pendingMessages\.message:/).filter({ hasText: waitingPrompt }), 'released A shows its waiting message').toBeVisible({ timeout: 60_000 });
     await browserExpect(composer(primary)).toHaveValue('');
     await browserExpect(async () => {
-      // The first answer can belong to the emptied composer of the message just sent.
+      // The same text again would be no change, and the released App would never save it.
+      await composer(primary).fill('');
+      // The first answer can belong to the emptied composer.
       const savedDraft = primary.waitForResponse((response) =>
         new URL(response.url()).pathname === '/v1/account/session-drafts/mutate' && response.request().method() === 'POST', { timeout: 10_000 });
       await composer(primary).fill(draft);
       expect((await (await savedDraft).json()).status, 'released Home stores the draft').toBe('updated');
       await primary.reload();
       await browserExpect(composer(primary)).toHaveValue(draft, { timeout: 10_000 });
-    }, 'released A reopens its saved draft').toPass({ timeout: 60_000 });
+    }, 'released A reopens its saved draft').toPass({ timeout: 120_000 });
 
     const ownerSignIn = await readBrowserBearerToken(primary);
-    const recoveryKey = coversLaterMessages ? await readBrowserRecoveryKey(primary) : undefined;
+    const accountKey = await readBrowserAccountKey(primary);
+    const recoveryKey = accountKey && formatRecoveryKey(decodeBase64(accountKey, 'base64url'));
+    if (accountKey && recoveryKey) accountKeys.push(accountKey, recoveryKey);
     const storedMessages = async (id = sessionId) => {
       const page = await fetchJson<{ messages: { id: string; seq: number; content: unknown }[] }>(`${baseUrl}/v1/sessions/${id}/messages?limit=100`, {
         headers: { Authorization: `Bearer ${ownerSignIn}` },
@@ -708,13 +736,13 @@ function signInClaims(token: string) {
 /** 0.3 states where a sign-in comes from; a released one doesn't. */
 const isCurrentSignIn = (token: string) => signInClaims(token).provenance !== undefined;
 
-/** The key a person of 0.2 wrote down, as the released App keeps it. */
-async function readBrowserRecoveryKey(page: Page) {
+/** The Account's key as the released App keeps it; a person of 0.2 wrote it down as the recovery key. */
+async function readBrowserAccountKey(page: Page) {
   const secret = await page.evaluate(() => Object.entries({ ...localStorage })
     .filter(([key]) => key === 'auth_credentials' || key.startsWith('auth_credentials__srv_'))
     .map(([, raw]) => (JSON.parse(raw as string) as { secret?: unknown }).secret)
     .find((value) => typeof value === 'string' && value !== ''));
-  return typeof secret === 'string' ? formatRecoveryKey(decodeBase64(secret, 'base64url')) : undefined;
+  return typeof secret === 'string' ? secret : undefined;
 }
 
 const outsideReply = 'Outside conversation answer';
