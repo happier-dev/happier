@@ -912,6 +912,34 @@ describe('PlanSupporterScreen', () => {
         await screen.unmount();
     });
 
+    it('keeps "Manage billing" on a phone\'s page, where the failed payment names it', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true);
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.now() + 20 * 86_400_000, renews: true, graceEndsAt: null, overdue: true },
+        });
+        const { WorkspaceRouteBody: PlansRoute } = await import('@/app/(app)/settings/plan');
+        const screen = await renderScreen(
+            <DestinationInstanceHost
+                tabId="plans"
+                ref={{ kind: 'settings', params: { pageId: 'plan' } }}
+                pathname={SETTINGS_ROUTES.plan}
+                focused visible phone
+                navigation={{ push: () => {}, replace: () => {}, back: () => {} }}
+            >
+                <PlansRoute />
+            </DestinationInstanceHost>,
+        );
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.paymentRetrying')));
+            expect(screen.findByTestId('page-header-actions.trigger')).toBeNull();
+            expect(screen.findByTestId('plan-manage-billing')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('describes custom history limits on Storage without branding the self-hosted server as Cloud', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         respond = () => Response.json(freeOnCloud([]));

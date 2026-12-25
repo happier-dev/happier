@@ -480,9 +480,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
             ) : undefined}
-            actions={manageablePlan || manageableSupporter ? (
-                <RoundButton size="small" display="secondary" title={t('planSurface.manageBilling')} action={manage} testID="plan-manage-billing" />
-            ) : undefined}
+            primaryAction={manageablePlan || manageableSupporter ? {
+                title: t('planSurface.manageBilling'), presentation: 'secondary', onPress: manage, testID: 'plan-manage-billing',
+            } : undefined}
         />
     ) : (
         <SettingsPageHeader
