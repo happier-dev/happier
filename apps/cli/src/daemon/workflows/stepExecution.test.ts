@@ -555,7 +555,7 @@ describe('Workflow detached Execution Run step execution', () => {
     let firstFailureObservation: ReturnType<typeof observeWorkflowDetachedExecutionRunInput> | undefined;
     // Native execution, transcript/marker I/O and Home storage are the only substituted boundaries.
     // Admission, turn replacement, terminalization, projection, observation and recovery stay real.
-    const send = (localInputId: string, resultContract: NonNullable<ExecutionRunState['resultContract']> = { kind: 'text' }) => sendBackendLongLivedRun({
+    const send = (localInputId: string, resultContract: NonNullable<Parameters<typeof sendBackendLongLivedRun>[0]['params']['resultContract']> = { kind: 'text' }) => sendBackendLongLivedRun({
       runId: run.runId, params: { message: `Work on ${localInputId}`, delivery: 'prompt',
         localInputId, resultContract }, runs, controllers,
       budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 2,

@@ -51,8 +51,9 @@ function publishSecret(revision: number, value: string = secret, mode: 'plain' |
 }
 /** What the App's picker sends: the row's reference and revision, never the daemon's private material digest. */
 const { ref: savedRef } = homeSavedSecretFixture({ resourceId: 'personal', value: secret });
-const savedChoice = { kind: 'saved' as const, ref: savedRef, revision: 1,
-  fingerprint: formatSavedSecretCatalogFingerprintV1({ ref: savedRef, source: 'shared_resource', revision: 1 }) };
+const savedFingerprint = formatSavedSecretCatalogFingerprintV1({ ref: savedRef, source: 'shared_resource', revision: 1 });
+if (!savedFingerprint) throw new Error('Expected the saved secret row fingerprint');
+const savedChoice = { kind: 'saved' as const, ref: savedRef, revision: 1, fingerprint: savedFingerprint };
 
 let envScope: ReturnType<typeof createEnvKeyScope>;
 let home: string;

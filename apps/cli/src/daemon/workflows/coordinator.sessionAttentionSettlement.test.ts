@@ -278,7 +278,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     const pendingPermission = { requestId: 'req-1', turnId: 'turn-1', kind: 'permission' as const, tool: 'Bash', arguments: { command: 'echo hello' } };
     const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
     const output = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path } as const);
-    const definition = {
+    const definition: WorkflowDefinitionV1 = {
       version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: { agentTarget },
       blocks: [
         { kind: 'action', id: 'status', actionId: 'session.status.get', input: { sessionId: sourceSession, live: { kind: 'literal', value: true } } },
@@ -291,7 +291,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
           turnId: output('status', 'triggeringPendingRequest', 'turnId'), decision: output('classify', 'decision'),
         } },
       ],
-    } satisfies WorkflowDefinitionV1;
+    };
     const profile = ApprovalProfileV1Schema.parse({ id: 'safe-permissions', name: 'Safe permissions', actions: {
       'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
     } });

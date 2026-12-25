@@ -948,7 +948,7 @@ describe('createAutomationEventActionExecutor', () => {
     });
     const requesterOperation = { authorizationToken: 'existing-admitted-root', requestId: 'original-native-operation' };
     const executor = createCliActionDeps({
-      credentials, token: credentials.token, sessionId: '',
+      credentials, token: credentials.token, sessionId: '', mode: 'e2ee', ctx: null,
       automationEventPublisher: { credentials: { ...credentials, token: 'custodian-publisher' }, requesterOperation },
       revalidatePluginActionCallerMaterialization: async () => true,
       revalidatePluginActionCallerOccurrence: async () => true,

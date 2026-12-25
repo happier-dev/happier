@@ -1,3 +1,4 @@
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -97,7 +98,7 @@ for (const leaf of leaves) {
     // Account placement is the canonical discovery projection of the declared acquire Action target;
     // a plugin without Account execution cannot be Account-placed.
     const accountExecution = resolvePluginAccountExecutionSelectionV1({ pluginId: manifest.id, intentRead: null,
-        bundled: createPluginAccountBundledSelectionV1({ packageName, manifest }) });
+        bundled: createPluginAccountBundledSelectionV1({ packageName, manifest: PluginPortableReleaseManifestV1Schema.parse(manifest) }) });
     const accountPlaced = new Set(accountExecution.kind === 'available' ? projectAccountManagedProvisioners([accountExecution])
         .filter(entry => entry.acquireExecutionTarget === 'account').map(entry => entry.contribution.localId) : []);
     const hostAccessOf = (actionId: string) => {

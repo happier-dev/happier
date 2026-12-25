@@ -1057,11 +1057,11 @@ describe('executeExternalAction', () => {
       requestId: 'connect-decision', target };
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { artifactId: 'connect-approval', decision: 'approve' }, randomBytes: tweetnacl.randomBytes });
-    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-root', binding: {
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: accountId, machineId: target.machineId,
       installationId: 'installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       approvalDecisionAdmission: envelope.approvalDecisionAdmission,
-    } }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
+    } }), credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
@@ -2717,12 +2717,12 @@ describe('executeExternalAction', () => {
     const result = await executeExternalAction({
       actionId: 'machines.managed.list', envelope, principal: accountPrincipal, surface: 'ui',
       currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
-      executionAuthorization: { v: 1, token: 'home-signed-root', binding: {
+      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
         accountId: accountPrincipal.accountId, authentication: accountPrincipal.authentication,
         serverIdentityId: 'srv_home', machineId: target.machineId, custodianAccountId: 'requester', installationId: 'installation',
         actionId: 'machines.managed.list', requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain',
-      } },
+      } }),
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey,
       verifyExecutionAuthorization: async () => true,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'requester', encryption: null } }),
@@ -2747,11 +2747,11 @@ describe('executeExternalAction', () => {
     const result = await executeExternalAction({ actionId: 'machines.managed.list', envelope, principal,
       localRootInvocation: { caller: { kind: 'host' }, surface: 'mcp', authority: 'account_automation', actionRequestAttributionV1: cause },
       currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
-      executionAuthorization: { v: 1, token: 'home-signed-root', binding: {
+      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
         accountId: principal.accountId, authentication: principal.authentication, serverIdentityId: 'srv_home', machineId: target.machineId,
         custodianAccountId: 'requester', installationId: 'installation', actionId: 'machines.managed.list',
         requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain',
-      } },
+      } }),
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey,
       verifyExecutionAuthorization: async () => true,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'requester', encryption: null } }),

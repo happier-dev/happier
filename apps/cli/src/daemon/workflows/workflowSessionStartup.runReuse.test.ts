@@ -1,3 +1,4 @@
+import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { rm } from 'node:fs/promises';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -353,7 +354,7 @@ describe('a Run step started with an API token', () => {
       target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
     const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
       workDepth: 0, originRunId: 'token-run', machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }) },
-    { installationId: machine.installationId, privateKey: tweetnacl.sign.keyPair().secretKey });
+    { installationId: machine.installationId, privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url') });
     const result = await runWithServerHttpBaseUrl('https://workflow-home.example', () => create({
       selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() }, creationKey: 'workflow:token-run:step-1',
@@ -904,8 +905,8 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     });
     let censusCalls = 0;
     const wrappedStorage = {
-      observeChanges: () => () => undefined,
-      execute: async (operation: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+      observeChanges: () => ({ dispose: async () => {} }),
+      execute: async (operation: WorkflowRunStorageOperation, options?: { signal?: AbortSignal }) => {
         const opName = String(operation.operation ?? '');
         if (opName === 'run-key.census') censusCalls += 1;
         const result = await storage.execute(operation, options);
