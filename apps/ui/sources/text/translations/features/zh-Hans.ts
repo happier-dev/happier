@@ -6046,6 +6046,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `允许 ${vendor} 云会话不使用端到端加密？`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `允许后，${home} 可以读取这些会话和你的密钥（${account}）。${vendor} 可以读取你发送的内容。如果从你自己的电脑启动，会话在你的 Home 上仍保持加密。如需收回，请在账号设置中撤回授权，并在 ${vendor} 更换密钥。`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} 可以使用此已连接账号运行云会话。要使旧密钥失效，请在 ${vendor} 更换密钥。`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `云会话需要你再次允许，才能使用更改后的登录信息。允许后，${home} 可以读取该信息。`,
     homeCloudConsentAllow: "允许",
     homeCloudConsentAllowAndStart: "允许并开始",
     homeCloudConsentUseComputer: "使用我的电脑",

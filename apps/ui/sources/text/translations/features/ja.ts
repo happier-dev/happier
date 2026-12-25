@@ -6106,6 +6106,7 @@ const ja: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `エンドツーエンド暗号化なしの ${vendor} クラウドセッションを許可しますか？`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `許可すると、${home} はこれらのセッションとあなたのキー（${account}）を読み取れるようになります。${vendor} は送信内容を読み取れます。自分のコンピューターから開始した場合、セッションは Home 上で暗号化されたままです。取り消すには、アカウントの設定で許可を取り消し、${vendor} でキーを交換してください。`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} はこの接続済みアカウントを使ってクラウドセッションを実行できます。古いキーを使えなくするには、${vendor} でキーを交換してください。`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `クラウドセッションで変更後のサインイン情報を使うには、もう一度許可が必要です。許可すると、${home} はその情報を読み取れます。`,
     homeCloudConsentAllow: "許可",
     homeCloudConsentAllowAndStart: "許可して開始",
     homeCloudConsentUseComputer: "自分のコンピューターを使う",

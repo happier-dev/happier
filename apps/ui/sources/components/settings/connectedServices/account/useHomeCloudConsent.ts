@@ -35,6 +35,8 @@ export function useHomeCloudConsent(
     scopeOrHome: ServerAccountScope | string | null | undefined,
     account: QualifiedConnectedAccountRef | null,
     surface: 'start' | 'settings',
+    /** A changed sign-in reads the Allow again: on an encrypted Account the Home ends it with the old key. */
+    credentialRevision?: string | null,
 ) {
     const presentation = useLayoutPresentationSignal();
     const execution = useMountedActionExecution(account ? scopeOrHome : null);
@@ -50,10 +52,13 @@ export function useHomeCloudConsent(
         attempt: number;
         pins: readonly HomeCloudConsentPin[] | null;
         ambiguous?: boolean;
+        /** The Allow was there when this page last looked, and somebody else than this page ended it. */
+        ended?: boolean;
     }>();
     const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt ? loaded : null;
+    const allowAgain = encrypted && snapshot?.ended === true;
     const canGrant = Boolean(snapshot?.pins && !snapshot.ambiguous
-        && (encrypted ? surface === 'start' : snapshot.pins.length === 0));
+        && (encrypted ? surface === 'start' || allowAgain : snapshot.pins.length === 0));
     const canWithdraw = surface === 'settings' && Boolean(snapshot?.pins?.length);
     const signalRef = React.useRef<AbortSignal | null>(null);
     const pending = React.useRef<AbortSignal | null>(null);
@@ -73,8 +78,11 @@ export function useHomeCloudConsent(
                     { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account }, { signal });
                 if (!signal.aborted && binding.isCurrent()) {
                     const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
-                    setLoaded({ binding, account, attempt, pins: parsed?.success ? parsed.data.resources : null,
-                        ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous' });
+                    const pins = parsed?.success ? parsed.data.resources : null;
+                    setLoaded(previous => ({ binding, account, attempt, pins,
+                        ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous',
+                        ended: surface === 'settings' && pins?.length === 0 && previous?.binding === binding
+                            && Boolean(previous.pins?.length || previous.ended) }));
                 }
             })().catch(() => {
                 if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
@@ -85,7 +93,7 @@ export function useHomeCloudConsent(
                 if (signalRef.current === signal) signalRef.current = null;
             };
         });
-    }, [account, attempt, binding, executeCaptured, permitted, presentation, scopeOrHome]);
+    }, [account, attempt, binding, credentialRevision, executeCaptured, permitted, presentation, scopeOrHome, surface]);
 
     async function change(intent: 'grant' | 'withdraw') {
         const signal = signalRef.current;
@@ -174,7 +182,7 @@ export function useHomeCloudConsent(
     // The encrypted sentences open with the Home's name; the plain ones name it mid-sentence.
     const readHomeLabel = encrypted ? readHomeName : readHomeSentenceName;
     return {
-        execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw,
+        execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw, allowAgain,
         pending: busy !== null && busy === signalRef.current,
         home: binding ? readHomeLabel(binding.scope.serverId) : '',
     };

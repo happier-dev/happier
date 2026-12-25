@@ -6147,6 +6147,7 @@ const ca: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Vols permetre les sessions al núvol de ${vendor} sense xifratge d’extrem a extrem?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} podrà llavors llegir aquestes sessions i la teva clau (${account}). ${vendor} pot llegir el que envies. Si les inicies des del teu ordinador, es mantenen xifrades al teu Home. Per desfer-ho, retira el permís a la configuració del compte i substitueix la clau a ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} pot utilitzar aquest compte connectat per executar sessions al núvol. Perquè la clau antiga deixi de funcionar, substitueix-la a ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Les sessions al núvol tornen a necessitar el teu permís per utilitzar l’inici de sessió canviat. ${home} el podrà llegir.`,
     homeCloudConsentAllow: "Permet",
     homeCloudConsentAllowAndStart: "Permet i inicia",
     homeCloudConsentUseComputer: "Utilitza el meu ordinador",

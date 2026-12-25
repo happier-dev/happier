@@ -6182,6 +6182,7 @@ const fr: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Autoriser les sessions cloud ${vendor} sans chiffrement de bout en bout ?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} pourra alors lire ces sessions et votre clé (${account}). ${vendor} peut lire ce que vous envoyez. Lancées depuis votre propre ordinateur, elles restent chiffrées sur votre Home. Pour revenir en arrière, retirez l’autorisation dans les réglages du compte et remplacez la clé chez ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} peut utiliser ce compte connecté pour exécuter des sessions dans le cloud. Pour rendre l’ancienne clé inutilisable, remplacez-la chez ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Les sessions dans le cloud ont de nouveau besoin de votre autorisation pour utiliser la connexion modifiée. ${home} pourra alors la lire.`,
     homeCloudConsentAllow: "Autoriser",
     homeCloudConsentAllowAndStart: "Autoriser et démarrer",
     homeCloudConsentUseComputer: "Utiliser mon ordinateur",

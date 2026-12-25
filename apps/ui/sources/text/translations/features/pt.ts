@@ -6141,6 +6141,7 @@ const pt: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Permitir sessões na nuvem do ${vendor} sem criptografia de ponta a ponta?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} poderá então ler estas sessões e a sua chave (${account}). ${vendor} pode ler o que você enviar. Iniciadas no seu próprio computador, elas permanecem criptografadas no seu Home. Para voltar atrás, revogue a permissão nas configurações da conta e substitua a chave em ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} pode usar esta conta conectada para executar sessões na nuvem. Para invalidar a chave antiga, substitua-a em ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `As sessões na nuvem precisam novamente da sua permissão para usar o início de sessão alterado. ${home} poderá então lê-lo.`,
     homeCloudConsentAllow: "Permitir",
     homeCloudConsentAllowAndStart: "Permitir e iniciar",
     homeCloudConsentUseComputer: "Usar meu computador",

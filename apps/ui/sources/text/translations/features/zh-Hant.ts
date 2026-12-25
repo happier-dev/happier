@@ -6067,6 +6067,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `允許 ${vendor} 雲端工作階段不使用端對端加密？`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `允許後，${home} 可以讀取這些工作階段和你的金鑰（${account}）。${vendor} 可以讀取你傳送的內容。如果從你自己的電腦啟動，工作階段在你的 Home 上仍會保持加密。如需收回，請在帳號設定中撤回授權，並在 ${vendor} 更換金鑰。`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} 可以使用此已連結帳號執行雲端工作階段。若要讓舊金鑰失效，請在 ${vendor} 更換金鑰。`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `雲端工作階段需要你再次允許，才能使用變更後的登入資訊。允許後，${home} 可以讀取該資訊。`,
     homeCloudConsentAllow: "允許",
     homeCloudConsentAllowAndStart: "允許並開始",
     homeCloudConsentUseComputer: "使用我的電腦",

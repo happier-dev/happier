@@ -6159,6 +6159,7 @@ const de: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Cloud-Sessions von ${vendor} ohne Ende-zu-Ende-Verschlüsselung erlauben?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} kann dann diese Sessions und deinen Schlüssel (${account}) lesen. ${vendor} kann lesen, was du sendest. Von deinem eigenen Computer gestartet, bleiben sie auf deinem Home verschlüsselt. Um das zurückzunehmen, widerrufe es in den Einstellungen des Kontos und ersetze den Schlüssel bei ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} darf dieses verbundene Konto für Cloud-Sessions verwenden. Um den alten Schlüssel ungültig zu machen, ersetze ihn bei ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Cloud-Sessions brauchen deine Erlaubnis erneut, um die geänderte Anmeldung zu verwenden. ${home} kann sie dann lesen.`,
     homeCloudConsentAllow: "Erlauben",
     homeCloudConsentAllowAndStart: "Erlauben und starten",
     homeCloudConsentUseComputer: "Meinen Computer verwenden",

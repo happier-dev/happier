@@ -6171,6 +6171,7 @@ const pl: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Zezwolić na sesje w chmurze ${vendor} bez szyfrowania od końca do końca?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} będzie wtedy móc odczytać te sesje i Twój klucz (${account}). ${vendor} może odczytać to, co wysyłasz. Uruchomione z Twojego komputera pozostają zaszyfrowane w Twoim Home. Aby to cofnąć, wycofaj zgodę w ustawieniach konta i wymień klucz u ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} może używać tego połączonego konta do uruchamiania sesji w chmurze. Aby unieważnić stary klucz, wymień go u ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Sesje w chmurze ponownie potrzebują Twojej zgody, aby używać zmienionego logowania. ${home} będzie wtedy mógł je odczytać.`,
     homeCloudConsentAllow: "Zezwól",
     homeCloudConsentAllowAndStart: "Zezwól i uruchom",
     homeCloudConsentUseComputer: "Użyj mojego komputera",

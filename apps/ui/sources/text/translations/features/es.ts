@@ -6042,6 +6042,7 @@ const es: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `¿Permitir sesiones en la nube de ${vendor} sin cifrado de extremo a extremo?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} podrá leer entonces estas sesiones y tu clave (${account}). ${vendor} puede leer lo que envíes. Si las inicias desde tu propio ordenador, permanecen cifradas en tu Home. Para deshacerlo, retira el permiso en los ajustes de la cuenta y sustituye la clave en ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} puede usar esta cuenta conectada para ejecutar sesiones en la nube. Para invalidar la clave anterior, sustitúyela en ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Las sesiones en la nube vuelven a necesitar tu permiso para usar el inicio de sesión cambiado. ${home} podrá leerlo.`,
     homeCloudConsentAllow: "Permitir",
     homeCloudConsentAllowAndStart: "Permitir e iniciar",
     homeCloudConsentUseComputer: "Usar mi ordenador",

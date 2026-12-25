@@ -6181,6 +6181,7 @@ const ru: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Разрешить облачные сеансы ${vendor} без сквозного шифрования?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `Тогда ${home} сможет читать эти сеансы и ваш ключ (${account}). ${vendor} может читать то, что вы отправляете. Если запускать их с вашего компьютера, они остаются зашифрованными на вашем Home. Чтобы отменить это, отзовите разрешение в настройках аккаунта и замените ключ у ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} может использовать этот подключённый аккаунт для запуска облачных сеансов. Чтобы старый ключ перестал действовать, замените его у ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Облачным сеансам снова нужно ваше разрешение, чтобы использовать изменённые данные для входа. После этого ${home} сможет их прочитать.`,
     homeCloudConsentAllow: "Разрешить",
     homeCloudConsentAllowAndStart: "Разрешить и запустить",
     homeCloudConsentUseComputer: "Использовать мой компьютер",

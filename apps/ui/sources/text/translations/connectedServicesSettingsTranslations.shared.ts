@@ -60,6 +60,7 @@ export const en = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Allow ${vendor} cloud Sessions without end-to-end encryption?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} can then read these Sessions and your key (${account}). ${vendor} can read what you send. Started from your own computer, they stay encrypted on your Home. To take this back, withdraw it in the account’s settings and replace the key at ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} can use this Connected Account to run Cloud Sessions. To make the old key unusable, replace it at ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Cloud Sessions need your Allow again to use the changed sign-in. ${home} can then read it.`,
     homeCloudConsentAllow: "Allow",
     homeCloudConsentAllowAndStart: "Allow and start",
     homeCloudConsentUseComputer: "Use my computer",

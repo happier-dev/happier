@@ -6155,6 +6155,7 @@ const it: ConnectedServicesSettingsCopy = {
     homeCloudConsentEncryptedTitle: ({ vendor }: { vendor: string }) => `Consentire le sessioni cloud di ${vendor} senza crittografia end-to-end?`,
     homeCloudConsentEncryptedDisclosure: ({ home, account, vendor }: { home: string; account: string; vendor: string }) => `${home} potrà quindi leggere queste sessioni e la tua chiave (${account}). ${vendor} può leggere ciò che invii. Se avviate dal tuo computer, restano crittografate sul tuo Home. Per annullare, revoca l’autorizzazione nelle impostazioni dell’account e sostituisci la chiave presso ${vendor}.`,
     homeCloudConsentEncryptedGranted: ({ home, vendor }: { home: string; vendor: string }) => `${home} può usare questo account connesso per eseguire le sessioni cloud. Per rendere inutilizzabile la vecchia chiave, sostituiscila presso ${vendor}.`,
+    homeCloudConsentAllowAgain: ({ home }: { home: string }) => `Le sessioni cloud hanno di nuovo bisogno del tuo permesso per usare l’accesso modificato. ${home} potrà quindi leggerlo.`,
     homeCloudConsentAllow: "Consenti",
     homeCloudConsentAllowAndStart: "Consenti e avvia",
     homeCloudConsentUseComputer: "Usa il mio computer",

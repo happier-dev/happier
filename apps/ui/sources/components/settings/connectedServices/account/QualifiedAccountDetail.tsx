@@ -65,7 +65,8 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
         agent.cloudSession === true && resolveHomeCloudBundledAgentId(agent.identity) !== null
         && agent.connectedAccounts.some(purpose => purpose.materializationKinds?.includes('httpHeaders')
             && buildQualifiedPluginContributionKey(purpose.service) === serviceKey));
-    const cloud = useHomeCloudConsent(props.serverId, cloudEligible ? props.account : null, 'settings');
+    const cloud = useHomeCloudConsent(props.serverId, cloudEligible ? props.account : null, 'settings',
+        props.providerUsageProfile?.credentialRevision);
     const cloudGranted = cloud.canWithdraw;
     const cloudReadFailed = cloud.snapshot?.pins === null || cloud.mode.status === 'unavailable';
     return (
@@ -94,7 +95,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                         machineId={props.machineId}
                     />
                     <ConnectedAccountUsageReadsRows account={props.account} serverId={props.serverId} />
-                    {cloudEligible && cloud.execution.binding && ((cloud.mode.status === 'ready' && !cloud.encrypted) || cloudGranted || cloudReadFailed) ? (
+                    {cloudEligible && cloud.execution.binding && ((cloud.mode.status === 'ready' && !cloud.encrypted) || cloudGranted || cloud.allowAgain || cloudReadFailed) ? (
                         <ItemGroup>
                             <Item
                                 testID="qualified-account-detail:home-cloud-consent"
@@ -103,6 +104,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                                     : cloudGranted ? cloud.encrypted
                                         ? t('connectedServicesSettings.homeCloudConsentEncryptedGranted', { home: cloud.home, vendor: props.serviceLabel })
                                         : t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
+                                        : cloud.allowAgain ? t('connectedServicesSettings.homeCloudConsentAllowAgain', { home: cloud.home })
                                         : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: cloud.home })}
                                 mode="info"
                                 showChevron={false}
