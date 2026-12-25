@@ -72,7 +72,7 @@ export const localHistory = {
     changeFailed: 'Couldn’t save this change',
     approvalRequested: 'This change is waiting for approval.',
     changed: 'This setting changed. Check the current value and try again.',
-    cleanupOff: 'Happier can move older sessions to Trash.',
+    cleanupOff: 'Happier doesn’t delete these logs. To remove one, delete it in the agent.',
     cleanupDatabase: 'This agent stores sessions in its database. You can delete them through the agent.',
     cleanupOn: ({ days }: { days: string }) => `When Happier starts, it moves sessions older than ${days} to Trash.`,
     cleanupPreviewIncomplete: 'Happier couldn’t check all session links. Try again before turning on cleanup.',
