@@ -249,6 +249,16 @@ describe('GitHub REST pull request adapter', () => {
     expect(error).not.toMatchObject({ effectNotApplied: true });
   });
 
+  it('says what GitHub refused about a new pull request', async () => {
+    const refuse = (errors: readonly unknown[]) => createGithubRestAdapter({
+      resolveToken: async () => ({ kind: 'available', token: 'bound-token' }),
+      fetcher: async () => jsonResponse({ message: 'Validation Failed', errors }, { status: 422 }),
+    }).createPullRequest({ provider: githubProvider, base: 'main', head: 'feature', title: 'Review' });
+    await expect(refuse([{ resource: 'PullRequest', code: 'custom', message: 'No commits between main and feature' }]))
+      .rejects.toThrow('No commits between main and feature');
+    await expect(refuse([{ resource: 'PullRequest', field: 'head', code: 'invalid' }])).rejects.toThrow('head: invalid');
+  });
+
   it('uses a github.com connected-account token for REST list requests', async () => {
     const requests: Array<Readonly<{ url: string; init?: RequestInit }>> = [];
     const adapter = createGithubRestAdapter({

@@ -1,8 +1,9 @@
-import { REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import {
   ReviewCommentPublicationPlanV1Schema,
   ReviewCommentPublicationResultV1Schema,
@@ -99,6 +100,11 @@ export function readWorkflowActionOutputRefusalV1(
     return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
+  // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.
+  if (isScmActionIdV1(actionId) && record.success === false) {
+    return { code: typeof record.errorCode === 'string' && record.errorCode ? record.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+      ...(typeof record.error === 'string' && record.error ? { message: record.error } : {}) };
+  }
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
   if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;

@@ -47,6 +47,18 @@ describe('a restore that was asked to check its data', () => {
   });
 });
 
+describe('a source control operation that did not happen', () => {
+  it('fails with the reason of the operation, also when it only offers the page to open one by hand', () => {
+    const refused = { success: false, errorCode: 'REMOTE_REJECTED', error: 'The push was refused.', nextAction: { kind: 'none' } };
+    expect(readWorkflowActionOutputRefusalV1('scm.pullRequest.openOrReuse', refused)).toEqual({ code: 'REMOTE_REJECTED', message: 'The push was refused.' });
+    expect(readWorkflowActionOutputRefusalV1('scm.pullRequest.openOrReuse', { ...refused, result: 'opened_compose', composeUrl: 'https://forge.example/new' })?.code)
+      .toBe('REMOTE_REJECTED');
+    expect(readWorkflowActionOutputRefusalV1('scm.remote.push', { success: false })).toEqual({ code: 'COMMAND_FAILED' });
+    expect(readWorkflowActionOutputRefusalV1('scm.remote.push', { success: true })).toBeNull();
+    expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/push', refused)).toBeNull();
+  });
+});
+
 describe('a review publication that did not arrive', () => {
   it('fails with the service refusal when nothing was published', () => {
     expect(publish([failed, skipped], skipped, { failure })).toEqual({ code: failure.code, message: failure.detail });

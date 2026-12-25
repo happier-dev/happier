@@ -340,6 +340,7 @@ function readGithubBodyMessages(value: unknown): readonly string[] {
     // GitHub lists an error either as a record or as its plain sentence.
     if (typeof detail === 'string') messages.push(detail);
     else if (isRecord(detail) && typeof detail.message === 'string') messages.push(detail.message);
+    else if (isRecord(detail) && typeof detail.field === 'string' && typeof detail.code === 'string') messages.push(`${detail.field}: ${detail.code}`);
   }
   return messages;
 }

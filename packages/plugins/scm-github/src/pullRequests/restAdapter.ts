@@ -232,17 +232,16 @@ function mapGithubPullRequestFailure(failure: GithubResponseFailureV1, message: 
 
 function mapGithubRestError(context: ScmForgeHttpErrorContext): Error {
   const now = Date.now();
-  const failure = classifyGithubResponseFacts(
-    readGithubDecodedResponseFacts({
-      status: context.status,
-      headers: context.response.headers,
-      body: context.body,
-    }),
-    now,
-  );
+  const facts = readGithubDecodedResponseFacts({
+    status: context.status,
+    headers: context.response.headers,
+    body: context.body,
+  });
+  const failure = classifyGithubResponseFacts(facts, now);
   // A withheld permission stays an authentication repair here: the owner fixes it
   // by reconnecting an account whose scopes cover the operation.
-  const error = mapGithubPullRequestFailure(failure, `GitHub REST request failed with status ${context.status || context.statusText}`);
+  const error = mapGithubPullRequestFailure(failure,
+    [`GitHub REST request failed with status ${context.status || context.statusText}`, ...facts.messages].join('. '));
   // A definite client rejection cannot have created a PR. Transport loss,
   // server errors and HTTP request timeout retain uncertain-effect semantics.
   return Object.assign(error, {
