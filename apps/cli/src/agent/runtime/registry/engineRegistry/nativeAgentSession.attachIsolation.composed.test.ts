@@ -276,12 +276,15 @@ it.skipIf(process.platform === 'win32').for([
         withdrawnAfterNativeFinalization = true;
       }
     });
+    // The exact-tree launcher is source, so its real process needs workspace module resolution.
+    const withSourceModules = (launcher: readonly string[]) => ['--conditions=happier-source',
+      `--import=${join(launcher[0]!, '../../../../packages/cli-common/registerSourceRuntime.mjs')}`, ...launcher];
     let native: ChildProcess | null = null;
     api.beforeResponse.set('layout.apply', () => {
       const root = api.requests.at(-1)?.params.root;
       if (!root || typeof root !== 'object' || !('command' in root) || !Array.isArray(root.command)
         || !root.command.every((item): item is string => typeof item === 'string')) throw new Error('Invalid external terminal launch');
-      native = spawn(root.command[0]!, root.command.slice(1), { stdio: 'ignore', detached: true });
+      native = spawn(root.command[0]!, withSourceModules(root.command.slice(1)), { stdio: 'ignore', detached: true });
     });
     api.beforeResponse.set('pane.close', async () => { if (native) await terminateProcessTree(native, { ownedProcessGroup: true }); });
     // A previous host's descriptor survives the restart. Herdr now reports a
@@ -309,11 +312,7 @@ it.skipIf(process.platform === 'win32').for([
       resolveTarget: () => ({ ok: true, value: { baseUrl: 'http://127.0.0.1:43130' } }),
       createArgs: () => [], cliVersionArgs: ['--version'],
       resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: nativePath, command: nativePath, args: [] }),
-      // The exact-tree launcher is source, so its real process needs workspace module resolution.
-      spawnProcess: (command, args, options) => spawn(command, [
-        '--conditions=happier-source', `--import=${join(args[0]!, '../../../../packages/cli-common/registerSourceRuntime.mjs')}`,
-        ...args,
-      ], options),
+      spawnProcess: (command, args, options) => spawn(command, withSourceModules(args), options),
     });
     const runnerCredentials = protectedHome ? bindRequesterSessionCredentialScope({ token: protectedHome.credentials.token,
       encryption: { type: 'dataKey', machineKey: protectedHome.credentials.encryption.machineKey,
