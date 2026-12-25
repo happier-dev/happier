@@ -51,7 +51,10 @@ describe('Limited, chosen in the sheet’s own steps', () => {
                     profiles: { rows: [], ready: true, unavailable: false } }} />;
         }
         const revealed: unknown[] = [];
-        const createNodeMock = (element: { props?: { testID?: string } }) => ({ scrollIntoView: () => revealed.push(element.props?.testID) });
+        const createNodeMock = (element: { props?: { testID?: string } }) => ({
+            scrollIntoView: () => revealed.push(element.props?.testID),
+            measureInWindow: () => undefined,
+        });
         const screen = await renderScreen(<Sheet />, { createNodeMock: createNodeMock as never });
         expect(revealed).not.toContain('mcp-oauth-consent-limited-rows');
         await screen.pressByTestIdAsync('mcp-oauth-consent-limited');
