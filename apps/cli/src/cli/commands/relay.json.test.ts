@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
-import { addServerProfile, getActiveServerProfile, listServerProfiles } from '@/server/serverProfiles';
+import { addServerProfile, getActiveServerProfile, listServerProfiles, removeServerProfile, useServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -188,6 +188,7 @@ describe('happier relay --json', () => {
         reloadConfiguration();
         await seedTestServerProfile({ id: 'cloud', homeId: 'srv_relay_cloud_fixture',
             serverUrl: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev' });
+        await useServerProfile('cloud');
     });
 
     afterEach(async () => {
@@ -246,6 +247,25 @@ describe('happier relay --json', () => {
 
             const active = await getActiveServerProfile();
             expect(active.serverUrl).toBe('https://api.example.test');
+        } finally {
+            output.restore();
+            process.exitCode = prevExitCode;
+        }
+    });
+
+    it('saves and activates the first Home while none is active', async () => {
+        await removeServerProfile('cloud');
+        const output = captureConsoleLogAndMuteStdout();
+        const prevExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            const args = ['relay', 'set', 'https://api.example.test', '--use', '--json'];
+            await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+
+            const parsed = JSON.parse(output.logs.join('\n').trim());
+            expect(parsed.ok, JSON.stringify(parsed.error)).toBe(true);
+            expect(parsed.data?.used).toBe(true);
+            expect((await getActiveServerProfile()).serverUrl).toBe('https://api.example.test');
         } finally {
             output.restore();
             process.exitCode = prevExitCode;

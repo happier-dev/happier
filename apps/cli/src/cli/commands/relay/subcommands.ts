@@ -250,10 +250,11 @@ async function cmdSet(args: string[], options: CmdSetOptions = {}): Promise<void
   const comparableKey = createServerUrlComparableKey(serverUrl);
 
   const beforeProfiles = await listServerProfiles();
-  const beforeActive = await getActiveServerProfile();
+  // The first Home on this computer is saved here while none is active yet.
+  const beforeActive = await getActiveServerProfile({ required: false });
   const beforeMatch = resolveProfileByComparableKey(beforeProfiles, comparableKey);
   const beforeMatchId = beforeMatch?.id ?? null;
-  const beforeMatchActive = beforeMatchId != null && beforeActive.id === beforeMatchId;
+  const beforeMatchActive = beforeMatchId != null && beforeActive?.id === beforeMatchId;
 
   const nameFromArgs = String(argvValue(resolvedArgs, '--name') ?? '').trim();
   const localServerUrlRaw = String(argvValue(resolvedArgs, '--local-server-url') ?? '').trim();
