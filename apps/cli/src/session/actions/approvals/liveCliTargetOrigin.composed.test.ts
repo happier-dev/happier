@@ -15,7 +15,7 @@ import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
 
 it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
-  'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected'] as const
+  'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected', 'daemon-home-restarted'] as const
 )('resumes the original CLI target approval through its published origin (%s)', async mode => {
   // A standalone external MCP host waits in its own process, like a terminal.
   const surface = mode === 'external-mcp' ? 'mcp' : 'cli';
@@ -26,8 +26,9 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
   const isDecisionBearer = (authorization: string | undefined) => authorization === `Bearer ${decisionToken}`;
   const app = fastify();
   const sockets = new Server(app.server, { path: '/v1/updates',
-    ...(mode === 'home-disconnected' ? { pingInterval: 100 } : {}),
+    ...(mode === 'home-disconnected' || mode === 'daemon-home-restarted' ? { pingInterval: 100 } : {}),
   });
+  let readsToDrop = 0;
   const registrations = new Map<string, Socket>();
   const calls: string[] = [];
   const artifactTraffic: string[] = [];
@@ -74,6 +75,7 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
     return true;
   };
   app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
+    if (readsToDrop > 0) { readsToDrop -= 1; request.raw.destroy(); return reply; }
     if (!admitArtifactRead(request.headers.authorization)) return reply.code(401).send({ error: 'Unauthorized' });
     return rows.get(request.params.id) ?? reply.code(404).send();
   });
@@ -161,8 +163,8 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
   let notified!: () => void;
   const notification = new Promise<void>(resolve => { notified = resolve; });
   let observed!: () => void;
-  const observationConnected = new Promise<void>(resolve => { observed = resolve; });
-  if (mode === 'home-disconnected') {
+  let observationConnected = new Promise<void>(resolve => { observed = resolve; });
+  if (mode === 'home-disconnected' || mode === 'daemon-home-restarted') {
     sockets.on('connection', socket => {
       if (socket.handshake.auth.clientPurpose === 'scoped-rpc') return;
       socket.conn.on('packet', packet => { if (packet.type === 'pong') observed(); });
@@ -188,6 +190,8 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
         surface, caller: { kind: 'host' },
         serverId: 'original-cli', serverIdentityId: 'srv_tunnel', machineId: 'context-machine',
         target: { kind: 'machine', machineId: 'context-machine' }, actionId: 'action.invoke', requestId: 'original-tunnel-invocation' },
+      // A daemon holds this wait and its own connection to the Home comes back.
+      ...(mode === 'daemon-home-restarted' ? { replayPlacement: { serverId: 'original-cli', machineId: 'context-machine' } } : {}),
     });
     if (admitted.status === 'approved' && admitted.settleExecution) {
       effects++;
@@ -227,6 +231,27 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
       // Nobody waits any more, so no other device may still offer the question.
       expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
         .toMatchObject({ status: 'canceled' });
+      return;
+    }
+    if (mode === 'daemon-home-restarted') {
+      await observationConnected;
+      // The Home goes away twice; the first read after it returns is cut off as well.
+      readsToDrop = 1;
+      for (let restart = 0; restart < 2; restart++) {
+        observationConnected = new Promise<void>(resolve => { observed = resolve; });
+        for (const socket of sockets.sockets.sockets.values()) socket.conn.close();
+        const settled = await Promise.race([pending, observationConnected]);
+        expect(settled).toBeUndefined();
+      }
+      expect(readsToDrop).toBe(0);
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
+        .toMatchObject({ status: 'open' });
+      const decideHere = createTargetActionApprovalDecision({
+        read: id => store.targetActionApprovalsGet({ artifactId: id }), update: args => store.targetActionApprovalsUpdate(args) });
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => decideHere({ artifactId, decision: 'approve',
+        context: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' } }))).toMatchObject({ ok: true });
+      expect(await pending).toMatchObject({ status: 'approved' });
+      expect(effects).toBe(1);
       return;
     }
     if (mode === 'local-reject' || mode === 'presentation-failure') {

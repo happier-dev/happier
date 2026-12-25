@@ -4,10 +4,12 @@ import { observeAccountChanges } from '@/api/observeAccountChanges';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { readLiveCliApprovalOriginScope } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createLiveCliApprovalOrigin } from './liveOrigin';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { CliApprovalRequestedHandler } from './deferredResult';
@@ -41,6 +43,8 @@ export function createCredentialedTargetActionCurrentIntent(
     const notificationLifetime = new AbortController();
     const signal = intent.signal ? AbortSignal.any([intent.signal, notificationLifetime.signal]) : notificationLifetime.signal;
     const approvalDisconnected = new Error('approval_context_unavailable');
+    // A terminal's or MCP host's own connection carries the answer back to it. A daemon reconnects and still holds the question.
+    let answeredOverThisConnection = false;
     let notify!: (artifactId: string) => void;
     const notification = new Promise<void | ActionExecuteResult>((resolve, reject) => {
       notify = artifactId => {
@@ -66,12 +70,17 @@ export function createCredentialedTargetActionCurrentIntent(
     });
     const execute = () => runWithServerHttpBaseUrl(serverUrl, () => createTargetActionCurrentIntentAdapter({
       create: async (request, onReady) => {
+        answeredOverThisConnection = readLiveCliApprovalOriginScope(request) !== null;
         const created = await liveOrigin.publish({ request }, () => store.targetActionApprovalsCreate({ request, onReady }));
         liveOrigin.waiterReady(created.artifactId);
         if (onApprovalRequested && request.approvalInputCustody === 'live_only') notify(created.artifactId);
         return created;
       },
-      read,
+      // A Home that is away gives no answer; the wait reads again when it is back.
+      read: artifactId => read(artifactId).catch((error: unknown) => {
+        if (answeredOverThisConnection || !classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
+        throw Object.assign(new Error('artifact_read_unavailable', { cause: error }), { code: 'artifact_read_unavailable' });
+      }),
       update,
       createExecutionUpdater: artifactId => {
         const updateExecution = store.createTargetActionExecutionUpdater(artifactId);
@@ -81,7 +90,7 @@ export function createCredentialedTargetActionCurrentIntent(
         token: credentials.token,
         serverUrl,
         entityId: artifactId,
-      }, { onChange, onError, onDisconnected: () => onError(approvalDisconnected) }),
+      }, { onChange, onError, onDisconnected: () => { if (answeredOverThisConnection) onError(approvalDisconnected); } }),
     })({ ...intent, signal, reportUnavailable }));
     // Publication consumes resolveApprovalExecutor through the existing origin
     // publisher; this adapter does not decide which host owns live custody.
