@@ -86,6 +86,8 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     refreshKey?: string;
     enabled?: boolean;
     machineId?: string | null;
+    /** A Session reached through its own route: the Machine it runs on, only to hear when that Machine is back. */
+    sessionMachineId?: string | null;
     sessionRpcSessionId?: string | null;
     interactionEnabled?: boolean;
     serverId?: string | null;
@@ -113,6 +115,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const discoveryAccountId = accountBinding?.accountId ?? null;
     const discoveryScope = JSON.stringify([discoveryAccountId, serverId, requestedMachineId, sessionRpcSessionId, browserSessionId]);
     const machineId = requestedMachineId || (discovery.status === 'ready' && discovery.scope === discoveryScope ? discovery.machineId : '');
+    const recoveryMachineId = machineId || (input.sessionMachineId?.trim() ?? '');
     const viewerKey = accountBinding && viewId ? JSON.stringify([accountBinding.serverId, accountBinding.accountId, machineId, browserSessionId, viewId]) : undefined;
     const discoveryBaseline = React.useRef<Readonly<{ scope: string; views: readonly BrowserDaemonViewV1[] }> | null>(null);
     const onBrowserEventRef = React.useRef(input.onBrowserEvent);
@@ -134,9 +137,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         if (!browserSessionId || !serverId || !discoveryAccountId || input.enabled === false
             || (!requestedMachineId && !sessionRpcSessionId)) return undefined;
         // A failed watch settles until the existing Home/Machine transport reports recovery.
-        return subscribeMachineRpcRecovery({ machineId, serverId, expectedAccountId: discoveryAccountId },
+        return subscribeMachineRpcRecovery({ machineId: recoveryMachineId, serverId, expectedAccountId: discoveryAccountId },
             () => setAttempt(current => current + 1));
-    }, [browserSessionId, discoveryAccountId, input.enabled, machineId, requestedMachineId, serverId, sessionRpcSessionId]);
+    }, [browserSessionId, discoveryAccountId, input.enabled, recoveryMachineId, requestedMachineId, serverId, sessionRpcSessionId]);
 
     React.useEffect(() => {
         if (!browserSessionId || (!requestedMachineId && !sessionRpcSessionId) || !serverId) {

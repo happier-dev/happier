@@ -528,6 +528,9 @@ export function BrowserStreamedTarget(props: Readonly<{
         const fallback = props.runtime?.terminal ? t('browserPresence.stream.endedBody')
             : props.agentless ? t('browserPresence.stream.unavailableBodyAgentless')
             : t('browserPresence.stream.unavailableBody', { agent: props.agentName });
+        // Nothing answers for the Session's Machine: the browser isn't running unseen, its Machine is away.
+        const offlineTitle = !props.runtime?.terminal && props.runtime?.unavailableReason === 'unavailable'
+            ? machineName ? t('localServices.pane.offlineOn', { machine: machineName }) : t('localServices.pane.offline') : null;
         const failure = props.runtime?.diagnosticCode ? undefined : props.runtime?.discoveryFailure;
         const presented = failure ? presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true }) : null;
         return (
@@ -535,8 +538,8 @@ export function BrowserStreamedTarget(props: Readonly<{
                 <SurfaceStateCard
                     kind="unavailable"
                     iconName="eye-slash"
-                    title={props.runtime?.terminal ? t('browserPresence.stream.stoppedTitle') : props.agentless ? t('browserPresence.stream.unavailableTitleAgentless') : t('browserPresence.stream.unavailableTitle', { agent: props.agentName })}
-                    reason={presented?.reason ?? fallback}
+                    title={offlineTitle ?? (props.runtime?.terminal ? t('browserPresence.stream.stoppedTitle') : props.agentless ? t('browserPresence.stream.unavailableTitleAgentless') : t('browserPresence.stream.unavailableTitle', { agent: props.agentName }))}
+                    reason={offlineTitle ? undefined : presented?.reason ?? fallback}
                     diagnosticCode={props.runtime?.diagnosticCode ?? failure?.errorCode ?? playerState?.diagnostic?.reasonCode}
                     diagnosticDetail={presented?.technicalDetails.filter(line => line.key !== 'code')
                         .map(line => `${line.label}: ${line.value}`).join('\n')}

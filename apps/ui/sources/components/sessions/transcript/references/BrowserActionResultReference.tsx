@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { createBrowserLaunchpadDetailsTab } from '@/components/browser/surfaces/browserSurfaceDetailsTabModel';
 import { resolveBrowserViewTargetReplacementTab } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { SessionStoredImageThumbnail } from '@/components/sessions/media/SessionStoredImageThumbnail';
@@ -268,6 +269,11 @@ function BrowserActionWatchButton(props: Readonly<{
                 const view = result.ok ? result.views.find(candidate => candidate.browserSessionId === watch.browserSessionId
                     && candidate.viewId === watch.viewId) : null;
                 target = view ? resolveBrowserDaemonStreamTarget(view) : null;
+                if (!target && result.ok) {
+                    // The page has ended. The Session's Browser says so and offers to open it again.
+                    openDetailsTab?.(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' });
+                    return;
+                }
             }
             if (!target) {
                 Modal.alert(t('common.error'), t('browserLaunchpad.status.unavailableGeneric'));

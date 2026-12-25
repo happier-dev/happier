@@ -97,6 +97,25 @@ describe('BrowserActionResultReference', () => {
             target: { kind: 'streamedBrowser', streamId: 'exact-source', targetId: 'exact-source' } });
     });
 
+    it('opens the Session Browser, which offers the page again, once the page has ended', async () => {
+        boundary.views = [{ ...view, sourceId: 'restarted:browser_view_1', platform: 'web', adapterKind: 'chromiumSidecar',
+            target: { kind: 'externalUrl', targetId: 'agent-target', url: 'https://example.com' }, events: [] }];
+        let paneState: ReturnType<typeof useAppPaneScope>['scopeState'] = null;
+        const readPaneState = (): ReturnType<typeof useAppPaneScope>['scopeState'] => paneState;
+        function Probe() {
+            paneState = useAppPaneScope(createSessionPaneScopeId('session_1', 'server_1')).scopeState;
+            return null;
+        }
+        const screen = await renderScreen(<>
+            <BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
+                input: { actionId: 'browser.automation.tap', input: { ...view, actionKind: 'tap', payload: {} } },
+            })} />
+            <Probe />
+        </>);
+        await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.automation.tap-watch')!);
+        expect(readPaneState()?.details.tabs[0]?.resource).toMatchObject({ kind: 'browser-view', mode: 'launchpad' });
+    });
+
     it('lets somebody the Session is shared with watch the same page', async () => {
         const shared = { browserSessionId: 'shared_1', viewId: 'browser_view_1' };
         const screen = await renderScreen(<BrowserActionResultReference sessionId="shared_1" serverId="server_1"

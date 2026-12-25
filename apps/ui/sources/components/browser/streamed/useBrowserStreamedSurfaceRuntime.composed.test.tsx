@@ -448,6 +448,25 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(state.viewsById[view.viewId]).toMatchObject({ engineKind: 'streamedSurface' });
         } finally { await hook.unmount(); }
     });
+    it('tells somebody the Session is shared with that its Machine is offline, and looks again when it is back', async () => {
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({
+            view, sessionRpcSessionId: 'shared_session', sessionMachineId: 'machine_1', serverId,
+        }));
+        try {
+            // Nothing serves the Session's Machine: the Home answers that no such method is registered.
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()?.unavailableReason).toBe('unavailable')); });
+            const card = await renderScreen(<BrowserStreamedTarget runtime={hook.getCurrent()} agentName="Kilo" testID="page" />);
+            expect(card.getTextContent()).toContain('This machine is offline');
+            expect(card.getTextContent()).not.toContain('Kilo');
+            await card.unmount();
+            const lists = () => network.requests.filter(request => request.method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST).length;
+            const before = lists();
+            await act(async () => { clearMachineRequestReachabilityForMachine({ serverId, accountId: home.accountId }, 'machine_1'); });
+            await act(async () => { await vi.waitFor(() => expect(lists()).toBeGreaterThan(before)); });
+        } finally { await hook.unmount(); }
+    });
     it('rehydrates the daemon view after a launchpad host resets its empty seed', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];

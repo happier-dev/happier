@@ -100,6 +100,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { t } from '@/text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
+import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
@@ -349,11 +350,13 @@ function selectBrowserSurfaceSessionFacts(session: Session | null): Readonly<{
     present: boolean;
     interactionEnabled: boolean;
     title: string | null;
+    sharedMachineId: string | null;
 }> {
     return {
         present: session !== null,
         interactionEnabled: session?.access?.capabilities.submitAgentInput ?? true,
         title: session ? getSessionName(session) : null,
+        sharedMachineId: readSharedSessionMachineId(session),
     };
 }
 
@@ -1108,6 +1111,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             machineId: props.pluginBrowserActionContext?.machineId,
             serverId: props.pluginBrowserActionContext?.serverId,
             sessionRpcSessionId,
+            sessionMachineId: sessionFacts.sharedMachineId,
             interactionEnabled,
             machineName: browserMachineName,
             firstUse,
