@@ -2222,6 +2222,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.actions.connections.save-for-team'
     | 'plugins.database.actions.connections.share-read-only'
     | 'plugins.database.actions.connections.unshare'
+    | 'plugins.database.actions.queries.delete'
     | 'plugins.database.actions.queries.deprecate'
     | 'plugins.database.actions.queries.list'
     | 'plugins.database.actions.queries.read'
@@ -2849,6 +2850,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.createView'
     | 'plugins.database.savedQuery.day'
     | 'plugins.database.savedQuery.defaultsLead'
+    | 'plugins.database.savedQuery.delete'
     | 'plugins.database.savedQuery.deprecate'
     | 'plugins.database.savedQuery.deprecated'
     | 'plugins.database.savedQuery.draft'
@@ -2955,6 +2957,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.databaseWorkbench.text.database'
     | 'plugins.databaseWorkbench.text.databaseFindingObserved'
     | 'plugins.databaseWorkbench.text.databaseSize'
+    | 'plugins.databaseWorkbench.text.deleteThisSavedQueryBody'
+    | 'plugins.databaseWorkbench.text.deleteThisSavedQueryQuestion'
     | 'plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion'
     | 'plugins.databaseWorkbench.text.insights'
     | 'plugins.databaseWorkbench.text.observeDatabaseFindings'
@@ -3407,6 +3411,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.approveTheCaptureToSave'
     | 'plugins.design.ui.approveTheDesignSystemAttachment'
     | 'plugins.design.ui.approveTheNewDesignPanel'
+    | 'plugins.design.ui.approveTheRequestThenSaveAgain'
     | 'plugins.design.ui.approveTheRequestToFinish'
     | 'plugins.design.ui.approveTheRequestToFinishAdding'
     | 'plugins.design.ui.approveTheRequestToFinishAddingThe'
@@ -13910,6 +13915,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.actions.connections.save-for-team",
   "plugins.database.actions.connections.share-read-only",
   "plugins.database.actions.connections.unshare",
+  "plugins.database.actions.queries.delete",
   "plugins.database.actions.queries.deprecate",
   "plugins.database.actions.queries.list",
   "plugins.database.actions.queries.read",
@@ -14537,6 +14543,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.createView",
   "plugins.database.savedQuery.day",
   "plugins.database.savedQuery.defaultsLead",
+  "plugins.database.savedQuery.delete",
   "plugins.database.savedQuery.deprecate",
   "plugins.database.savedQuery.deprecated",
   "plugins.database.savedQuery.draft",
@@ -14643,6 +14650,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.databaseWorkbench.text.database",
   "plugins.databaseWorkbench.text.databaseFindingObserved",
   "plugins.databaseWorkbench.text.databaseSize",
+  "plugins.databaseWorkbench.text.deleteThisSavedQueryBody",
+  "plugins.databaseWorkbench.text.deleteThisSavedQueryQuestion",
   "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion",
   "plugins.databaseWorkbench.text.insights",
   "plugins.databaseWorkbench.text.observeDatabaseFindings",
@@ -15095,6 +15104,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.approveTheCaptureToSave",
   "plugins.design.ui.approveTheDesignSystemAttachment",
   "plugins.design.ui.approveTheNewDesignPanel",
+  "plugins.design.ui.approveTheRequestThenSaveAgain",
   "plugins.design.ui.approveTheRequestToFinish",
   "plugins.design.ui.approveTheRequestToFinishAdding",
   "plugins.design.ui.approveTheRequestToFinishAddingThe",
