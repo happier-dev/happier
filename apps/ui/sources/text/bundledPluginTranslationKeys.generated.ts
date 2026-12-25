@@ -583,6 +583,9 @@ export type BundledPluginTranslationKey =
     | 'plugin.telemetry.name'
     | 'plugin.telemetry.workflows.regressionCheck.description'
     | 'plugin.telemetry.workflows.regressionCheck.diagnosis'
+    | 'plugin.telemetry.workflows.regressionCheck.folder'
+    | 'plugin.telemetry.workflows.regressionCheck.healthCheck'
+    | 'plugin.telemetry.workflows.regressionCheck.healthCheckDescription'
     | 'plugin.telemetry.workflows.regressionCheck.title'
     | 'plugin.triage.description'
     | 'plugin.triage.name'
@@ -12280,6 +12283,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugin.telemetry.name",
   "plugin.telemetry.workflows.regressionCheck.description",
   "plugin.telemetry.workflows.regressionCheck.diagnosis",
+  "plugin.telemetry.workflows.regressionCheck.folder",
+  "plugin.telemetry.workflows.regressionCheck.healthCheck",
+  "plugin.telemetry.workflows.regressionCheck.healthCheckDescription",
   "plugin.telemetry.workflows.regressionCheck.title",
   "plugin.triage.description",
   "plugin.triage.name",
