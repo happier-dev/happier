@@ -1,4 +1,4 @@
-import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountResumeReachabilityInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountResumeReachabilityInputV1, AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { join } from 'node:path';
 
@@ -17,6 +17,16 @@ export async function verifyResumeReachableKimi(input: AgentConnectedAccountResu
   return candidate.found ? { ok: true as const } : { ok: false as const, reason: 'kimi_session_state_not_found', proof: 'conversation_gone' as const };
 }
 
+/** Kimi lists a conversation only when the index names it, so the shared index takes the lines it doesn't have yet. */
+const mergeKimiSessionIndex: AgentConnectedAccountSharedStateFileMergeV1 = ({ entryPath, currentContents, incomingContents }) => {
+  if (entryPath !== 'session_index.jsonl') return null;
+  const current = currentContents ?? '';
+  const known = new Set(current.split(/\r?\n/u));
+  const missing = incomingContents.split(/\r?\n/u).filter(line => line && !known.has(line));
+  if (missing.length === 0) return { appendText: '' };
+  return { appendText: `${current && !current.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n` };
+};
+
 export const KIMI_CONNECTED_ACCOUNT_LAUNCH = {
   environmentUses: [{ purpose: 'primary', environmentKey: 'HAPPIER_KIMI_ACCESS_TOKEN' }],
   environmentUnsetUses: ['KIMI_CODE_BASE_URL', 'KIMI_CODE_OAUTH_HOST', 'KIMI_OAUTH_HOST', 'KIMI_API_KEY', 'MOONSHOT_API_KEY']
@@ -32,5 +42,5 @@ export const KIMI_CONNECTED_ACCOUNT_LAUNCH = {
       sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
     authIsolation: { mode: 'materialized_home', secretEntries: ['config.toml'] },
   },
-  continuity: { generationApplicationScope: 'per_session_runtime', verifyResumeReachable: verifyResumeReachableKimi },
+  continuity: { generationApplicationScope: 'per_session_runtime', mergeSharedStateFile: mergeKimiSessionIndex, verifyResumeReachable: verifyResumeReachableKimi },
 } as const satisfies AgentConnectedAccountLaunchContributionV1;

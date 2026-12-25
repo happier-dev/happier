@@ -226,7 +226,8 @@ describe('selected Kimi native Account through the spawn materializer', () => {
       const service = scope.serviceRefs[0];
       if (!service) throw new Error('Kimi service missing');
       const runtime = createKimiNativeConnectedAccountRuntime();
-      const launch = async (accountId: string, modelStatus = 200, selectedDefaultModel?: string) => {
+      const launch = async (accountId: string, modelStatus = 200, selectedDefaultModel?: string,
+        stateMode: 'shared' | 'isolated' = 'shared') => {
         const account = { service, accountId };
         const credentials: Record<string, string> = {
           accessToken: `fake-access-${accountId}`, refreshToken: `fake-root-${accountId}`,
@@ -271,7 +272,7 @@ describe('selected Kimi native Account through the spawn materializer', () => {
           qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
           processEnv: { KIMI_CODE_HOME: nativeHome, KIMI_API_KEY: 'fake-inherited-A', MOONSHOT_API_KEY: 'fake-inherited-A' },
           accountSettings: { connectedServicesProviderStateSharingSettingsV1: { v: 1,
-            defaults: { configMode: 'copied', stateMode: 'shared' }, byAgentId: {},
+            defaults: { configMode: 'copied', stateMode }, byAgentId: {},
             acknowledgedRisksByAgentId: { kimi: { sharedStatePrivacy: true } },
           } },
           agentLaunchTarget: { runtimeHome: join(root, 'isolated-agent', sessionId) },
@@ -338,6 +339,20 @@ describe('selected Kimi native Account through the spawn materializer', () => {
       }
       expect(credentialReads).not.toContain('refreshToken');
       expect(await readFile(join(nativeHome, 'config.toml'), 'utf8')).toBe(nativeConfig);
+
+      // Kimi finds a conversation only through its index, so the shared index takes the lines of a private home.
+      const privateHome = (await launch('D', 200, undefined, 'isolated')).env.KIMI_CODE_HOME!;
+      const nativeIndex = await readFile(join(nativeHome, 'session_index.jsonl'), 'utf8');
+      const privateDirectory = join(privateHome, 'sessions', 'wd_fixture', 'private-session');
+      await mkdir(privateDirectory, { recursive: true });
+      await writeFile(join(privateDirectory, 'state.json'), JSON.stringify({ sessionId: 'private-session' }));
+      const privateLine = JSON.stringify({ sessionId: 'private-session', sessionDir: privateDirectory, workDir: root }) + '\n';
+      await writeFile(join(privateHome, 'session_index.jsonl'), privateLine);
+      for (let count = 0; count < 2; count += 1) {
+        expect((await launch('D')).env.KIMI_CODE_HOME).toBe(privateHome);
+        expect(await readFile(join(privateHome, 'session_index.jsonl'), 'utf8')).toBe(nativeIndex + privateLine);
+        expect(await readFile(join(nativeHome, 'session_index.jsonl'), 'utf8')).toBe(nativeIndex + privateLine);
+      }
     } finally {
       for (const result of results) await result.cleanupOnExit?.();
       for (const lease of leases) lease.dispose();
