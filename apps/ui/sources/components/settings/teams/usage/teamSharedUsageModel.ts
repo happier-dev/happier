@@ -67,6 +67,17 @@ export function orderTeamSharedUsageMembers(members: readonly TeamSharedUsageMem
   return [...members].sort((left, right) => (amounts.get(right.accountId) ?? -2) - (amounts.get(left.accountId) ?? -2));
 }
 
+/** The days (or weeks) whose recorded work has no price at all. A day nobody recorded anything is not one of them. */
+export function teamSharedUsageUnpricedBuckets(members: readonly TeamSharedUsageMemberV1[], range: UsageCalendarRange): readonly string[] {
+  const priced = new Map<string, boolean>();
+  for (const day of members.filter(isSharingMember).flatMap(({ usage }) => usage.days)) {
+    if (day.eventCount === 0) continue;
+    const id = String(resolveUsageBucketBounds(range.granularity, day.bucketStartMs, range.timeZoneOffsetMinutes).bucketStartMs);
+    priced.set(id, priced.get(id) === true || projectUsageCostBucket(day.cost, 'auto').amountUsd !== null);
+  }
+  return [...priced].flatMap(([id, hasPrice]) => hasPrice ? [] : [id]);
+}
+
 /** One stacked series per sharing member over the period's days or weeks; the smallest fold into "Other", as in every Usage chart. */
 export function teamSharedUsageSeries(input: Readonly<{
   members: readonly TeamSharedUsageMemberV1[];

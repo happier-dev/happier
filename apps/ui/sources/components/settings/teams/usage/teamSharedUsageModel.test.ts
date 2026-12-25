@@ -4,7 +4,7 @@ import { TEAM_SHARED_USAGE_FIXTURE_RANGE as range, teamSharedUsageMemberFixture 
 
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 
-import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows } from './teamSharedUsageModel';
+import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows, teamSharedUsageUnpricedBuckets } from './teamSharedUsageModel';
 
 const usages = (members: readonly ReturnType<typeof member>[]) => members.filter(isSharingMember).map((row) => row.usage);
 const series = (members: readonly ReturnType<typeof member>[]) => teamSharedUsageSeries({ members, range, metric: 'cost',
@@ -37,6 +37,15 @@ describe('what a Team shares, added up', () => {
     expect(rest).toEqual([]);
     expect(ada!.points.map((point) => point.y)).toEqual([1, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
     expect(ada!.points[0]!.id).toBe(String(range.startMs));
+  });
+
+  it('marks only recorded work without a price as unpriced, not a day without records', () => {
+    const day = range.startMs + 86_400_000;
+    const unknown = member({ accountId: 'ada', days: [3, 2], coverage: { status: 'unknown' } });
+    const unpriced = { ...unknown, usage: { ...unknown.usage!, days: unknown.usage!.days.map((entry, index) => index === 1
+      ? { ...entry, cost: { ...entry.cost, estimatedUsd: null, reportedUsd: null } } : entry) } };
+    expect(teamSharedUsageUnpricedBuckets([unpriced], range)).toEqual([String(day)]);
+    expect(teamSharedUsageUnpricedBuckets([unpriced, member({ accountId: 'bo', days: [1, 1] })], range)).toEqual([]);
   });
 
   it('draws a long period as weeks without losing a day', () => {

@@ -47,6 +47,7 @@ import {
   sharesProjectNames,
   teamSharedUsageAgentMix,
   teamSharedUsageSeries,
+  teamSharedUsageUnpricedBuckets,
   teamUsageSharingLabel,
   UNKNOWN_VALUE,
   type TeamSharedUsageMetric,
@@ -219,7 +220,8 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
   const motion = useUsageSeriesMotion(days.length, 'bucket');
   const details = useUsageChartDetails(title, days.length > 0);
   const gapLabel = usageSeriesGapLabel(metric);
-  const lens = useUsageSeriesLens({ gapLabel, series, format, accentColor: theme.colors.text.primary, testID: 'team-shared-usage-days.lens' });
+  const gapBucketIds = React.useMemo(() => metric === 'cost' ? teamSharedUsageUnpricedBuckets(members, range) : undefined, [members, range, metric]);
+  const lens = useUsageSeriesLens({ gapLabel, gapBucketIds, series, format, accentColor: theme.colors.text.primary, testID: 'team-shared-usage-days.lens' });
   const metricOf = (id: TeamSharedUsageMetric): UsageSummaryMetric => {
     const figure = figures[id];
     return {
@@ -263,6 +265,7 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
           // A member's colour means nothing without the name, so the legend stays for one person too.
           showLegend: true,
           gapLabel,
+          gapBucketIds,
           unknownLabel: t('common.unavailable'),
           showReadout: false,
           valuesLabel: t('usage.showAll'),
