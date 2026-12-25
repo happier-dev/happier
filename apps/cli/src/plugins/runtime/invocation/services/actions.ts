@@ -19,7 +19,7 @@ import { materializeActionRequestAttributionV1, readAuthenticatedActionRequester
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { configuration } from '@/configuration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { invokeHostReviewedChildV1, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createConfirmedSessionSendClaimV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -151,6 +151,7 @@ export type PluginActionsHostExecutor = Readonly<{
             signal: AbortSignal;
         }>,
     ): Promise<ActionExecuteResult>;
+    readApprovalScope?: ReturnType<typeof createActionExecutor>['readApprovalScope'];
     bindInvocation?(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): PluginActionsHostExecutor;
 }>;
 
@@ -391,13 +392,19 @@ function resolveInvocationActionCaller(
 }
 
 /** "Ask first" saved for this host step, for the surface the person used or for plugin callers. */
-function hasSavedAsk(actionId: ActionId, source: ActionExecutorContext | undefined): boolean {
+async function hasSavedAsk(actionId: ActionId, input: unknown, source: ActionExecutorContext | undefined,
+    context: ActionExecutorContext, readApprovalScope: PluginActionsHostExecutor['readApprovalScope']): Promise<boolean> {
     if (!source?.actionsSettings) return false;
     const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings, source.approvalProfileId, { actionId,
         boundProfile: source.approvalProfile ?? null, context: source,
         approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived });
+    // Only a choice saved for one computer or Environment needs to know where this step runs.
+    const scope = settings.scopedApprovalPreferences?.some(row => row.actionId === actionId)
+        ? await readApprovalScope?.(actionId, input, context) : undefined;
+    // The step's own call then gives that refusal, before anything ran.
+    if (scope && 'ok' in scope) return true;
     return ([source.surface, 'plugin'] as const).some(surface =>
-        readExplicitActionApprovalPreferenceV1(actionId, settings, { ...source, surface }) === true);
+        readExplicitActionApprovalPreferenceV1(actionId, settings, { ...source, surface }, scope?.approvalScope) === true);
 }
 
 function executorFailure(
@@ -1091,7 +1098,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
         // The press or typed command answers the default questions of the Action's own host steps, never an "Ask first" that the person,
         // their Team or the profile saved for such a step.
-        const savedAsk = !confirmedHostEffect && params.seed.reviewedParentByPress === true && hasSavedAsk(spec.id, source);
+        const savedAsk = !confirmedHostEffect && params.seed.reviewedParentByPress === true
+            && await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope);
         const reviewedParent = confirmedHostEffect
             ? confirmedParent
             : savedAsk ? undefined : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1

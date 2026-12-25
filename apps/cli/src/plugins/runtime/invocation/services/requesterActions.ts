@@ -134,6 +134,7 @@ export function createRequesterActionsHostExecutor(
                 return await bind(readRequesterPluginActionExecutor(usable))
                     .execute(actionId, input, { ...context, ...(accountId ? { runtimeAccountId: accountId } : {}) });
             },
+            readApprovalScope: (...args) => own.readApprovalScope(...args),
             bindInvocation: (...args) => createPluginActionsHostExecutor(executor, args),
         };
     };

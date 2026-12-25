@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { createActionExecutor, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, setScopedActionApprovalPreference, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionId } from '@happier-dev/protocol/actions';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProductionPluginInvocationServiceOwners } from '../services/production';
@@ -29,19 +31,56 @@ it.each([
   { surface: 'cli', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
   { surface: 'agent', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
 ] as const)('$surface: $step.id with a saved Ask for $savedAsk: $outcome', async ({ surface, step, savedAsk, outcome, ...row }) => {
-  const seen: string[] = [];
   const settings = ActionsSettingsV1Schema.parse({ v: 1,
     actions: savedAsk.length === 0 ? {} : { [step.id]: { approvalRequiredSurfaces: savedAsk } } });
+  expect(await runPluginStep(surface, 'authority' in row ? row.authority : 'present_user', step, settings)).toEqual([outcome]);
+});
+
+const watchOn = (machineId: string) => ({ id: 'machines.services.watch', input: {
+  serverId: 'home', machineId, candidateId: 'web', expectedRevision: '1', lifecyclePurpose: 'infrastructure' } }) as const;
+const maintenanceOf = (environmentId: string) => ({ id: 'deployments.environments.maintenance.set', input: {
+  serverId: 'home', environmentId, enabled: true } }) as const;
+
+// "Ask first" saved for one computer or one Environment is asked there and nowhere else, as when the step runs by itself.
+it.each((['ui', 'cli'] as const).flatMap(surface => [
+  { surface, step: watchOn('a'), place: 'computer a', outcome: 'asked' },
+  { surface, step: watchOn('b'), place: 'computer b', outcome: 'ran' },
+  { surface, step: maintenanceOf('a'), place: 'Environment a', outcome: 'asked' },
+  { surface, step: maintenanceOf('b'), place: 'Environment b', outcome: 'ran' },
+]))('$surface: $step.id on $place, "Ask first" saved for a: $outcome', async ({ surface, step, outcome }) => {
+  const scope = step.id === 'machines.services.watch'
+    ? { kind: 'machine', machineId: 'a' } as const : { kind: 'environment', environmentId: 'a' } as const;
+  const settings = setScopedActionApprovalPreference({ settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+    actionId: step.id, scope, surface, mode: 'required' });
+  expect(await runPluginStep(surface, 'present_user', step, settings)).toEqual([outcome]);
+  expect(await runPluginStep(surface, 'present_user', step, settings, 'itself')).toEqual([outcome]);
+});
+
+async function runPluginStep(surface: 'ui' | 'cli' | 'agent', authority: 'present_user' | 'account_automation',
+  step: Readonly<{ id: ActionId; input: Readonly<Record<string, JsonValue>> }>, settings: ActionsSettingsV1,
+  by: 'plugin' | 'itself' = 'plugin'): Promise<string[]> {
+  const seen: string[] = [];
+  const actionExecutor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    readActionsSettings: () => settings,
+    approvalsCreate: async () => { seen.push('asked'); return { artifactId: 'step-approval' }; },
+    scmActionExecute: async ({ actionId, input, context }) => {
+      seen.push(readHostReviewedChildOperationV1(context, actionId, input) ? 'admitted' : 'not admitted');
+      return { success: false, error: 'The fixture ends here', errorCode: 'COMMAND_FAILED' };
+    },
+    machineServiceAction: async () => {
+      seen.push('ran');
+      return { ok: false, error: 'The fixture ends here', errorCode: 'machine_unavailable' };
+    },
+    resolveEnvironmentApprovalScope: async ({ input }) => ({
+      scope: { kind: 'environment', environmentId: (input as { environmentId: string }).environmentId } }),
+    deploymentAction: async () => {
+      seen.push('ran');
+      return { ok: false, error: 'The fixture ends here', errorCode: 'deployment_unavailable' };
+    },
+  });
   const services = createProductionPluginInvocationServiceOwners({
-    actionExecutor: createActionExecutor({
-      ...createUnavailableActionTransportDeps(),
-      readActionsSettings: () => settings,
-      approvalsCreate: async () => { seen.push('asked'); return { artifactId: 'step-approval' }; },
-      scmActionExecute: async ({ actionId, input, context }) => {
-        seen.push(readHostReviewedChildOperationV1(context, actionId, input) ? 'admitted' : 'not admitted');
-        return { success: false, error: 'The fixture ends here', errorCode: 'COMMAND_FAILED' };
-      },
-    }),
+    actionExecutor,
     invokeContributedAction: async () => { throw new Error('Unexpected contributed step'); },
   });
   const runtime = createExternalActionRuntime('global', 'acme.persons-press', undefined, undefined, undefined, undefined, services, 'safe', undefined,
@@ -49,11 +88,17 @@ it.each([
       await context.services.actions.execute(step.id, step.input);
       return {};
     } });
-  const context = { surface, authority: 'authority' in row ? row.authority : 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
+  const context = { surface, authority, actionCaller: { kind: 'host' }, serverId: 'home',
     runtimeAccountId: 'account', actionRequestId: 'persons-request' } as const;
   try {
+    if (by === 'itself') {
+      const result = await actionExecutor.execute(step.id, step.input, { ...context, actionsSettings: settings });
+      // The App puts this question on screen.
+      if (!result.ok && result.errorCode === 'action_interactive_review_required') seen.push('asked');
+      return seen;
+    }
     const result = await executeContributedAction({ runtimeRegistry: runtime, actionId: 'acme.persons-press/inspect', input: {},
       context: { surface, invocationSurface: surface }, approvalContext: context, actionsSettings: settings });
-    expect(seen, JSON.stringify(result)).toEqual([outcome]);
+    return seen.length ? seen : [JSON.stringify(result)];
   } finally { await services.dispose(); }
-});
+}

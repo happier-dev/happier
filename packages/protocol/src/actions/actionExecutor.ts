@@ -906,6 +906,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   /** Receiving plugin host admission for an explicitly read-only Session set. */
   admitContributedSessionReadSet: (declaration: ActionSessionTargetDeclarationV1,
     input: Readonly<Record<string, unknown>>, context: ActionExecutorContext) => ReturnType<typeof admitActionSessionReadSet>;
+  /** The computer or Environment whose saved "Ask first" or "Allowed" applies to this call, from the same read execution uses. */
+  readApprovalScope: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => ReturnType<typeof readActionApprovalScopeAdmissionV1>;
   continueConfidentialApprovalRequest: (input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   replayApprovedApprovalRequest: (args: Readonly<{
     artifactId: string;
@@ -11053,6 +11055,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const failure = credentialScopeFailure(ACTION_INVOKE_ACTION_ID_V1, context, input, true);
       return failure ?? admitContributedSessionReadSet(declaration, input, context);
     },
+    readApprovalScope: (actionId, input, context) => readActionApprovalScopeAdmissionV1({ actionId, spec: getActionSpec(actionId),
+      input, context, deps, phase: 'prepare', isSameHome: (left, right) => isSameHome(left, right, context) }),
     continueConfidentialApprovalRequest,
     replayApprovedApprovalRequest,
   };

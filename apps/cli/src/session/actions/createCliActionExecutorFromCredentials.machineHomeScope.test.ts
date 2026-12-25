@@ -107,6 +107,8 @@ it.each([
             for (const selectedHome of [configuration.activeServerId, serverIdentityId]) {
                 const execution = await executor.execute(actionId, { serverId: selectedHome, machineId, ...extra }, { surface: 'cli' });
                 expect(execution, JSON.stringify(homeRequests)).toMatchObject(result);
+                if (actionId === 'machines.reboot') expect(await executor.readApprovalScope(actionId,
+                    { serverId: selectedHome, machineId, ...extra }, { surface: 'cli' })).toEqual({ approvalScope: { kind: 'machine', machineId } });
             }
             await expect(executor.execute(actionId, { serverId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', machineId, ...extra }, { surface: 'cli' }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });

@@ -809,6 +809,8 @@ export function createCliActionExecutorHarness(
       })),
       admitContributedSessionReadSet: (declaration, input, context) => runOnCapturedHome(() =>
         executor.admitContributedSessionReadSet(declaration, input, resolveContext(context, 'action.invoke'))),
+      readApprovalScope: (actionId, input, context) => runOnCapturedHome(() =>
+        executor.readApprovalScope(actionId, input, resolveContext(context, actionId))),
       prepare: (actionId, input, context, options) => runOnCapturedHome(() => {
         const resolved = resolveContext(context, actionId);
         const dispatch = prepareControllerDeploymentDispatch(actionId, input, resolved);

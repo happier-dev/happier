@@ -3238,7 +3238,7 @@ invoked by the handler receive proofs bound to their actual operands, rather tha
 an advance enumeration of nested effects. The plugin caller keeps its Account
 automation authority. For example, Triage's
 Save defaults click admits its Profile and Prompt writes without a second Apply
-dialog. Explicit per-Action Ask settings still require their normal consent;
+dialog. Explicit per-Action Ask settings, also for one Machine or Environment, still require their normal consent;
 automated callers do not inherit this direct UI intent. A command that the person typed
 at their own command line admits the same children, except those that still ask after a
 typed command.

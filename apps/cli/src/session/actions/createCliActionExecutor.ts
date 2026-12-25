@@ -862,6 +862,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       return await base.requestApprovalForAdmittedInvocation({ ...args, context });
     },
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
+    readApprovalScope: base.readApprovalScope,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
     prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {
       const opened = context.sessionCreationDefaults ? undefined : await openPersonSessionStartV1(input, harness.deps, context);

@@ -732,6 +732,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const bindExecutorToActionServer = (source: CliActionExecutor): CliActionExecutor => ({
     requestApprovalForAdmittedInvocation: args => runWithActionServer(() => source.requestApprovalForAdmittedInvocation(args)),
     admitContributedSessionReadSet: (...args) => runWithActionServer(() => source.admitContributedSessionReadSet(...args)),
+    readApprovalScope: (...args) => runWithActionServer(() => source.readApprovalScope(...args)),
     observeRecordedApprovalExecution: async args => await runWithActionServer(() => source.observeRecordedApprovalExecution(args)),
     ...(source.quoteBoardDigest ? { quoteBoardDigest: (...args) => runWithActionServer(() => source.quoteBoardDigest!(...args)) } : {}),
     resolveReviewServices: async context => await runWithActionServer(async () =>
@@ -2546,6 +2547,19 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }),
       };
     };
+    const selectReader = async (rawContext: ActionExecutorContext, actionId?: ActionId) => {
+      const requester = readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization);
+      const selected = requester?.credentials ?? await readCurrentCredentials();
+      if (!selected) return null;
+      const credentials = projectInstalledCredentialsForCall(selected, rawContext.externalActionExecutionAuthorization);
+      const routing = await resolveInvocationRoutingContext(rawContext, credentials, actionId);
+      const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
+      const executor = requester
+        ? createExecutor((await import('./createCliActionExecutor')).createCliActionExecutor,
+          credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
+        : await resolveExecutor(credentials, undefined, routing);
+      return { executor, context: { ...routing.context, signal } };
+    };
     return bindExecutorToActionServer({
       requestApprovalForAdmittedInvocation: async args => {
         const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
@@ -2560,17 +2574,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return await executor.requestApprovalForAdmittedInvocation({ ...args, context: { ...routing.context, signal } });
       },
       admitContributedSessionReadSet: async (declaration, input, rawContext) => {
-        const requester = readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization);
-        const selected = requester?.credentials ?? await readCurrentCredentials();
-        if (!selected) return actionFailure('not_authenticated');
-        const credentials = projectInstalledCredentialsForCall(selected, rawContext.externalActionExecutionAuthorization);
-        const routing = await resolveInvocationRoutingContext(rawContext, credentials);
-        const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
-        const executor = requester
-          ? createExecutor((await import('./createCliActionExecutor')).createCliActionExecutor,
-            credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
-          : await resolveExecutor(credentials, undefined, routing);
-        return executor.admitContributedSessionReadSet(declaration, input, { ...routing.context, signal });
+        const reader = await selectReader(rawContext);
+        return reader ? reader.executor.admitContributedSessionReadSet(declaration, input, reader.context) : actionFailure('not_authenticated');
+      },
+      readApprovalScope: async (actionId, input, rawContext) => {
+        const reader = await selectReader(rawContext, actionId);
+        return reader ? reader.executor.readApprovalScope(actionId, input, reader.context) : actionFailure('not_authenticated');
       },
       quoteBoardDigest: async (input, context, budget) => {
         const authorization = context.externalActionExecutionAuthorization;
