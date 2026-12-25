@@ -455,8 +455,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 }
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
-export const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
-export const designAccountActionSurfaces = [...userAndAgentSurfaces, 'plugin'] as const;
+export const designAccountActionSurfaces = ['ui', 'cli', 'mcp', 'agent', 'plugin'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
     run(value: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue>;

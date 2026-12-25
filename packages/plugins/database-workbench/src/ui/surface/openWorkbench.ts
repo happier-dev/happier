@@ -71,7 +71,6 @@ export const openWorkbenchActions = {
     },
     [historyClearId]: {
         ...databaseActionMetadata[UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1], ...client,
-        surfaces: ['ui', 'agent', 'mcp', 'cli'],
         inputSchema: historyClearInput,
         resultSchema: defineProtocolUnion([unavailableSchema,
             defineProtocolObject({ status: defineProtocolLiteral('cleared') }, { policy: 'closed' }),

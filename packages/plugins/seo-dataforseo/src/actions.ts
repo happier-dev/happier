@@ -31,7 +31,7 @@ const paid = {
     ...accountAction,
     dangerLevel: 'externalSideEffect' as const,
     confirmation: { title: { key: 'bundledPlugins.seoDataforseo.text.runPaidResearch', fallback: 'Run paid research' }, body: { key: 'bundledPlugins.seoDataforseo.text.thisRequestUsesCreditsFromTheSelected', fallback: 'This request uses credits from the selected DataForSEO account.' } },
-    surfaces: ['ui', 'agent', 'mcp', 'cli'] as const,
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const,
     hostAccess: [DATAFORSEO_PURPOSE, DATAFORSEO_NETWORK],
     inputHints: { fields: [{
         path: 'credentialRef', title: { key: 'bundledPlugins.seoDataforseo.text.dataforseoConnectedAccount', fallback: 'DataForSEO Connected Account' }, widget: 'select' as const, connectedAccountOptions: true as const,

@@ -337,7 +337,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 [TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1]: {
         title: { key: 'plugins.triage.text.deleteAHappierTask', fallback: 'Delete a Happier task' },
         description: 'Permanently deletes the addressed Happier task.',
-        surfaces: ['ui', 'agent', 'mcp', 'cli'], placementBindings: [],
+        surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         dangerLevel: 'destructive',
         inputHints: { fields: [
           { path: 'taskId', title: { key: 'plugins.triage.text.task', fallback: 'Task' }, widget: 'text', required: true },

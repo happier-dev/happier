@@ -53,11 +53,11 @@ it('requires confirmation for credential-selected billable research', async () =
         for (const action of actions) {
             expect(action).toMatchObject({
                 dangerLevel: 'externalSideEffect', confirmation: expect.any(Object),
-                surfaces: ['ui', 'agent', 'mcp', 'cli'], execution: { target: 'account' },
+                surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'account' },
                 connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'dataforseo-read' }],
             });
             expect(action.readOnly).not.toBe(true);
-            for (const surface of action.surfaces) {
+            for (const surface of action.surfaces.filter(surface => surface !== 'plugin')) {
                 expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(true);
             }
         }
@@ -98,9 +98,12 @@ it('requires paid approval and returns gap, broken destinations and independentl
     try {
         expect(request).not.toHaveBeenCalled();
         for (const id of ['keywords/gap', 'backlinks/broken', 'ai/visibility']) {
-            expect(manifest.contributes.actions!.find(action => action.id === id)).toMatchObject({
+            const action = manifest.contributes.actions!.find(action => action.id === id);
+            expect(action).toMatchObject({
                 dangerLevel: 'externalSideEffect', confirmation: expect.any(Object),
+                surfaces: expect.arrayContaining(['agent', 'plugin']),
             });
+            expect(action && pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
         }
         await expect(host.invokeAction('keywords/gap', { credentialRef, ...locale, domain: 'example.test', comparisonDomain: 'other.test' }))
             .resolves.toMatchObject({ keywords: [{ keyword: 'unserved intent', searchVolume: 40 }] });

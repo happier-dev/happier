@@ -162,7 +162,7 @@ export const designMediaActions = {
         DESIGN_ACTION_IDS.assetsImportRepoFolder, { key: 'plugins.design.actions.assets.import-repo-folder', fallback: 'Import a repository folder into Design' }, importRepoFolder, true,
         async (input, context) => await context.services.actions.execute({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsImport }, input, {
             signal: context.signal, machineId: 'ref' in input ? input.ref.machineId : input.source.machineId, machineAvailability: 'current',
-        }) ?? null, { surfaces: ['ui'] },
+        }) ?? null, { surfaces: ['ui', 'agent', 'plugin'] },
     ),
     [DESIGN_ACTION_IDS.assetsImport]: {
         ...mutation, title: { key: 'plugins.design.actions.assets.import', fallback: 'Import Design assets' }, cli: { path: ['design', 'assets', 'import'] },

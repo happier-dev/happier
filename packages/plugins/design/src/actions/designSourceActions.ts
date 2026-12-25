@@ -14,7 +14,7 @@ import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { DesignAspectV1Schema, DesignEvidenceV1Schema } from '../sources/designEvidenceV1.js';
 import { extractDesignEvidence, sampleDesignPalette } from '../sources/extractDesignEvidence.js';
 import { readRegistryDesignEvidence } from '../sources/readRegistryDesignEvidence.js';
-import { defineDesignAccountAction, userAndAgentSurfaces } from './designActions.js';
+import { defineDesignAccountAction } from './designActions.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 
 const checkoutAccessId = 'design-checkout';
@@ -266,7 +266,7 @@ export const designSourceActions = {
             }, options));
             if (!result.ok) unavailable(result.error, 'The Design System could not be attached.');
             return { sourceId: result.source.id, revision: result.source.revision, source: result.source };
-        }, { invokingUi: true, surfaces: [...userAndAgentSurfaces] }),
+        }, { invokingUi: true }),
         confirmVerb: { key: 'plugins.design.text.attach', fallback: 'Attach' },
         confirmation: { title: { key: 'plugins.design.text.attachDesignSystemQuestion', fallback: 'Attach Design System?' }, body: { key: 'plugins.design.text.useTheSelectedRevisionForNewSessions', fallback: 'Use the selected revision for new Sessions in this Project.' }, confirmLabel: { key: 'plugins.design.text.attach', fallback: 'Attach' } },
     },
