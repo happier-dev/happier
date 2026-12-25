@@ -220,7 +220,7 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         return home.request(url, init);
     });
     let socket: Socket | undefined;
-    const rpc = vi.fn(async () => ({ ok: true, result: { ready: true } }));
+    const rpc = vi.fn(async (_event: string, _request?: unknown) => ({ ok: true, result: { ready: true } }));
     installDisconnectedServerSocketBoundary(current => {
         socket = current;
         configureConnectedServerSocketBoundary(current);
