@@ -1243,7 +1243,7 @@ describe('Workflow approved operation private custody', () => {
     const triggerId = 'exact-schedule';
     const automationId = 'exact-command-automation';
     const operation = await prepareWorkflowApprovedOperation({ parent: { actionId: 'workflow.trigger.add', input: {
-      target: { kind: 'inline', definition: currentDefinition }, project: { machineId: 'host', directory: '/repo' },
+      target: { kind: 'inline', definition: StrictJsonValueSchema.parse(currentDefinition) }, project: { machineId: 'host', directory: '/repo' },
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
       actionApproval: 'automatic',
     } }, steps: currentSteps, context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },

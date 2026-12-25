@@ -318,7 +318,7 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
   it('uses the controller App token only for the selected GitHub clone host and operation scope', async () => {
     const services = createHostScmHostingProviderRuntimeServices(createRuntimeInput());
     const provider = { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github' as const,
-      displayName: 'GitHub', baseUrl: 'https://github.com' };
+      displayName: 'GitHub', baseUrl: 'https://github.com', urlSafety: { allowedSchemes: ['https:'] } };
     const request = { kind: 'scm_hosting_token' as const, providerId: provider.id, host: 'github.com',
       provider, boundAccountOnly: true as const };
     const read = (value: Omit<typeof request, 'boundAccountOnly'>) => runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github', () =>

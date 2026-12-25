@@ -568,7 +568,7 @@ describe('createCliActionDeps workflow boundary', () => {
       throw new Error(`unexpected_workflow_read:${String(body.operation)}`);
     });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-      serverHttpBaseUrl: home, resolveServerFeaturesSnapshot: () => enabledFeatures });
+      serverId: 'e2ee-home', serverHttpBaseUrl: home, resolveServerFeaturesSnapshot: () => enabledFeatures });
     await expect(deps.workflowAction!({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
       context: { surface: 'cli' } })).resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable',
       failureCause: { phase: 'workflow.run.encryption', errorCode: 'account_encryption_currentness_invalid' } });

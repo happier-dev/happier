@@ -12,6 +12,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { GITHUB_CHANNEL_ACTION_IDS, GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -27,7 +28,7 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon
 import * as persistence from '@/persistence';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
-import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createPluginInvocationServiceBinding, createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -60,7 +61,7 @@ describe('GitHub Channel repository credential transport', () => {
         const selection = { installationId: 'registered-fixture', repositoryId: 77 };
         const credential = { token: 'ephemeral-fixture', expiresAtMs: Date.now() + 60_000,
             githubInstallationId: '12', botLogin: 'acme[bot]' };
-        const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors![0]!;
+        const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors![0]);
         const lease = { ref: service, descriptor, runtime: githubConnectedAccountRuntime,
             occurrenceId: createPluginRuntimeOccurrenceId(service.pluginId),
             sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'fixture-built-plugin', installSource: 'npm' as const },
@@ -142,9 +143,10 @@ describe('GitHub Channel repository credential transport', () => {
                 occurrenceId: lease.occurrenceId, correlationId: 'fixture-channel', surface: 'plugin', caller,
                 signal: AbortSignal.timeout(10_000), isOccurrenceCurrent: () => true,
                 resolveCurrentPluginMaterializationRef: () => materialization } satisfies PluginInvocationServicesSeed;
-            return { ...seed, invokedAtMs: Date.now(), services: { http, connectedAccounts: host.bind(seed, [{
+            return { ...seed, invokedAtMs: Date.now(), services: {
+                ...createUnavailablePluginServicesFactory()(seed, createPluginInvocationServiceBinding(seed.occurrenceId, id)), http, connectedAccounts: host.bind(seed, [{
                 purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'],
-            }]) } } as PluginInvocationContext;
+            }]) } };
         };
         await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
         try {
