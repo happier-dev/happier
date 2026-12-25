@@ -5,7 +5,7 @@ import { type ActionId } from '../actionIds.js';
 // authored examples remain on their rows; this catalog-owned supplement adds
 // only the missing examples, not a runtime sample generator or another catalog.
 export const ACTION_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<ActionId, string>>> = {
-  'discussion.second_opinion.start': '{"intent":"preview","title":"Second opinion","question":"What would you change?","source":{"kind":"session","message":{"kind":"session","session":{"serverId":"home","sessionId":"source"},"messageId":"answer"}},"reviewers":[{"selection":{"kind":"session","session":{"serverId":"home","sessionId":"reviewer"}}}],"retry":{"creationLocalId":"opinion-create","quoteLocalId":"opinion-quote","questionLocalId":"opinion-question"}}',
+  'discussion.second_opinion.start': '{"intent":"preview","title":"Second opinion","question":"What would you change?","source":{"kind":"session","message":{"kind":"session","session":{"serverId":"{{serverId}}","sessionId":"{{sessionId}}"},"messageId":"{{messageId}}"}},"reviewers":[{"selection":{"kind":"session","session":{"serverId":"{{serverId}}","sessionId":"{{reviewerSessionId}}"}}}],"retry":{"creationLocalId":"opinion-create","quoteLocalId":"opinion-quote","questionLocalId":"opinion-question"}}',
   'discussion.list': '{}',
   'discussion.get': '{"discussionId":"discussion-1"}',
   'discussion.read': '{"discussionId":"discussion-1","limit":30}',
