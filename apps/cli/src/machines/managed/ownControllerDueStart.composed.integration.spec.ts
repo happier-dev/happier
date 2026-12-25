@@ -736,6 +736,8 @@ describe('own-controller cold Restricted enrollment', () => {
     };
     const readRunRow = async () => await db.automationRun.findUniqueOrThrow({ where: { id: placement.runId } });
     const leaseEnds = () => db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(0) } });
+    // It holds no Run yet.
+    expect((await askPlugins()).statusCode).toBe(403);
     // A Plain Account never gets this start: its own cold computer signs in as an ordinary computer.
     await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
     expect(await runHere().catch(() => null)).toBeNull();
@@ -758,10 +760,12 @@ describe('own-controller cold Restricted enrollment', () => {
         await expect(computer.execute(withoutStart as Parameters<typeof computer.execute>[0])).rejects.toMatchObject(refused);
         await expect(computer.execute({ operation: 'invocations.list', runId: placement.runId, parentRecordId: null, memberOrdinal: '0',
           pageByteLimit: 65_536 })).rejects.toMatchObject(refused);
-        expect((await askPlugins()).statusCode).toBe(403);
+        // Which plugins the person uses decides whether it can begin, so holding the Run is enough for that.
+        expect((await askPlugins()).statusCode).toBe(200);
         expect(await readRunRow()).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
       }
       await leaseEnds();
+      expect((await askPlugins()).statusCode).toBe(403);
     }
     expect((await readRunRow()).workflowAcceptedSnapshotEnvelope).not.toBeNull();
     // Turned off before the Run has begun: it ends with that reason, although its start was accepted earlier.

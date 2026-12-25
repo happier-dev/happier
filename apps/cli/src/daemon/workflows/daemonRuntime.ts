@@ -45,6 +45,7 @@ import {
   readAuthoritativePluginSlotOccurrence,
   tryAcquireAuthoritativePluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/runtimeLease';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -448,6 +449,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
         const target = { machineId: input.machineId, directory: claim.directory, signal: claim.signal };
+        // A computer made for this Run could not ask which plugins the person uses before it held the Run.
+        await pluginReloadController.recoverFailedAccountCensus(claim.signal);
         const observe = async () => claim.restrictedLaunchFacts
           ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
           : await (async () => {

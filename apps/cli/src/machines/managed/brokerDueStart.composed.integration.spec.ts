@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import rawAxios from 'axios';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -60,6 +60,7 @@ import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
@@ -115,19 +116,24 @@ const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
 const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude-key' };
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
-beforeAll(async () => {
+/** The daemon starts its plugins once, right after it signed in. A process can't start them twice. */
+let plugins: Promise<unknown> | undefined;
+const startPlugins = () => plugins ??= (async () => {
   const unused = async (): Promise<never> => { throw new Error('No connected account is used here'); };
   const connectedAccounts: StablePluginConnectedAccountsOwner = { getBinding: unused, requestSelection: unused, materialize: unused,
     listAccounts: unused, materializeListedAccount: unused, watch: () => { throw new Error('No connected account is used here'); } };
   await createDaemonPluginRuntimeOwner({ happyHomeDir: configuration.happyHomeDir, staleCandidateCleanup: 'disabled',
     reloadController: pluginReloadController, connectedAccounts }).initialize();
-});
+  // It could not ask yet which plugins the person uses: it holds no Run.
+  expect(Object.values(pluginReloadController.getState().activeRegistry?.contributes.pluginEnablementById ?? {})
+    .every(({ unavailableCode }) => unavailableCode === 'plugin_account_census_failed')).toBe(true);
+})();
 afterAll(() => pluginReloadController.shutdown());
 
 /**
  * The road of an encrypted Workflow whose computers are all off, from the person's signed form to their opened result.
  * Stand-ins: the provider's web address, the computer's operating system, the socket wire (its messages reach the Home's real handlers) and the
- * Agent's own process.
+ * Agent's installer and process.
  */
 it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', async order => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
@@ -317,8 +323,8 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   // From here on the computer's daemon has only what it stored when it enrolled.
   const token = [...web.sandboxes.values()][0]!.guest.registration()!.token;
   const scope = readRestrictedMachineCredentialScope(token)!;
-  const installed = await readConfirmedRestrictedMachineInstallation({ scope, token });
-  if (!installed?.hostedDelegation) throw new Error('Expected what the person signed for this computer');
+  const enrolled = await readConfirmedRestrictedMachineInstallation({ scope, token });
+  if (!enrolled?.hostedDelegation) throw new Error('Expected what the person signed for this computer');
   onTestFinished(installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: async () => { throw new Error('The Run sends its own tasks'); } }));
   // The daemon's own start of a step, up to the Agent's process.
   const startStep: WorkflowSessionStartup = async ({ creationKey, request, actionAdmission, isAcceptedStep }) => {
@@ -344,26 +350,36 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   const machineClient = new ApiMachineClient(token, { encryptionMode: 'plain', id: machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
     undefined, { resolveCurrentServerIdentityId: () => homeId });
   Reflect.set(machineClient, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: atHome }));
-  const installedAgent: Readonly<Record<string, unknown>> = {
-    [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
-      agentsById: { claude: { id: 'claude', identity: agent, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
-    [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': { ok: true, data: { installed: true, version: '1', latestVersion: null,
-      update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
-      install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } },
-  };
+  await startPlugins();
   const claims = createAutomationClaimClient({ token });
+  // A new computer has no Agent yet. Its own program says which Agents the person can use there.
+  let installed = false;
+  const installAgent = async () => {
+    // An install takes longer than one lease lasts. The computer keeps the Run meanwhile.
+    const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
+    await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil + 6_000), { timeout: 20_000, interval: 200 });
+    installed = true;
+    return { ok: true, jobId: 'job', executionScope: 'machine' };
+  };
+  const machineHandlers = new Map<string, (request: unknown) => unknown>();
+  registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method: string, handler: (request: never) => unknown) => {
+    machineHandlers.set(method, handler as (request: unknown) => unknown); } });
+  machineHandlers.set(RPC_METHODS.CAPABILITIES_DETECT, () => ({ protocolVersion: 1, results: { 'cli.claude': { ok: true, data: { installed,
+    version: installed ? '1' : null, latestVersion: null, update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+    platform: { supported: true }, install: { available: true, mode: 'vendor_recipe', sizeBytes: null, guideUrl: null }, dependencies: [] } } } }));
+  machineHandlers.set(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, installAgent);
   const heartbeatRun = vi.fn(claims.heartbeatRun);
   const working = runInstalledRestrictedWorkflowFirstStart({ serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
     managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
-    hostedDelegation: installed.hostedDelegation, installationPublicFacts: installed.installationPublicFacts, claimRun: claims.claimRun, heartbeatRun,
+    hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun, heartbeatRun,
     coordinate: async (claim, start) => await createProductionDaemonWorkflowRuntime({ accountId,
       credentials: bindRestrictedStartToCredentials({ token, encryption: null }, claim.runId, start) })
       .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep,
         machineAdmissionTransport: (...request) => machineClient.enqueueSessionPendingByMachine(...request),
-        machineActionDirectTargetTransport: { machineId, invoke: async method => {
-          const answer = installedAgent[method];
+        machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
+          const answer = machineHandlers.get(method);
           if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
-          return answer;
+          return await answer(request);
         } } })(claim) });
 
   // The Agent's process takes the one waiting task and writes its answer, sealed with the Session's key.

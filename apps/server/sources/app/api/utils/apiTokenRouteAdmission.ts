@@ -490,8 +490,9 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
         || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
 }
 
+/** A Run it holds has no accepted start yet while the computer checks and installs what the start needs. */
 async function holdsRun(accountId: string, runId: string, machineId: string, begun: boolean): Promise<boolean> {
-    return await db.automationRun.findFirst({ select: { id: true }, where: { ...workflowRunIdentityWhere({ accountId, runId }),
+    return await db.automationRun.findFirst({ select: { id: true }, where: { id: runId, accountId, workflowCustodyState: { not: null },
         ...workflowRunHeldByMachineWhere(machineId),
         ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}) } }) !== null;
 }
@@ -503,9 +504,9 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
     if (!route || !scope) return undefined;
     if (route === "named-plugins") {
-        // This read names no Run and no computer: the sign-in does. One made for a Run asks only while it holds that Run, begun.
+        // This read names no Run and no computer: the sign-in does. One made for a Run asks only while it holds that Run.
         if ((await readMachineIdsMadeForOneRunInTx(db, [scope.machineId])).size > 0
-            && !(scope.managedEnrollment && await holdsRun(request.userId, scope.managedEnrollment.requestId, scope.machineId, true))) return undefined;
+            && !(scope.managedEnrollment && await holdsRun(request.userId, scope.managedEnrollment.requestId, scope.machineId, false))) return undefined;
         const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
             accountId: request.userId, request, machineId: scope.machineId, path: ACCOUNT_PLUGIN_LIST_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
