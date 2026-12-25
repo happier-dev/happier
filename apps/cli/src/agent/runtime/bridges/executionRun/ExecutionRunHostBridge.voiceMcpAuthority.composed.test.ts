@@ -63,6 +63,7 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { reloadConfiguration } from '@/configuration';
 import openCodeFrames from '@/agent/acp/testkit/opencode119.producerFrames.json';
+import { withUnsetAccountSettings } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import '@/mcp/startHappyServer';
 import '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
@@ -382,7 +383,8 @@ describe('OpenCode Voice authority through shared MCP', () => {
       if (!runtime.sessions?.open) throw new Error('OpenCode Session factory unavailable');
       return await runtime.sessions.open({ ...request, launchEnvironment: { ...request.launchEnvironment,
         values: { ...request.launchEnvironment?.values, HAPPIER_OPENCODE_BACKEND_MODE: 'acp' } } }, {
-        ...context, protocols: { ...context.protocols, acp: { ...context.protocols.acp,
+        // This stand-in plugin declares no settings of its own; OpenCode does.
+        ...context, services: withUnsetAccountSettings(context.services), protocols: { ...context.protocols, acp: { ...context.protocols.acp,
           open: async (launchRequest, options) => {
             opened = launchRequest;
             return await context.protocols.acp.open(launchRequest, { ...options, transport: peer.options.transport });
