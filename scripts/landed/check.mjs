@@ -5,7 +5,8 @@
 // Settings (git config, in the checkout that follows):
 //   happier.landedWorker      ssh arguments, or `here`      happier.landedWorkerDir   its folder, with the clone in `repo`
 //   happier.landedMemory      memory limit, 16G             happier.landedDisk        GB of disk that must stay free, 9
-//   happier.landedSteps       which steps, all of them
+//   happier.landedSteps       which steps, all of them      happier.landedLands       `generated`: land what is out of date
+// A step's own value goes first, such as happier.landedGeneratedWorker. Steps on different workers don't wait for each other.
 // The clone keeps its Git data beside it (`git clone --separate-git-dir`): one generator refuses uncommitted inputs in a
 // checkout that has a .git folder.
 import { spawn, spawnSync } from 'node:child_process';
@@ -30,7 +31,6 @@ const MINUTE = 60_000;
 const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=12h'].flatMap(one => ['-p', one]);
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
-const LAND_GENERATED = false; // until then the patch is only written beside LANDED.md
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 const FILL = 10; // minutes a round goes on with packages that have no change of their own
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
@@ -118,18 +118,18 @@ async function install(state, sha) {
 async function generated({ entry, sha, tell }) {
   if (entry.sha === sha) return;
   const { writeGenerated } = await import('./generated.mjs');
-  const { failed, changed } = await writeGenerated({ log: line => console.error(line) });
+  const started = Date.now();
+  const times = [];
+  const { failed, changed } = await writeGenerated({ log: line => { console.error(line); times.push(line); } });
+  const longest = times.map(line => /([\d.]+) s  (.+)$/u.exec(line)).sort((a, b) => b[1] - a[1])[0];
   const safe = changed.filter(path => !failed.some(({ writes }) => writes.some(start => path.startsWith(start))));
-  let patch = '';
-  if (safe.length) {
-    git('add', '--intent-to-add', '--', ...safe);
-    patch = git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', ...safe);
-    git('reset', '--quiet');
-  }
+  if (safe.length) git('add', '--intent-to-add', '--', ...safe);
+  const patches = Object.fromEntries(safe.map(path => [path, git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', path)]));
+  if (safe.length) git('reset', '--quiet');
   const failures = new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
   const events = compare(entry, { failures }, sha, 'generated');
-  Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`] });
-  tell({ events, patch });
+  Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
+  tell({ events, patches });
 }
 
 const tail = output => lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line)).slice(-3).join(' | ').slice(0, 400);
@@ -423,9 +423,10 @@ const row = ({ text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? `
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
-export function render(state, { running, landing, restart }) {
+export function render(state, { running = {}, landing, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', ''];
-  if (running) out.push(`Running now: ${running.name}${running.now?.size ? ` of ${[...running.now].map(([folder, since]) => `${folder} since ${clock(since)}`).join(', ')}` : ` since ${clock(running.since)}`}. Everything below is what was finished before.`, '');
+  const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
+  if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
   for (const name of STEPS) {
     const entry = state[name];
@@ -447,11 +448,11 @@ export function render(state, { running, landing, restart }) {
     // An error counts where its file lives, whichever package's check came upon it.
     const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
     const sum = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests).reduce((total, { times = 1 }) => total + times, 0);
-    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running?.now?.has(folder));
+    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running[name]?.now?.has(folder));
     if (shown.length) out.push('', '| package | errors in product code | in tests | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = running?.now?.has(folder) ? `running since ${clock(running.now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
+      const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
       const counts = one.sha || errors.has(folder) ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
     }
@@ -482,62 +483,82 @@ export function render(state, { running, landing, restart }) {
 }
 
 async function follow(folder) {
-  const option = (name, usual) => git('config', '--default', usual ?? '', '--get', `happier.landed${name}`).trim();
-  const [worker, home] = [option('Worker'), option('WorkerDir')];
-  const settings = `LANDED_MEMORY=${option('Memory', '16G')} LANDED_DISK=${option('Disk', '9')}`;
-  const steps = option('Steps', STEPS.join(' ')).split(' ');
+  const get = name => git('config', '--default', '', '--get', `happier.landed${name}`).trim();
+  const option = (step, name, usual) => get(`${step[0].toUpperCase()}${step.slice(1)}${name}`) || get(name) || usual;
+  const steps = (get('Steps') || STEPS.join(' ')).split(' ');
+  const lands = get('Lands') === 'generated';
   const restart = 'Restart: `systemctl --user restart landed-check` on the development host; its output: `journalctl --user -u landed-check`.';
   mkdirSync(folder, { recursive: true });
   const write = (name, text) => { writeFileSync(join(folder, `${name}.new`), text); renameSync(join(folder, `${name}.new`), join(folder, name)); };
   // The last known state, so that a restart or an unreachable worker does not look like an empty result.
-  let state = existsSync(join(folder, 'landed-state.json')) ? JSON.parse(readFileSync(join(folder, 'landed-state.json'), 'utf8')) : {};
+  const state = existsSync(join(folder, 'landed-state.json')) ? JSON.parse(readFileSync(join(folder, 'landed-state.json'), 'utf8')) : {};
   let landing = '';
-  let running;
+  const running = {};
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
     for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
     write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, restart }));
   };
-  for (;;) {
-    const started = Date.now();
-    for (const name of steps) {
-      running = { name, since: Date.now() };
-      publish();
-      const errors = join(folder, `landed-${name}.err`);
-      const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp ${settings} && exec node scripts/landed/check.mjs --step ${name} ${name === steps[0] ? 'newest' : ''}`;
-      const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
-        const message = JSON.parse(line);
-        if (message.now) running.now = new Map(message.now.map(one => [one, running.now?.get(one) ?? Date.now()]));
-        if (message.state) state = message.state;
-        const now = clock(Date.now());
-        if (message.events?.length) appendFileSync(join(folder, 'LANDED.log'), message.events.map(event => `${now} ${event}\n`).join(''));
-        if (message.patch) landing = land(message.patch, state.generated.notes, now, folder);
+  const loop = async (place, own) => {
+    const [worker, home] = place.split(MARK);
+    for (;;) {
+      const started = Date.now();
+      for (const name of own) {
+        running[name] = { since: Date.now() };
         publish();
-      } });
-      running = undefined;
-      if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
-      publish();
-      if (run.code !== 0) break;
+        const errors = join(folder, `landed-${name}.err`);
+        const settings = `LANDED_MEMORY=${option(name, 'Memory', '16G')} LANDED_DISK=${option(name, 'Disk', '9')}`;
+        const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp ${settings} && exec node scripts/landed/check.mjs --step ${name} ${name === own[0] ? 'newest' : ''}`;
+        let patches;
+        const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
+          const message = JSON.parse(line);
+          if (message.now) running[name].now = new Map(message.now.map(one => [one, running[name].now?.get(one) ?? Date.now()]));
+          if (message.state) state[name] = message.state[name]; // the other steps may run elsewhere
+          if (message.events?.length) appendFileSync(join(folder, 'LANDED.log'), message.events.map(event => `${clock(Date.now())} ${event}\n`).join(''));
+          patches ??= message.patches;
+          publish();
+        } });
+        delete running[name];
+        if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
+        publish();
+        if (run.code !== 0) break;
+        if (patches) {
+          landing = await land(patches, state[name].sha, folder, lands).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
+          appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
+          publish();
+        }
+      }
+      await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
-    await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
-  }
+  };
+  await Promise.all([...Map.groupBy(steps, name => [option(name, 'Worker'), option(name, 'WorkerDir')].join(MARK))].map(([place, own]) => loop(place, own)));
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
-function land(patch, changed, now, folder) {
-  if (!LAND_GENERATED) {
-    writeFileSync(join(folder, 'generated.patch'), patch);
-    return `${changed.join()}; not landed, the patch is generated.patch beside this file`;
+/** Lands the generated files that nobody changed since they were made. The next round makes the others again. */
+export async function land(patches, sha, folder, really = true) {
+  if (!Object.keys(patches).length) return 'the generated files were current';
+  const newest = 'refs/remotes/origin/v0.3';
+  git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${newest}`);
+  const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, newest)));
+  const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
+  writeFileSync(message, 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
+  let own = Object.keys(patches).filter(path => !moved.has(path));
+  let refused = '';
+  for (;;) {
+    writeFileSync(patch, own.map(path => patches[path]).join(''));
+    const count = `${own.length} generated files made at ${sha.slice(0, 11)}${own.length < Object.keys(patches).length ? `, without ${Object.keys(patches).length - own.length} that changed since or were refused` : ''}`;
+    if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}${refused}`;
+    const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} --patch-file ${quote(patch)}`);
+    if (run.code === 0) return `${count}: landed ${clock(Date.now())}${refused}`;
+    refused = `. Refused: ${run.output.trim().slice(0, 1500)}`;
+    // One file that would undo somebody's landing must not hold back the others.
+    const named = new Set(lines(run.output).map(line => line.trim()));
+    const rest = own.filter(path => !named.has(path));
+    if (rest.length === own.length) return `${count}: NOT landed ${clock(Date.now())}${refused}`;
+    own = rest;
   }
-  const dir = mkdtempSync(join(tmpdir(), 'landed-generated-'));
-  writeFileSync(join(dir, 'patch'), patch);
-  writeFileSync(join(dir, 'message'), 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
-  const run = spawnSync(process.execPath, [join(root, 'scripts/git/commitFromPrivateIndex.mjs'), '--message-file', join(dir, 'message'), '--patch-file', join(dir, 'patch')], { cwd: root, encoding: 'utf8' });
-  rmSync(dir, { recursive: true, force: true });
-  const text = run.status === 0 ? `generated files landed ${now} (${changed.join()})` : `generated files NOT landed ${now}, next round tries again: ${tail(run.stderr)}`;
-  appendFileSync(join(folder, 'LANDED.log'), `${now} ${text}\n`);
-  return text;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

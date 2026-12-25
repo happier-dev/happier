@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
+const tooling = join(source, '../..');
 const { diagnostics, importersOf, nearestTests, packagesToCheck, render } = await import('./check.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
@@ -121,6 +122,57 @@ test('without the generated clients it needs a package is not run, whatever its 
   assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);
 });
 
+test('lands generated files without those somebody changed since or that would undo a landing', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'landed-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const repo = join(home, 'repo');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const write = (path, text) => writeFileSync(join(repo, path), text);
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'v0.3', join(home, 'origin')]);
+  execFileSync('git', ['clone', '-q', join(home, 'origin'), repo], { stdio: 'ignore' });
+  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com']]) git('config', key, value);
+  git('switch', '-qc', 'v0.3');
+  cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
+  cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
+  for (const name of ['a', 'b', 'c']) write(`${name}.json`, name === 'c' ? 'old\n' : 'kept\nold\n');
+  const push = subject => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ONE`); git('push', '-q', 'origin', 'v0.3'); };
+  push('feat: start');
+  const sha = git('rev-parse', 'HEAD').trim();
+  for (const name of ['a', 'b', 'c']) write(`${name}.json`, name === 'c' ? 'made\n' : 'kept\nmade\n');
+  const patches = Object.fromEntries(['a.json', 'b.json', 'c.json'].map(path => [path, git('diff', '--binary', '--', path)]));
+  write('a.json', 'kept\nold\n');
+  write('c.json', 'old\n');
+  write('b.json', 'by hand\n');
+  push('fix: change it by hand');
+  const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
+  assert.match(await land(patches, sha, home), /^1 generated files made at \w+, without 2 .*: landed .*Refused: This would undo[\s\S]*c\.json/u);
+  assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'old\n']);
+  assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
+});
+
+test('a long step on one worker does not hold up a step on another', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'landed-'));
+  const worker = (name, script) => {
+    mkdirSync(join(home, name, 'repo/scripts/landed'), { recursive: true });
+    writeFileSync(join(home, name, 'repo/scripts/landed/check.mjs'), script);
+  };
+  const say = state => `console.log(JSON.stringify(${JSON.stringify({ state })}));`;
+  // Each worker only knows its own steps. What it says about others is old.
+  worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
+  worker('quick', say({ generated: { sha: 'right', failures: {} } }));
+  const settings = { Steps: 'types generated', Worker: 'here', WorkerDir: join(home, 'slow'), GeneratedWorkerDir: join(home, 'quick') };
+  const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
+  Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
+  const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
+  t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
+  let page = '';
+  for (let i = 0; i < 100 && !/\*\*generated\*\*: green at right/u.test(page); i += 1) {
+    await new Promise(next => setTimeout(next, 100));
+    try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
+  }
+  assert.match(page, /Running now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: green at right/u);
+});
+
 test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
   const { repo, write, start } = repository(t);
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'fallocate -l 1G ../../node_modules/big && sleep 50' } }));
@@ -227,6 +279,6 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   assert.match(render({ types: { failures: {}, stopped: 'only 7 GB disk free' } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'new', failures: { x: { text: 'x fails', known: true, since: 'new' }, y: { file: 'apps/a/b/c/d/e/f.ts', text: 'y fails', since: 'new' } } } }, { restart: 'R' }),
     /New at this revision \(1\)\n\n### no Lane \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);
-  assert.match(render({ types: { sha: 'new', failures: {}, packages: { 'packages/a': { sha: 'old' } } } }, { running: { name: 'types', now: new Map([['packages/a', 0]]) }, restart: 'R' }),
+  assert.match(render({ types: { sha: 'new', failures: {}, packages: { 'packages/a': { sha: 'old' } } } }, { running: { types: { now: new Map([['packages/a', 0]]) }, generated: { since: 0 } }, restart: 'R' }),
     /Running now: types of packages\/a since 1970-01-01 00:00 UTC[\s\S]*types\*\*: NOT COMPLETE[\s\S]*1 packages at this revision/u);
 });
