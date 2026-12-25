@@ -16,6 +16,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { getPreferredLanguage } from '@/text/preferredLanguage';
 
+import { SERVICES_ROUTE } from './deploymentNavigation';
 import { ServicesPaging } from './ServicesViews';
 import { DEPLOYMENT_INSIGHTS_LENSES, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights, type DeploymentInsightsLocation } from './deploymentInsightsNavigation';
 import { useDeploymentAccountController, useDeploymentProject } from './useDeploymentProject';
@@ -79,6 +80,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     location: DeploymentInsightsLocation; picker: boolean; column: boolean; open: DeploymentInsightsPresentation['open'];
 }>) {
     const text = usePluginTranslation();
+    const router = useRouter();
     const controller = useDeploymentAccountController(lifetime, true, demand);
     const read = useDeploymentCollection(controller, demand, { namesOnly: picker ? true : 'insights' });
     const page = read.snapshot.value;
@@ -158,7 +160,13 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
                         onPress: () => open('enable'),
                         testID: 'telemetry-insights.empty.enable',
                     },
-                } : {})}
+                } : {
+                    primaryAction: {
+                        label: t('projects.deployments.monitoring.openServices'),
+                        onPress: () => router.push(SERVICES_ROUTE),
+                        testID: 'telemetry-insights.enable.empty.deployments',
+                    },
+                })}
             />
         );
     }

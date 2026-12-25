@@ -35,6 +35,9 @@ vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (imp
   useLayoutPresentationActive: () => true,
 }));
 
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+
 vi.mock('@/components/ui/empty/EmptyState', () => ({
   EmptyState: (props: Record<string, unknown>) =>
     React.createElement('EmptyState', props),
@@ -84,6 +87,22 @@ describe('DeploymentInsights empty states and auto-selection', () => {
       expect(empty?.props.primaryAction).toMatchObject({ testID: 'telemetry-insights.empty.enable' });
       (empty?.props.primaryAction as { onPress: () => void }).onPress();
       expect(open).toHaveBeenCalledWith('enable');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('leads on to Deployments when there is no environment to enable', async () => {
+    collectionState.status = 'ready';
+    collectionState.items = [];
+    const screen = await renderScreen(
+      <DeploymentInsights lifetime={lifetime} placement="page" subPath="enable" columnVisible open={vi.fn()} />,
+    );
+    try {
+      const action = screen.findByTestId('telemetry-insights.enable.empty')?.props.primaryAction as { onPress: () => void } | undefined;
+      expect(action).toBeDefined();
+      action?.onPress();
+      expect(routerPush).toHaveBeenCalledWith('/projects/deployments');
     } finally {
       await screen.unmount();
     }
