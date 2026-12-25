@@ -251,7 +251,7 @@ it.each(['account', 'terminal'] as const)(
   'starts a person’s stopped Session on someone else’s Machine with their own %s sign-in before the work goes on', async signIn => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-start-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
-      const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
+      const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
       const key = tweetnacl.sign.keyPair();
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 0, provenance: { v: 1, kind: signIn,
         authority: signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
@@ -262,6 +262,7 @@ it.each(['account', 'terminal'] as const)(
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+        if (pathname === `/v2/sessions/${ownSessionId}`) return { status: 200, data: { session: { ...session, id: ownSessionId, active: true } } };
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
@@ -278,6 +279,7 @@ it.each(['account', 'terminal'] as const)(
         const { pathname } = new URL(String(url), home);
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
+        if (pathname.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
         asked.push(pathname);
         if (pathname === '/v1/actions/session.open/execution-authorization') {
           const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -309,7 +311,9 @@ it.each(['account', 'terminal'] as const)(
       } });
       const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
         serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
-        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) } });
+        // This person lets their Agent resume a Run without asking.
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'execution.run.ensure': ['agent'] } }),
+          getAccountSettings: () => accountSettingsParse({}) } });
       const person = { surface: 'cli', authority: 'present_user' } as const;
       const work = [
         ['execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
@@ -330,6 +334,15 @@ it.each(['account', 'terminal'] as const)(
           expect.soft(routed, facts).toEqual([{ method: `${sessionId}:${actionId}`, hostUp: true }]);
         }
       }
+      // Their Agent can't lift this person's own Stop there: nothing is asked of the Home or of that computer.
+      Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, sessionExplicitStopV1: hold.stop }) });
+      asked.length = 0; routed.length = 0;
+      const byAgent = await executor.execute(...work[1], { surface: 'agent', authority: 'account_automation', defaultSessionId: ownSessionId,
+        actionCaller: { kind: 'session', sessionId: ownSessionId, starterDepth: 0, turnDepth: 1 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } });
+      expect.soft(byAgent, JSON.stringify({ byAgent, asked })).toMatchObject({ ok: false, errorCode: 'held_by_person' });
+      expect.soft({ asked, routed }).toEqual({ asked: [], routed: [] });
       // That computer's own refusal reaches the person, and nothing is asked of a Session that isn't there.
       refusal = { ok: false, errorCode: 'agent_signed_out', error: 'Sign in to the Agent on that computer.' };
       Object.assign(session, { active: false, metadata: JSON.stringify(metadata) });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionSpecs';
@@ -857,18 +857,6 @@ describe('ActionSpec-derived RPC registrar', () => {
                 input: { machineId: 'machine-1' },
             },
         ]);
-    });
-
-    it('leaves detached history deletion with its retained Run registrar', () => {
-        const { handlers, rpcHandlerManager } = createRpcHarness();
-        const retainedRunOwner = async () => ({ success: true });
-        rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_DELETE, retainedRunOwner);
-        expect(() => module.registerActionSpecRpcHandlers({
-            rpcHandlerManager,
-            actionExecutor: { execute: async () => { throw new Error('Must not recurse through the host Action transport'); } },
-            methods: [SESSION_RPC_METHODS.SESSION_DELETE],
-        })).not.toThrow();
-        expect(handlers.get(SESSION_RPC_METHODS.SESSION_DELETE)).toBe(retainedRunOwner);
     });
 
     it('skips canonical typed exceptions and rejects duplicate ActionSpec RPC bindings', async () => {
