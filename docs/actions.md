@@ -4635,7 +4635,9 @@ its signed request, except for its own calls for background Runs: its rules were
 checked for that call, and its model and permission limits bind the Run it starts or
 continues. On an encrypted Account such a call must also be proven by the token. An
 Agent step of an accepted Workflow Run needs no such proof, because the computer opens
-only Runs that were made with the Account's keys.
+only Runs that were made with the Account's keys. The same holds for an Action or Code step
+that opens a Session (`session.spawn_new`), but only with an unrestricted token: a limited
+token keeps its signed request there, and Home refuses it.
 A token whose rules tie new Sessions to one Agent (`create`) and a remote assistant's
 connection are refused with `run_agent_start_not_granted`.
 

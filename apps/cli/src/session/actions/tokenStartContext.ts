@@ -22,6 +22,8 @@ export type TokenStartHost = Readonly<{
   directBackgroundRun?: boolean;
   /** An Agent step of an accepted Workflow Run. Its start already decided whether a limited token may run the step. */
   workflowStep?: boolean;
+  /** An Action or Code step of such a Run that opens a Session. The Run stands for the same proof, but a limited token keeps its rules. */
+  workflowSessionAction?: boolean;
 }>;
 
 /** The start without the token: neither its signed request nor the copy the Run's caller identity holds. */
@@ -62,7 +64,7 @@ export async function resolveTokenStartContext(
       && (host.workflowStep || host.directBackgroundRun && binding.grant.create === null))) return { ok: true, context };
   if (host.started) return { ok: true, context: withoutToken(context) };
   const { signal, serverHttpBaseUrl, credentials } = host;
-  const proven = host.workflowStep || host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
+  const proven = host.workflowStep || host.workflowSessionAction || host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
     && (readProvenLimitedApiToken(root) !== undefined || hasAdmittedRequesterApiTokenContentCustody(root));
   if (!proven && await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
     ...(signal ? { signal } : {}) }) !== 'plain') {

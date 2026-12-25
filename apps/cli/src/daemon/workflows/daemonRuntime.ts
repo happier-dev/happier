@@ -93,7 +93,8 @@ import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveTokenStartContext } from '@/session/actions/tokenStartContext';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
@@ -498,6 +499,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         });
       };
       const openTarget = input.openManagedProjectWorkspace;
+      const startHost = { machineId: input.machineId, installation: input.installationIdentity,
+        credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
       const notifyCommittedTransition = createWorkflowRunCommittedNotificationHandler({
         secretSources: params.secretSources,
         expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
@@ -568,7 +571,14 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
         execution: {
           action: {
-            executor: actionExecutor,
+            executor: { requestApprovalForAdmittedInvocation: actionExecutor.requestApprovalForAdmittedInvocation,
+              // Opening a Session starts an Agent, so a token's start is carried as for an Agent step. Code steps come here too.
+              prepare: async (actionId, actionInput, context, options) => {
+                if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return await actionExecutor.prepare(actionId, actionInput, context, options);
+                const started = await resolveTokenStartContext(context, { ...startHost, workflowSessionAction: true,
+                  ...(context.signal ? { signal: context.signal } : {}) });
+                return started.ok ? await actionExecutor.prepare(actionId, actionInput, started.context, options) : { kind: 'settled', result: started };
+              } },
             buildContext: async execution => ({ ...await resolveWorkflowActionContext(execution),
               workflowActionMachineTransport: input.machineActionDirectTargetTransport }),
             openCodeModeMcpBroker: async ({ directory, context: brokerContext, signal, requestApproval }) =>
@@ -708,8 +718,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,
             }),
           },
-          detachedRun: { actionExecutor, startHost: { machineId: input.machineId, installation: input.installationIdentity,
-            credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() }, buildActionContext: execution => {
+          detachedRun: { actionExecutor, startHost, buildActionContext: execution => {
             // Rejoining durable input only observes/settles its accepted work.
             // A policy read (especially on an aborted claim) must not prevent
             // Stop; every new start/send still demands fresh host launch facts.
