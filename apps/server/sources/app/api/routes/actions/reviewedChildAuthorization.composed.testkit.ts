@@ -22,7 +22,7 @@ export async function prepareReviewedChildAuthorization(params: Readonly<{
     deps?: ActionExecutorDeps | ((invokeAdmittedChild: (context: ActionExecutorContext) => Promise<ActionExecuteResult>,
         executeAdmittedChild: (context: ActionExecutorContext) => Promise<ActionExecuteResult>) => ActionExecutorDeps);
     execute(context: ActionExecutorContext): Promise<ActionExecuteResult>;
-}>): Promise<Readonly<{ parent: HostReviewedParentV1 | null; child: ActionExecutorContext | undefined;
+}>): Promise<Readonly<{ parent: HostReviewedParentV1 | null; /** Whether the parent asked for the child at all. */ childAsked: boolean; child: ActionExecutorContext | undefined;
     execution: ActionExecuteResult; parentExecution: ActionExecuteResult }>> {
     let parent: HostReviewedParentV1 | null = null;
     let childContext: ActionExecutorContext | undefined;
@@ -64,7 +64,7 @@ export async function prepareReviewedChildAuthorization(params: Readonly<{
         actionRequestId: params.context.externalActionExecutionAuthorization?.binding.requestId ?? params.context.actionRequestId,
         actionsSettings: params.context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
     });
-    return { parent, child: childContext, execution: execution ?? parentExecution, parentExecution };
+    return { parent, childAsked: execution !== undefined, child: childContext, execution: execution ?? parentExecution, parentExecution };
 }
 
 /** Public Home issuance and the production private child/header/packet issuers; no synthetic binding or proof. */

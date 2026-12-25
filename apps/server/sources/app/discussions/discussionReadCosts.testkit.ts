@@ -1040,9 +1040,9 @@ export function discussionReadCostContracts() {
         if (!list.result.ok) throw new Error(list.result.error);
         expect(list.result.value.discussions).toHaveLength(count);
         if (sourceCount === 1) {
-            // Every reader gets the id that started the thread, to check it was started on this Doc (f66e36d93ab).
+            // The id that started a thread stays with its author: a comment's key is sealed with the Doc's own (269972c5922).
             expect(list.result.value.discussions.map(row => ({ author: row.firstMessage?.accountActor?.accountId, localId: row.firstMessage?.localId })))
-                .toEqual(list.result.value.discussions.map(() => ({ author: author.id, localId: expect.any(String) })));
+                .toEqual(list.result.value.discussions.map(() => ({ author: author.id, localId: null })));
         }
         const attention = await measure(() => readDiscussionAttention(reader));
         if (!attention.result.ok) throw new Error(attention.result.error);

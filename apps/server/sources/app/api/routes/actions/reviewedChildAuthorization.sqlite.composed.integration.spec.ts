@@ -1439,7 +1439,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                     },
                 };
             } });
-        expect(prepared.parent, JSON.stringify(prepared.parentExecution)).not.toBeNull();
+        expect(prepared.childAsked, JSON.stringify(prepared.parentExecution)).toBe(true);
         if (prepared.execution.ok) expect(prepared.child?.externalActionExecutionAuthorization).toBeDefined();
         return prepared.execution;
     }
@@ -1553,7 +1553,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                     }
                     return { ok: true, result: null };
                 });
-            expect(prepared.parent, JSON.stringify(prepared.parentExecution)).not.toBeNull();
+            expect(prepared.childAsked, JSON.stringify(prepared.parentExecution)).toBe(true);
             expect(prepared.execution, JSON.stringify(prepared.execution)).toMatchObject({ ok: true });
             let undeclaredExecuted = false;
             for (const role of ['preview.enroll', 'undeclared.setup']) {
@@ -1631,7 +1631,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                     }
                     return { ok: true, result: null };
                 } });
-            expect(prepared.parent, JSON.stringify(prepared.parentExecution)).not.toBeNull();
+            expect(prepared.childAsked, JSON.stringify(prepared.parentExecution)).toBe(true);
             expect(prepared.execution).toMatchObject({ ok: true });
         } finally { await f.close(); }
     });
@@ -1720,7 +1720,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                         prepareHostReviewedChildren: request => enrollment.prepare({ environmentId: f.environment.id,
                             role: 'runtime', source }, request.context) };
                 }, execute: async () => { transported = true; return { ok: true, result: null }; } });
-            expect(prepared.parent, JSON.stringify(prepared.parentExecution)).not.toBeNull();
+            expect(prepared.childAsked, JSON.stringify(prepared.parentExecution)).toBe(true);
             expect(prepared.execution).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
             expect(transported).toBe(false);
         } finally { await f.close(); }
@@ -1920,7 +1920,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                         return { deploymentAction: storage, prepareHostReviewedChildren: native.prepareHostReviewedChildren,
                             resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage) };
                     }, execute: executeBindings });
-                expect(prepared.parent, JSON.stringify(prepared.parentExecution)).not.toBeNull();
+                expect(prepared.childAsked, JSON.stringify(prepared.parentExecution)).toBe(true);
                 expect(prepared.execution, JSON.stringify(prepared.execution)).toMatchObject({ ok: true });
                 expect(prepared.child?.externalActionExecutionAuthorization).toBeDefined();
             } finally { identity.mockRestore(); restoreHttp(); }
