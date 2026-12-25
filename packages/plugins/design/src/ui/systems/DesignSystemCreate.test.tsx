@@ -574,8 +574,9 @@ describe('ProjectDesignSystemFlow', () => {
         } finally { await view.unmount(); }
     });
 
-    it('says that the Team can use it before the first save to a Project that a Team owns by now', async () => {
+    it('says that it will belong to the Team before the first save to a Project that a Team owns by now', async () => {
         const calls: string[] = [];
+        const owners: unknown[] = [];
         const onSaved = vi.fn();
         const source = { id: 'src-1', revision: 7, attachments: [], owner: { kind: 'team', teamId: 'team' } };
         const executeAction: ExecuteDesignAction = async (id, input) => {
@@ -583,7 +584,10 @@ describe('ProjectDesignSystemFlow', () => {
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source };
             if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
-            if (id === 'artifact.create') return { artifactId: 'sys-1', revision: { headerVersion: 1, bodyVersion: 1 } };
+            if (id === 'artifact.create') {
+                owners.push((input as { owner?: unknown }).owner);
+                return { artifactId: 'sys-1', revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
             if (id === DESIGN_ACTION_IDS.attach) return { source };
             throw new Error(`unexpected action: ${id}`);
         };
@@ -592,13 +596,50 @@ describe('ProjectDesignSystemFlow', () => {
         try {
             await view.render(); await flush();
             await act(async () => view.button('Extract').click()); await flush();
-            expect(view.container.textContent).not.toContain('Team use it too');
+            expect(view.container.textContent).not.toContain('belong to the Project’s Team');
             await act(async () => view.button('Save to Landing').click()); await flush();
-            expect(view.container.textContent).toContain('Team use it too');
+            expect(view.container.textContent).toContain('belong to the Project’s Team');
             expect(calls).not.toContain('artifact.create');
             expect(calls).not.toContain(DESIGN_ACTION_IDS.attach);
             await act(async () => view.button('Save to Landing').click()); await flush();
             expect(onSaved.mock.calls).toEqual([['sys-1']]);
+            expect(owners).toEqual([source.owner]);
+        } finally { await view.unmount(); }
+    });
+
+    it('attaches a design system of the Team, not the personal copy an earlier press made before the Project went to the Team', async () => {
+        const personal = { id: 'src-1', revision: 7, attachments: [], owner: { kind: 'account', accountId: 'me' } };
+        const team = { ...personal, revision: 8, owner: { kind: 'team', teamId: 'team' } };
+        let source: typeof personal | typeof team = personal;
+        const created: unknown[] = [];
+        const attached: unknown[] = [];
+        const onSaved = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === 'artifact.create') {
+                created.push((input as { owner?: unknown }).owner);
+                return { artifactId: `sys-${created.length}`, revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
+            if (id === DESIGN_ACTION_IDS.attach) {
+                if (source === personal) { source = team; throw new Error('The Project Source changed.'); }
+                attached.push((input as { artifactId: string }).artifactId);
+                return { source };
+            }
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={project} flow="create-repo" phone={false} mode="light" onSaved={onSaved} onLeave={() => undefined} />);
+        try {
+            await view.render(); await flush();
+            await act(async () => view.button('Extract').click()); await flush();
+            for (let press = 0; press < 3; press += 1) {
+                await act(async () => view.button('Save to Landing').click()); await flush();
+            }
+            expect(created).toEqual([undefined, team.owner]);
+            expect(attached).toEqual(['sys-2']);
+            expect(onSaved.mock.calls).toEqual([['sys-2']]);
         } finally { await view.unmount(); }
     });
 

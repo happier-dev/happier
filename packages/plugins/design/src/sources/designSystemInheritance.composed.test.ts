@@ -128,6 +128,30 @@ describe('Project Design System attachment admission', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('attaches a Design System the Team owns without sharing it again', async () => {
+        const { serverId, sourceId, expectedRevision } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const team = { kind: 'team', teamId: 'design-team' };
+        const { ref, revision } = proposed.patch.attachment.attachment;
+        const source = { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: team };
+        const calls: string[] = [];
+        const actions = {
+            async execute(id: string) {
+                calls.push(id);
+                if (id === 'projects.sources.read') return { ok: true, canManage: true, source };
+                if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, owner: team, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
+                    revision: { headerVersion: 1, bodyVersion: revision.bodyVersion } } };
+                if (id === 'projects.sources.update') return { ok: true, source: { ...source, revision: expectedRevision + 1 } };
+                throw new Error(`Unexpected Action ${id} for the Team's own System`);
+            },
+        } as ActionsService;
+        const kit = await createPluginTestkit({ manifest: designManifest, module: { activate, activateAccount }, services: { actions } });
+        try {
+            await kit.invokeAction(DESIGN_ACTION_IDS.attach, { sourceId, serverId, expectedRevision, artifactId: ref.artifactId, revision },
+                { accountScope: { serverId, accountId: 'designer' }, surface: 'ui' });
+            expect(calls).toEqual(['projects.sources.read', 'artifact.get', 'projects.sources.update']);
+        } finally { await kit.dispose(); }
+    });
+
     it('refuses the wrong Artifact kind before preparing or changing a Team grant', async () => {
         const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
         const source = { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: { kind: 'team', teamId: 'design-team' } };

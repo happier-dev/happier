@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "No s’ha pogut llegir {projectName} per adjuntar-hi el sistema de disseny. Torna a provar de desar.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Aprova l’adjunció del sistema de disseny per acabar de desar.",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "Aprova la sol·licitud i torna a desar.",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "En desar-lo, l’equip del projecte també el podrà fer servir.",
+  "plugins.design.ui.itWillBelongToTheTeam": "Pertanyerà a l’equip del projecte.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "L’adjunció desada del sistema de disseny no està disponible.",
   "plugins.design.ui.reReadRepo": "Torna a llegir el repositori",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Combinant el sistema de disseny del repositori…",

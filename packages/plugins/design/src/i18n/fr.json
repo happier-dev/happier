@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "Impossible de lire {projectName} pour y joindre le système de design. Réessaie d’enregistrer.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Approuve l’association du système de design pour terminer l’enregistrement.",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "Approuvez la demande, puis enregistrez à nouveau.",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "Une fois enregistré, l’équipe du projet pourra aussi l’utiliser.",
+  "plugins.design.ui.itWillBelongToTheTeam": "Il appartiendra à l’équipe du projet.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "L’association enregistrée du système de design est indisponible.",
   "plugins.design.ui.reReadRepo": "Relire le dépôt",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Mélange du système de design du dépôt…",

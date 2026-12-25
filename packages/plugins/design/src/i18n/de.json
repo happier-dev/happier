@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "{projectName} konnte nicht gelesen werden, um das Designsystem anzuhängen. Versuche erneut zu speichern.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Gib das Anhängen des Designsystems frei, um das Speichern abzuschließen.",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "Genehmige die Anfrage und speichere dann erneut.",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "Nach dem Speichern kann auch das Team des Projekts es verwenden.",
+  "plugins.design.ui.itWillBelongToTheTeam": "Es wird dem Team des Projekts gehören.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "Der gespeicherte Anhang des Designsystems ist nicht verfügbar.",
   "plugins.design.ui.reReadRepo": "Repo neu lesen",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Designsystem des Repositorys wird gemischt…",

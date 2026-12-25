@@ -63,10 +63,12 @@ export async function createDesignSystemArtifact(
     title: string,
     system: DesignSystemV1,
     signal: AbortSignal,
+    owner?: DesignTeamOwner,
 ) {
     const result = await executeAction('artifact.create', {
         header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title },
         body: JSON.stringify(system),
+        ...(owner ? { owner } : {}),
     }, { signal });
     if (isPluginActionApprovalRequestCreated(result)) {
         throw new Error(say('plugins.design.ui.approveTheRequestToFinishSaving', 'Approve the request to finish saving the design system.'));

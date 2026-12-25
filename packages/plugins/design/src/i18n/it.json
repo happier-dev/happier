@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "Impossibile leggere {projectName} per associare il design system. Prova a salvare di nuovo.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Approva l’associazione del design system per completare il salvataggio.",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "Approva la richiesta, poi salva di nuovo.",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "Salvandolo, potrà usarlo anche il team del progetto.",
+  "plugins.design.ui.itWillBelongToTheTeam": "Apparterrà al team del progetto.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "L’associazione salvata del design system non è disponibile.",
   "plugins.design.ui.reReadRepo": "Rileggi il repository",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Combinazione del design system del repository…",

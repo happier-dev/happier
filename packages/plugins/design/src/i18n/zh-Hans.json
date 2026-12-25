@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "无法读取 {projectName}，因此不能附加设计系统。请再次尝试保存。",
   "plugins.design.ui.approveTheDesignSystemAttachment": "批准附加设计系统以完成保存。",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "请批准该请求，然后重新保存。",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "保存后，项目的团队也可以使用它。",
+  "plugins.design.ui.itWillBelongToTheTeam": "它将归项目的团队所有。",
   "plugins.design.ui.theSavedDesignSystemAttachment": "已保存的设计系统附加项不可用。",
   "plugins.design.ui.reReadRepo": "重新读取仓库",
   "plugins.design.ui.blendingRepositoryDesignSystem": "正在融合仓库的设计系统…",

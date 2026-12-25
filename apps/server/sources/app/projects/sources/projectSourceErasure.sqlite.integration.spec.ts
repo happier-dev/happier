@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -94,5 +95,52 @@ describe('Project Source ownership during physical Account erasure', () => {
             expect(update).toMatchObject({ ok: true, source: { name, revision: original.source.revision + 1 } });
             expect(await open()).toEqual(update);
         }
+    });
+
+    it('keeps a Team Project’s own design system readable for its members after the maker’s Account is erased', async () => {
+        const [maker, administrator, member] = await Promise.all(['Maker', 'Administrator', 'Member'].map(name =>
+            db.account.create({ data: { encryptionMode: 'plain', name } })));
+        const team = await db.team.create({ data: { name: 'Design continuity' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: maker!.id, role: 'admin' },
+            { teamId: team.id, accountId: administrator!.id, role: 'owner' },
+            { teamId: team.id, accountId: member!.id, role: 'member' },
+        ] });
+        const owner = { kind: 'team' as const, teamId: team.id };
+        const app = createAuthenticatedTestApp();
+        try {
+            await artifactsRoutes(app);
+            await app.ready();
+            const save = (accountId: string, id: string) => app.inject({ method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': accountId }, payload: {
+                id, owner, kind: 'other',
+                header: encodePlainArtifactStoredContent({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Landing design system' }),
+                body: encodePlainArtifactStoredContent({ body: '{}' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } });
+            const refused = await save(member!.id, randomUUID());
+            expect([refused.statusCode, refused.json()]).toMatchObject([403, { error: 'artifact_access_forbidden' }]);
+            const artifactId = randomUUID();
+            const created = await save(maker!.id, artifactId);
+            expect(created.statusCode).toBe(200);
+            const project = await inTx(tx => createProjectSourceInTx(tx, maker!.id, {
+                serverId, name: 'Landing', requestKey: randomUUID(), owner, audience: [] }));
+            if (!project.ok) throw new Error(project.error);
+            const address = { serverId, sourceId: project.source.id };
+            const attachment = { purpose: 'design_system', ref: { kind: 'design_system', artifactId },
+                revision: { kind: 'published', bodyVersion: created.json().bodyVersion } };
+            const attach = (accountId: string) => inTx(tx => updateProjectSourceInTx(tx, accountId, { ...address,
+                expectedRevision: project.source.revision, patch: { attachment: { kind: 'attach', attachment } } }));
+            // Whoever may not create it for the Team may not attach it to the Team's Project either.
+            expect(await attach(member!.id)).toMatchObject({ ok: false, error: 'source_access_denied' });
+            expect(await attach(maker!.id)).toMatchObject({ ok: true, source: { attachments: [attachment] } });
+            const read = () => app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { 'x-test-user-id': member!.id } });
+            expect((await read()).statusCode).toBe(200);
+
+            expect(await deleteAccountForErasure({ accountId: maker!.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+
+            expect(await inTx(tx => readProjectSourceInTx(tx, member!.id, address)))
+                .toMatchObject({ ok: true, source: { attachments: [attachment] } });
+            const kept = await read();
+            expect([kept.statusCode, kept.json()]).toMatchObject([200, { owner, access: 'view' }]);
+        } finally { await app.close(); }
     });
 });

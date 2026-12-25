@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "Could not read {projectName} to attach the design system. Try saving again.",
   "plugins.design.ui.approveTheDesignSystemAttachment": "Approve the Design System attachment to finish saving.",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "Approve the request, then save again.",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "Saving lets the Project’s Team use it too.",
+  "plugins.design.ui.itWillBelongToTheTeam": "It will belong to the Project’s Team.",
   "plugins.design.ui.theSavedDesignSystemAttachment": "The saved Design System attachment is unavailable.",
   "plugins.design.ui.reReadRepo": "Re-read repo",
   "plugins.design.ui.blendingRepositoryDesignSystem": "Blending repository design system…",

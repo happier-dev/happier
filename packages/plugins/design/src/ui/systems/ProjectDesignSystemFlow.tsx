@@ -93,9 +93,9 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const sourceId = project?.sourceId;
   const projectName = project?.name;
   const title = projectName ? say('plugins.design.ui.designSystem2', '{projectName} design system', { projectName }) : say('plugins.design.ui.newDesignSystem', 'New design system');
-  /** The copy an earlier press already made of this result: saving again attaches that one, which a yes may have shared by now. */
-  const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
-  /** The page says that the Team can use it too; only then is Save the person's yes to that. */
+  /** The copy an earlier press already made of this result for the same owner: saving again attaches that one. */
+  const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; teamId: string | undefined; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
+  /** The page says that it will belong to the Team; only then is Save the person's yes to that. */
   const [saysTeam, setSaysTeam] = useState(project?.team === true);
   const save = async (outcome: DesignBlendOutcome) => {
     let targetSource: ProjectSourceV1 | undefined;
@@ -115,10 +115,12 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         return;
       }
     }
-    const created = savedCopy.current?.outcome === outcome
+    // A Team's Project keeps its design system when the person who made it leaves.
+    const team = targetSource?.owner?.kind === 'team' ? targetSource.owner : undefined;
+    const created = savedCopy.current?.outcome === outcome && savedCopy.current.teamId === team?.teamId
       ? savedCopy.current.created
-      : await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
-    savedCopy.current = { outcome, created };
+      : await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal, team);
+    savedCopy.current = { outcome, teamId: team?.teamId, created };
     if (targetSource) {
       const attached = await executeAction(
         DESIGN_ACTION_IDS.attach,
@@ -212,7 +214,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
             sourceId ? say('plugins.design.ui.saveTo3', 'Save to {projectName}', { projectName: projectName ?? '' }) : say('plugins.design.ui.saveDesignSystem', 'Save design system')
           }
           {...(sourceId && saysTeam ? { notice: <p className="dss-pvnote" role="status">
-            {say('plugins.design.ui.savingLetsTheTeamUseIt', 'Saving lets the Project’s Team use it too.')}
+            {say('plugins.design.ui.itWillBelongToTheTeam', 'It will belong to the Project’s Team.')}
           </p> } : {})}
           onBack={() => setView(start)}
           onSave={save}

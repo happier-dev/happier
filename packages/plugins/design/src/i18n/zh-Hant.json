@@ -1810,7 +1810,7 @@
   "plugins.design.ui.couldNotReadToAttach": "無法讀取 {projectName}，因此不能附加設計系統。請再次嘗試儲存。",
   "plugins.design.ui.approveTheDesignSystemAttachment": "核准附加設計系統以完成儲存。",
   "plugins.design.ui.approveTheRequestThenSaveAgain": "請核准該請求，然後重新儲存。",
-  "plugins.design.ui.savingLetsTheTeamUseIt": "儲存後，專案的團隊也可以使用它。",
+  "plugins.design.ui.itWillBelongToTheTeam": "它將歸專案的團隊所有。",
   "plugins.design.ui.theSavedDesignSystemAttachment": "已儲存的設計系統附加項目無法使用。",
   "plugins.design.ui.reReadRepo": "重新讀取存放庫",
   "plugins.design.ui.blendingRepositoryDesignSystem": "正在融合存放庫的設計系統…",

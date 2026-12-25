@@ -254,15 +254,18 @@ export const designSourceActions = {
                 if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
                 if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
                 const principal = project.source.owner;
-                const grants = completed(await context.services.actions.execute('artifact.access.grants.list', {
-                    artifactId, requestedAudience: [principal],
-                }, options));
-                if (grants.missingAudience?.length) {
-                    const grant = completed(await context.services.actions.execute('artifact.access.grants.set', {
-                        artifactId, principal, accessLevel: 'view', projectSourceId: sourceId,
+                // The Team's own System needs no grant.
+                if (artifact.owner?.kind !== 'team' || artifact.owner.teamId !== principal.teamId) {
+                    const grants = completed(await context.services.actions.execute('artifact.access.grants.list', {
+                        artifactId, requestedAudience: [principal],
                     }, options));
-                    if (grant.preparation?.status === 'pending') {
-                        unavailable('artifact_key_preparation_pending', 'The Team grant is saved. Retry after the Artifact keys are ready.');
+                    if (grants.missingAudience?.length) {
+                        const grant = completed(await context.services.actions.execute('artifact.access.grants.set', {
+                            artifactId, principal, accessLevel: 'view', projectSourceId: sourceId,
+                        }, options));
+                        if (grant.preparation?.status === 'pending') {
+                            unavailable('artifact_key_preparation_pending', 'The Team grant is saved. Retry after the Artifact keys are ready.');
+                        }
                     }
                 }
             }
