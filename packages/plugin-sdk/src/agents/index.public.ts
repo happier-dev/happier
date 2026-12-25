@@ -21,6 +21,8 @@ export type { AuthoredAgentCapabilitySurfaceV2 } from '../agents.js';
 export type { AuthoredAgentSessionCapabilitiesV2 } from '../agents.js';
 export type { AuthoredAgentSessionOpenRouteV2 } from '../agents.js';
 export {
+    CLAUDE_CLOUD_SWITCH_ENV_KEYS,
+    CLAUDE_CLOUD_SWITCH_NAME,
     CLAUDE_REMOTE_DEBUG_CATEGORIES,
     CLAUDE_SETTING_SOURCES_V2,
     CLAUDE_UNIFIED_TERMINAL_HOSTS,

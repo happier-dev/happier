@@ -59,6 +59,14 @@ export function normalizeClaudeRemoteAdvancedOptionsJson(raw: unknown): string {
   return normalized.length <= MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS ? normalized : '';
 }
 
+/** Turn Claude to a cloud instead of an address. */
+export const CLAUDE_CLOUD_SWITCH_ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
+] as const;
+/** The same by name, so that it also covers a later Claude. The four excepted names turn on tools and plugins (2.1.358). */
+export const CLAUDE_CLOUD_SWITCH_NAME = /^CLAUDE_CODE_USE_(?!(?:POWERSHELL_TOOL|NATIVE_FILE_SEARCH|COWORK_PLUGINS|CCR_V2)$)/iu;
+
 export const CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS = ['app_and_terminal', 'app_only', 'terminal_only'] as const;
 export type ClaudeUnifiedTerminalResponseLocation = (typeof CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS)[number];
 

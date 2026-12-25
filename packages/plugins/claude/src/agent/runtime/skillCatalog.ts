@@ -119,7 +119,7 @@ export function createClaudeSessionSkillCatalog() {
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
           interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
           cwd: launch.cwd,
-          ...(otherVendor ? { providerSettingsEnv: readClaudeProviderSettingsEnv(env, otherVendor) } : {}),
+          ...(otherVendor ? { providerSettingsEnv: await readClaudeProviderSettingsEnv(env, otherVendor, launch.cwd) } : {}),
           skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
         }), message => context.services.logger.warn(message), ['--settings']);
         let result;

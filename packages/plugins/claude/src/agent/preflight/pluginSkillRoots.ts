@@ -1,33 +1,14 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { canonicalAbsolutePathsEqual, canonicalizePath, isCanonicalAbsolutePathInsideRoot,
   resolveConfiguredNativeHomePath, resolveConfiguredPath } from '@happier-dev/plugin-sdk/fs';
-import { resolveClaudeConfigDirEnvOverlay, resolveClaudeManagedConfigDir } from '../environment.js';
-import { resolveClaudeProjectScope } from '../projectScope.js';
+import { resolveClaudeConfigDirEnvOverlay } from '../environment.js';
+import { isMissingFile as missing, listClaudeSettingsFiles, readClaudeJsonFile as readObject, requireClaudeRecord as object,
+  resolveClaudeProjectSettingsDirectories as projectDirectories } from '../settings/nativeSettingsFiles.js';
 
 type ResolveRoots = NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>;
 type PluginRoot = Awaited<ReturnType<ResolveRoots>>[number];
-
-function missing(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT');
-}
-function object(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid Claude plugin record');
-  return value as Record<string, unknown>;
-}
-async function readObject(path: string): Promise<Record<string, unknown> | null> {
-  try {
-    if (!(await stat(path)).isFile()) throw new TypeError('Claude plugin configuration is not a regular file');
-    return object(JSON.parse(await readFile(path, 'utf8')));
-  }
-  catch (error) { if (missing(error)) return null; throw error; }
-}
-
-async function projectDirectories(directory: string): Promise<readonly string[]> {
-  const { workspaceRoot, settingsRoot } = await resolveClaudeProjectScope(directory);
-  return canonicalAbsolutePathsEqual(settingsRoot, workspaceRoot) ? [workspaceRoot] : [settingsRoot, workspaceRoot];
-}
 
 /** Read-only Found projection of installed_plugins v2 and effective enabledPlugins.
  * Cache contents and timestamps never establish installed or enabled identity.
@@ -45,18 +26,9 @@ export const resolveClaudeNativePluginSkillRoots = async (input: Parameters<Reso
   if (installed.version !== 2) throw new TypeError('Unsupported Claude installed plugin registry');
   const plugins = object(installed.plugins);
   const directory = input.directory ? resolveConfiguredPath(input.directory, { homeDir: input.homeDirectory }) : null;
-  const [userSettings, managedSettings, directories] = await Promise.all([
-    readObject(join(config, 'settings.json')),
-    readObject(join(resolveClaudeManagedConfigDir(process.platform, environment), 'managed-settings.json')),
-    directory ? projectDirectories(directory) : Promise.resolve<readonly string[]>([]),
-  ]);
+  const directories = directory ? await projectDirectories(directory) : [];
   async function enablement(projects: readonly string[]): Promise<Record<string, unknown>> {
-    const projectSettingPaths: string[] = [];
-    for (const name of ['settings.json', 'settings.local.json']) {
-      for (const project of projects) projectSettingPaths.push(join(project, '.claude', name));
-    }
-    const projectSettings = await Promise.all(projectSettingPaths.map(readObject));
-    const settings = [userSettings, ...projectSettings, managedSettings];
+    const settings = await Promise.all(listClaudeSettingsFiles({ configDir: config, projectDirectories: projects, env: environment }).map(readObject));
     return Object.assign({}, ...settings.map(settings => settings?.enabledPlugins === undefined ? {} : object(settings.enabledPlugins)));
   }
   const enabled = await enablement(directories);

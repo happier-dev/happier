@@ -1,5 +1,6 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { CLAUDE_CLOUD_SWITCH_ENV_KEYS, CLAUDE_CLOUD_SWITCH_NAME } from '@happier-dev/plugin-sdk/agents';
 
 /**
  * DeepSec starts its nested Claude without a settings flag, so Claude applies the reviewed repository's
@@ -15,23 +16,17 @@ export const DEEPSEC_CLAUDE_ROUTE_ENV_KEYS = Object.freeze([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
 ] as const);
 
-/** The clouds Claude can use in place of an address. A selected route names its own address, so that start uses none of them. */
-const CLAUDE_CLOUD_ENV_KEYS = [
-  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
-  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_GATEWAY',
-  'CLAUDE_CODE_USE_GATEWAY_AUTH',
-] as const;
-
 /** Source of the launcher file; `executable` is the absolute Claude binary DeepSec bundles. */
 export function buildDeepSecClaudeLauncherSource(input: Readonly<{ executable: string }>): string {
   return `import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const executable = ${JSON.stringify(input.executable)};
 const routeKeys = ${JSON.stringify(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS)};
 const route = Object.fromEntries(routeKeys.map(key => [key, process.env[key] ?? '']));
 const selected = routeKeys.some(key => route[key]);
-if (selected) for (const key of ${JSON.stringify(CLAUDE_CLOUD_ENV_KEYS)}) route[key] = '';
 const rest = [];
 let settings = {};
 const args = process.argv.slice(2);
@@ -47,7 +42,14 @@ for (let index = 0; index < args.length; index++) {
   const parsed = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8'));
   settings = { ...settings, ...parsed, env: { ...settings.env, ...parsed.env } };
 }
-// A selected route comes with its own key, so it needs no key helper.
+// A selected route names its own address, so that start uses no cloud, also none that only a later Claude knows.
+if (selected) {
+  let saved = {};
+  try { saved = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json'), 'utf8')) ?? {}; } catch { /* Claude skips it too. */ }
+  const names = [process.env, settings.env, saved.env].flatMap(env => Object.keys(env ?? {})).filter(name => ${CLAUDE_CLOUD_SWITCH_NAME}.test(name));
+  for (const name of [...${JSON.stringify(CLAUDE_CLOUD_SWITCH_ENV_KEYS)}, ...names]) route[name] = '';
+}
+// It also comes with its own key, so it needs no key helper.
 settings = { ...settings, env: { ...settings.env, ...route }, ...(selected ? { apiKeyHelper: '' } : {}) };
 const merged = fileURLToPath(import.meta.url) + '.' + process.pid + '.settings.json';
 writeFileSync(merged, JSON.stringify(settings), { mode: 0o600 });

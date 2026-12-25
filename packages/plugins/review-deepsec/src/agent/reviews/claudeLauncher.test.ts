@@ -61,12 +61,18 @@ console.log(readFileSync(process.argv.at(-1), 'utf8'));
 `);
     const launcher = join(root, 'launcher.mjs');
     await writeFile(launcher, buildDeepSecClaudeLauncherSource({ executable: process.execPath }));
-    const { stdout } = await promisify(execFile)(process.execPath, [launcher, claude], { env: { ...process.env,
+    await writeFile(join(root, 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_SAVED_CLOUD: '1', CLAUDE_CODE_USE_COWORK_PLUGINS: '1' } }));
+    const { stdout } = await promisify(execFile)(process.execPath, [launcher, claude, '--settings', JSON.stringify({ env: { CLAUDE_CODE_USE_CCR_V2: '1' } })], { env: { ...process.env,
+      // Names that a later Claude may bring, exported and saved.
+      CLAUDE_CONFIG_DIR: root, CLAUDE_CODE_USE_EXPORTED_CLOUD: '1', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
       ...Object.fromEntries(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS.map(key => [key, ''])), ...route } });
     const settings = JSON.parse(stdout);
     expect(settings.apiKeyHelper).toBe(helper);
-    expect(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY', 'GATEWAY_AUTH']
-      .map(name => settings.env[`CLAUDE_CODE_USE_${name}`])).toEqual(Array(8).fill(cloud));
+    expect(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY', 'GATEWAY_AUTH', 'EXPORTED_CLOUD', 'SAVED_CLOUD']
+      .map(name => settings.env[`CLAUDE_CODE_USE_${name}`])).toEqual(Array(10).fill(cloud));
+    expect(settings.env.CLAUDE_CODE_USE_CCR_V2).toBe('1');
+    expect(settings.env).not.toHaveProperty('CLAUDE_CODE_USE_POWERSHELL_TOOL');
+    expect(settings.env).not.toHaveProperty('CLAUDE_CODE_USE_COWORK_PLUGINS');
   });
 
   it.each([

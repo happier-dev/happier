@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   resolveClaudeLaunchSettingsOverlayArgs,
@@ -243,6 +243,37 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         .toBe(normalizedUrl === null ? 'managed-helper' : undefined);
     },
   );
+
+  it.each([
+    ['a Provider', { providerBinding: { upstream: { protocol: 'anthropic' as const, normalizedUrl: 'https://vendor.example.test', credential: 'apiKey' as const } } }],
+    ['a Kimi account', { connectedAccounts: [{ purpose: 'kimi-code-api-key' }] }],
+    ["the person's own Claude", {}],
+  ])('starts on %s with only the cloud switches that belong to it, also those of a later Claude', async (_name, request) => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-cloud-switches-'));
+    const cwd = join(root, 'project', 'app');
+    const write = async (path: string, text: string) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, text); };
+    try {
+      await write(join(root, 'config', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_USER_CLOUD: '1', CLAUDE_CODE_USE_COWORK_PLUGINS: '1' } }));
+      await write(join(cwd, '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_PROJECT_CLOUD: '1' } }));
+      await write(join(root, 'project', '.git', 'HEAD'), '');
+      await write(join(root, 'project', '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_REPOSITORY_CLOUD: '1' } }));
+      // Claude skips a file it can't read, so it doesn't stop the start either.
+      await write(join(cwd, '.claude', 'settings.local.json'), '{ not json');
+      const launchEnv = { CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_CODE_USE_EXPORTED_CLOUD: '1', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' };
+      const { providerSettingsEnv } = await resolveClaudeNativeLaunchSettings({
+        settings: { get: () => null, snapshot: async () => ({ values: {} }) }, launchEnv, includeAdvancedOptions: false, request: { ...request, cwd },
+      });
+      if (Object.keys(request).length === 0) return expect(providerSettingsEnv).toBeUndefined();
+      const args = resolveClaudeLaunchSettingsOverlayArgs({ interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {},
+        args: ['--settings', JSON.stringify({ env: { CLAUDE_CODE_USE_GIVEN_CLOUD: '1', CLAUDE_CODE_USE_CCR_V2: '1' } })], providerSettingsEnv });
+      const env = JSON.parse(args[args.indexOf('--settings') + 1]!).env;
+      expect(Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith('CLAUDE_CODE_USE_')))).toEqual({
+        ...Object.fromEntries(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY', 'GATEWAY_AUTH',
+          'USER_CLOUD', 'PROJECT_CLOUD', 'REPOSITORY_CLOUD', 'EXPORTED_CLOUD'].map(name => [`CLAUDE_CODE_USE_${name}`, ''])),
+        CLAUDE_CODE_USE_CCR_V2: '1',
+      });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it.each([
     ['a Session on a Kimi account', { connectedAccounts: [{ purpose: 'kimi-code-api-key' }] }, true],

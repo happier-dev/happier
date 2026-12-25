@@ -1,12 +1,13 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
+import { CLAUDE_CLOUD_SWITCH_NAME, readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
 import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
 import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '../../protocol/sessionRetention.js';
 import { readClaudeCleanupPeriodDays } from '../settings/sessionRetention.js';
+import { listClaudeSettingsFiles, readClaudeJsonFile, resolveClaudeProjectSettingsDirectories } from '../settings/nativeSettingsFiles.js';
 import { CLAUDE_CONFIG_DIR_ENV_KEYS, CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY, resolveClaudeConfigDir, resolveClaudeConfigDirOverride } from '../environment.js';
 import {
   isSessionPermissionShellToolName,
@@ -28,7 +29,7 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { CLAUDE_CODE_MODE_TOOL } from './codeModeEligibility.js';
 
 type ClaudeProviderSettingsEnvKey = typeof CLAUDE_PROVIDER_OWNED_ENV_KEYS[number] | typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number];
-export type ClaudeProviderSettingsEnv = Readonly<Partial<Record<ClaudeProviderSettingsEnvKey, string>>>;
+export type ClaudeProviderSettingsEnv = Readonly<Partial<Record<ClaudeProviderSettingsEnvKey, string>> & { [cloudSwitch: `CLAUDE_CODE_USE_${string}`]: string }>;
 
 const CLAUDE_NATIVE_HISTORY_SETTING_KEY = 'claudeCodeIncludeInNativeHistory';
 const CLAUDE_AGENT_TEAMS_SETTING_KEY = 'claudeCodeExperimentalAgentTeamsEnabled';
@@ -275,7 +276,8 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     // Claude settings.env overrides inherited process values. Protect the admitted
     // route and credentials in the existing private per-launch settings file.
     const ownedNames = new Set(Object.keys(input.providerSettingsEnv).map(name => name.toUpperCase()));
-    const retainedEnv = Object.entries(existingEnv).filter(([name]) => !ownedNames.has(name.toUpperCase()));
+    const retainedEnv = Object.entries(existingEnv)
+      .filter(([name]) => !ownedNames.has(name.toUpperCase()) && !CLAUDE_CLOUD_SWITCH_NAME.test(name));
     mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...(input.interactionKind === 'interactive_terminal'
       ? projectTerminalProviderSettingsEnv(input.providerSettingsEnv) : input.providerSettingsEnv) };
     // The selected credential is the only one of this start, so no helper command. Claude 2.1.358 drops all of
@@ -380,12 +382,25 @@ export function buildClaudeSettingSourcesArgs(sources: readonly ClaudeSettingSou
   return sources === undefined ? [] : ['--setting-sources', sources.join(',')];
 }
 
+/** The names in the environment and the person's Claude settings that turn Claude to a cloud, also those only a later Claude knows. */
+async function readClaudeCloudSwitchNames(launchEnv: Readonly<Record<string, string | undefined>>, cwd: string | undefined) {
+  // Claude reads the settings of the folder it starts in, also below a repository's root (2.1.358).
+  // It starts without a settings file it can't read, and so does this start.
+  const projectDirectories = cwd ? [cwd, ...await resolveClaudeProjectSettingsDirectories(cwd).catch(() => [])] : [];
+  const files = await Promise.all(listClaudeSettingsFiles({ configDir: resolveClaudeConfigDir(launchEnv), projectDirectories, env: process.env })
+    .map(path => readClaudeJsonFile(path).catch(() => null)));
+  return [launchEnv, ...files.map(file => file?.env)].flatMap(env => env && typeof env === 'object' ? Object.keys(env) : [])
+    .filter((name): name is `CLAUDE_CODE_USE_${string}` => CLAUDE_CLOUD_SWITCH_NAME.test(name));
+}
+
 /** The settings of every Claude start on a connected address: that address with its own credential. */
-export function readClaudeProviderSettingsEnv(
+export async function readClaudeProviderSettingsEnv(
   launchEnv: Readonly<Record<string, string | undefined>>,
   source: NonNullable<ReturnType<typeof readClaudeOtherVendorSource>>,
-): ClaudeProviderSettingsEnv {
-  const settingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
+  cwd: string | undefined,
+): Promise<ClaudeProviderSettingsEnv> {
+  const settingsEnv: Record<string, string> = {};
+  for (const name of await readClaudeCloudSwitchNames(launchEnv, cwd)) settingsEnv[name] = '';
   for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
     // An empty value suppresses a competing credential or route from native settings.
     settingsEnv[key] = launchEnv[key] ?? '';
@@ -416,7 +431,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   includeAdvancedOptions: boolean;
   idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-  request?: Parameters<typeof readClaudeOtherVendorSource>[0];
+  request?: Parameters<typeof readClaudeOtherVendorSource>[0] & Readonly<{ cwd?: string }>;
 }>): Promise<Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
@@ -433,7 +448,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
   const otherVendor = input.request ? readClaudeOtherVendorSource(input.request) : null;
-  const providerSettingsEnv = otherVendor && readClaudeProviderSettingsEnv(input.launchEnv, otherVendor);
+  const providerSettingsEnv = otherVendor && await readClaudeProviderSettingsEnv(input.launchEnv, otherVendor, input.request?.cwd);
   return {
     ...(providerSettingsEnv ? { providerSettingsEnv } : {}),
     launchEnv: {

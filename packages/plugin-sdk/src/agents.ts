@@ -18,6 +18,8 @@ export type {
     AgentModelNonAcpApplyScope,
 } from '@happier-dev/agents';
 export {
+    CLAUDE_CLOUD_SWITCH_ENV_KEYS,
+    CLAUDE_CLOUD_SWITCH_NAME,
     CLAUDE_REMOTE_DEBUG_CATEGORIES,
     CLAUDE_SETTING_SOURCES_V2,
     CLAUDE_UNIFIED_TERMINAL_HOSTS,
