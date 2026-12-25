@@ -342,8 +342,9 @@ async function reapHostedPresetOrphans(input: Readonly<{
     do {
         const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
             where: { homeId: input.homeId, controllerMachineId: null, controllerInstallationId: null,
-                presetId: { not: null }, archivedAt: null, enrolledMachineId: null,
-                OR: [{ allocation: { in: ['bound', 'may-exist', 'unsubmitted'] } }, { allocation: 'confirmed-absent', id: { in: [...holds.keys()] } }],
+                presetId: { not: null }, enrolledMachineId: null,
+                // One that is gone may be off the person's list already; its hold still has to end.
+                OR: [{ allocation: { in: ['bound', 'may-exist', 'unsubmitted'] }, archivedAt: null }, { allocation: 'confirmed-absent', id: { in: [...holds.keys()] } }],
                 ...(input.managedId ? { id: input.managedId } : after ? { id: { gt: after } } : {}) },
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
@@ -361,7 +362,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
         for (const row of eligible) {
             const { homeCreation } = readManagedAdmissionState(row.admittedInput);
             if (homeCreation && (homeCreation.errorCode || row.creationState === 'canceled' || row.desired === 'delete')
-                || row.allocation === 'confirmed-absent' && row.desired === 'delete') {
+                || row.allocation === 'confirmed-absent' && (row.desired === 'delete' || row.archivedAt !== null)) {
                 ended.set(row.admittedActionRequestId, row.custodianAccountId);
             }
         }

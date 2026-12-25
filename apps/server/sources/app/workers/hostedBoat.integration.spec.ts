@@ -5,9 +5,13 @@ import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/h
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
+import { loadHomeCompute, moveToNextHomeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createBoatWeb } from './hostedBoatWeb.testkit';
@@ -67,6 +71,15 @@ async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[
     }, { timeout: 30_000 }); };
     const control = async (managedId: string, action: 'power.set' | 'delete', input: object) => await post('/v1/machines/managed/controller/admit-control',
         { action: `machines.managed.${action}`, requestId: randomUUID(), input: { homeId, managedId, when: 'now', expectedRevision: (await row(managedId)).intentRevision, ...input } });
+    /** The person takes it off their list. */
+    const remove = async (managedId: string) => await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+        action: 'machines.managed.retire', requestId: randomUUID(),
+        input: { homeId, managedId, expectedIntentRevision: (await row(managedId)).intentRevision, manualResponsibility: true } } });
+    const cancel = async (managedId: string) => await cancelManagedCreation({ actorAccountId: account.id,
+        input: { homeId, managedId, expectedIntentRevision: (await row(managedId)).intentRevision } });
+    /** What the person and the operator were charged for one computer. */
+    const charged = async (id: string) => (await db.sandboxCreditEntry.findMany({ where: { key: { contains: (await lease(id)).id } }, orderBy: { key: 'asc' } }))
+        .map(({ kind, bucket, credits }) => ({ kind, bucket, credits }));
     const online = async (id: string) => (await db.machine.findUniqueOrThrow({ where: { id: (await row(id)).enrolledMachineId! } })).active;
     /** What the operator's page says about the last start at each provider. */
     const lastStarts = async () => {
@@ -75,7 +88,7 @@ async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[
         if (!read.ok) throw new Error(read.error);
         return Object.fromEntries(read.result.providers.map(({ entry, lastStart }) => [entry.id, lastStart]));
     };
-    return { web, press, row, lease, signedIn, control, online, errors, lastStarts };
+    return { web, press, row, lease, signedIn, control, remove, cancel, charged, online, errors, lastStarts };
 }
 
 it('makes a Boat computer, stops it, starts the same one with Happier back on it, and deletes it', async () => {
@@ -152,4 +165,63 @@ it.each(['after', 'before'] as const)('makes one computer when the answer gets l
     expect((await lease(id)).provider).toBe('first');
     expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([id]);
     expect(web.state.created).toBe(1);
+}, 60_000);
+
+it('lets the person remove a computer paid by credits once nothing is left of it, and not before', async () => {
+    const { web, press, row, lease, signedIn, remove, errors } = await openHome();
+    const works = await press();
+    await signedIn(works);
+    await expect(remove(works)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(await row(works)).toMatchObject({ archivedAt: null, allocation: 'bound' });
+    expect((await lease(works)).status).toBe('running');
+
+    web.state.refusesCreate = { status: 402, code: 'billing_required' };
+    const refused = await press();
+    await vi.waitFor(async () => { expect(await row(refused), errors()).toMatchObject({ allocation: 'confirmed-absent',
+        admittedInput: { homeCreation: { errorCode: 'provider_unavailable' } } }); }, { timeout: 30_000 });
+    await remove(refused);
+    const removed = await row(refused);
+    expect(removed.archivedAt).not.toBeNull();
+    // Pressed again, on another device for example.
+    await remove(refused);
+    expect(await row(refused)).toEqual(removed);
+}, 120_000);
+
+it('closes the hold of a computer that the person removed first, once and like that of one they left', async () => {
+    const { web, press, row, lease, remove, cancel, charged, errors } = await openHome();
+    await worker!.stop();
+    const [left, removed] = [await press(), await press()];
+    for (const id of [left, removed]) {
+        await cancel(id);
+        expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+        expect((await lease(id)).status).toBe('reserved');
+    }
+    await remove(removed);
+    const onError = vi.fn();
+    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError });
+    await vi.waitFor(async () => { for (const id of [left, removed]) expect((await lease(id)).status, errors()).toBe('settled'); }, { timeout: 30_000 });
+    const closed = await lease(removed);
+    expect(closed.settledCredits).toBe((await lease(left)).settledCredits);
+    expect(await charged(removed)).toEqual(await charged(left));
+    await remove(removed);
+    await worker.settled();
+    emitHostedPresetWake({ kind: 'lifecycle' });
+    await worker.settled();
+    expect(await lease(removed)).toEqual(closed);
+    expect(await charged(removed)).toEqual(await charged(left));
+    expect(web.state.created).toBe(0);
+    expect(onError).not.toHaveBeenCalled();
+}, 120_000);
+
+it('never asks the next provider for a computer that the person removed after the first refused it', async () => {
+    const { web, press, row, lease, remove, errors } = await openHome('small', ['first', 'second']);
+    await worker!.stop();
+    const id = await press();
+    await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
+    await remove(id);
+    expect(await inTx(async tx => await moveToNextHomeProviderInTx(tx, await loadHomeCompute(), { managedMachineId: id, refusal: 'native_billing_required', now: new Date() }))).toBeNull();
+    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError: vi.fn() });
+    await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'settled', provider: 'first', settledCredits: 0 }); }, { timeout: 30_000 });
+    expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+    expect(web.state.created).toBe(0);
 }, 60_000);

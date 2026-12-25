@@ -339,8 +339,9 @@ export async function admitManagedControl(params: Readonly<{
             || request.action === 'machines.managed.rebuild' || request.action === 'machines.managed.retention.update')) {
             throw new ManagedMachineError('native_intent_unsupported');
         }
-        // The Home pays for this one, so it stays the one that turns it off and deletes it.
-        if (isHomeProvidedMachine(row) && !params.admittedCreationRecovery && request.action !== 'machines.managed.retention.update'
+        const isRemovalOfGone = request.action === 'machines.managed.retire' && row.allocation === 'confirmed-absent';
+        // The Home pays for this one, so it stays the one that turns it off and deletes it. Once it is gone, the person may take it off their list.
+        if (isHomeProvidedMachine(row) && !params.admittedCreationRecovery && !isRemovalOfGone && request.action !== 'machines.managed.retention.update'
             && !((request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.delete') && request.input.when === 'now')) {
             throw new ManagedMachineError('permission_denied');
         }
@@ -364,6 +365,7 @@ export async function admitManagedControl(params: Readonly<{
                 ...(!isStoredOpaquePresetMachine(row) && admitted.currentAdmission.resizeProvisioner
                     ? { resizeProvisioner: admitted.currentAdmission.resizeProvisioner } : {}) };
         }
+        if (request.action === 'machines.managed.retire' && row.archivedAt !== null) return { ...await projectControl(row), replayed: true };
         const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
             && request.input.when === 'now' && request.input.intent === 'stop';
         const homePower = canHomeStartManagedMachine(row);
@@ -551,7 +553,7 @@ export async function admitManagedControl(params: Readonly<{
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery
             && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
-                || doesHomeDeleteManagedMachine(row) && current.desired === 'delete')) {
+                || doesHomeDeleteManagedMachine(row) && (current.desired === 'delete' || isRemovalOfGone))) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
             // Stopped before its setup was done: the Start goes on with that.

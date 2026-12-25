@@ -175,7 +175,7 @@ export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, inpu
 }>): Promise<StoredManagedMachine | 'none_left' | null> {
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedMachineId } });
     // Unsubmitted: the key was gone before anything was asked. Confirmed absent: the provider said no.
-    if (!row || (row.allocation !== 'confirmed-absent' && row.allocation !== 'unsubmitted') || row.desired !== 'start') return null;
+    if (!row || row.archivedAt !== null || (row.allocation !== 'confirmed-absent' && row.allocation !== 'unsubmitted') || row.desired !== 'start') return null;
     const stored = readStoredOpaquePresetLaunch(row.launch);
     const content = ManagedMachinePresetStoredContentV1Schema.parse(stored.content);
     if (content.t !== 'plain' || content.v.funding?.kind !== 'home') return null;
