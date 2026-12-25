@@ -160,7 +160,7 @@ it.runIf(process.platform === 'linux')('searches the tools a requester chose wit
     const turn = getActiveTurnAdmissionWitness()!;
     Object.assign(fixture.tracked, { agentRuntimeDaemonServiceAdmittedTurnId: turn.turnId, agentRuntimeDaemonServiceAdmittedInputId: turn.inputId,
       agentRuntimeDaemonServiceAdmittedUserMessageSeq: turn.userMessageSeq,
-      agentRuntimeDaemonServiceAdmittedUserMessageSeqs: turn.userMessageSeqs } satisfies Partial<typeof fixture.tracked>);
+      agentRuntimeDaemonServiceAdmittedUserMessageSeqs: [...turn.userMessageSeqs] } satisfies Partial<typeof fixture.tracked>);
     const catalog = McpServerCatalogV1Schema.parse({ v: 1,
       bindings: [{ id: 'records', serverId: 'records', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
       servers: [{ ...codeModeStdioServer('records', ['count', 'hidden', { name: 'app_only', _meta: { ui: { visibility: ['app'] } } }], { spawn, calls }),
