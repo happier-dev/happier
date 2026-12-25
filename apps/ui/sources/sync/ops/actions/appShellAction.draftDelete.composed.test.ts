@@ -7,6 +7,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -73,7 +74,10 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     account = await createSecretSettingsTestHarness({ mode, features, token, serverIdentityId: 'srv_draft_delete' });
     const owner = account;
     const { serverId, accountId } = owner.scope;
-    const credentials = { token, encryption: mode === 'e2ee'
+    // The operator's CLI is a paired terminal, the App a signed-in person.
+    const terminalToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 7,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const credentials = { token: terminalToken, encryption: mode === 'e2ee'
         ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null, credentialProvenance: 'stored_session' as const };
     const machine = createPlainMachineRowFixture({ id: 'fix73-machine', accountId,
         machine: createMachineFixture({ id: 'fix73-machine', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
@@ -101,10 +105,16 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     author.writeNewSessionDraft({ scope: owner.scope, draftId, materializationIntent: 'userEdit', patch: { text: 'FIX73 owned draft' } });
     record = { address, revision: 1, createdAt: 1, updatedAt: 1,
         content: await cipher.seal(address, author.getSessionDraftSnapshot(owner.scope, address)!.document) };
+    // An encrypted Account's own Session is sealed with the same recovery-secret codec as its legacy Machine.
+    const { ownerMetadata, ...sessionRecord } = createPlainSessionByIdResponseFixture(createSessionFixture({ id: viewedSessionId ?? 'viewed-session' })).session;
+    const viewedSession = mode === 'plain' ? { session: { ...sessionRecord, ownerMetadata } } : V2SessionByIdResponseSchema.parse({ session: {
+        ...sessionRecord, encryptionMode: 'e2ee', metadataLayoutVersion: 0, dataEncryptionKey: null,
+        metadata: machineCodec.encodeStored(createSessionFixture({ id: viewedSessionId ?? 'viewed-session' }).metadata) } });
     const originalRequest = owner.request.getMockImplementation()!;
     // Home mints the decision's admission; the recorded daemon then receives it over its replay RPC, never this relay.
     const admission = await createServedMachineActionRelay({ homes: [{ serverId, serverUrl: owner.request.mock.calls[0]
-        ? new URL(String(owner.request.mock.calls[0][0])).origin : '', serverIdentityId: 'srv_draft_delete', accountId }],
+        ? new URL(String(owner.request.mock.calls[0][0])).origin : '', serverIdentityId: 'srv_draft_delete', accountId,
+            tokenEpoch: 7, ...(owner.encryption ? { encryption: owner.encryption } : {}) }],
         machineIds: [machine.id], actionIds: ['approval.request.decide'], execute: () => { throw new Error('Unexpected relayed decision'); } });
     owner.request.mockImplementation(async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -127,7 +137,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
             if (loseDeleteResponse) throw new TypeError('Delete response lost after commit');
             return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record }));
         }
-        if (path === `/v2/sessions/${viewedSessionId}`) return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: viewedSessionId })));
+        if (path === `/v2/sessions/${viewedSessionId}`) return Response.json(viewedSession);
         const minted = await admission.handle({ url: new URL(String(input)), method: init?.method?.toUpperCase() ?? 'GET',
             headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
         if (minted) return minted;
@@ -193,7 +203,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
             const result = await cli.replayApprovedApprovalRequest({ artifactId: input.artifactId, callerAuthority: 'present_user' });
             return { ok: true, result: await socketRpcCodec.encodeResponse(rpcContent, result, decoded.callId) };
         });
-    }, { serverUrl: options.serverApiUrl, token });
+    }, { serverUrl: options.serverApiUrl, token: terminalToken });
     const standaloneCli = createCliActionExecutorFromCredentials(options);
     const { actionsSettingsProvider: _reviewedPolicy, ...accountOptions } = options;
     const standaloneAccountCli = createCliActionExecutorFromCredentials(accountOptions);

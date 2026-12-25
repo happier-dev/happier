@@ -136,8 +136,10 @@ export function createClientActionReverseDispatcher(
       ? Reflect.get(input, 'composerRef') ?? Reflect.get(input, 'ref') : undefined;
     // Standalone CLI adapters also put the resolved destination in this field.
     // It is not a viewed caller Session; Agent/bridge and explicit Session
-    // provenance retain their bound route. Explicit composer refs stay exact.
-    const callerSessionId = context.surface === 'cli' && context.actionCaller?.kind !== 'session'
+    // provenance retain their bound route, also when a person approved the
+    // Agent's request in a terminal. Explicit composer refs stay exact.
+    const requestCaller = context.approvedActionReplay?.origin?.caller ?? context.actionCaller;
+    const callerSessionId = context.surface === 'cli' && requestCaller?.kind !== 'session'
       ? null : context.defaultSessionId;
     // A qualified widget surface owns its destination. A Usage/Project area
     // must not inherit the invoking Agent's unrelated viewed-Session room.
