@@ -18,6 +18,7 @@ import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionF
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { createEnvironmentDeployerArtifactStore } from './openEnvironmentArtifactForHost';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { openDeploymentReceiptForHost } from './readReceiptForHost';
 
 const homeId = 'srv_environment_deployers';
 const environmentId = 'environment-1';
@@ -105,6 +106,36 @@ describe('a deployment that somebody else starts on the owner\u2019s computer', 
             expect(await f.device(id).read(receipt, { includeSharedAudience: false }), id).toMatchObject({ body: '{"step":2}', header: { environmentId, targetLinkArtifactId: 'link-1' } });
         }
         await expect(f.readFor('dave', receipt)).rejects.toMatchObject(locked);
+    });
+
+    it('opens the member’s first saved receipt for the Environment owner after the choice is withdrawn', async () => {
+        const f = await fixture();
+        const { deployment, content } = createDeploymentReceiptDetailV1();
+        const contentArtifactId = await f.writeReceipt('carol', JSON.stringify(content));
+        const header = { ...deployment, environmentId, contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const open = (id: Person) => openDeploymentReceiptForHost(header, {}, {
+            open: artifactId => f.device(id).read(artifactId, { prepareRecipients: false, includeSharedAudience: false }),
+            assertCurrent: async () => {},
+        });
+
+        await f.chooseDeployers([]);
+        await expect(open('owner')).resolves.toMatchObject({ content });
+        await expect(open('dave')).rejects.toMatchObject(locked);
+    });
+
+    it.each([
+        ['is refused', { status: 503, data: { error: 'unavailable' } }],
+        ['leaves the owner out', { status: 200, data: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: ['owner'] } }],
+    ])('refuses the receipt when the delivery of its owner\u2019s key %s, and delivers it on the next try', async (_name, answer) => {
+        const f = await fixture();
+        const home = f.homes.carol;
+        const handle = home.handle.bind(home);
+        home.handle = (method, pathname, ...rest) => pathname.endsWith('/key-envelopes') ? answer : handle(method, pathname, ...rest);
+        await expect(f.writeReceipt('carol', '{"step":1}')).rejects.toThrow();
+        home.handle = handle;
+
+        const receipt = await f.writeReceipt('carol', '{"step":2}');
+        expect(await f.device('owner').read(receipt, { prepareRecipients: false, includeSharedAudience: false })).toMatchObject({ body: '{"step":2}' });
     });
 
     it('lets a chosen person\u2019s deployment wait for the running one, and opens it again after a restart', async () => {

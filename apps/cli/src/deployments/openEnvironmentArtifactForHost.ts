@@ -76,7 +76,7 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     };
     const own = createCredentialedAccountArtifactStore(installed, { serverIdentityId: binding.serverIdentityId });
     const requested = createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
-        deploymentReceipts: { encryption: installed.encryption, environmentId } });
+        deploymentReceipts: { accountId, encryption: installed.encryption, environmentId } });
     /** The Home has just answered the person's own request for this content, so only its key is missing. */
     const openWithOwnKeys = async <T>(openOwn: (artifactId: string, options: Parameters<AccountArtifactStore['read']>[1]) => Promise<T | null>,
         artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {

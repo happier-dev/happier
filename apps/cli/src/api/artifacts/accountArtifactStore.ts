@@ -1,5 +1,5 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -462,6 +462,7 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
 }>;
 
 type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
+  receiptEnvironmentOwner?: ArtifactOwnerV1;
   approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
   authorityCeiling?: 'account_automation'; crewMutation?: true }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
 
@@ -687,7 +688,7 @@ const homeReadKinds: ReadonlySet<unknown> = new Set([APPROVAL_PROFILE_ARTIFACT_K
   SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1]);
 
 /** The computer's own Account keys, and the Environment whose deployment records they may keep for somebody else. */
-type DeploymentReceiptCustody = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']>; environmentId: string }>;
+type DeploymentReceiptCustody = Readonly<{ accountId: string; encryption: NonNullable<StoredCredentials['encryption']>; environmentId: string }>;
 
 export function createAccountArtifactStore(params: Readonly<{
   /** One admitted Review's or carried Ask's data key, already wrapped by its requester. Never an Account key. */
@@ -996,9 +997,10 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
-    readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal)) => {
-    // A carried key serves its one item here. Its owner's own devices hand keys to the people it is shared with.
-    if (codec.mode === 'plain' || codec.historical || cannotOpenAuthorNote) return;
+    readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal),
+    receiptOwner?: DeploymentReceiptCustody) => {
+    // The Environment owner can open a member's new receipt even though the writer has no member share record.
+    if (codec.mode === 'plain' || codec.historical || cannotOpenAuthorNote && !receiptOwner) return;
     const provenanceCodec = stored.provenanceDataEncryptionKey
       ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode, ['artifact-provenance']) : null;
     const sourceQuery = new URLSearchParams();
@@ -1007,12 +1009,20 @@ export function createAccountArtifactStore(params: Readonly<{
       if (publication.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(publication.projectSourcePatch));
     }
     const recipientsLeaf = `recipients${sourceQuery.size ? `?${sourceQuery}` : ''}`;
-    await runArtifactRecipientKeyPreparationV1({
+    let ownerWaits = false;
+    const delivered = await runArtifactRecipientKeyPreparationV1({
       homeId: await resolveHomeId(signal) ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
-      openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, actor: sealActor, ...(signal ? { signal } : {}),
-      readAdmission: census => admitArtifactRecipientsV1(census, { ...ownRecord, readRecorded,
-        ...(publication?.attaching && publication.projectSourceId ? { publishedTo: publication.projectSourceId } : {}), readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) }),
+      openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, ...(signal ? { signal } : {}),
+      actor: receiptOwner ? { accountId: receiptOwner.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(receiptOwner) } : sealActor,
+      readAdmission: census => {
+        if (receiptOwner) {
+          ownerWaits = census.recipients.some(row => row.recipientAccountId === receiptOwner.accountId && isResourceRecipientEnvelopeOwedV1(row));
+          return { admits: id => id === receiptOwner.accountId, contentPurpose: resolveArtifactDataKeyPurposeV1(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1), privateDetails: false };
+        }
+        return admitArtifactRecipientsV1(census, { ...ownRecord, readRecorded,
+          ...(publication?.attaching && publication.projectSourceId ? { publishedTo: publication.projectSourceId } : {}), readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) });
+      },
       readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
         await axios.get(accessUrl(stored.id, recipientsLeaf), await authorizedAccessConfig(stored.id, recipientsLeaf, 'GET', signal, authorizationHeaders)))),
       commit: async (input) => {
@@ -1022,7 +1032,13 @@ export function createAccountArtifactStore(params: Readonly<{
           await axios.post(accessUrl(stored.id, 'key-envelopes'), body, await authorizedAccessConfig(stored.id, 'key-envelopes', 'POST', signal, authorizationHeaders, body))));
       },
     });
+    // Without its key the owner could neither roll back nor delete what runs, so the deployment stops here; the next try delivers it.
+    if (receiptOwner && ownerWaits && !delivered.appliedRecipientAccountIds.includes(receiptOwner.accountId))
+      throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
   };
+  /** The Environment's owner, when this computer is theirs and keeps the record of somebody else's deployment. */
+  const readReceiptOwner = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'account'
+    && owner.accountId === params.deploymentReceipts?.accountId ? params.deploymentReceipts : undefined;
   const readAccountMode = async (options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
     signal?: AbortSignal }>): Promise<ConnectedServiceAccountEncryptionMode> => {
     if (!params.accountContent && options?.authorizationHeaders) {
@@ -1808,7 +1824,8 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!content) {
       return { ok: true, stored, codec, blob: undefined, header, body: stored.body, nextHeader, contentBody, kind,
         provenance: undefined, wire: { ...revisionWire, expectedMetadataRevision: input.expectedRevision }, afterCommit: async () => {
-          if (input.prepareRecipients) await prepare({ ...stored, header }, codec, input.signal, input.authorizationHeaders);
+          if (input.prepareRecipients) await prepare({ ...stored, header }, codec, input.signal, input.authorizationHeaders,
+            undefined, undefined, readReceiptOwner(input.receiptEnvironmentOwner));
         } } as const;
     }
     const blob: ArtifactBlobWriteV1 | null | undefined = content.blob
@@ -1827,7 +1844,7 @@ export function createAccountArtifactStore(params: Readonly<{
       await provenance.prepareRecipients?.(header);
       if (input.prepareRecipients) await prepare({ ...stored, header, provenance: provenance.wire.provenance ?? stored.provenance,
         provenanceDataEncryptionKey: provenance.wire.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey },
-        codec, input.signal, input.authorizationHeaders);
+        codec, input.signal, input.authorizationHeaders, undefined, undefined, readReceiptOwner(input.receiptEnvironmentOwner));
     } } as const;
   };
   const executeUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec, reuseAdmission = false) => {
@@ -2038,7 +2055,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return { stored, codec, artifact };
   };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
-  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string): Promise<AccountArtifactCreateResult> => {
+  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
       throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
@@ -2176,7 +2193,7 @@ export function createAccountArtifactStore(params: Readonly<{
     if (input.prepareRecipients || reviewOfProject) {
       const prepared = prepare({ id: artifactId, header, encryptionMode: codec.mode,
         dataEncryptionKey: codec.dataEncryptionKey, provenance: provenance.provenance, provenanceDataEncryptionKey: provenance.provenanceDataEncryptionKey },
-        codec, input.signal, input.authorizationHeaders);
+        codec, input.signal, input.authorizationHeaders, undefined, undefined, readReceiptOwner(input.receiptEnvironmentOwner));
       await (input.prepareRecipients ? prepared : prepared.catch(() => undefined));
     }
     // The create response contains the committed incumbent on same-id retries.

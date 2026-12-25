@@ -37,7 +37,8 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     const content = { ...input.content, header: { ...named,
         ...(projectOwner && input.owner.kind !== 'team' ? { projectSource: { ...named.projectSource, owner: projectOwner } } : {}),
         ...(targetLinkArtifactId ? { targetLinkArtifactId } : {}),
-        ...(input.environmentId ? { environmentId: input.environmentId } : {}) } };
+        ...(input.environmentId ? { environmentId: input.environmentId } : {}) },
+        ...(input.receiptOf ? { receiptEnvironmentOwner: input.owner } : {}) };
     const resource = content.artifactId && input.publication !== 'create' ? await input.artifacts.readForUpdate(content.artifactId, {
         signal: input.content.signal, prepareRecipients: false, includeSharedAudience: false,
         authorizationHeaders: input.content.authorizationHeaders,
