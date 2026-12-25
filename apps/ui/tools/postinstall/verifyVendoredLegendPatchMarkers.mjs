@@ -54,6 +54,16 @@ export const LEGEND_NATIVE_RUNTIME_BUILDS = Object.freeze(['react-native.mjs', '
  */
 export const LEGEND_PATCH_MARKERS = Object.freeze([
     {
+        id: 'index-of-rows-placed-before-commit',
+        marker: 'if (needsIndexByKey || !indexByKey.has(id)) {',
+        minOccurrences: 1,
+        defect: 'A row measured between the render that brought new rows and its commit gives the new rows '
+            + 'a container without an index. The container draws nothing and is never asked again, so the '
+            + 'rows stay missing.',
+        evidence: 'sources/components/sessions/transcript/viewport/shell/renderer/legendRowsArrivingDuringRender.real.integration.test.tsx',
+        removeWhen: 'upstream records the index of every item it places outside a data change',
+    },
+    {
         id: 'retained-container-render-index',
         marker: '[itemKey, itemIndex, data, extraData]',
         minOccurrences: 1,
