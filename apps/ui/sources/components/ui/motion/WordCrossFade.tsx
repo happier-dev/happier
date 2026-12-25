@@ -16,11 +16,14 @@ export function WordCrossFade(props: Readonly<{
     durationMs?: number;
     immediate?: boolean;
     style?: React.ComponentProps<typeof Reanimated.View>['style'];
+    /** The first word draws on its own, without this host around it: a list row, mounted by the dozen, whose word rarely changes. */
+    bareFirstWord?: boolean;
 }>) {
     const reducedMotion = useReducedMotionPreference();
     const firstKey = React.useRef(props.wordKey);
     const changed = React.useRef(false);
     if (props.wordKey !== firstKey.current) changed.current = true;
+    if (props.bareFirstWord && !changed.current) return <>{props.children}</>;
     return (
         <Reanimated.View key={props.wordKey} style={props.style}
             entering={changed.current && !reducedMotion && props.immediate !== true

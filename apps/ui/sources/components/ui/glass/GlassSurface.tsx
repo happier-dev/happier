@@ -360,6 +360,9 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
             ? retainSolidColor : resolveMaterialColor,
     };
 
+    // A see-through surface with its material off (a list row on its column's plane) has no layer to draw.
+    const paintsNothing = !enabled && !props.noCoat && props.solidColor === 'transparent' && !gradient && props.themeSurface === undefined;
+
     if (Platform.OS !== 'web') {
         const borderWidth = readSurfaceStyleProperty(effectiveStyle, 'borderWidth');
         const materialInset = typeof borderWidth === 'number' ? -borderWidth : 0;
@@ -375,12 +378,12 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
             finishLift, controlLift, props.noCoat ? null : resolveAndroidTranslucentUnlift(backgroundColor), surfaceStyle,
             surfaceFill !== undefined ? { backgroundColor: 'transparent' } : null]}>
             {/* The material fills the border box, so the glass's own edge lies under the surface's border: one edge. */}
-            <View pointerEvents="none" style={[
+            {paintsNothing ? null : <View pointerEvents="none" style={[
                 StyleSheet.absoluteFill,
                 { top: materialInset, left: materialInset, right: materialInset, bottom: materialInset, ...materialShape, overflow: 'hidden' },
             ]}>{nativeBackdrop}{surfaceFill !== undefined || layerPaint.coat !== undefined ? <View pointerEvents="none"
                 style={[StyleSheet.absoluteFill, { backgroundColor: surfaceFill ?? layerPaint.coat!.color }]} /> : null}
-                <HappierSurfaceGradientLayer gradient={surfaceFill === undefined ? gradient : null} borderRadius={typeof borderRadius === 'number' ? borderRadius : undefined} /></View>
+                <HappierSurfaceGradientLayer gradient={surfaceFill === undefined ? gradient : null} borderRadius={typeof borderRadius === 'number' ? borderRadius : undefined} /></View>}
             {controlEdge ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, materialShape, controlEdge]} /> : null}
             <GlassSurfaceGroupContext.Provider value={plane}>
                 <HappierMaterialRoleProvider {...materialPlane}>
@@ -438,7 +441,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         } : null),
     } as unknown as ViewStyle;
     const reachesPastEdges = frosted && group === 'floating';
-    const materialLayer = <View {...{ dataSet: { happyGlassBackdrop: 'true' } }} style={[StyleSheet.absoluteFill, webMaterialLayerShape(props.style, frosted, reachesPastEdges), paint, happierSurfaceGradientWebStyle(gradient, !theme.dark)]} />;
+    const materialLayer = paintsNothing ? null : <View {...{ dataSet: { happyGlassBackdrop: 'true' } }} style={[StyleSheet.absoluteFill, webMaterialLayerShape(props.style, frosted, reachesPastEdges), paint, happierSurfaceGradientWebStyle(gradient, !theme.dark)]} />;
     return (
         <View {...viewProps} style={[props.style, props.noCoat ? null : { backgroundColor: 'transparent' }, finishLift, controlLift, backedInkStyle, innerPaint]}>
             {/* Native View types omit RN-web's dataSet; this branch is the web boundary. */}

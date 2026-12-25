@@ -1476,6 +1476,21 @@ describe('web glass material', () => {
         expect(backdropsIn(custom, 'inner')).toHaveLength(1);
     });
 
+    it('colours a see-through row at once and keeps its content', async () => {
+        const row = (solidColor: string) => <GlassSurface testID="row" surfaceGroup="card" nested enabled={false} finishRole={null} solidColor={solidColor}><DraftInput /></GlassSurface>;
+        const screen = await renderScreen(row('transparent'));
+        const fills = () => screen.findHostByTestId('row')!.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')
+            .map(node => flattenTestStyle(node.props.style).backgroundColor);
+        const input = screen.findHostByTestId('draft');
+        await act(async () => { screen.changeTextByTestId('draft', 'kept'); });
+        for (const [color, painted] of [['#334455', ['#334455']], ['transparent', []]] as const) {
+            await screen.update(row(color));
+            expect(fills()).toEqual(painted);
+            expect(screen.findHostByTestId('draft')).toBe(input);
+            expect(input?.props.value).toBe('kept');
+        }
+    });
+
     it('never turns a shell plane into a backdrop root for the surfaces it holds', () => {
         // A base plane lies on the window canvas: there is nothing behind it a CSS blur could reach (the
         // window material is native), so a backdrop-filter there only cuts its descendants off the page.

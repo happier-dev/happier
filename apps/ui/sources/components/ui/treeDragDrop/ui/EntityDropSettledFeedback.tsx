@@ -226,44 +226,61 @@ function SettledFlash(props: Readonly<{ style?: StyleProp<ViewStyle>; testID?: s
 
 const FILL_STYLE = { flexGrow: 1 } as const;
 
-export const EntityDropSettledFeedback = React.memo(function EntityDropSettledFeedback(props: Readonly<{
+type EntityDropSettledFeedbackInput = Readonly<{
     runtime: EntityDragDropRuntime;
     match: EntityDropSettledMatch;
     /** Insets and corner of the row the flash lies over, so its corners coincide with the row's. */
     flashStyle?: StyleProp<ViewStyle>;
     /** Where the line sits under the row (its inset matches the row's content). */
     lineStyle?: StyleProp<ViewStyle>;
+    testID?: string;
+}>;
+
+/**
+ * The feedback of a row that has a box of its own: `flash` is drawn as the last child of that box and `line` right
+ * after it. A list whose rows are mounted by the dozen while scrolling uses this, so an idle row adds no element.
+ */
+export function useEntityDropSettledFeedback(props: EntityDropSettledFeedbackInput): Readonly<{ flash: React.ReactElement | null; line: React.ReactElement | null }> {
+    const notice = useSettledNotice(props.runtime, props.match);
+    if (!notice) return NO_FEEDBACK;
+    const settled = describeEntityDropSettled(notice.verdict, notice.itemTitle);
+    const landed = landedAt(notice.verdict);
+    const outcome = notice.verdict.outcome;
+    return {
+        flash: settled || landed ? <SettledFlash key={notice.sourceId} style={props.flashStyle}
+            testID={props.testID && landed ? `${props.testID}-landed` : undefined} /> : null,
+        line: settled ? (
+            <View style={props.lineStyle}>
+                <SurfaceStateCard
+                    testID={props.testID ? `${props.testID}-settled` : undefined}
+                    size="line"
+                    kind={settled.kind === 'refused' ? 'error' : 'warning'}
+                    title={settled.title}
+                    reason={settled.detail}
+                    diagnosticCode={outcome && outcome.status !== 'applied' ? outcome.reason.code : null}
+                    accessibilitySemantics="status"
+                    {...(Platform.OS === 'web' ? {} : { action: { label: t('entityDragDrop.settled.dismiss'), onPress: settledNotices(props.runtime).dismiss } })}
+                />
+            </View>
+        ) : null,
+    };
+}
+
+const NO_FEEDBACK = { flash: null, line: null } as const;
+
+export const EntityDropSettledFeedback = React.memo(function EntityDropSettledFeedback(props: EntityDropSettledFeedbackInput & Readonly<{
     /** The row stretches to its grid cell, so the wrappers carry that room down to it. */
     fill?: boolean;
-    testID?: string;
     children?: React.ReactNode;
 }>): React.ReactElement {
-    const notice = useSettledNotice(props.runtime, props.match);
-    const settled = notice ? describeEntityDropSettled(notice.verdict, notice.itemTitle) : null;
-    const landed = notice ? landedAt(notice.verdict) : false;
-    const outcome = notice?.verdict.outcome;
-    const dismiss = settledNotices(props.runtime).dismiss;
+    const { flash, line } = useEntityDropSettledFeedback(props);
     return (
         <View style={props.fill ? FILL_STYLE : undefined}>
             <View style={props.fill ? FILL_STYLE : undefined}>
                 {props.children}
-                {settled || landed ? <SettledFlash key={notice?.sourceId} style={props.flashStyle}
-                    testID={props.testID && landed ? `${props.testID}-landed` : undefined} /> : null}
+                {flash}
             </View>
-            {settled ? (
-                <View style={props.lineStyle}>
-                    <SurfaceStateCard
-                        testID={props.testID ? `${props.testID}-settled` : undefined}
-                        size="line"
-                        kind={settled.kind === 'refused' ? 'error' : 'warning'}
-                        title={settled.title}
-                        reason={settled.detail}
-                        diagnosticCode={outcome && outcome.status !== 'applied' ? outcome.reason.code : null}
-                        accessibilitySemantics="status"
-                        {...(Platform.OS === 'web' ? {} : { action: { label: t('entityDragDrop.settled.dismiss'), onPress: dismiss } })}
-                    />
-                </View>
-            ) : null}
+            {line}
         </View>
     );
 });

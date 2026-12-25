@@ -77,6 +77,19 @@ describe('native material child continuity', () => {
         }
     });
 
+    it('colours a see-through row at once and keeps its content', async () => {
+        const row = (solidColor: string) => <GlassSurface testID="row" surfaceGroup="card" nested enabled={false} finishRole={null} solidColor={solidColor}><DraftInput /></GlassSurface>;
+        const screen = await renderScreen(row('transparent'));
+        const input = screen.findHostByTestId('draft');
+        await act(async () => { screen.changeTextByTestId('draft', 'kept'); });
+        for (const color of ['#334455', 'transparent']) {
+            await screen.update(row(color));
+            expect(flattenTestStyle(screen.findHostByTestId('row')?.props.style).backgroundColor).toBe(color);
+            expect(screen.findHostByTestId('draft')).toBe(input);
+            expect(input?.props.value).toBe('kept');
+        }
+    });
+
     it('paints nested Elements with one tint and finish, without per-card native SDK views, preserving the draft', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         liquid.available = true;

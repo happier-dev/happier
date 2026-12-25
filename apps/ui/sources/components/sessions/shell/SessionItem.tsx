@@ -1405,6 +1405,7 @@ const SessionItemContent = React.memo(
         const normalizedReportsDepth = Math.min(Math.max(Math.trunc(reportsDepth ?? 0), 0), 3);
         // The folder steps and the report steps are one gutter: a report under a lead in a Project stands one step past it.
         const treeIndentSteps = Math.max(Math.trunc(treeLevel ?? 0), 0) + normalizedReportsDepth;
+        const treeIndentPx = treeIndentSteps * resolveHappierCollectionTreeChildIndentPx();
         const reportsCollapsed = reportsDisclosure === 'collapsed';
         // The guide stands under the lead's icon column: the lead sits one step before this row, so its glyph centre is
         // (steps - 1) tree steps plus half a glyph box in. The first / last report's segment fades at its open end
@@ -1821,21 +1822,22 @@ const SessionItemContent = React.memo(
                 ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
             ];
         }
+        // One of these at a time; the row's trailing slot lays it out.
         const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
-            <View style={styles.trailingMetaRow}>
+            <>
                 {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
                 {showTrailingEndReason ? (
                     <Text testID={`session-list-end-reason-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                         style={[styles.trailingStatusWord, styles.statusTextQuiet]}>{rowPresentation.endReason}</Text>
                 ) : null}
                 {showTrailingActivityTime || showTrailingGuardWord ? (
-                    <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
+                    <WordCrossFade bareFirstWord wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
                         {showTrailingGuardWord && guardState ? <SessionRowGuardWord guardState={guardState} bot={Boolean(resolvedSessionMetadata?.bot)} />
                             : activityAt !== null ? <SessionRowActivityTime activityAt={activityAt}
                                 selected={rowSurfaceState === 'selected'} style={styles.activityTime} /> : null}
                     </WordCrossFade>
                 ) : null}
-            </View>
+            </>
         ) : null;
         const engineVisible = rowLayout?.hidden.includes('engine') === false;
         const modelId = engineVisible && 'agentTargetKey' in resolvedSession
@@ -1865,6 +1867,9 @@ const SessionItemContent = React.memo(
                 selected={activePaint || rowSelection.isSelected}
                 hovered={isWeb && isRowHovered && isBeingDragged !== true}
                 onLayout={sourceTagChips.length > 0 ? handleRowLayout : undefined}
+                // The folder steps are the row's own inset; only a report's step draws a gutter, for its rail.
+                style={treeIndentSteps > 0 && normalizedReportsDepth === 0
+                    ? { paddingLeft: HAPPIER_COLLECTION_ROW_METRICS.padding[collectionRowDensity] + treeIndentPx } : undefined}
                 leading={<>
                     {needsYouHighlight ? (
                         <CollectionRowNeedsYouLeading {...needsYouHighlight} testID={`session-row-needs-you-highlight-${occurrenceTestId}`} />
@@ -1881,27 +1886,26 @@ const SessionItemContent = React.memo(
                             ]}
                         />
                     ) : null}
-                    {treeIndentSteps > 0 ? (
+                    {normalizedReportsDepth > 0 ? (
                         <View
-                            testID={normalizedReportsDepth > 0
-                                ? `session-list-item-reports-gutter-${occurrenceTestId}`
-                                : `session-list-item-tree-indent-${occurrenceTestId}`}
+                            testID={`session-list-item-reports-gutter-${occurrenceTestId}`}
                             accessibilityElementsHidden
                             importantForAccessibility="no-hide-descendants"
-                            style={[styles.reportsGutter, { width: treeIndentSteps * resolveHappierCollectionTreeChildIndentPx() }]}
+                            style={[styles.reportsGutter, { width: treeIndentPx }]}
                         >
-                            {normalizedReportsDepth > 0 ? <View
+                            <View
                                 testID={`session-list-item-reports-connector-${occurrenceTestId}`}
                                 style={[styles.reportsConnector, reportsConnectorPlacement]}
-                            /> : null}
+                            />
                         </View>
                     ) : null}
                     {reportsDisclosureControl}
                 </>}
                 renderContainer={(content, rowStyle) => (
-                    // When the list carries this row itself, that is its one drag (it reaches panes too). The
-                    // wrapper takes the press target's flex slot, so a long title truncates and the meta stays in view.
-                    <WorkspaceDestinationRow existingMenu onOpenExistingMenu={() => setMoreMenuOpen(true)} dragSource={!dragEnabled} style={rowStyle} href={buildScopedSessionRouteHref({
+                    // When the list carries this row itself, that is its one drag (it reaches panes too) and the press
+                    // target takes the destination gestures. Otherwise a wrapper carries them; it takes the press
+                    // target's flex slot, so a long title truncates and the meta stays in view.
+                    <WorkspaceDestinationRow existingMenu onOpenExistingMenu={() => setMoreMenuOpen(true)} dragSource={!dragEnabled} pressTargetRef={dragEnabled ? followTriggerRef : undefined} style={DRAG_SOURCE_FRAME_STYLE} href={buildScopedSessionRouteHref({
                         sessionId: resolvedSession.id, serverId: serverId ?? null,
                     })}>
                     <Pressable
@@ -2034,9 +2038,7 @@ const SessionItemContent = React.memo(
                             </CollectionRowBadges>
                         ) : null}
                 </>}
-                children={<>
-                    {!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
-                </>}
+                children={!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 fallbackLines={detailLines}
                 engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
                 trailingProps={{
@@ -2233,6 +2235,9 @@ const SessionItemContent = React.memo(
         );
     },
 );
+
+/** The frame around a row that is its own drag source: the press target's flex slot, laid out by the target itself. */
+const DRAG_SOURCE_FRAME_STYLE = { flex: 1, minWidth: 0, alignSelf: 'stretch', flexDirection: 'row' } as const;
 
 type SessionItemForkProjection = Readonly<{
     target: Parameters<typeof useCurrentProjectedAgentCapabilities>[0];

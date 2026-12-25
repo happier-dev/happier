@@ -276,6 +276,29 @@ describe('workspace destination row browser gestures', () => {
         expect(href.pathname).toBe('/session/B1/details');
         expect(Object.fromEntries(href.searchParams)).toMatchObject({ serverId: 'home-b', details: 'file', path: 'src/app.ts' });
     });
+    it('takes the gestures on the row\'s own press target without an element of its own, and lets go of it', async () => {
+        const h = harness();
+        const target = document.createElement('button');
+        const ref: React.RefObject<unknown> = { current: target };
+        const onMenu = vi.fn();
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={h.workspace}>
+            <WorkspaceDestinationRow href="/session/B1?serverId=home-b" existingMenu onOpenExistingMenu={onMenu} dragSource={false} pressTargetRef={ref}>
+                <ViewBoundary />
+            </WorkspaceDestinationRow>
+        </WorkspaceNavigationProvider>);
+        expect(screen.root.findAllByType('View')).toHaveLength(0);
+        const press = (type: string, init: MouseEventInit = {}) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ...init }));
+        press('contextmenu', { button: 2 });
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+        expect(onMenu).toHaveBeenCalledTimes(2);
+        press('click');
+        expect(Object.keys(h.state().tabs)).toEqual(['A']);
+        press('auxclick', { button: 1 });
+        expect(Object.values(h.state().tabs).some(tab => tab.target.params.id === 'B1')).toBe(true);
+        await screen.unmount();
+        press('contextmenu', { button: 2 });
+        expect(onMenu).toHaveBeenCalledTimes(2);
+    });
     it('opens kept tabs from pointer and menu intent, and carries their scoped href into the tab bar', async () => {
         const h = harness();
         const href = '/session/B1?serverId=home-b';

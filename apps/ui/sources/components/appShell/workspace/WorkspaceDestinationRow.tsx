@@ -39,6 +39,11 @@ type WorkspaceDestinationRowProps = Readonly<{
      * and the open menu stay.
      */
     dragSource?: boolean;
+    /**
+     * The row's own press target takes the gestures, so this draws no element: for lists that mount rows by the
+     * dozen while scrolling. The target stays mounted as long as this row does.
+     */
+    pressTargetRef?: React.RefObject<unknown>;
 }>;
 
 const EMPTY_WORKSPACE_CATALOG: readonly never[] = Object.freeze([]);
@@ -216,7 +221,13 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
         };
     }, [openMenu, sourceRef]);
     const renderActions = React.useMemo(() => ({ ...actions, openMenu }), [actions, openMenu]);
-    return <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>
+    const pressTargetRef = props.pressTargetRef;
+    React.useLayoutEffect(() => {
+        if (!pressTargetRef) return;
+        attach(pressTargetRef.current);
+        return () => attach(null);
+    }, [attach, pressTargetRef]);
+    const content = <>
         <EntityDragEnclosingItemContext.Provider value={readEnclosingItem}>
             {typeof props.children === 'function' ? props.children(renderActions) : props.children}
         </EntityDragEnclosingItemContext.Provider>
@@ -229,5 +240,6 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
                 describe={readDescribeTitle}
             />
         ) : null}
-    </View>;
+    </>;
+    return pressTargetRef ? content : <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>{content}</View>;
 }

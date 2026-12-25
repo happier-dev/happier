@@ -277,7 +277,7 @@ export type HappierCollectionRowContentProps = Readonly<{
    * previews omit it. The trailing slot stays its sibling: on the web a button renders a `<button>`, and the
    * trailing controls are buttons of their own.
    */
-  renderContainer?: (content: ReactNode, style: typeof pressTarget) => ReactElement;
+  renderContainer?: (content: ReactNode, style: PressTargetStyle) => ReactElement;
   /** Measures the whole row, the trailing slot included. */
   onLayout?(event: HappierLayoutChangeEvent): void;
   style?: HappierStyleProp;
@@ -307,6 +307,7 @@ const titleRow: ViewStyle = {
   minWidth: 0,
 };
 const titleRowWithDetailLines: ViewStyle = { ...titleRow, marginBottom: 0 };
+const titleColumn: ViewStyle = { flex: 1 };
 const trailingBase: ViewStyle = {
   marginLeft: M.trailingGap,
   flexDirection: 'row',
@@ -330,12 +331,9 @@ const trailingBeneathBase: ViewStyle = {
 const beneathLine: ViewStyle = { flexDirection: 'row', alignItems: 'center', minWidth: 0 };
 /** A row with detail lines grows with them: its lines' pitch, not the density's fixed height. */
 const linedRow: ViewStyle = { alignItems: 'flex-start' };
-const linedColumn: ViewStyle = { flex: 1, minWidth: 0 };
-const linedBody: ViewStyle = { flexDirection: 'row', alignItems: 'flex-start', minWidth: 0 };
+const linedBody: ViewStyle = { flex: 1, flexDirection: 'row', alignItems: 'flex-start', minWidth: 0 };
 const linedTrailing: ViewStyle = { alignSelf: 'flex-start' };
 const linedLines: ViewStyle = { position: 'absolute', left: 0, right: 0, bottom: 0 };
-const linedStack: ViewStyle = { flex: 1, minWidth: 0 };
-const linedTitleRow: ViewStyle = { minWidth: 0, flexDirection: 'row', alignItems: 'center' };
 const detailLineRow: ViewStyle = { flexDirection: 'row', alignItems: 'center', minWidth: 0 };
 const detailLineStart: ViewStyle = { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', columnGap: M.detailLine.itemGap, overflow: 'hidden' };
 const detailLineEnd: ViewStyle = { flexShrink: 0, marginLeft: M.trailingGap, flexDirection: 'row', alignItems: 'center' };
@@ -367,7 +365,7 @@ function resolveActionBandPx(count: number): number {
  * glass row's translucent fill would let the title show through a backdrop). The band begins past the trailing
  * gap and the status slot it covers.
  */
-function engagedPressTargetStyle(actionCount: number): typeof pressTarget {
+function engagedPressTargetStyle(actionCount: number): PressTargetStyle {
   const covered = Math.max(0, resolveActionBandPx(actionCount) - M.statusSlotPx - M.trailingGap);
   return { ...pressTarget, ...resolveHappierRowEndFadeStyle(covered) };
 }
@@ -386,9 +384,10 @@ const pressTarget = {
   minWidth: 0,
   alignSelf: 'stretch',
   flexDirection: 'row',
-  // A row with detail lines tops its title line instead (`lines`); the owner's press target takes either.
-  alignItems: 'center' as 'center' | 'flex-start',
-} satisfies HappierPortableStyle;
+  alignItems: 'center',
+} as const satisfies HappierPortableStyle;
+/** What the owner's press target lays its content out with; a row with detail lines adds the air around them. */
+type PressTargetStyle = typeof pressTarget & Readonly<{ paddingTop?: number; paddingBottom?: number; minHeight?: number }>;
 
 export type HappierCollectionRowMainProps = Readonly<{
   density: HappierCollectionRowDensity;
@@ -453,6 +452,10 @@ function renderCollectionRowMain(
   );
   const page = props.identityColumn === 'page';
   const column = props.identityColumn === 'column';
+  const columnStyle = props.stacked === true ? STACKED_CONTENT_STYLE
+    : props.identity != null
+      ? page ? PAGE_CONTENT_GAP_STYLE : column ? COLUMN_CONTENT_GAP_STYLE : { marginLeft: M.contentGap[props.density] }
+      : null;
   return (
     <>
       {props.identity != null ? (
@@ -465,18 +468,15 @@ function renderCollectionRowMain(
           <HappierIconLabelGrowthContext.Provider value={textGrowth}>{props.identity}</HappierIconLabelGrowthContext.Provider>
         </View>
       ) : null}
-      <View
-        style={[
-          contentBase,
-          props.stacked === true ? STACKED_CONTENT_STYLE
-            : props.identity != null
-              ? page ? PAGE_CONTENT_GAP_STYLE : column ? COLUMN_CONTENT_GAP_STYLE : { marginLeft: M.contentGap[props.density] }
-              : null,
-        ]}
-      >
-        <View style={titleStyle}>{props.title}</View>
-        {props.children}
-      </View>
+      {props.children == null ? (
+        // The title line alone is its own text column.
+        <View style={[titleStyle, titleColumn, columnStyle]}>{props.title}</View>
+      ) : (
+        <View style={[contentBase, columnStyle]}>
+          <View style={titleStyle}>{props.title}</View>
+          {props.children}
+        </View>
+      )}
     </>
   );
 }
@@ -549,15 +549,11 @@ export function HappierCollectionRowContent(
     // reserved band under it, so they always start below the title as drawn (B1-LISTS-REVIEW-1120 F1).
     // The air above and below the title line lies inside the press target, so a row with no lines is the one-line
     // row's height and its target is the whole row (owner 2026-12-10: a 30 px pitch with a target of at least 28).
-    const linedContent = (
-      <View style={[linedStack, { paddingTop: topPad, paddingBottom: bottomPad }]}>
-        <View style={[linedTitleRow, { minHeight: titleLinePx }]}>{content}</View>
-        {linesPx > 0 ? <View style={{ height: linesPx }} /> : null}
-      </View>
-    );
+    const linedStyle = { ...containerStyle, paddingTop: topPad, paddingBottom: bottomPad + linesPx,
+      minHeight: topPad + titleLinePx + bottomPad + linesPx };
     const linedMain = props.renderContainer
-      ? props.renderContainer(linedContent, { ...containerStyle, alignItems: 'flex-start' })
-      : linedContent;
+      ? props.renderContainer(content, linedStyle)
+      : <View style={linedStyle}>{content}</View>;
     return (
       <View
         style={[rowBase, linedRow, {
@@ -566,26 +562,24 @@ export function HappierCollectionRowContent(
         onLayout={props.onLayout}
       >
         {props.leading}
-        <View style={linedColumn}>
-          {/* The press target spans every line; the status slot stays on the title line. */}
-          <View style={linedBody}>
-            {linedMain}
-            <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
-              <View
-                testID={restingTestID}
-                style={engaged ? restingTrailingHidden : restingTrailing}
-                aria-hidden={engaged ? true : undefined}
-                accessibilityElementsHidden={engaged ? true : undefined}
-                importantForAccessibility={engaged ? 'no-hide-descendants' : undefined}
-                onFocus={Platform.OS === 'web' ? () => setRestingFocused(true) : undefined}
-                onBlur={Platform.OS === 'web' ? () => setRestingFocused(false) : undefined}
-              >
-                {props.trailing}
-              </View>
-              {engaged ? <View style={engagedTrailingBand}>{engaged.node}</View> : null}
+        {/* The press target spans every line; the status slot stays on the title line. */}
+        <View style={linedBody}>
+          {linedMain}
+          <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
+            <View
+              testID={restingTestID}
+              style={engaged ? restingTrailingHidden : restingTrailing}
+              aria-hidden={engaged ? true : undefined}
+              accessibilityElementsHidden={engaged ? true : undefined}
+              importantForAccessibility={engaged ? 'no-hide-descendants' : undefined}
+              onFocus={Platform.OS === 'web' ? () => setRestingFocused(true) : undefined}
+              onBlur={Platform.OS === 'web' ? () => setRestingFocused(false) : undefined}
+            >
+              {props.trailing}
             </View>
+            {engaged ? <View style={engagedTrailingBand}>{engaged.node}</View> : null}
           </View>
-          <View
+          {lines.length > 0 ? <View
             pointerEvents="none"
             aria-hidden
             accessibilityElementsHidden
@@ -598,7 +592,7 @@ export function HappierCollectionRowContent(
                 {line.end != null ? <View style={detailLineEnd}>{line.end}</View> : null}
               </View>
             ))}
-          </View>
+          </View> : null}
         </View>
         {props.separator ? (
           <CollectionRowContentRule

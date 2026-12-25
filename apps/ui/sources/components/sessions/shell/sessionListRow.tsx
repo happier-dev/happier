@@ -13,7 +13,7 @@ import {
 } from './useSessionInlineDrag';
 import { isSecondaryEntityRowControl } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
-import { EntityDropSettledFeedback, type EntityDropSettledMatch } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
+import { useEntityDropSettledFeedback, type EntityDropSettledMatch } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
 import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 import { SESSION_LIST_SHEET_INSET_PX } from './sessionListStyles';
 import { SESSION_LIST_ROW_SELECTION_RADIUS } from './resolveSessionListDensityViewState';
@@ -208,6 +208,9 @@ export const SessionListRow = React.memo(function SessionListRow(props: SessionL
         measurementTarget?.onLayout(event);
     }, [measurementTarget, registerRowLayout]);
 
+    // Lab ST4: a move its owner refused late (or could not confirm) stays under this row in words.
+    const settled = useSessionListRowSettledFeedback(itemProps.session.id, itemServerId, `session-list-row:${treeRowId}`);
+
     const rowNode = inlineDragEnabled ? (
         <Animated.View
             ref={handleWrapperRef}
@@ -218,6 +221,7 @@ export const SessionListRow = React.memo(function SessionListRow(props: SessionL
             {...webKeyProps}
         >
             {sessionItem}
+            {settled.flash}
         </Animated.View>
     ) : (
         <View
@@ -229,31 +233,22 @@ export const SessionListRow = React.memo(function SessionListRow(props: SessionL
             {...webKeyProps}
         >
             {sessionItem}
+            {settled.flash}
         </View>
     );
 
-    // Lab ST4: a move its owner refused late (or could not confirm) stays under this row in words.
-    return (
-        <SessionListRowSettledFeedback sessionId={itemProps.session.id} serverId={itemServerId} testID={`session-list-row:${treeRowId}`}>
-            {rowNode}
-        </SessionListRowSettledFeedback>
-    );
+    return <>{rowNode}{settled.line}</>;
 });
 
 const ROW_FLASH_STYLE = { left: SESSION_LIST_SHEET_INSET_PX, right: SESSION_LIST_SHEET_INSET_PX, borderRadius: SESSION_LIST_ROW_SELECTION_RADIUS } as const;
 const ROW_LINE_STYLE = { paddingHorizontal: SESSION_LIST_SHEET_INSET_PX } as const;
 
-const SessionListRowSettledFeedback = React.memo(function SessionListRowSettledFeedback(props: React.PropsWithChildren<Readonly<{ sessionId: string; serverId: string | null; testID: string }>>) {
+function useSessionListRowSettledFeedback(sessionId: string, serverId: string | null, testID: string) {
     const runtime = useEntityDragDropRuntime();
-    const { sessionId, serverId } = props;
     const match = React.useMemo<EntityDropSettledMatch>(() => ({
         itemKey: `session:${sessionId}`,
         item: (item: EntityDragItemV1) => item.kind === 'session' && item.address.sessionId === sessionId
             && (serverId === null || item.address.serverId === serverId),
     }), [serverId, sessionId]);
-    return (
-        <EntityDropSettledFeedback runtime={runtime} match={match} flashStyle={ROW_FLASH_STYLE} lineStyle={ROW_LINE_STYLE} testID={props.testID}>
-            {props.children}
-        </EntityDropSettledFeedback>
-    );
-});
+    return useEntityDropSettledFeedback({ runtime, match, flashStyle: ROW_FLASH_STYLE, lineStyle: ROW_LINE_STYLE, testID });
+}

@@ -105,6 +105,8 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     treeRowId: string;
 }> & SessionListRowOrganizationFacts & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
 
+const subscribeNothing = () => () => {};
+
 export const SessionListRowViewModelBoundary = React.memo(function SessionListRowViewModelBoundary(
     props: SessionListRowViewModelBoundaryProps,
 ) {
@@ -112,11 +114,6 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     // The surface's data demand reaches each source, not the row: a cover or a Back renders a row only
     // when what it shows changed. A row first rendered behind a cover reads its sources once.
     const surfaceDataActive = useSessionListSurfaceDataActiveSignal();
-    // Its viewport membership too: a covered list withdraws every row's store subscription, which is
-    // demand, not a change to show; the row keeps its animation state until the surface returns.
-    const rowStoreScopeKey = resolveSessionListRowStoreScopeKey(props.item);
-    const rowAttentionAnimationEnabled = useActiveGatedExternalStore(surfaceDataActive, props.rowViewport.subscribe,
-        () => props.rowViewport.isSubscribed(rowStoreScopeKey));
     const rowRenderableByKey = useSessionListRowRenderablesForItems(rowItems, surfaceDataActive);
 
     const rowKey = buildSessionListServerScopedRowKey(props.item.serverId, props.item.sessionId);
@@ -270,6 +267,16 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.unscopedSelectionIsUnique,
         standing,
     ]);
+
+    // Its viewport membership too: a covered list withdraws every row's store subscription, which is
+    // demand, not a change to show; the row keeps its animation state until the surface returns.
+    // Only a row with something to animate reads it: a calm row entering the viewport draws nothing new.
+    const rowStoreScopeKey = resolveSessionListRowStoreScopeKey(props.item);
+    const readsViewport = (props.item.reportsDepth ?? 0) > 0 || rowViewModel.sessionStatus?.isPulsing === true
+        || rowViewModel.sessionStatus?.bucket === 'needs_you';
+    const rowAttentionAnimationEnabled = useActiveGatedExternalStore(surfaceDataActive,
+        readsViewport ? props.rowViewport.subscribe : subscribeNothing,
+        () => !readsViewport || props.rowViewport.isSubscribed(rowStoreScopeKey));
 
     const previewAddress = React.useMemo(() => props.rowDetailLatestMessage
         ? normalizeSessionAddress(props.item.serverId, props.item.sessionId) : null,

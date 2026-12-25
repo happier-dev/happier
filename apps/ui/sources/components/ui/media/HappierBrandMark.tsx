@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { HappierImageSize } from '@happier-dev/plugin-ui/presentation';
 
@@ -8,6 +9,22 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { SafeExpoImage } from './SafeExpoImage';
 
 export type { HostCatalogMark };
+
+type BrandMarkImageProps = React.ComponentProps<NonNullable<React.ComponentProps<typeof HappierBrandMarkInternal>['imageHost']>>;
+
+/**
+ * An untinted mark that already is a data address has nothing to fetch, cache or fade in: on the web the browser's own
+ * image draws it. Lists show one per row, so the shared image's wrappers would be paid on every row that scrolls in.
+ */
+function BrandMarkImage(props: BrandMarkImageProps): React.ReactElement {
+    const { source, style } = props;
+    const address = Platform.OS === 'web' && props.tintColor === undefined && typeof source === 'object' && !Array.isArray(source)
+        && 'uri' in source && source.uri?.startsWith('data:') ? source.uri : null;
+    return address === null ? <SafeExpoImage {...props} />
+        // A picture is dragged by itself; this one belongs to the row or card it marks, so a drag on it moves that.
+        : <img src={address} alt={props.accessibilityLabel ?? ''} draggable={false} data-testid={props.testID} onError={props.onError}
+            style={{ display: 'block', width: style.width, height: style.height, objectFit: 'contain' }} />;
+}
 
 /** Host theme/platform binding to the one identity drawing and fallback owner. */
 export function HappierBrandMark(props: Readonly<{
@@ -26,7 +43,7 @@ export function HappierBrandMark(props: Readonly<{
         displayName={props.brand.displayName}
         bytes={props.brand.bytes}
         source={(props.ground?.dark ?? theme.dark) ? props.brand.dark ?? props.brand.light : props.brand.light}
-        imageHost={SafeExpoImage}
+        imageHost={BrandMarkImage}
         monochrome={props.brand.monochrome}
         opticalScale={props.brand.opticalScale}
         resolving={props.brand.resolving}

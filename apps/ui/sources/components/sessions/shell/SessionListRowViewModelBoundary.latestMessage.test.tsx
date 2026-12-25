@@ -273,4 +273,32 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
         });
         expect(buildVmSpy).toHaveBeenCalledTimes(0);
     });
+
+    it('redraws a row that enters the viewport only when it has something to animate', async () => {
+        const now = Date.now();
+        const calm = makeRenderableSession('calm', 1, now);
+        const asking = { ...makeRenderableSession('asking', 1, now), presence: 'online', pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: now } as SessionListRenderableSession;
+        storage.setState((state) => ({ ...state, sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [SERVER_ID]: { calm, asking } } }));
+        const listeners = new Set<() => void>();
+        let entered = false;
+        const viewport = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            isSubscribed: () => entered } as unknown as SessionListRowViewport;
+        const common = { agentSwitchingEnabled: false, allKnownTags: EMPTY_ARRAY, attentionStandingEnabled: false, defaultStanding: false, standingOverride: undefined,
+            compact: false, compactMinimal: false, currentUserId: null, dragEnabled: false, isBeingDragged: false, isDragActive: false, draftScope: null,
+            unscopedSelectionIsUnique: true, nativeContextMenuOpen: false, onDragStart: NOOP, onDropResult: NOOP, onNativeContextMenuOpenChangeSessionKey: null,
+            onRegisterTreeRowBounds: NOOP, onSetTagsSessionKey: null, onTogglePinnedSessionKey: null, onUnregisterTreeRowBounds: NOOP, overlayShared: STATIC_OVERLAY,
+            pinnedByKey: false, reachableSessionDisplay: undefined, resolveDropResult: RESOLVE_DROP, rowViewport: viewport, rowHeight: 64, selectedSessionId: null,
+            rowTags: EMPTY_ARRAY, showPinnedServerBadge: false, showServerBadge: false, tagsEnabled: false,
+        } as unknown as Omit<React.ComponentProps<typeof SessionListRowViewModelBoundary>, 'item' | 'treeRowId'>;
+        const screen = await renderScreen(<SessionListSurfaceDataActiveProvider dataActive>
+            {['calm', 'asking'].map(id => <SessionListRowViewModelBoundary key={id} {...common} item={makeListItem(id)} treeRowId={id} />)}
+        </SessionListSurfaceDataActiveProvider>);
+        const renders = (id: string) => capturedRowItems.get(id)?.renderCount ?? 0;
+        const before = { calm: renders('calm'), asking: renders('asking') };
+        expect(before.calm).toBeGreaterThan(0);
+        await act(async () => { entered = true; for (const listener of [...listeners]) listener(); });
+        expect(renders('calm') - before.calm).toBe(0);
+        expect(renders('asking') - before.asking).toBe(1);
+        await screen.unmount();
+    });
 });
