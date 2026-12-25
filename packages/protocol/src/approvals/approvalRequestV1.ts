@@ -314,7 +314,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   /** Accepted Workflow agent birth default, separate from the approved Action's profile. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
-  /** Host-admitted native Workflow leaf depth, retained through its approval. */
+  /** Host-admitted native Workflow leaf depth, retained through its approval: of the started work, or of the turn a message starts. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   caller: ApprovalExecutionOriginCallerV1Schema,
   /** Exact publisher custody stamped by the plugin host on the admitted grant Action. */

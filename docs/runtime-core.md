@@ -4876,6 +4876,8 @@ Creation origin, current turn initiator and causal work depth are separate host
 facts. The [turn stamper](../apps/cli/src/agent/runtime/session/turn/stampTurnFacts.ts)
 distinguishes user, agent-session, workflow and host input; a user turn has depth
 zero, while the start-policy witness retains the Session's starter depth as well.
+An approved Workflow message keeps the depth of its step. A stored message without a
+depth runs at its Session's own depth; the missing fact does not stop the turn.
 
 For accepted protected originals, root ownership comes from the admission receipt:
 an Account receipt must name that Account; a Machine receipt must bind the exact

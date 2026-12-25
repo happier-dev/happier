@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readSessionMessageProvenance, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildWorkflowSessionInputAdmissionV2 } from '@/session/services/sessionInputAdmissionIdentity';
 import { stampTurnFacts } from './stampTurnFacts';
 
 describe('stampTurnFacts', () => {
@@ -9,8 +11,13 @@ describe('stampTurnFacts', () => {
         expect(stampTurnFacts({ sessionWorkDepth: 4, hostContextOnly: true, workflowInvocation: { runId: 'workflow', invocationRecordId: 'step' }, workflowWorkDepth: 2 })).toEqual({ initiator: 'workflow', workDepth: 2, workflowInvocation: { runId: 'workflow', invocationRecordId: 'step' } });
     });
 
-    it('does not reinterpret missing host workflow depth or sender depth as a user turn', () => {
-        expect(() => stampTurnFacts({ sessionWorkDepth: 0, provenance: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'mcp' } })).toThrow();
-        expect(() => stampTurnFacts({ sessionWorkDepth: 0, workflowInvocation: { runId: 'workflow', invocationRecordId: 'step' } })).toThrow();
+    it('runs a message whose depth is missing at the depth of its Session, never as a user turn', () => {
+        const { provenance } = buildWorkflowSessionInputAdmissionV2({ purpose: 'invocation', runId: 'workflow', invocationRecordId: 'step' });
+        const stored = readSessionMessageProvenance({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance }, 'stored') ?? undefined;
+        expect(stored).toEqual(provenance);
+        expect(stampTurnFacts({ sessionWorkDepth: 2, provenance: stored })).toEqual({ initiator: 'workflow', workDepth: 2,
+            workflowInvocation: { runId: 'workflow', invocationRecordId: 'step' } });
+        expect(stampTurnFacts({ sessionWorkDepth: 2, provenance: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'mcp' } }))
+            .toEqual({ initiator: 'agent_session', workDepth: 3 });
     });
 });

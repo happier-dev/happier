@@ -393,6 +393,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`)
     ? workflowInput.invocationRecordId : undefined;
+  // The turn a message starts runs at its step's depth.
+  const workflowLeafDepth = params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && workflowInvocationRecordId !== undefined
+    ? workflowInput?.workDepth : admittedWorkflowLeafDepth;
   const candidate = {
     v: 1,
     authority,
@@ -400,7 +403,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
-    ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),
+    ...(workflowLeafDepth === undefined ? {} : { agentStartWorkDepth: workflowLeafDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),

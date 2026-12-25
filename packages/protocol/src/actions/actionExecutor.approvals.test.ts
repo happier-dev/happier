@@ -6018,6 +6018,7 @@ describe('createActionExecutor (approvals)', () => {
       prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
       sessionSendMessage: async ({ context }) => { sent.push(context!); return { status: 'accepted', localId: 'local-1' }; },
     });
+    const step = { purpose: 'invocation' as const, runId: 'run', invocationRecordId: 'step-record', workDepth: 1 };
     const cause = { requestRef: 'turn', requester: { serverId: 'server-1', accountId: 'guest' }, persona: { serverId: 'server-1', sessionId: 's1' }, origin: null };
     // Home admitted the shared Session's turn, which names the guest, to start this Run as the owner.
     const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
@@ -6030,8 +6031,7 @@ describe('createActionExecutor (approvals)', () => {
     const asked = await executor.execute('session.message.send', { sessionId, message: 'hello' }, {
       surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'home', runtimeAccountId: 'owner', defaultSessionId: 's1',
       sessionListAccess: 'led_subtree',
-      actionRequestId: 'run/logical-step/0', executionRunWorkflowRunId: 'run',
-      workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'step-record' },
+      actionRequestId: 'run/logical-step/0', executionRunWorkflowRunId: 'run', workflowSessionInput: step,
       actionRequestAttributionV1: cause, signExternalActionApprovalInput: () => 'A'.repeat(86),
       actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'session', sessionId: 's1' },
         admittedPermissionCeiling: 'default', externalActionExecutionAuthorization: start } },
@@ -6041,6 +6041,9 @@ describe('createActionExecutor (approvals)', () => {
         actor: { kind: 'accountUser', accountId: 'guest', relationship: 'sharedApprover' }, isCurrent: async () => true } });
     const evidence = JSON.stringify({ asked, decided });
     expect(sent.map(context => context.externalActionExecutionAuthorization?.binding.actionId ?? 'own work'), evidence).toEqual(sends ? ['own work'] : []);
+    // The Agent that reads the message learns the same about its step as without an Ask.
+    expect(sent.map(context => context.workflowSessionInput), evidence).toEqual(sends ? [step] : []);
+    expect(sent.map(context => context.agentStartWorkDepth), evidence).toEqual(sends ? [undefined] : []);
     // The receiving Session still learns whose turn asked.
     expect(sent.map(context => context.actionRequestAttributionV1), evidence).toEqual(sends ? [cause] : []);
     expect(sends ? decided : asked, evidence).toMatchObject(sends ? { ok: true, result: { status: 'executed', execution: { ok: true } } }

@@ -2898,10 +2898,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && origin.data.callerSurface ? { callerSurface: origin.data.callerSurface } : {}),
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),
       ...(origin?.success && origin.data.caller.kind === 'workflowRun' && origin.data.agentStartWorkDepth !== undefined
-        ? { agentStartWorkDepth: origin.data.agentStartWorkDepth, executionRunWorkflowRunId: origin.data.caller.runId } : {}),
+        && actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 ? { agentStartWorkDepth: origin.data.agentStartWorkDepth, executionRunWorkflowRunId: origin.data.caller.runId } : {}),
       ...(origin?.success && originIsCurrent && replayCaller.kind === 'workflowRun' && origin.data.workflowInvocationRecordId !== undefined
         ? { workflowSessionInput: { purpose: 'invocation' as const, runId: replayCaller.runId,
-          invocationRecordId: origin.data.workflowInvocationRecordId } } : {}),
+          invocationRecordId: origin.data.workflowInvocationRecordId,
+          ...(actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && origin.data.agentStartWorkDepth !== undefined
+            ? { workDepth: origin.data.agentStartWorkDepth } : {}) } } : {}),
       ...(origin?.success && origin.data.callerPermissionMode !== undefined
         ? { callerPermissionMode: origin.data.callerPermissionMode } : {}),
       ...(retainedLogsContext ? { machineServiceLogsResource: retainedLogsContext.machineServiceLogsResource } : {}),
