@@ -91,10 +91,30 @@ export function useScopedPluginUiProjection(params: Readonly<{
         [accountLifetime, interactionEnabled, machine, phase, pluginUiProjection, unavailableReasonCode]);
 }
 
-export const ScopedPluginUiOriginPublicationContext = React.createContext<Readonly<{
+type ScopedPluginUiPublication = Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     publication: AppShellPluginUiProjectionPublication;
-}> | null>(null);
+}>;
+
+export const ScopedPluginUiOriginPublicationContext = React.createContext<ScopedPluginUiPublication | null>(null);
+
+/** What a mounted addressed Home publishes, for a surface inside that Home's page. */
+export function useScopedPluginUiPublicationProjection({ accountLifetime, publication }: ScopedPluginUiPublication) {
+    const snapshot = React.useSyncExternalStore(publication.subscribe, publication.getSnapshot, publication.getSnapshot);
+    const catalog = snapshot.accountLifetime === accountLifetime && accountLifetime.isCurrent()
+        ? snapshot : EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT;
+    return { targets: catalog.projectionTargets, projection: {
+        ...projectPluginUiProjectionAvailability(catalog.projectionUnion, catalog.accountUiProjection),
+        pluginUiProjection: catalog.pluginUiProjection,
+        // Browser targets belong to a single Machine and cannot be merged.
+        pluginBrowserProjection: catalog.projectionUnion.machineId
+            ? catalog.currentnessForActiveAccountByMachineId.get(catalog.projectionUnion.machineId)?.pluginBrowserProjection ?? null
+            : null,
+        accountLifetime, machineId: catalog.projectionUnion.machineId, serverId: accountLifetime.scope.serverId,
+        platform: resolvePluginUiProjectionPlatform(),
+        hasEstablishingMembers: catalog.accountCensusPending || catalog.projectionUnion.hasEstablishingMembers,
+    } };
+}
 
 /** The same declarative union as the shell, scoped to an admitted addressed Home. */
 export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccountScopeLifetime) {
@@ -108,7 +128,8 @@ export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccoun
     const { onlineMachineIds, selectableMachineIds } = useMachinePresenceMembership(serverId, accountLifetime);
     const serverProfilesGeneration = useServerProfilesGeneration();
     const publication = React.useMemo(() => createAppShellPluginUiProjectionPublication(), [accountLifetime]);
-    const snapshot = React.useSyncExternalStore(publication.subscribe, publication.getSnapshot, publication.getSnapshot);
+    const binding = React.useMemo(() => ({ accountLifetime, publication }), [accountLifetime, publication]);
+    const published = useScopedPluginUiPublicationProjection(binding);
     React.useLayoutEffect(() => {
         publication.publishSources({ accountLifetime, availabilityInputs, activeServerId: serverId,
             serverProfilesGeneration, hostBundledUiEnabled, activeInventoryLoaded, onlineMachineIds, selectableMachineIds });
@@ -120,18 +141,5 @@ export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccoun
             void getSyncSingleton().refreshMachines({ serverId }).catch(() => undefined);
         }
     }, [accountLifetime, activeInventoryLoaded, presented, serverId]);
-    const catalog = snapshot.accountLifetime === accountLifetime && accountLifetime.isCurrent()
-        ? snapshot : EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT;
-    const binding = React.useMemo(() => ({ accountLifetime, publication }), [accountLifetime, publication]);
-    return { binding, targets: catalog.projectionTargets, projection: {
-        ...projectPluginUiProjectionAvailability(catalog.projectionUnion, catalog.accountUiProjection),
-        pluginUiProjection: catalog.pluginUiProjection,
-        // Browser targets belong to a single Machine and cannot be merged.
-        pluginBrowserProjection: catalog.projectionUnion.machineId
-            ? catalog.currentnessForActiveAccountByMachineId.get(catalog.projectionUnion.machineId)?.pluginBrowserProjection ?? null
-            : null,
-        accountLifetime, machineId: catalog.projectionUnion.machineId, serverId,
-        platform: resolvePluginUiProjectionPlatform(),
-        hasEstablishingMembers: catalog.accountCensusPending || catalog.projectionUnion.hasEstablishingMembers,
-    } };
+    return { binding, ...published };
 }
