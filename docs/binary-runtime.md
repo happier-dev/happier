@@ -2843,9 +2843,11 @@ The npm CLI uses the signed `happier-iroh-native` component for direct
 connections and managed Home certificates when a local addon is missing. It
 downloads only the component matching the running CLI version. The daemon can
 start on HTTPS while the download runs and uses the addon on its next start.
-Managed Home HTTPS using a system-store certificate waits for the addon before
-opening the connection. After a failed download, retry when online or install
-the addon in machine settings.
+Session runners and terminal enrollment wait for the addon when they select
+Iroh. Finite file transfers and temporary computers wait when they open an Iroh
+Machine endpoint. Managed Home HTTPS using a system-store certificate also waits
+for the addon before opening the connection. After a failed download, retry when
+online or install the addon in machine settings.
 
 Local semantic-memory inference and native voice inference use the signed
 `happier-memory-runtime` and `happier-voice-runtime` components. Their first

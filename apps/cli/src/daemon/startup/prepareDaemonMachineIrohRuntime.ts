@@ -21,7 +21,7 @@ export async function prepareDaemonMachineIrohRuntime(input: Readonly<{
   const options = input.applicationCarrierEligibility === 'standard_only' ? null : input.readRuntimeOptions();
   const runtime = options && await createDaemonMachineIrohRuntime({
     ...options,
-    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative('daemon-startup') }),
+    ...(options.native ? {} : { nativeLoad: options.nativeLoad ?? await resolveCliIrohNative('dont-wait') }),
   });
   const decision = runtime?.available
     ? { status: 'created', reason: input.applicationCarrierEligibility } as const

@@ -908,8 +908,9 @@ describe('exact-machine filesystem Actions', () => {
           await close?.();
         },
         shutdownEndpoint: closeArchiveTunnels,
-      } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNative>, { available: true }>['native'];
-      vi.spyOn(irohNative, 'loadIrohNodeNative').mockReturnValue({ available: true, native: nativeTransport, addonPath: '/test/iroh.node' });
+      } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNativeAtPath>, { available: true }>['native'];
+      vi.spyOn(irohNative, 'resolveIrohNodeAddonPath').mockReturnValue(import.meta.filename);
+      vi.spyOn(irohNative, 'loadIrohNodeNativeAtPath').mockReturnValue({ available: true, native: nativeTransport, addonPath: import.meta.filename });
       const invocation = { signal: new AbortController().signal, originalActionEnvelope: fixture.envelope,
         externalActionExecutionAuthorization: prepared.value.authorization, externalActionTarget: fixture.root.binding.target };
       const boundaryErrors: unknown[] = [];
@@ -1704,10 +1705,11 @@ describe('exact-machine filesystem Actions', () => {
           connectionActive: true, remoteEndpointId: endpointId, observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null } as const;
       },
       stopMachineTunnel: vi.fn(async () => {}), shutdownEndpoint: vi.fn(async () => {}),
-    } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNative>, { available: true }>['native'];
+    } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNativeAtPath>, { available: true }>['native'];
     // Only the native SDK boundary is substituted; signed grant/proof checks,
     // finite runtime custody, HTTP encryption and both prepared records are real.
-    const nativeBoundary = vi.spyOn(irohNative, 'loadIrohNodeNative').mockReturnValue({ available: true, native, addonPath: '/test/iroh.node' });
+    const addonPath = vi.spyOn(irohNative, 'resolveIrohNodeAddonPath').mockReturnValue(import.meta.filename);
+    const nativeBoundary = vi.spyOn(irohNative, 'loadIrohNodeNativeAtPath').mockReturnValue({ available: true, native, addonPath: import.meta.filename });
     copySocketBoundary.create.mockImplementation((url: string, options: Readonly<{ auth: Readonly<{ token: string }> }>) => {
       const id = home(url); expect(options.auth.token).toBe(token(id));
       const socket = new EventEmitter();
@@ -1819,7 +1821,7 @@ describe('exact-machine filesystem Actions', () => {
     } finally {
       controller.abort(); containingOperation.cancel(containingScope, containingOperationId);
       if (artifactId) coordinator.cancelApproval(artifactId); await pending?.catch(() => undefined);
-      copySocketBoundary.create.mockReset(); credentialReads.mockRestore(); eligibility.mockRestore(); reads.mockRestore(); writes.mockRestore(); network.mockRestore(); nativeBoundary.mockRestore();
+      copySocketBoundary.create.mockReset(); credentialReads.mockRestore(); eligibility.mockRestore(); reads.mockRestore(); writes.mockRestore(); network.mockRestore(); nativeBoundary.mockRestore(); addonPath.mockRestore();
       await Promise.all(tunnels.map(tunnel => tunnel.close()));
       await lifecycle.stop(); await rm(directory, { recursive: true, force: true });
     }

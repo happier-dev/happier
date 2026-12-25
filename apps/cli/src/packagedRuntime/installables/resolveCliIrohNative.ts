@@ -2,7 +2,7 @@ import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
 
-export async function resolveCliIrohNative(mode: 'daemon-startup' | 'managed-https') {
+export async function resolveCliIrohNative(mode: 'wait' | 'dont-wait') {
   const { loadIrohNodeNativeAtPath, SUPPORTED_IROH_NODE_TARGETS } = await import('@happier-dev/iroh-native/node');
   const key = INSTALLABLE_KEYS.IROH_NATIVE;
   const unavailable = { available: false, reason: 'native_unavailable',
@@ -11,7 +11,7 @@ export async function resolveCliIrohNative(mode: 'daemon-startup' | 'managed-htt
 
   const reportFailure = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   try {
-    if (mode === 'managed-https') return loadIrohNodeNativeAtPath(await ensureOptionalRuntime(key));
+    if (mode === 'wait') return loadIrohNodeNativeAtPath(await ensureOptionalRuntime(key));
     const path = await resolveInstalledOptionalRuntime(key);
     if (path) return loadIrohNodeNativeAtPath(path);
     void ensureOptionalRuntime(key).then(
@@ -22,4 +22,13 @@ export async function resolveCliIrohNative(mode: 'daemon-startup' | 'managed-htt
     reportFailure(error);
   }
   return unavailable;
+}
+
+export async function requireCliIrohNative() {
+  const loaded = await resolveCliIrohNative('wait');
+  if (!loaded.available) {
+    const { IrohError } = await import('@happier-dev/iroh-native/node');
+    throw new IrohError('unavailable', loaded.message);
+  }
+  return loaded.native;
 }

@@ -1,6 +1,7 @@
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { logger } from '@/ui/logger';
 
@@ -35,6 +36,7 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
             const { relayPolicy } = readIrohRelayConfigFromEnv(process.env);
             relayUrls = relayPolicy === 'disabled' ? undefined : endpoint?.relayUrls;
             session = await createNodeIrohHomeTunnelSession({
+              native: await requireCliIrohNative(),
               keylessEndpoint: 'account_client',
               relayPolicy,
               relayUrls,

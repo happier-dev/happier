@@ -12,7 +12,9 @@ import { createCredentialedFilesystemTransferClient } from './createCredentialed
 // validation, handshake creation and runtime ownership remain real.
 const nativeBoundary = vi.hoisted(() => ({ load: vi.fn(), dial: vi.fn() }));
 vi.mock('@happier-dev/iroh-native/node', async original => ({
-    ...await original<typeof import('@happier-dev/iroh-native/node')>(), loadIrohNodeNative: nativeBoundary.load,
+    ...await original<typeof import('@happier-dev/iroh-native/node')>(),
+    resolveIrohNodeAddonPath: () => import.meta.filename,
+    loadIrohNodeNativeAtPath: nativeBoundary.load,
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

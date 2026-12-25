@@ -30,9 +30,10 @@ const nativeBoundary = vi.hoisted(() => ({ current: null as NativeModule | null 
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => {
   const original = await importOriginal<typeof import('@happier-dev/iroh-native/node')>();
   return { ...original,
-    createNodeIrohHomeTunnelSession: async (input: Parameters<typeof original.createNodeIrohHomeTunnelSession>[0]) => {
+    resolveIrohNodeAddonPath: () => import.meta.filename,
+    loadIrohNodeNativeAtPath: () => {
       if (!nativeBoundary.current) throw new Error('Native boundary fixture is not installed');
-      return await original.createNodeIrohHomeTunnelSession({ ...input, native: nativeBoundary.current });
+      return { available: true, native: nativeBoundary.current, addonPath: import.meta.filename };
     },
   };
 });
@@ -173,7 +174,7 @@ describe('runWithRunnerHomeTransport', () => {
   it('keeps the runner Home reachable after the daemon tunnel closes and a replacement daemon acquires its own tunnel', async () => {
     // Separate sessions model the process-local native ownership. This proves
     // tunnel lifetime isolation; it does not claim a real daemon/session resume.
-    const daemon = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture' });
+    const daemon = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture', native: boundary.native });
     let replacement: Awaited<ReturnType<typeof createNodeIrohHomeTunnelSession>> | undefined;
     const daemonLease = await daemon.ensureHomeTunnel({ descriptor: DESCRIPTOR });
     try {
@@ -186,7 +187,7 @@ describe('runWithRunnerHomeTransport', () => {
         expect(await readHome()).toHaveProperty('capabilities.serverIdentity.serverIdentityId', DESCRIPTOR.homeServerIdentityId);
         await daemon.shutdown();
         expect(await readHome()).toHaveProperty('capabilities.serverIdentity.serverIdentityId', DESCRIPTOR.homeServerIdentityId);
-        replacement = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture' });
+        replacement = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture', native: boundary.native });
         const replacementLease = await replacement.ensureHomeTunnel({ descriptor: DESCRIPTOR });
         expect(replacementLease.runtimeOrigin).not.toBe(runnerOrigin);
         expect(resolveServerHttpBaseUrl()).toBe(runnerOrigin);
@@ -259,7 +260,7 @@ describe('runWithRunnerHomeTransport', () => {
     const sessionId = 'crunnerhomesession01';
     const machineId = 'runner-machine';
     const token = 'runner-requester-token';
-    const daemon = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture' });
+    const daemon = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture', native: boundary.native });
     try {
       const daemonLease = await daemon.ensureHomeTunnel({ descriptor: DESCRIPTOR });
       await runWithRunnerHomeTransport(async () => {

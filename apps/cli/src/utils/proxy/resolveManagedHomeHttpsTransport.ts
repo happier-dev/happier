@@ -59,7 +59,7 @@ export async function resolveManagedHomeHttpsTransport(input: Readonly<{
     const [{ IrohNativeOperationError }, {
       createManagedHomeHttpsTransport, readManagedHomeHttpsFailure, readManagedHomeProxy,
     }, loaded] = await Promise.all([
-      import('@happier-dev/iroh-native/node'), import('./managedHomeHttpsTransport'), resolveCliIrohNative('managed-https'),
+      import('@happier-dev/iroh-native/node'), import('./managedHomeHttpsTransport'), resolveCliIrohNative('wait'),
     ]);
     if (!loaded.available || !loaded.native.prepareManagedHomeHttps || !loaded.native.stopManagedHomeHttps) {
       throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');

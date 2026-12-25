@@ -30,7 +30,8 @@ const native = vi.hoisted(() => ({
 // The OS-held HTTPS forwarder is the boundary. The daemon bridge and its HTTP and WebSocket traffic are real.
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
-  loadIrohNodeNative: () => ({ available: true, native }),
+  resolveIrohNodeAddonPath: () => import.meta.filename,
+  loadIrohNodeNativeAtPath: () => ({ available: true, native }),
 }));
 
 async function listen(server: Server | ReturnType<typeof createHttpsServer>, protocol = 'http'): Promise<string> {

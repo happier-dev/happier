@@ -20,6 +20,7 @@ import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } f
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUrl';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
 export type AcquiredTerminalAuthEnrollmentRuntime =
@@ -42,7 +43,7 @@ type TerminalAuthEnrollmentRuntimeDeps = Readonly<{
 }>;
 
 const DEFAULT_DEPS: TerminalAuthEnrollmentRuntimeDeps = {
-  createSession: async (input) => await createNodeIrohHomeTunnelSession(input),
+  createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native: await requireCliIrohNative() }),
   classifyFailure: classifyIrohHomeCarrierFailure,
 };
 

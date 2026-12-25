@@ -20,6 +20,7 @@ const boundary = vi.hoisted(() => ({
   irohArchiveRequests: 0,
   releaseWait: null as Promise<void> | null,
   server: null as Server | null,
+  homeServerIdentityId: null as string | null,
 }));
 
 // Configuration and signing authority are external boundaries. A real loopback
@@ -33,6 +34,9 @@ vi.mock('@/configuration', () => ({
     get serversDir() { return join(boundary.home, 'servers'); },
     get activeServerDir() { return join(boundary.home, 'servers', 'fixture'); },
     activeServerId: 'fixture',
+    serverUrl: 'https://iroh-installed.invalid',
+    apiServerUrl: 'https://iroh-installed.invalid',
+    webappUrl: 'https://iroh-installed.invalid',
     organizationPolicy: { status: 'absent' },
     buildDefaultProfile: { home: null },
     currentCliVersion: '0.2.13-dev.6',
@@ -66,7 +70,15 @@ vi.mock('node:module', async (importOriginal) => {
         boundary.runtimeProbes += 1;
         return actual.createRequire(join(boundary.home, 'source', 'package.json'));
       }
-      return actual.createRequire(filename);
+      const require = actual.createRequire(filename);
+      if (boundary.withoutBundledIroh && /happier-iroh-native-lifecycle\..+\.node$/.test(String(filename))) {
+        // The addon is absent from the npm package. The installed component
+        // uses the same native loader with its own physical file.
+        return new Proxy(require, {
+          apply: () => require(join(boundary.home, 'missing-packaged-addon.node')),
+        });
+      }
+      return require;
     },
   };
 });
@@ -74,17 +86,24 @@ vi.mock('node:module', async (importOriginal) => {
 import { createInstallableCapabilitiesFromContributions } from '@/capabilities/registry/installables';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { ensureInstalledFirstPartyComponent } from '@happier-dev/cli-common/firstPartyRuntime';
-import { INSTALLABLE_KEYS } from '@happier-dev/protocol';
+import { HomeConnectionDescriptorV1Schema, INSTALLABLE_KEYS } from '@happier-dev/protocol';
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
 import { createFeatureExtractionPipelineWithFallback } from '@/daemon/memory/deepIndex/embeddings/createLocalTransformersEmbeddingsProvider';
 import { resolveFirstPartyManagedProviderRuntimeExecutable } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { registerDifftasticHandler } from '@/rpc/handlers/difftastic';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { resolveIrohNodeAddonPath, SUPPORTED_IROH_NODE_TARGETS } from '@happier-dev/iroh-native/node';
+import { loadIrohNodeNativeAtPath, resolveIrohNodeAddonPath, SUPPORTED_IROH_NODE_TARGETS } from '@happier-dev/iroh-native/node';
 import { resolveEmbeddingsProvider } from '@/daemon/memory/deepIndex/embeddings/resolveEmbeddingsProvider';
 import { resolveOperationalMemoryEmbeddingsSettings } from '@/daemon/memory/resolveOperationalMemoryEmbeddingsSettings';
 import { prepareDaemonMachineIrohRuntime } from '@/daemon/startup/prepareDaemonMachineIrohRuntime';
+import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
+import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { runWithRunnerHomeTransport } from '@/api/connection/runWithRunnerHomeTransport';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { updateSettings } from '@/persistence';
 
 function publishAccountSettings(
   settings = accountSettingsParse({}),
@@ -195,9 +214,17 @@ beforeEach(async () => {
   boundary.irohArchive = null;
   boundary.irohArchiveRequests = 0;
   boundary.releaseWait = null;
+  boundary.homeServerIdentityId = null;
   vi.stubEnv('HAPPIER_HOME_DIR', boundary.home);
   vi.stubEnv('NODE_ENV', 'development');
   boundary.server = createServer(async (request, response) => {
+    if (request.url === '/v1/features' && boundary.homeServerIdentityId) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ features: {}, capabilities: {
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: boundary.homeServerIdentityId },
+      } }));
+      return;
+    }
     if (request.url === '/iroh-archive' && boundary.irohArchive) {
       boundary.irohArchiveRequests += 1;
       response.end(boundary.irohArchive);
@@ -280,6 +307,77 @@ describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
       expect(boundary.requests).toHaveLength(failedRequests + 1);
     } finally {
       stderr.mockRestore();
+    }
+  });
+});
+
+describe.skipIf(!irohFixture)('Iroh native addon for a selected carrier', () => {
+  const installIroh = async () => {
+    boundary.withoutBundledIroh = true;
+    await prepareSignedOptionalRelease('iroh-native');
+    const installed = await ensureOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE);
+    boundary.offline = true;
+    return installed;
+  };
+
+  it('starts a finite Machine endpoint from the installed addon while offline', async () => {
+    await installIroh();
+    const runtime = await createDaemonMachineIrohRuntime({
+      happyHomeDir: boundary.home, identity: 'ephemeral',
+      relayConfig: { relayPolicy: 'disabled', relayUrls: [] },
+    });
+    try {
+      expect(runtime).toMatchObject({ available: true, endpoint: { endpointId: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+      expect(boundary.irohArchiveRequests).toBe(1);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it.each(['runner', 'enrollment'] as const)('opens a %s Home tunnel from the installed addon while offline', async (caller) => {
+    const installed = await installIroh();
+    const loaded = loadIrohNodeNativeAtPath(installed);
+    if (!loaded.available) throw new Error(loaded.message);
+    vi.stubEnv('HAPPIER_HOME_CARRIER_POLICY', 'automatic');
+    vi.stubEnv('HAPPIER_IROH_RELAY_POLICY', 'disabled');
+    const address = boundary.server?.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback Home port');
+    const endpoint = await loaded.native.createEndpoint({ relayPolicy: 'disabled', capProfile: 'homeInteractive' });
+    try {
+      await loaded.native.startHomeAcceptor({ endpointHandle: endpoint.endpointHandle, targetPort: address.port });
+      const status = await loaded.native.getEndpointStatus(endpoint.endpointHandle);
+      if (!status?.directAddresses.length) throw new Error('Home fixture did not publish a direct address');
+      boundary.homeServerIdentityId = 'srv_iroh_installed';
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({
+        v: 1, revision: 1, homeServerIdentityId: boundary.homeServerIdentityId,
+        canonicalServerUrl: 'https://iroh-installed.invalid',
+        endpoints: [{ kind: 'iroh', endpointId: endpoint.endpointId, directAddresses: status.directAddresses }],
+      });
+      const readHome = async (origin: string) => await (await fetch(new URL('/v1/features', origin))).json();
+      if (caller === 'runner') {
+        await updateSettings(settings => ({
+          ...settings,
+          activeServerId: 'fixture',
+          servers: { ...settings.servers, fixture: { id: 'fixture', name: 'Fixture', serverUrl: descriptor.canonicalServerUrl,
+            webappUrl: descriptor.canonicalServerUrl, createdAt: 1, updatedAt: 1, homeConnectionDescriptor: descriptor } },
+        }));
+        await expect(runWithRunnerHomeTransport(async () =>
+          await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json()))
+          .resolves.toHaveProperty('capabilities.serverIdentity.serverIdentityId', descriptor.homeServerIdentityId);
+      } else {
+        const acquired = await acquireTerminalAuthEnrollmentRuntime(descriptor);
+        if (!acquired.ok) throw acquired.error;
+        try {
+          expect(acquired.runtime.carrier).toBe('iroh');
+          await expect(readHome(acquired.runtime.runtimeOrigin))
+            .resolves.toHaveProperty('capabilities.serverIdentity.serverIdentityId', descriptor.homeServerIdentityId);
+        } finally {
+          await acquired.close();
+        }
+      }
+      expect(boundary.irohArchiveRequests).toBe(1);
+    } finally {
+      await loaded.native.shutdownEndpoint({ endpointHandle: endpoint.endpointHandle });
     }
   });
 });

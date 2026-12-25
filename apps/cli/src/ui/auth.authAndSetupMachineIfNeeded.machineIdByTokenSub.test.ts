@@ -68,8 +68,8 @@ vi.mock('@happier-dev/iroh-native/node', async (importOriginal) => {
   } satisfies Native;
   return {
     ...actual,
-    createNodeIrohHomeTunnelSession: async (input: Parameters<typeof actual.createNodeIrohHomeTunnelSession>[0]) =>
-      await actual.createNodeIrohHomeTunnelSession({ ...input, native }),
+    resolveIrohNodeAddonPath: () => import.meta.filename,
+    loadIrohNodeNativeAtPath: () => ({ available: true, native, addonPath: import.meta.filename }),
   };
 });
 

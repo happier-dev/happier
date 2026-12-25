@@ -1,9 +1,7 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { IrohEndpointDescriptorV1Schema, IrohRelayUrlsV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { HomeConnectionDescriptorV1, IrohEndpointDescriptorV1 } from '@happier-dev/protocol';
-import {
-  loadIrohNodeNative,
-} from '@happier-dev/iroh-native/node';
+import { resolveCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 
 import { connectPeerTcpTunnelTcp } from '../mediation/tunnel/open';
 import { resolveCliIrohEndpointKeyPath } from './irohEndpointIdentity';
@@ -24,7 +22,8 @@ type WorkspaceMachineCarrierTransportOpenInput = MachineCarrierTransportOpenInpu
   flow: 'workspace_sync';
 }>;
 
-type NodeIrohNativeModule = Extract<ReturnType<typeof loadIrohNodeNative>, { available: true }>['native'];
+type CliIrohNativeLoad = Awaited<ReturnType<typeof resolveCliIrohNative>>;
+type NodeIrohNativeModule = Extract<CliIrohNativeLoad, { available: true }>['native'];
 
 type MachineIrohTunnelLifecycle = Readonly<{
   localPort: number;
@@ -148,10 +147,10 @@ export async function createDaemonMachineIrohRuntime(input: Readonly<{
   identity?: 'persistent_machine' | 'ephemeral';
   relayConfig: DaemonMachineIrohRelayConfig;
   native?: NodeIrohNativeModule;
-  nativeLoad?: ReturnType<typeof loadIrohNodeNative>;
+  nativeLoad?: CliIrohNativeLoad;
   connectTcp?: typeof connectPeerTcpTunnelTcp;
 }>): Promise<DaemonMachineIrohRuntime | UnavailableDaemonMachineIrohRuntime> {
-  const loaded = input.native ? null : input.nativeLoad ?? loadIrohNodeNative();
+  const loaded = input.native ? null : input.nativeLoad ?? await resolveCliIrohNative('wait');
   const native = input.native ?? (loaded?.available ? loaded.native : null);
   if (!native) {
     return {
