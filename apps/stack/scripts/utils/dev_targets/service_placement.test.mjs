@@ -209,6 +209,19 @@ test('explicit browser target selects a configured macOS host without moving the
   });
 });
 
+test('a browser of a Stack that lists no hosts takes one from the list of the launcher', async () => {
+  await withQaPlacementFixture(async ({ root, config, env }) => {
+    const list = join(root, 'workers.json');
+    await writeJsonAtomic(list, config);
+    await writeJsonAtomic(join(root, 'producer', 'dev-targets.json'), { version: 3, targets: [] });
+    const result = await placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo', env }, {
+      logger: { warn() {} }, runCaptureResult: async (command, args) => command === 'git'
+        ? { ok: true, out: `${list}\n`, err: '' } : linux(asked(args) === 'nl1' ? 9000000 : 5000000),
+    });
+    assert.equal(result.target.name, 'nl1');
+  });
+});
+
 test('local QA daemon browser never falls back to the controller when no pool host is usable', async () => {
   await withQaPlacementFixture(async ({ root, config, env }) => {
     const path = join(root, 'qa', 'dev-targets.json');
@@ -225,7 +238,7 @@ test('local QA daemon browser never falls back to the controller when no pool ho
     const withoutDefaultHosts = await readFile(path);
     const noProbe = { runCaptureResult: async () => assert.fail('an empty or invalid pool must not execute on another host'), logger: { warn() {} } };
     await assert.rejects(placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo', env }, noProbe),
-      /no QA browser host.*available-memory/);
+      /none of the QA browser hosts nl3, nl1, mac3-linux is among the hosts listed for it: builder/);
     await assert.rejects(placement.resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: '/repo',
       env: { ...env, HAPPIER_STACK_QA_DAEMON_TARGETS: 'linux3' } }, noProbe), /QA browser hosts must be configured targets/);
     assert.deepEqual(await readFile(path), withoutDefaultHosts);

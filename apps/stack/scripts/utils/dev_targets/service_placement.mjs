@@ -109,6 +109,13 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
   return loaded;
 }
 
+/** The hosts hstack-exec uses, for a checkout whose own Stack lists none. */
+async function loadLauncherTargets(env, runCaptureResultImpl) {
+  const result = await runCaptureResultImpl('git', ['-C', TOOLING_REPO_DIR, 'config', '--path', 'happier.workerConfig'], { env });
+  const path = result.ok ? String(result.out).trim() : '';
+  return path ? (await loadDevTargetsConfig({ path, env })).config.targets : [];
+}
+
 /** Select a QA host for this browser lifetime using current available memory;
  * the Machine pin remains independent and is never initialized or moved. */
 export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, targetName, env = process.env },
@@ -117,11 +124,15 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
     initializeQaDaemonPlacement: false, env }, { logger, runCaptureResult: runCaptureResultImpl });
   const daemon = loaded.config.runtimePlacement.daemon;
   if (!['prefer-target', 'local'].includes(daemon.mode)) throw new Error('[dev-targets] QA browser requires one fixed daemon host or a local daemon');
+  const targets = loaded.config.targets.length ? loaded.config.targets : await loadLauncherTargets(env, runCaptureResultImpl);
   const names = targetName ? [targetName] : qaTargetNames(env,
-    qaTargetNames(env, resolveDefaultQaTargetNames(loaded.config.targets)),
+    qaTargetNames(env, resolveDefaultQaTargetNames(targets)),
     'HAPPIER_STACK_QA_BROWSER_TARGETS');
-  assertQaPoolEligibility(loaded.config.targets, names, 'browser');
-  const selected = await selectControlledTarget({ config: loaded.config,
+  if (!names.length) {
+    throw new Error(`[dev-targets] ${stackName}: none of the QA browser hosts ${DEFAULT_QA_TARGET_NAMES.join(', ')} is among the hosts listed for it: ${targets.map(target => target.name).join(', ') || 'no hosts at all'}`);
+  }
+  assertQaPoolEligibility(targets, names, 'browser');
+  const selected = await selectControlledTarget({ config: { ...loaded.config, targets },
     qa: { mode: 'prefer-target', targets: names }, retained: null,
     authorityLabel: 'browser', selectMostAvailableMemory: !targetName,
     env, logger, runCaptureResultImpl });
