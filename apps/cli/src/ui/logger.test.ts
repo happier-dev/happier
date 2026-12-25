@@ -133,16 +133,20 @@ describe('logger', () => {
         const { logger } = (await import('@/ui/logger')) as typeof import('@/ui/logger');
 
         try {
+            expect(logger.isConsoleMuted()).toBe(false);
             const releaseFirst = logger.muteConsole('provider terminal');
+            expect(logger.isConsoleMuted()).toBe(true);
             const releaseSecond = logger.muteConsole('second owner');
             logger.info('[TEST] muted info');
             logger.warn('[TEST] muted warn');
             releaseFirst();
             releaseFirst();
+            expect(logger.isConsoleMuted()).toBe(true);
             logger.info('[TEST] still muted by the second owner');
             expect(logSpy).not.toHaveBeenCalled();
 
             releaseSecond();
+            expect(logger.isConsoleMuted()).toBe(false);
             logger.info('[TEST] console is back');
             expect(logSpy).toHaveBeenCalledTimes(1);
         } finally {
