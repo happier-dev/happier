@@ -476,11 +476,12 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const status = requestResult?.status ?? observedStatus;
-    // The answer got lost on its way, but the Machine has since told how the move ended.
-    const requestFailure = isActionOutcomeUnknownErrorCodeV1(observedRequestFailure?.errorCode)
-        && operation && isActionOperationTerminal(operation.state) ? undefined : observedRequestFailure;
     const styles = stylesheet;
     const creationPending = machineCreation !== undefined && machineCreation.progress.kind !== 'ready';
+    const requestCancelled = !creationPending && observedRequestFailure?.errorCode === 'cancelled';
+    // The answer got lost on its way, but the Machine has since told how the move ended.
+    const requestFailure = requestCancelled || isActionOutcomeUnknownErrorCodeV1(observedRequestFailure?.errorCode)
+        && operation && isActionOperationTerminal(operation.state) ? undefined : observedRequestFailure;
     const creationPresentation = machineCreation && creationPending
         ? describeManagedCreationProgress(machineCreation.name ?? t('managedMachines.picker.newMachine'), machineCreation.progress)
         : null;
@@ -567,7 +568,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         : null;
     const hasLegacyStatus = effectiveStatus !== undefined;
     const operationFailed = !hasLegacyStatus && operation?.state === 'failed';
-    const operationCancelled = !hasLegacyStatus && operation?.state === 'cancelled';
+    const operationCancelled = !hasLegacyStatus && (requestCancelled || operation?.state === 'cancelled');
     const isFailureState = effectiveStatus?.status === 'failed' || effectiveStatus?.status === 'aborted' || effectiveStatus?.status === 'awaiting_recovery' || operationFailed || Boolean(requestFailure);
     const isReadyForCutover = effectiveStatus?.status === 'ready_for_cutover';
     const isCompleted = effectiveStatus?.status === 'completed';
@@ -711,7 +712,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     }, [resume]);
     // A committed workspace outcome is itself a terminal reading, so the footer
     // must offer Done rather than a cancel control the daemon can no longer honor.
-    const operationTerminal = Boolean(requestFailure || isCompleted || operation?.state === 'succeeded'
+    const operationTerminal = Boolean(requestFailure || requestCancelled || isCompleted || operation?.state === 'succeeded'
         || operation?.state === 'failed'
         || operation?.state === 'cancelled'
         || outcomeLabel);

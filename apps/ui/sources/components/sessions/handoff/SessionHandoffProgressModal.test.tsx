@@ -140,6 +140,17 @@ describe('SessionHandoffProgressModal', () => {
         expect(status()).toContain(message);
     });
 
+    it('says cancelled, not failed, when the answer to a stopped move arrives', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const setChrome = vi.fn();
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={setChrome}
+            requestFailure={{ ok: false, error: 'cancelled', errorCode: 'cancelled' }} />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel).toContain('sessionHandoff.cancelled.message');
+        const chrome = setChrome.mock.lastCall?.[0];
+        expect(chrome.title).toBe('sessionHandoff.cancelled.title');
+        expect(chrome.footer.props).toMatchObject({ terminal: true, canCancel: false });
+    });
+
     it('shows how to recover when the receiving Machine requires a sandbox preset', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
