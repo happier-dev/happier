@@ -57,7 +57,7 @@ import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/termi
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
 import { resolveTerminalHost, resolveTerminalHostPlacementRefusal } from '@/integrations/terminal/host/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
-import { createRequesterPluginSettingsSource, openRequesterAccountSettings } from '../sessionEncryption/requesterPluginSettings';
+import { openRequesterAccountSettings, readSessionRequesterPluginSettingsSource } from '../sessionEncryption/requesterPluginSettings';
 import { resolveDaemonSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminal/host/errors';
 import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
@@ -1320,8 +1320,7 @@ export async function executeSpawnSessionRequest(
                 ? pluginId => openRequesterAccountSettings({
                     registry: appliedPluginRuntimeLease.registry, pluginId, signal: preparationSignal,
                     // Encrypted settings of another person stay closed on this Machine, so no choice of theirs is known here.
-                    source: requesterRuntime && !requesterRuntime.bootstrap.settingsWithheld ? createRequesterPluginSettingsSource({ bootstrap: requesterRuntime.bootstrap,
-                        isCurrent: () => requesterRuntime.isCurrent(preparationSignal), signal: preparationSignal }) : null,
+                    source: readSessionRequesterPluginSettingsSource(requesterRuntime, preparationSignal),
                 }) : undefined);
             if (terminalPresentation.kind !== 'none') {
                 const placementRefusal = resolveTerminalHostPlacementRefusal(

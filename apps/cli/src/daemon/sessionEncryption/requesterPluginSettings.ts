@@ -33,16 +33,33 @@ export function createRequesterPluginSettingsSource(input: Readonly<{ signal?: A
   });
 }
 
-/** The person's own Account settings for one plugin; never the Machine Account's in their place. */
+/** What a running Session's person let this Machine read of their Agent settings; `null` where those stay closed. */
+export function readSessionRequesterPluginSettingsSource(requester: Readonly<{
+  bootstrap: RequesterSettingsReadCustody & Pick<AdmittedRequesterSessionBootstrap, 'settingsWithheld'>;
+  isCurrent(signal?: AbortSignal): Promise<boolean>;
+}> | undefined, signal: AbortSignal | undefined): AgentPluginAccountSettingsSource | null {
+  return requester && !requester.bootstrap.settingsWithheld ? createRequesterPluginSettingsSource({
+    bootstrap: requester.bootstrap, isCurrent: () => requester.isCurrent(signal), signal }) : null;
+}
+
+/** Settings that stay closed on this Machine: none of the person's choices is known here, so the plugin's defaults hold. */
+const closedAccountSettings: AgentPluginAccountSettingsSource['recordAdapter'] = Object.freeze({
+  bindOperation: async () => Object.freeze({
+    readRecord: async () => ({ status: 'absent' as const }),
+    writeRecord: async () => ({ status: 'unavailable' as const }),
+  }),
+});
+
+/** The person's own Account settings for one plugin; never the Machine Account's in their place. `null` where they stay closed. */
 export function openRequesterAccountSettings(input: Readonly<{
   registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'createPluginSettingsService'> | undefined;
   pluginId: string | undefined;
   source: AgentPluginAccountSettingsSource | null;
   signal?: AbortSignal;
 }>): ScopedSettingsService {
-  const own = input.source && input.pluginId ? input.registry?.createPluginSettingsService?.({
+  const own = input.pluginId ? input.registry?.createPluginSettingsService?.({
     pluginId: input.pluginId, scope: { kind: 'account' }, signal: input.signal,
-    accountSettingsRecordAdapter: input.source.recordAdapter,
+    accountSettingsRecordAdapter: input.source?.recordAdapter ?? closedAccountSettings,
   }) : null;
   if (!own) throw new PluginError({ code: 'plugin_settings_scope_unavailable',
     message: 'The requester\'s plugin settings are unavailable' });

@@ -92,6 +92,36 @@ it.each([
   }
 });
 
+it.each([
+  ["a guest's Session that brought their sign-in", 'guest', { claudeCodeIncludeInNativeHistory: true }],
+  ["a guest's Session whose sign-in opens no settings here", 'withheld', {}],
+  ["a guest's Session whose Account stays closed here", 'closed', {}],
+  ["the owner's own Session", 'owner', { claudeCodeIncludeInNativeHistory: false }],
+] as const)("gives the Agent in %s nobody else's Agent settings", async (_title, person, expected) => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', false, undefined, createPluginReloadController(), {
+    // The guest's record at the Home, read with their sign-in, and the one this computer reads with its owner's.
+    readAdditionalHttpResponse: async url => url.endsWith('/v1/account/plugin-settings/happier.agent.claude')
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { claudeCodeIncludeInNativeHistory: true } } } } } : undefined,
+    pluginRuntimeOptions: { accountSettingsRecordAdapter: { bindOperation: async () => ({
+      readRecord: async () => ({ status: 'present', revision: 1, values: { claudeCodeIncludeInNativeHistory: false } }),
+      writeRecord: async () => ({ status: 'outcomeUnknown' }) }) } },
+  });
+  const { attribution, homeServerIdentityId } = h.requester.bootstrap;
+  if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
+  if (person === 'owner') Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined });
+  if (person === 'withheld') Object.assign(h.tracked, { requesterSessionRuntimeContext: { ...h.tracked.requesterSessionRuntimeContext,
+    bootstrap: { ...h.requester.bootstrap, settingsWithheld: true } } });
+  if (person === 'closed') Object.assign(h.tracked, { requesterSessionRuntimeContext: undefined, scopedSessionRequester: { attribution, homeServerIdentityId } });
+  const services = await prepareRunnerDaemonPluginServices({ invocationId: 'settings', signal: h.signal,
+    local: createUnavailablePluginServices(), dispatch: async (operation, options) => {
+      const response = await h.dispatch(operation, undefined, options?.signal);
+      if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+      if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing PluginServices result');
+      return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
+    } });
+  expect((await services.settings.forScope({ kind: 'account' }).snapshot()).values).toEqual(expected);
+});
+
 it("runs a guest's background Run on another Agent than its Session's with the account the guest lent", async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false, undefined, undefined,
     { additionalPluginIds: ['happier.voice.openai'], serverId: 'srv_installed_project_fixture',

@@ -113,7 +113,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     daemonCredentials = (await readStoredCredentialsForServerId(serverId))!;
   }
   const plugin = bundledAgentId ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory,
-    controller: runtimeController, runtimeOptions: { pluginIds: [`happier.agent.${bundledAgentId}`, ...(requesterOptions?.additionalPluginIds ?? [])] } })
+    controller: runtimeController, runtimeOptions: { ...requesterOptions?.pluginRuntimeOptions, pluginIds: [`happier.agent.${bundledAgentId}`, ...(requesterOptions?.additionalPluginIds ?? [])] } })
     : await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory, controller: runtimeController,
     ...(requesterOptions?.additionalPluginIds || requesterOptions?.pluginRuntimeOptions ? { runtimeOptions: { ...requesterOptions.pluginRuntimeOptions,
       ...(requesterOptions.additionalPluginIds ? { pluginIds: ['acme.project-launch', ...requesterOptions.additionalPluginIds] } : {}) } } : {}),
