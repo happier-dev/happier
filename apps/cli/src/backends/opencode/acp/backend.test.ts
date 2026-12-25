@@ -201,7 +201,7 @@ describe('createOpenCodeBackend OPENCODE_CONFIG_CONTENT handling', () => {
     process.env.OPENCODE_CONFIG_CONTENT = '{"model":"from-process-env"}';
 
     const backend = createOpenCodeBackend({ cwd: workDir, env: {} }) as unknown as AcpBackendLike;
-    expect(backend.options.env.OPENCODE_CONFIG_CONTENT).toBe('{"model":"from-process-env"}');
+    expect(JSON.parse(backend.options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({ model: 'from-process-env' });
     expectDefaultAcpArgs(backend.options.args);
   });
 
@@ -214,11 +214,50 @@ describe('createOpenCodeBackend OPENCODE_CONFIG_CONTENT handling', () => {
       cwd: workDir,
       env: { OPENCODE_CONFIG_CONTENT: '{"model":"from-options-env"}' },
     }) as unknown as AcpBackendLike;
-    expect(backend.options.env.OPENCODE_CONFIG_CONTENT).toBe('{"model":"from-options-env"}');
+    expect(JSON.parse(backend.options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({ model: 'from-options-env' });
     expectDefaultAcpArgs(backend.options.args);
   });
 
-  it('does not read ~/.config/opencode/opencode.json and does not set OPENCODE_CONFIG_CONTENT when env is unset', () => {
+  it('reads inherited config as OpenCode does, with comments and trailing commas', () => {
+    const start = (content: string) => createOpenCodeBackend({
+      cwd: tmpdir(),
+      env: { HAPPIER_OPENCODE_PATH: process.execPath, OPENCODE_CONFIG_CONTENT: content },
+      permissionMode: 'read-only',
+    }) as unknown as AcpBackendLike;
+    const backend = start('{ // mine\n "model": "a/b", /* more */ "share": "manual", }');
+    expect(JSON.parse(backend.options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({
+      model: 'a/b', share: 'manual', permission: { edit: 'deny' },
+    });
+    expect(() => start('{ "model": ')).toThrow(/OPENCODE_CONFIG_CONTENT/);
+  });
+
+  it('keeps the settings of the default agent and of other agents beside the permission rules', () => {
+    const backend = createOpenCodeBackend({
+      cwd: tmpdir(),
+      env: {
+        HAPPIER_OPENCODE_PATH: process.execPath,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          permission: { edit: 'allow' },
+          agent: { build: { model: 'mine', permission: { edit: 'allow' } }, own: { model: 'other' } },
+          mode: { build: { permission: { edit: 'allow' } } },
+          agents: { build: { color: 'red', permissions: [{ action: 'edit', resource: '*', effect: 'allow' }] } },
+        }),
+      },
+      permissionMode: 'read-only',
+    }) as unknown as AcpBackendLike;
+    const config = JSON.parse(backend.options.env.OPENCODE_CONFIG_CONTENT);
+    expect(config).toMatchObject({
+      permission: { edit: 'deny' },
+      agent: { build: { model: 'mine', permission: { edit: 'deny' } }, own: { model: 'other' } },
+      mode: { build: { permission: { edit: 'deny' } } },
+      agents: { build: { color: 'red' } },
+    });
+    expect(config.agents.build.permissions).toContainEqual({ action: 'edit', resource: '*', effect: 'deny' });
+    expect(config.agents.build.permissions).not.toContainEqual(expect.objectContaining({ effect: 'ask' }));
+    expect(config.agents.build.permissions[0]).toEqual({ action: '*', resource: '*', effect: 'deny' });
+  });
+
+  it('does not copy ~/.config/opencode/opencode.json into OPENCODE_CONFIG_CONTENT when env is unset', () => {
     const homeDir = makeTempDir('happier-opencode-home-');
     tempDirs.push(homeDir);
     process.env.HOME = homeDir;
@@ -231,7 +270,7 @@ describe('createOpenCodeBackend OPENCODE_CONFIG_CONTENT handling', () => {
     delete process.env.OPENCODE_CONFIG_CONTENT;
 
     const backend = createOpenCodeBackend({ cwd: homeDir, env: {} }) as unknown as AcpBackendLike;
-    expect(backend.options.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+    expect(JSON.parse(backend.options.env.OPENCODE_CONFIG_CONTENT)).not.toHaveProperty('model');
     expectDefaultAcpArgs(backend.options.args);
   });
 
