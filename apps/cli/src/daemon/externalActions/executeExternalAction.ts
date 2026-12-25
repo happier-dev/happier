@@ -1427,7 +1427,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const approvedManagedPower = actionId.data === 'machines.managed.power.set'
     && originalRootCurrentness !== undefined && managedControllerCodec
     && nativeAdmission?.actionId === actionId.data
-    && nativeAdmission.input.intent !== 'delete'
     && sameStrictJsonValue(nativeAdmission.input, decodedInput);
   // This exact request spends the admitted Account operation's cancellation
   // scope. The requesting client owns Action policy, confirmation and automation admission.

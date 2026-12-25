@@ -709,7 +709,7 @@ describe('workflow detached Execution Run step executor', () => {
       },
     });
     const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
-      buildActionContext: execution => ({ ...buildActionContext(execution),
+      buildActionContext: () => ({ ...buildActionContext(),
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) }),
       resolveSharedRunConversation: async () => store.list().some(row => row.blockId === params.step.id && row.lifecycle === 'completed')
         ? { runId, machineId: 'machine-1', directory: '/repo', runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) }
