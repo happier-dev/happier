@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -26,24 +26,43 @@ function repository(t) {
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
   write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
   write('.gitignore', 'node_modules\n');
+  // In place of a worker the launcher uses a copy of the revision.
+  write('apps/stack/bin/hstack-exec', `#!/bin/sh
+echo '[hstack-exec] every worker is full; waiting' >&2
+echo '[hstack-exec] running on right' >&2
+base=\${1#--base=} cwd=\${2#--cwd=}; while [ "$1" != -- ]; do shift; done; shift
+copy=$(mktemp -d); copy=$copy/run/runs/large-1; mkdir -p "$copy"; trap 'rm -rf "\${copy%/run/runs/*}"' EXIT
+git archive "$base" | tar -x -C "$copy"
+if [ -e node_modules/vitest ]; then
+  mkdir -p "$copy/node_modules/.bin"; ln -s "$PWD/node_modules/vitest" "$copy/node_modules/vitest"
+  printf '#!/bin/sh\\nexec node %s/node_modules/vitest/vitest.mjs "$@"\\n' "$PWD" >"$copy/node_modules/.bin/vitest"; chmod +x "$copy/node_modules/.bin/vitest"
+fi
+cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
+`);
+  chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
   const start = () => {
     execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
     git('init', '-q');
     commit('feat: start', 'ONE');
   };
-  return { repo, write, commit, start };
+  // Each reading goes on with what the one before had finished.
+  const entry = { failures: {} };
+  const types = async (onNow = () => {}) => {
+    const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+    const [events, checked] = [[], []];
+    await check.types({ entry, sha: git('rev-parse', 'HEAD').trim(), tell: message => {
+      events.push(...message.events ?? []);
+      if (message.now?.length) checked.push(...message.now);
+      onNow(message.now);
+    } });
+    return { ...structuredClone(entry), events, checked };
+  };
+  return { repo, write, commit, start, types };
 }
 
 // Its packages print what a compiler would.
-test('names new type errors with the commit that made them, and never calls an unfinished check green', { skip }, async t => {
-  const { repo, write, commit, start } = repository(t);
-  const command = ['scripts/landed/check.mjs', '--step', 'types'];
-  const types = () => {
-    const run = spawnSync(process.execPath, command, { cwd: repo, encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    const messages = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-    return { ...messages.at(-1).state.types, events: messages.flatMap(({ events = [] }) => events), checked: [...new Set(messages.flatMap(({ now }) => now ?? []))] };
-  };
+test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
+  const { write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
   for (const [name, dependencies] of [['a', {}], ['b', { a: 'workspace:*' }], ['c', {}]]) {
     write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { typecheck } }));
@@ -52,7 +71,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', 'export const value = 1;\n');
   write('packages/b/src/use.ts', "import { value } from '@happier-dev/a/value';\n");
   start();
-  const first = types();
+  const first = await types();
   assert.deepEqual([first.checked.sort(), first.events, first.stopped], [['packages/a', 'packages/b', 'packages/c'], [], undefined]);
 
   write('packages/a/src/value.ts', "export const value = '1';\n");
@@ -60,7 +79,7 @@ test('names new type errors with the commit that made them, and never calls an u
   commit('refactor: make the value a text', 'TWO');
   write('notes.md', 'x\n');
   commit('docs: unrelated', 'THREE');
-  const broken = types();
+  const broken = await types();
   assert.deepEqual(broken.checked.sort(), ['packages/a', 'packages/b'], 'only what changed and what depends on it');
   const [failure] = Object.values(broken.failures);
   assert.deepEqual([failure.file, failure.by.lane, failure.known], ['packages/b/src/use.ts', 'TWO', true]);
@@ -68,18 +87,18 @@ test('names new type errors with the commit that made them, and never calls an u
 
   write('packages/b/messages', "src/use.ts(7,10): error TS2322: Type 'string' is not assignable to type 'number'.\n");
   commit('docs: move it down', 'FOUR');
-  assert.deepEqual(types().events, [], 'a moved line is not a new failure');
+  assert.deepEqual((await types()).events, [], 'a moved line is not a new failure');
 
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'echo no memory; exit 3' } }));
   commit('chore: break the command', 'FIVE');
-  const unread = types();
+  const unread = await types();
   assert.match(render({ types: unread }, { restart: 'R' }), /types\*\*: NOT COMPLETE, 1 failures[\s\S]*not run: types of packages\/b: .*no memory/u);
   assert.equal(Object.keys(unread.failures).length, 1, 'what was known stays open');
 
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck } }));
   write('packages/b/messages', '');
   commit('fix: repair both', 'SIX');
-  const repaired = types();
+  const repaired = await types();
   assert.deepEqual([repaired.failures, repaired.packages['packages/b'].reason], [{}, undefined]);
   assert.match(repaired.events[0], /^GONE types /u);
   assert.match(render({ types: repaired }, { restart: 'R' }), /\| TWO \| 1 → 0 \| 0 \|/u, 'a Lane sees what its repairs did');
@@ -87,61 +106,51 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', 'export const value = 2;\n');
   write('packages/c/src/own.ts', 'export const own = 2;\n');
   commit('feat: change two of the three', 'SIX');
-  assert.deepEqual(types().checked, ['packages/a', 'packages/c', 'packages/b'], 'packages with a change of their own come before those that only depend on one');
+  assert.deepEqual((await types()).checked, ['packages/a', 'packages/c', 'packages/b'], 'packages with a change of their own come before those that only depend on one');
 
   write('packages/a/messages', 'src/value.ts(1,1): error TS1: One\n');
-  write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
+  write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'true' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
-  const interrupted = spawn(process.execPath, command, { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
-  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line)) break;
-  write('node_modules/go', '');
-  const resumed = types();
+  await assert.rejects(types(now => { if (now?.[0] === 'packages/b') throw new Error('ended here'); }), /ended here/u);
+  const resumed = await types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
 });
 
-test('reads the slowest packages every two hours, the others whenever they change', { skip }, t => {
-  const { repo, write, commit, start } = repository(t);
+test('reads the slowest packages every two hours, the others whenever they change', async t => {
+  const { write, commit, start, types } = repository(t);
   for (const folder of ['apps/cli', 'packages/a']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
-    write(`${folder}/src/own.ts`, 'export const own = 1;\n');
+    write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
   }
   start();
-  const types = () => {
-    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8' });
-    const messages = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-    return { ...messages.at(-1).state.types, checked: messages.map(({ now }) => now).filter(now => now?.length) };
-  };
-  assert.deepEqual(types().checked, [['apps/cli'], ['packages/a']], 'the slowest first, never two at once');
-  for (const folder of ['apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, 'export const own = 2;\n');
+  assert.deepEqual((await types()).checked, ['apps/cli', 'packages/a'], 'the slowest first');
+  for (const folder of ['apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
-  const second = types();
-  assert.deepEqual(second.checked, [['packages/a']]);
+  const second = await types();
+  assert.deepEqual(second.checked, ['packages/a']);
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/cli \|.*next reading after/u);
 });
 
-test('without the generated clients it needs a package is not run, whatever its compiler would say', { skip }, t => {
-  const { repo, write, commit, start } = repository(t);
-  const scripts = generate => ({ typecheck: 'true', 'generate:providers': generate, 'generate:providers:check': 'test -e client' });
-  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('echo no engine; exit 1') }));
-  write('packages/server/src/service.ts', 'export const service = 1;\n');
-  write('packages/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'true' } }));
-  write('packages/cli/src/composed.test.ts', "import { service } from '../../server/src/service';\n");
-  write('packages/other/package.json', JSON.stringify({ name: 'other', scripts: { typecheck: 'true' } }));
+test('without the database clients a reading is no result, whatever its compiler says', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'cat messages; exit 1' } }));
+  write('packages/a/messages', 'src/value.ts(1,1): error TS1: No client\n');
+  write('packages/a/src/value.ts', "import 'node:fs';\n");
   start();
-  const step = name => {
-    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', name], { cwd: repo, encoding: 'utf8' });
-    return JSON.parse(run.stdout.trim().split('\n').at(-1)).state[name];
-  };
-  const types = () => step('types');
-  const without = types();
-  assert.deepEqual(Object.entries(without.packages).filter(([, { sha }]) => sha).map(([folder]) => folder), ['packages/other']);
-  assert.match(render({ types: without }, { restart: 'R' }), /NOT COMPLETE[\s\S]*not run: types of packages\/cli: the generated clients of packages\/server are missing.*no engine/u);
-  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('true') }));
-  commit('fix: succeed without output', 'ONE');
-  assert.match(types().packages['packages/cli'].reason, /are missing/u, 'a generator that made nothing did not succeed');
-  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('touch client') }));
-  commit('fix: make the client', 'ONE');
-  assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('running on right', 'the database clients could not be generated'));
+  commit('fix: break the clients', 'ONE');
+  const without = await types();
+  assert.deepEqual(without.failures, {});
+  assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: the database clients could not be generated/u);
+});
+
+test('an error stays the same one on another worker', () => {
+  const at = root => [...diagnostics(`${root}packages/a/src/x.ts(1,1): error TS2322: Type 'import("${root}node_modules/.pnpm/zod/index").Z' is not assignable.`, 'packages/a')];
+  assert.deepEqual(at('/home/one/.happier-stack/run/runs/large-1/'), at('/srv/two/.happier-stack/run/runs/large-3/'));
+  const shared = root => [...diagnostics(`src/x.ts(1,1): error TS2322: Type 'import("${root}/node_modules/.pnpm/zod/index").Z' is not assignable.`, 'packages/a').keys()];
+  assert.deepEqual(shared('/home/one/.happier-stack/run/mirrors/a-1/installed-12-3'), shared('/srv/two/.happier-stack/run/mirrors/b-2/installed-45-6'));
+  assert.equal(at('/home/one/.happier-stack/run/runs/large-1/')[0][1].file, 'packages/a/src/x.ts');
 });
 
 test('lands generated files, also over an older generated line, but none that somebody changed since', async t => {
@@ -189,19 +198,12 @@ test('lands generated files, also over an older generated line, but none that so
   assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
 });
 
-test('a long step on one worker does not hold up a step on another', async t => {
+test('the page tells what a worker says, and that its files did not land', async t => {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
-  const worker = (name, script) => {
-    mkdirSync(join(home, name, 'repo/scripts/landed'), { recursive: true });
-    writeFileSync(join(home, name, 'repo/scripts/landed/check.mjs'), script);
-  };
-  const say = state => `console.log(JSON.stringify(${JSON.stringify({ state })}));`;
-  // Each worker only knows its own steps. What it says about others is old.
-  worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
-  // This one also hands over a file it made, at a revision nobody can land from.
-  // Before it, a line that was cut off when a connection ended.
-  worker('quick', `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
-  const settings = { Steps: 'types generated tests', TypesWorker: 'here', TypesWorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick'), Note: 'Types pause.' };
+  mkdirSync(join(home, 'worker/repo/scripts/landed'), { recursive: true });
+  // The worker hands over a file it made, at a revision nobody can land from. Before it, a line that was cut off when a connection ended.
+  writeFileSync(join(home, 'worker/repo/scripts/landed/check.mjs'), `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
+  const settings = { Steps: 'generated tests', Worker: 'here', WorkerDir: join(home, 'worker'), Note: 'Types pause.' };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
@@ -211,24 +213,24 @@ test('a long step on one worker does not hold up a step on another', async t => 
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
-  assert.match(page, /tests\n\nTypes pause\.\n\nRunning now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
+  assert.match(page, /tests\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
 });
 
-test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
+test('ends a generator that runs while the disk falls below the floor', { skip }, t => {
   const { repo, write, start } = repository(t);
-  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'fallocate -l 1G ../../node_modules/big && sleep 50' } }));
+  write('scripts/landed/generated.mjs', `import { execFile } from 'node:child_process';
+    export const writeGenerated = () => new Promise(done => execFile('sh', ['-c', 'fallocate -l 1G node_modules/big && sleep 50'], done));\n`);
   start();
   const { bavail, bsize } = statfsSync(repo);
   // A long state, as generated files make it: the step has to finish sending it before it stops.
-  writeFileSync(join(repo, '../state.json'), JSON.stringify({ generated: { notes: ['x'.repeat(5e6)] } }));
-  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
-  const { types } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
-  assert.match(types.stopped, /^stopped: disk/u);
-  assert.match(render({ types }, { restart: 'R' }), /NOT COMPLETE, only 0 of 1 packages read, nothing known about the others/u);
-  assert.equal(types.packages['packages/a'].tried, undefined);
+  writeFileSync(join(repo, '../state.json'), JSON.stringify({ generated: { failures: {}, notes: ['x'.repeat(5e6)] } }));
+  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'generated'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
+  const { generated } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
+  assert.match(generated.stopped, /^stopped: disk/u);
+  assert.equal(generated.sha, undefined, 'the next round makes them');
 });
 
-/** The same repository with tests that the real Vitest runs. In place of a worker the launcher uses a copy of the revision. */
+/** The same repository with tests that the real Vitest runs. */
 async function repositoryWithTests(t, change = source => source) {
   const made = repository(t);
   const { repo, write, start } = made;
@@ -236,17 +238,8 @@ async function repositoryWithTests(t, change = source => source) {
   write('packages/a/vitest.config.ts', "export default { test: { exclude: ['**/*.integration.test.ts'] } };\n");
   write('packages/a/src/value.ts', 'export const value = 1;\n');
   const vitest = realpathSync(dirname(createRequire(import.meta.url).resolve('vitest/package.json')));
-  write('apps/stack/bin/hstack-exec', `#!/bin/sh
-echo '[hstack-exec] every worker is full; waiting' >&2
-echo '[hstack-exec] running on right' >&2
-base=\${1#--base=} cwd=\${2#--cwd=}; shift 3
-copy=$(mktemp -d); trap 'rm -rf "$copy"' EXIT
-git archive "$base" | tar -x -C "$copy"
-mkdir -p "$copy/node_modules/.bin"; ln -s ${vitest} "$copy/node_modules/vitest"
-printf '#!/bin/sh\\nexec node ${vitest}/vitest.mjs "$@"\\n' >"$copy/node_modules/.bin/vitest"; chmod +x "$copy/node_modules/.bin/vitest"
-cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
-`);
-  chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
+  mkdirSync(join(repo, 'node_modules'), { recursive: true });
+  symlinkSync(vitest, join(repo, 'node_modules/vitest'));
   const own = join(repo, 'scripts/landed/check.mjs');
   writeFileSync(own, change(readFileSync(own, 'utf8')));
   start();
@@ -375,9 +368,10 @@ test('a change voids only the packages it can reach', () => {
 
 test('counts an error at the package its file lives in, and sorts what is open by Lane with product code first', () => {
   const at = (file, lane, times) => ({ file, text: `${file}(1): TS1`, times, folder: 'apps/cli', since: 'old', by: { sha: 'abc', lane, why: 'changed this file' } });
-  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], load: 210, processors: 48 }, 'apps/server': { sha: 'new', seconds: 900 } },
+  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], worker: 'right' }, 'apps/server': { sha: 'new', seconds: 900 } },
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
-  assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, load 210 on 48 processors \|/u);
+  assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, on right \|/u);
+  assert.match(page, /types\*\*: [^\n]*at new, where the generated files were last up to date/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
@@ -390,7 +384,7 @@ test('counts an error at the package its file lives in, and sorts what is open b
 
 test('reads messages with and without a file, takes the nearest tests first, shows what did not run', () => {
   assert.deepEqual([...diagnostics("../b/x.ts(1,2): error TS1: One\nerror TS2: Two\n  more\n", 'packages/a').keys()], ['packages/b/x.ts TS1 One', 'packages/a/tsconfig.json TS2 Two']);
-  assert.deepEqual([...diagnostics(`x.ts(1,2): error TS1: from "${join(source, '../..')}/packages/b/y"\n`, 'packages/a').keys()], ['packages/a/x.ts TS1 from "packages/b/y"']);
+  assert.deepEqual([...diagnostics(`x.ts(1,2): error TS1: from "/home/x/run/runs/large-1/packages/b/y"\n`, 'packages/a').keys()], ['packages/a/x.ts TS1 from "packages/b/y"']);
   const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",
     'apps/ui/sources/a.test.ts': "import { a } from './a'", 'apps/ui/sources/c.test.ts': "import './c'" };
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
