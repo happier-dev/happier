@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ACTION_ID_FAMILIES_V1, FeaturesResponseSchema, LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol';
 import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
@@ -6,6 +9,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createUnavailableRuntimeActionExecutor, isRuntimeActionExecutorReal } from '@happier-dev/protocol/actions/executor/dispatch';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -32,8 +36,15 @@ import { createBrowserDiagnosticsDaemonStore } from './browser/diagnostics/store
 import { createBrowserDaemonControlBroker } from './browser/control/broker';
 import { createBrowserDaemonControlRoutes } from './browser/control/routes';
 import { createBrowserSidecarCdpControlAdapter } from './browser/sidecar/controlAdapter';
+import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
+import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
+import { createSimulatorDeviceOperations } from './devices/simulator/operations/deviceOperations';
+import { createSimulatorDeviceOperationRoutes } from './devices/simulator/operations/routes';
+import type { SimulatorOperationRunner } from './devices/simulator/process';
 import { createSimulatorPreviewDaemonRuntime } from './devices/simulator/runtime';
 import { SimulatorPreviewActionResultV1Schema } from '@happier-dev/protocol/devices/simulator/runtimeV1';
+import type { SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
+import { simulatorDeviceOperationKindForActionIdV1 } from '@happier-dev/protocol/actions/actionIdsSimulatorV1';
 
 const machineId = 'output-machine';
 const sessionId = 'output-session';
@@ -67,7 +78,8 @@ async function serviceCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
         port: 5173, protocol: 'tcp', detectedAt: 1_000, lastSeenAt: 2_000, state: 'listening', source: 'detected',
         labels: [], diagnostics: [], confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
         classification: { kind: 'vite', signals: [] },
-        provenance: { process: { pid: 4321, lineagePids: [4321], command: 'vite', redacted: true } },
+        // A Session may only end a listener that belongs to it.
+        provenance: { process: { pid: 4321, lineagePids: [4321], command: 'vite', redacted: true }, session: { id: sessionId } },
     }] });
     const previews = createLocalServicePreviewRegistry();
     const previewRoutes = createLocalServicePreviewRoutes({ machineId, accountId, inventoryRegistry: inventory, now: () => 2_000,
@@ -126,7 +138,7 @@ async function serviceCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
             // Revoke is idempotent for a missing preview; use owner unavailability for its refusal.
             ...(actionId !== 'localServices.preview.openOrCreate' ? {} : { refusal: {
                 input: { machineId, sessionId, inventoryEntryId: 'missing' },
-                expected: { ok: false, errorCode: 'runtime_action_disabled' },
+                expected: { ok: false, errorCode: 'unknown_inventory_entry' },
             } }) };
     }
     const action = resolveLocalServiceActionKindForRuntimeActionId(actionId);
@@ -137,7 +149,7 @@ async function serviceCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
         expected: action === 'open_preview' ? { status: 'created' } : { status: 'succeeded' },
         ...(action === 'forget' ? { assertSuccess: () => expect(inventory.getSnapshot().entries).toEqual([]) } : {}),
         refusal: { input: { ...request, target: { ...request.target, inventoryEntryId: 'missing' } },
-            expected: action === 'open_preview' ? { ok: false, errorCode: 'runtime_action_disabled' }
+            expected: action === 'open_preview' ? { ok: false, errorCode: 'unknown_inventory_entry' }
                 : { ok: true, result: { status: 'denied', reasonCode: 'unknown_inventory_entry' } } } };
 }
 
@@ -158,7 +170,11 @@ async function publicPreviewCase(actionId: RuntimeActionIdV1): Promise<ContractC
             return { data: url.endsWith('/status') ? { protocolVersion: 1,
                 snapshot: revoked ? { ...snapshot, exposures: [{ ...exposure, state: 'revoked', revokedAt: 3_000 }] } : snapshot } : { exposure } };
         },
-        async delete() { if (refuse) throw failure; revoked = true; return { data: { ok: true } }; },
+        async delete() {
+            if (refuse) throw failure;
+            revoked = true;
+            return { data: { ok: true, snapshot: { ...snapshot, exposures: [{ ...exposure, state: 'revoked', revokedAt: 3_000 }] } } };
+        },
     } });
     const base = { machineId, sessionId, previewId: 'preview' };
     const input = actionId === 'localServices.publicPreview.create'
@@ -170,7 +186,7 @@ async function publicPreviewCase(actionId: RuntimeActionIdV1): Promise<ContractC
                 : actionId === 'localServices.publicPreview.copyUrl' ? { publicUrl: exposure.publicUrl } : { exposure },
         refusal: { input, prepare: () => { refuse = true; }, expected: actionId === 'localServices.publicPreview.create'
             ? { ok: false, errorCode: 'public_preview_denied', details: { reasonCode: 'public_preview_disabled' } }
-            : { ok: false, errorCode: 'public_preview_disabled' } } };
+            : { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'public_preview_denied' } } };
 }
 
 async function peerCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
@@ -278,6 +294,54 @@ async function diagnosticsCase(actionId: RuntimeActionIdV1): Promise<ContractCas
         expected: actionId === 'browser.diagnostics.snapshot' ? { events: [{ eventId: 'output-event' }] } : { ok: true }, dispose: h.dispose };
 }
 
+const iosDevice = { platform: 'ios', deviceId: 'output-ios' } as const;
+const androidDevice = { platform: 'android', deviceId: 'emulator-output' } as const;
+const simulatorPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+const simulatorOperationInputs = {
+    accessibility_snapshot: { ...iosDevice, operation: 'accessibility_snapshot' },
+    accessibility_press: { ...iosDevice, operation: 'accessibility_press', identifier: 'increment' },
+    boot: { ...iosDevice, operation: 'boot' },
+    power_off: { ...iosDevice, operation: 'power_off' },
+    app_launch: { ...iosDevice, operation: 'app_launch', appId: 'com.example.app' },
+    app_terminate: { ...iosDevice, operation: 'app_terminate', appId: 'com.example.app' },
+    open_url: { ...iosDevice, operation: 'open_url', url: 'https://example.test/' },
+    screenshot: { ...androidDevice, operation: 'screenshot', sessionId },
+    appearance_set: { ...iosDevice, operation: 'appearance_set', appearance: 'dark' },
+    text_size_set: { ...iosDevice, operation: 'text_size_set', size: 'large' },
+    location_set: { ...iosDevice, operation: 'location_set', latitude: 46.2, longitude: 6.1 },
+    location_clear: { ...iosDevice, operation: 'location_clear' },
+    permission_set: { ...iosDevice, operation: 'permission_set', appId: 'com.example.app', permission: 'photos', value: 'grant' },
+    push: { ...iosDevice, operation: 'push', appId: 'com.example.app', payload: { aps: { alert: 'Hello' } } },
+    hardware: { ...androidDevice, operation: 'hardware', button: 'back' },
+    rotate: { ...androidDevice, operation: 'rotate', orientation: 'landscape_left' },
+} satisfies { [K in SimulatorDeviceOperationV1['operation']]: Extract<SimulatorDeviceOperationV1, { operation: K }> };
+
+async function simulatorDeviceOperationCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
+    const operation = simulatorDeviceOperationKindForActionIdV1(actionId);
+    if (!operation) throw new Error(`No simulator device operation for ${actionId}`);
+    const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-simulator-contract-'));
+    const runtime = createSimulatorPreviewDaemonRuntime({ machineId });
+    // The native tools are the boundary. Operation choice, projection and media writing stay real.
+    const run: SimulatorOperationRunner = async ({ args }) => ({ exitCode: 0, stderr: '',
+        stdout: args.includes('screencap') ? simulatorPng : Buffer.from('') });
+    const operations = createSimulatorDeviceOperations({ platform: 'darwin', run,
+        resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }),
+        accessibility: { run: async ({ args }) => ({ exitCode: 0, stderr: '', stdout: Buffer.from(args[0] !== 'simctl' ? '' : JSON.stringify({
+            ok: true, protocolVersion: 1, appBundleId: 'com.example.app', viewport: { width: 393, height: 852 }, truncated: false,
+            tree: { XC_kAXXCAttributeElementType: 'UIApplication', XC_kAXXCAttributeChildren: [] },
+        })) }) } });
+    const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes,
+        execute: (input, context) => operations.execute(input, context.signal),
+        mediaWriter: createSessionImageMediaWriter({ workingDirectory, storage: 'daemon',
+            pathAllowanceRegistry: createTransferPathAllowanceRegistry() }) });
+    return { owners: { simulatorPreview: routes }, input: simulatorOperationInputs[operation],
+        expected: operation === 'accessibility_snapshot' ? { ok: true, snapshot: { nodes: [{ type: 'UIApplication' }] } }
+            : operation === 'screenshot' ? { ok: true, media: { width: 1, height: 1, file: { sessionId } } }
+                : operation === 'boot' ? { ok: true, device: { state: 'running' } }
+                    : operation === 'power_off' ? { ok: true, device: { state: 'stopped' } } : { ok: true },
+        dispose: async () => { await runtime.stop(); await rm(workingDirectory, { recursive: true, force: true }); } };
+}
+
 async function simulatorCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
     const source = { simulatorId: 'output-simulator', streamId: 'output-stream', sourceId: 'simulator:android:output:screen' };
     const runtime = createSimulatorPreviewDaemonRuntime({ machineId, now: () => 2_000,
@@ -295,7 +359,6 @@ async function simulatorCase(actionId: RuntimeActionIdV1): Promise<ContractCase>
     const inputs = {
         'devices.simulator.list': { type: 'simulator.devices.list' },
         'devices.simulator.stream.keyframe': { type: 'simulator.keyframe.request', ...source, control: { ...control, kind: 'request_keyframe' } },
-        'devices.simulator.stream.snapshot': { type: 'simulator.snapshot.request', ...source, eventId: 'output-snapshot' },
         'devices.simulator.stream.quality.set': { type: 'simulator.quality.set', ...source, control: { ...control, kind: 'set_quality', maxFramesPerSecond: 24 } },
         'devices.simulator.stream.fps.set': { ...source, value: 24 },
         'devices.simulator.stream.scale.set': { ...source, value: 720 },
@@ -332,7 +395,12 @@ for (const id of ACTION_ID_FAMILIES_V1.devices_simulator) {
     if (!isRuntimeActionExecutorReal(id)) continue;
     if (id.startsWith('devices.simulator.input.') || id === 'devices.simulator.sideband.request') {
         exclusions.set(id, 'Success requires a native simulator input/sideband adapter, not only the encoder transport used here.');
-    } else { cases.set(id, simulatorCase); exclusions.delete(id); }
+    } else if (id === 'devices.simulator.accessibility.press') {
+        exclusions.set(id, 'Success requires a native XCTest runner built by Xcode; ios/accessibility.test.ts holds its result.');
+    } else {
+        cases.set(id, simulatorDeviceOperationKindForActionIdV1(id) ? simulatorDeviceOperationCase : simulatorCase);
+        exclusions.delete(id);
+    }
 }
 for (const id of ['localServices.launcher.start', 'localServices.actions.stopManaged', 'localServices.actions.restartManaged', 'projects.service.relocate'] as const) {
     cases.delete(id);
