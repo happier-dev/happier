@@ -18,6 +18,7 @@ import type {
 import {
   copyConnectedServiceHomeEntry,
   isConnectedServiceHomeEntryLinkedToSource,
+  isPrivateConnectedServiceHomeDatabase,
   linkConnectedServiceHomeEntry,
   moveConnectedServiceHomeEntryAside,
   prepareManagedConnectedServiceHomeDestination,
@@ -277,6 +278,13 @@ async function preflightStateLink(params: Readonly<{
   }
 }
 
+function sharedStateImportRoot(entryName: string, sourceRoot: string, destinationRoot: string,
+  mergeSharedStateFile: AgentConnectedAccountSharedStateFileMergeV1 | undefined): ConnectedServiceSessionFileImportRoot {
+  return { sourceRoot, destinationRoot, ...(mergeSharedStateFile ? {
+    mergeSharedStateFile: file => mergeSharedStateFile({ ...file, entryPath: `${entryName}/${file.entryPath}` }),
+  } : {}) };
+}
+
 async function materializeLinkedStateEntry(params: Readonly<{
   signal?: AbortSignal;
   providerLabel: string;
@@ -285,6 +293,7 @@ async function materializeLinkedStateEntry(params: Readonly<{
   destinationPath: string;
   allowHardLinkFallback: boolean;
   preserveDestinationWhenSourceMissing: boolean;
+  mergeSharedStateFile?: AgentConnectedAccountSharedStateFileMergeV1;
 }>): Promise<boolean> {
   const sourceStat = await tryStatConnectedServiceHomeEntry(params.sourcePath);
   if (!sourceStat) {
@@ -295,6 +304,15 @@ async function materializeLinkedStateEntry(params: Readonly<{
     return false;
   }
   if (await isConnectedServiceHomeEntryLinkedToSource(params.sourcePath, params.destinationPath)) return true;
+  // Two databases can't become one: linking the shared one here would hide this home's conversations.
+  if (await isPrivateConnectedServiceHomeDatabase(params.destinationPath)) return false;
+  if ((await tryLstatConnectedServiceHomeEntry(params.destinationPath))?.isDirectory()) {
+    // The shared place takes this home's conversations before it replaces them.
+    const { keptPrivate } = await importConnectedServiceSessionFiles({
+      roots: [sharedStateImportRoot(params.entryName, params.destinationPath, params.sourcePath, params.mergeSharedStateFile)],
+    });
+    if (keptPrivate.length > 0) return false;
+  }
   await prepareManagedConnectedServiceHomeDestination(params.destinationPath);
   await mkdir(dirname(params.destinationPath), { recursive: true });
   const tempLinkPath = `${params.destinationPath}.happier-link-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -799,7 +817,6 @@ export async function applyConnectedServiceStateSharingDescriptor(
   // shared link. Re-adopt those later writes before replacement imports/verification;
   // retirement signals and turn completion are not filesystem synchronization points.
   const displacedStateRoots: ConnectedServiceSessionFileImportRoot[] = [];
-  const mergeSharedStateFile = input.mergeSharedStateFile;
   const displacedCandidates = stateEntryNames.flatMap((entryName) => {
     const entry = resolveDescriptorEntryForPath(input.descriptor, 'state', entryName);
     if (!entry || (entry.mode !== 'linked' && entry.mode !== 'linked_or_copied')) return [];
@@ -822,15 +839,9 @@ export async function applyConnectedServiceStateSharingDescriptor(
       for (const dirEntry of parentEntries) {
         if (!dirEntry.isDirectory() || !dirEntry.name.startsWith(prefix)) continue;
         if (!/^\d+(?:-\d+)?$/.test(dirEntry.name.slice(prefix.length))) continue;
-        displacedStateRoots.push({
-          sourceRoot: join(parent, dirEntry.name),
-          destinationRoot,
-          ...(mergeSharedStateFile ? {
-            mergeSharedStateFile: (file) => mergeSharedStateFile({
-              ...file, entryPath: `${entryName}/${file.entryPath}`,
-            }),
-          } : {}),
-        });
+        displacedStateRoots.push(sharedStateImportRoot(
+          entryName, join(parent, dirEntry.name), destinationRoot, input.mergeSharedStateFile,
+        ));
       }
     }
   }
@@ -918,6 +929,7 @@ export async function applyConnectedServiceStateSharingDescriptor(
             ?? true,
           preserveDestinationWhenSourceMissing:
             input.preserveDestinationWhenStateSourceMissing?.(entryName) ?? false,
+          mergeSharedStateFile: input.mergeSharedStateFile,
         })) return { applied: false };
         const [sourceEntryRoot, materializedEntryRoot] = await Promise.all([
           realpath(sourcePath), realpath(destinationPath),

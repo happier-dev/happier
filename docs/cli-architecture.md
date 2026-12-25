@@ -1688,6 +1688,13 @@ under a `.happier-import-*` name. Both versions survive, but no conversation mer
 or conflict-resolution decision is made. Antigravity's shared view therefore does
 not make the incoming version authoritative at the original path.
 
+A SQLite database is the exception, because two databases can't become one. A home
+that already has its own keeps it, with its write-ahead log, and that entry stays
+private when the shared place has another database. OpenCode's first Session on a
+fresh computer is this case: Happier never creates the shared `opencode.db`, since
+OpenCode imports its older conversations only while that file is missing. Sessions
+that start once the shared database exists use it.
+
 In isolated mode, adopting a legacy per-session or per-Run root retains its
 declared private state. Between durable account homes, materialization imports
 only the requested conversation verified by the existing Agent catalog; absent

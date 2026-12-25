@@ -1,5 +1,5 @@
 import { createAbsolutePathSymlink } from '@happier-dev/plugin-sdk/fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 export type ConnectedServiceHomeEntryStat = Awaited<ReturnType<typeof stat>>;
@@ -21,6 +21,16 @@ export async function tryStatConnectedServiceHomeEntry(path: string): Promise<Co
     if (err?.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+/** A home's own SQLite file, not a link to a shared one. */
+export async function isPrivateConnectedServiceHomeDatabase(path: string): Promise<boolean> {
+  if (!(await tryLstatConnectedServiceHomeEntry(path))?.isFile()) return false;
+  const file = await open(path, 'r');
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(16), 0, 16, 0);
+    return buffer.toString('latin1', 0, bytesRead) === 'SQLite format 3\0';
+  } finally { await file.close(); }
 }
 
 export async function removeLinkedConnectedServiceHomeEntries(

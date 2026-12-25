@@ -290,6 +290,7 @@ describe('importConnectedServiceSessionFiles', () => {
       imported: 0,
       skippedIdentical: 0,
       conflicted: 0,
+      keptPrivate: [],
       details: [],
     });
     // The shared store must be untouched: no conflict copies minted onto itself.
@@ -316,6 +317,7 @@ describe('importConnectedServiceSessionFiles', () => {
       imported: 0,
       skippedIdentical: 0,
       conflicted: 0,
+      keptPrivate: [],
       details: [],
     });
     await expect(readdir(destinationRoot)).resolves.toEqual(['rollout.jsonl']);
@@ -396,6 +398,7 @@ describe('importConnectedServiceSessionFiles', () => {
       imported: 0,
       skippedIdentical: 0,
       conflicted: 0,
+      keptPrivate: [],
       details: [],
     });
     await expect(readdir(sourceRoot)).resolves.toEqual(['rollout.jsonl']);

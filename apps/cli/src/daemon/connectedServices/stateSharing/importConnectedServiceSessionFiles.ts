@@ -7,6 +7,7 @@ import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/p
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { logger } from '@/utils/logger';
+import { isPrivateConnectedServiceHomeDatabase } from './connectedServiceHomeEntrySync';
 
 const IMPORT_SESSION_FILE_CONCURRENCY = 8;
 
@@ -31,6 +32,8 @@ export type ConnectedServiceSessionFileImportResult = Readonly<{
   imported: number;
   skippedIdentical: number;
   conflicted: number;
+  /** Files of a database whose destination already has another one: two databases can't become one. */
+  keptPrivate: readonly string[];
   details: readonly ConnectedServiceSessionFileImportDetail[];
 }>;
 
@@ -85,6 +88,7 @@ export async function importConnectedServiceSessionFiles(params: Readonly<{
   roots: readonly ConnectedServiceSessionFileImportRoot[];
 }>): Promise<ConnectedServiceSessionFileImportResult> {
   const details: ConnectedServiceSessionFileImportDetail[] = [];
+  const keptPrivate: string[] = [];
   for (const root of params.roots) {
     const sourceRoot = resolve(root.sourceRoot);
     const destinationRoot = resolve(root.destinationRoot);
@@ -110,14 +114,18 @@ export async function importConnectedServiceSessionFiles(params: Readonly<{
         relativePath,
       });
     }
-    const importedDetails = await mapWithConcurrency(eligible, IMPORT_SESSION_FILE_CONCURRENCY, async (entry) => (
-      await importSessionFile({
+    const importedDetails = await mapWithConcurrency(eligible, IMPORT_SESSION_FILE_CONCURRENCY, async (entry) => {
+      if (await belongsToAnotherDatabase(entry.sourcePath, entry.destinationPath)) {
+        keptPrivate.push(entry.sourcePath);
+        return null;
+      }
+      return await importSessionFile({
         sourcePath: entry.sourcePath,
         destinationPath: entry.destinationPath,
         relativePath: entry.relativePath,
         mergeSharedStateFile: root.mergeSharedStateFile,
-      })
-    ));
+      });
+    });
     for (const detail of importedDetails) {
       if (detail) {
         details.push(detail);
@@ -128,8 +136,23 @@ export async function importConnectedServiceSessionFiles(params: Readonly<{
     imported: details.filter((detail) => detail.action === 'imported').length,
     skippedIdentical: details.filter((detail) => detail.action === 'skipped_identical').length,
     conflicted: details.filter((detail) => detail.action === 'conflicted').length,
+    keptPrivate,
     details,
   };
+}
+
+/** Covers a database's write-ahead log too: beside another database it would damage that one. */
+async function belongsToAnotherDatabase(sourcePath: string, destinationPath: string): Promise<boolean> {
+  const sidecar = /-(?:wal|shm|journal)$/;
+  const source = sourcePath.replace(sidecar, '');
+  try {
+    if (!await isPrivateConnectedServiceHomeDatabase(source)) return false;
+    await lstat(destinationPath.replace(sidecar, ''));
+    return !await filesHaveSameHash(destinationPath.replace(sidecar, ''), await hashFile(source));
+  } catch (error) {
+    if (isEnoentError(error)) return false;
+    throw error;
+  }
 }
 
 async function listImportableFiles(root: string, includePaths?: Iterable<string>): Promise<readonly string[]> {
