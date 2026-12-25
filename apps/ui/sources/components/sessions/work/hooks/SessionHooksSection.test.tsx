@@ -170,6 +170,41 @@ it('lists the Agent’s hooks when opened, turns one off with its switch alone, 
     expect(alert).not.toHaveBeenCalled();
 });
 
+it('keeps known hooks usable and offers Retry when the list fails after a switch', async () => {
+    const codex = createCodexHost();
+    let failList = false;
+    respond = raw => {
+        if (failList && ManagedSessionHookRequestV1Schema.parse(raw).operation === 'list') {
+            return { ok: false, diagnostic: { code: 'operation_failed', retryable: false } };
+        }
+        return codex.respond(raw);
+    };
+    const { screen } = await renderSetup();
+    await pressHooksRow(screen);
+    await shown(screen, `session-setup-hooks-row:${OWN}`);
+    expect(isOn(screen, OWN)).toBe(true);
+    failList = true;
+    await pressHook(screen, OWN);
+
+    const failureId = 'session-setup-hooks-failure';
+    await shown(screen, failureId);
+    expect(isOn(screen, OWN)).toBe(false);
+    expect(isHeld(screen, OWN)).toBe(false);
+    expect(screen.findByTestId(`session-setup-hooks-row:${POLICY}`)).not.toBeNull();
+    expect(isOn(screen, POLICY)).toBeUndefined();
+
+    await pressHook(screen, OWN);
+    await vi.waitFor(() => expect(isOn(screen, OWN)).toBe(true));
+    expect(codex.writes).toHaveLength(2);
+
+    const retry = screen.tree.root.findAll(node => node.props.testID === failureId && node.props.action)[0]?.props.action;
+    expect(retry).toBeDefined();
+    failList = false;
+    await act(async () => { retry.onPress(); });
+    await vi.waitFor(() => expect(screen.findByTestId(failureId)).toBeNull());
+    expect(isOn(screen, OWN)).toBe(true);
+});
+
 it('shows the Agent’s refusal beside what it still reports', async () => {
     const codex = createCodexHost();
     respond = codex.respond;

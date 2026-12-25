@@ -56,7 +56,10 @@ export type SessionHooksContentProps = Omit<SessionHooksState, 'pendingHookId'> 
 export function SessionHooksContent(props: SessionHooksContentProps) {
     const { hooks, failure: readFailure } = props;
     const failure = readFailure ? describeReadFailure(readFailure) : null;
-    const canRetry = readFailure?.kind === 'action' || readFailure?.diagnostic.retryable === true;
+    const canRetry = readFailure?.kind === 'action' || readFailure?.diagnostic.retryable === true
+        || (hooks !== null && failure?.kind === 'error');
+    const switchesDisabled = !props.running || Boolean(props.offlineMachine) || failure?.kind === 'unavailable'
+        || props.pendingHookId != null;
     const retry = { action: { label: t('common.retry'), onPress: props.onRetry } };
     // One line says why the list can't be read or changed now; the last-known rows stay under it.
     const state = !props.running ? <SurfaceStateCard testID={`${TEST_ID}-not-running`} size="line" kind="unavailable" title={t('sessionHooks.notRunning')} />
@@ -87,7 +90,7 @@ export function SessionHooksContent(props: SessionHooksContentProps) {
                 {...(readOnly !== null ? { mode: 'info' as const,
                     ...(hook.enabled === null ? {} : { detail: hook.enabled ? t('common.on') : t('common.off') }) } : {
                     rightElement: <Switch testID={`${TEST_ID}-switch:${hook.id}`} accessibilityLabel={joinHappierFacts(title, facts, source)}
-                        value={hook.enabled === true} disabled={state !== null || props.pendingHookId != null}
+                        value={hook.enabled === true} disabled={switchesDisabled}
                         onValueChange={enabled => props.onToggle(hook, enabled)} />,
                 })} />;
         })}
