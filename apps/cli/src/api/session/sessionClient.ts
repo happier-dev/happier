@@ -525,6 +525,7 @@ function readRecordProperty(value: unknown, key: string): unknown {
 }
 
 const SESSION_CONNECTION_STATE_EVENT = 'session-connection-state';
+const HOME_SAVED_EVENT = 'home-saved';
 const SESSION_SYNC_SERVER_CONTRACT_EVENT = 'session-sync-server-contract';
 const SESSION_RUNTIME_CONTROLS_EVENT = 'session-runtime-controls';
 const EXECUTION_RUN_WORKER_UPDATE_SOURCE_EVENT = 'execution-run-worker-update-source';
@@ -996,6 +997,16 @@ export class ApiSessionClient extends EventEmitter {
         this.on(SESSION_CONNECTION_STATE_EVENT, listener);
         if (this.currentConnectionState.phase === 'auth_failed') listener(this.currentConnectionState);
         return () => { this.off(SESSION_CONNECTION_STATE_EVENT, listener); };
+    }
+
+    /**
+     * The Home may take a write again that it did not take before: it is connected, or it has just saved one of this
+     * Session's queued changes. Its database can come back while the connection never broke.
+     */
+    subscribeToHomeSaving(listener: () => void): () => void {
+        const stopConnectionState = this.subscribeToSessionConnectionState(state => { if (state.phase === 'online') listener(); });
+        this.on(HOME_SAVED_EVENT, listener);
+        return () => { stopConnectionState(); this.off(HOME_SAVED_EVENT, listener); };
     }
 
     /** Transport availability belongs here: local publication and Home receipts share this owner. */
@@ -1702,6 +1713,7 @@ export class ApiSessionClient extends EventEmitter {
                     ),
                 };
             },
+            onDelivered: () => { this.emit(HOME_SAVED_EVENT); },
             requestReconnect: (reason) => {
                 const supervisor = this.sessionConnectionSupervisor;
                 if (!supervisor) return;

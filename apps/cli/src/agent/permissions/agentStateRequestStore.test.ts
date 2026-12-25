@@ -270,9 +270,9 @@ describe('AgentStateRequestStore', () => {
         } finally { store.dispose(); }
     });
     it.each(['pending', 'late_failure', 'completed', 'newer_request', 'canceled', 'cancel_rejected', 'scoped_cancel', 'disposed', 'replaced'] as const)(
-        'reconciles an unacknowledged publication after reconnect: %s', async outcome => {
+        'reconciles an unacknowledged publication once the Home saves again: %s', async outcome => {
         let online = false;
-        const connection: { listener?: (state: { phase: string }) => void; rejectFirst?: (error: Error) => void } = {};
+        const connection: { listener?: () => void; rejectFirst?: (error: Error) => void } = {};
         class OfflineSession extends FakeSession {
             override async updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void> {
                 if (outcome === 'canceled') {
@@ -283,7 +283,7 @@ describe('AgentStateRequestStore', () => {
                 }
                 await super.updateAgentStateRequestSettlement(updater);
             }
-            subscribeToSessionConnectionState(next: (state: { phase: string }) => void) {
+            subscribeToHomeSaving(next: () => void) {
                 connection.listener = next;
                 return () => { delete connection.listener; };
             }
@@ -320,7 +320,7 @@ describe('AgentStateRequestStore', () => {
             if (outcome === 'disposed') store.dispose();
             if (outcome === 'replaced') store.updateSession(new FakeSession());
             online = true;
-            connection.listener?.({ phase: 'online' });
+            connection.listener?.();
             if (outcome === 'late_failure') connection.rejectFirst?.(new Error('late failed ACK'));
             await new Promise(resolve => setImmediate(resolve));
             if (outcome === 'pending' || outcome === 'late_failure' || outcome === 'cancel_rejected') {

@@ -36,6 +36,7 @@ export type DeferredApiSessionTarget = Readonly<{
     listener: (activeCount: number) => void,
   ) => () => void;
   subscribeToSessionConnectionState?: ApiSessionClient['subscribeToSessionConnectionState'];
+  subscribeToHomeSaving?: ApiSessionClient['subscribeToHomeSaving'];
   readRpcHandlerAvailability?: ApiSessionClient['readRpcHandlerAvailability'];
   subscribeToRpcHandlerAvailability?: ApiSessionClient['subscribeToRpcHandlerAvailability'];
   bindPromptLibraryAccountOperation?: ApiSessionClient['bindPromptLibraryAccountOperation'];
@@ -328,6 +329,10 @@ export class DeferredApiSessionClient {
 
   subscribeToSessionConnectionState(listener: Parameters<ApiSessionClient['subscribeToSessionConnectionState']>[0]): () => void {
     return this.subscribeToTransport(target => target.subscribeToSessionConnectionState?.(listener) ?? null);
+  }
+
+  subscribeToHomeSaving(listener: () => void): () => void {
+    return this.subscribeToTransport(target => target.subscribeToHomeSaving?.(listener) ?? null);
   }
 
   readRpcHandlerAvailability(method: string): boolean | undefined {

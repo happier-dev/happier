@@ -115,6 +115,44 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     } finally { store.dispose(); failed.mockRestore(); }
   });
 
+  it.each(['direct', 'deferred'] as const)('shows a question asked while the Home saved nothing once the Home saves again, though the %s Session stayed connected', async adapter => {
+    vi.stubEnv('HAPPIER_HOME_DIR', await mkdtemp(join(tmpdir(), 'happier-question-in-outage-')));
+    reloadConfiguration();
+    const session = createOwnerSession({ id: `question-in-outage-${adapter}` });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const commit = vi.mocked(axios.patch).getMockImplementation()!;
+    const socket = createSocket();
+    const answer = socket.emitWithAck.getMockImplementation()!;
+    const client = createClient(session, [socket]);
+    const deferred = new DeferredApiSessionClient({ placeholderSessionId: session.id, limits: { maxEntries: 10, maxBytes: 10_000 } });
+    const store = new AgentStateRequestStore({ session: adapter === 'direct' ? client : deferred, logPrefix: '[OutagePublication]' });
+    const phases: string[] = [];
+    const logged = vi.spyOn(logger, 'infoFile');
+    const stop = client.subscribeToSessionConnectionState(state => { phases.push(state.phase); });
+    if (adapter === 'deferred') await deferred.attach(client);
+    client.bindAgentStateRequestStore(store);
+    try {
+      await client.updateAgentState(state => state);
+      await vi.waitFor(() => expect(phases.at(-1)).toBe('online'));
+      phases.length = 0;
+      // The Home's database is away; its process and the socket stay up.
+      socket.emitWithAck.mockImplementation(async () => { throw new Error('Home cannot save'); });
+      vi.mocked(axios.patch).mockRejectedValue(new Error('Home cannot save'));
+      const reply = client.enqueueAgentMessageCommitted('claude', { type: 'message', message: 'I need to run a command.' }, { localId: 'before-question', provenance: { kind: 'non_dependent', source: 'external' } });
+      store.publishRequest({ requestId: 'outage', toolName: 'Bash', toolInput: { command: 'pwd' }, createdAt: 10, turnId: 'turn-outage' });
+      await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ operation: 'publish_request' })));
+      expect(JSON.parse(row.agentState ?? '{}').requests?.outage).toBeUndefined();
+      socket.emitWithAck.mockImplementation(answer);
+      vi.mocked(axios.patch).mockImplementation(commit);
+      await reply;
+      await vi.waitFor(() => expect(JSON.parse(row.agentState ?? '{}').requests?.outage).toMatchObject({
+        tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 10, turnId: 'turn-outage',
+      }), { timeout: 10_000 });
+      expect(phases).toEqual([]);
+    } finally { stop(); store.dispose(); logged.mockRestore(); }
+  }, 30_000);
+
   it.each(['retained', 'unsubscribe', 'cancel'] as const)('preserves the %s connection listener lifetime after attach rollback', async retirement => {
     const session = createOwnerSession({ id: 'retired-deferred-listener' });
     const row = createOwnerRow(session);

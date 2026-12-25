@@ -257,6 +257,8 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     getSessionTurnServerContractMode?: () => SessionSyncPendingInputServerContractResult['mode'] | null;
     getSocket: () => SessionClientDurableMutationSocket | null;
     requestReconnect: (reason: string) => void;
+    /** The Home has just saved at least one of the queued changes. */
+    onDelivered?: () => void;
     onDrained?: () => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
         localId: string;
@@ -993,6 +995,9 @@ function createGenericSessionClientDurableMutationOutbox(
                         }
                     }
                 },
+                onDelivered: () => {
+                    for (const handle of handles.values()) handle.onDelivered?.();
+                },
                 onDrained: () => {
                     for (const handle of handles.values()) handle.onDrained?.();
                 },
@@ -1190,6 +1195,8 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
     initiallyActive?: boolean;
     getSocket: () => SessionClientDurableMutationSocket | null;
     requestReconnect: (reason: string) => void;
+    /** The Home has just saved at least one of the queued changes. */
+    onDelivered?: () => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
         localId: string;
         messageRole?: 'user' | 'agent' | 'event' | 'unknown';
@@ -3020,6 +3027,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     flushMs: Date.now() - now,
                 });
             }
+            if (deliveryTiming.delivered > 0) params.onDelivered?.();
             for (const failed of deadLetteredMutationsPendingDurableCut) {
                 notifyAwaitedDelivery(failed.mutationId,
                     failed.kind === 'session_turn_mutation' && failed.payload.action === 'begin'

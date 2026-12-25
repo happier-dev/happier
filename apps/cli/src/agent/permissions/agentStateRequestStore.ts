@@ -254,7 +254,8 @@ type SessionLike = Readonly<{
     getAgentStateSnapshot?: () => AgentState | null | undefined;
     getMetadataSnapshot?: () => unknown;
     getActiveTurnStartedAtMs?: () => number | null;
-    subscribeToSessionConnectionState?: (listener: (state: Readonly<{ phase: string }>) => void) => () => void;
+    /** Wakes each time the Home may take a write again that it did not take before. */
+    subscribeToHomeSaving?: (listener: () => void) => () => void;
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
     readSessionTurnsProjection?: () => Promise<SessionTurnsProjectionV1 | null>;
@@ -529,7 +530,7 @@ export class AgentStateRequestStore {
         retry: () => void;
         cancel: () => void;
     }>>();
-    private unsubscribePublicationReconnect: (() => void) | null = null;
+    private unsubscribeHomeSaving: (() => void) | null = null;
     private appliedCompletionOwner: AgentStateRequestStore = this;
     private appliedCompletions = new Map<string, RetainedAppliedCompletion>();
     private target: AgentStateRequestPersistenceOwner;
@@ -1036,7 +1037,7 @@ export class AgentStateRequestStore {
         }
     }
 
-    private beginRequestPublication(params: AgentStateRequestPublication, preserveExisting = false, retainUntilReconnect = false): Readonly<{
+    private beginRequestPublication(params: AgentStateRequestPublication, preserveExisting = false, retainUntilHomeSaves = false): Readonly<{
         result: Promise<void> | void;
         notify: () => void;
     }> {
@@ -1156,13 +1157,13 @@ export class AgentStateRequestStore {
             };
             return typeof params.updateState === 'function' ? params.updateState(nextState) : nextState;
         };
-        const result = retainUntilReconnect
-            ? this.publishRequestWithReconnectRetry(params.requestId, entryTemplate, replacedCompletion, updater, notify)
+        const result = retainUntilHomeSaves
+            ? this.publishRequestUntilHomeSaves(params.requestId, entryTemplate, replacedCompletion, updater, notify)
             : target.updateState(updater);
         return { result, notify };
     }
 
-    private publishRequestWithReconnectRetry(requestId: string, request: AgentStateRequestEntry,
+    private publishRequestUntilHomeSaves(requestId: string, request: AgentStateRequestEntry,
         completedBeforePublication: AgentStateCompletedEntry | undefined,
         updater: (state: AgentState, replay: boolean) => AgentState, notify: () => void): Promise<void> | void {
         const target = this.target;
@@ -1173,8 +1174,8 @@ export class AgentStateRequestStore {
             if (this.pendingPublications.get(requestId) !== publication) return;
             this.pendingPublications.delete(requestId);
             if (this.pendingPublications.size === 0) {
-                this.unsubscribePublicationReconnect?.();
-                this.unsubscribePublicationReconnect = null;
+                this.unsubscribeHomeSaving?.();
+                this.unsubscribeHomeSaving = null;
             }
         };
         const attempt = (): Promise<void> | void => {
@@ -1189,7 +1190,7 @@ export class AgentStateRequestStore {
                 notify();
             };
             const failed = (error: unknown) => {
-                logger.infoFile(`${this.logPrefix} Request publication deferred until reconnect`, {
+                logger.infoFile(`${this.logPrefix} Request publication deferred until the Home saves again`, {
                     scopeId: target.scopeId, operation: 'publish_request', error: serializeAxiosErrorForLog(error),
                 });
                 if (error && typeof error === 'object' && 'code' in error && error.code === 'session_archived') retire();
@@ -1207,8 +1208,8 @@ export class AgentStateRequestStore {
         };
         const publication = { request, completedBeforePublication, retry: () => { void attempt(); }, cancel: retire };
         this.pendingPublications.set(requestId, publication);
-        this.unsubscribePublicationReconnect ??= this.session?.subscribeToSessionConnectionState?.(state => {
-            if (state.phase === 'online') for (const pending of this.pendingPublications.values()) pending.retry();
+        this.unsubscribeHomeSaving ??= this.session?.subscribeToHomeSaving?.(() => {
+            for (const pending of this.pendingPublications.values()) pending.retry();
         }) ?? null;
         return attempt();
     }

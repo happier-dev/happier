@@ -157,6 +157,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'bindExecutionRunPendingInput'
         | 'subscribeExecutionRunPendingTarget'
         | 'subscribeToSessionConnectionState'
+        | 'subscribeToHomeSaving'
         | 'listExecutionRunPendingDeliveryStatuses'
         | 'blockExecutionRunPendingDelivery'
         | 'hasPendingProviderInput'

@@ -39,7 +39,7 @@ export function isSavedNativeSessionIdentity(input: Readonly<{
 }
 
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
-  session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'> & Partial<Pick<ApiSessionClient, 'subscribeToSessionConnectionState'>>;
+  session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'> & Partial<Pick<ApiSessionClient, 'subscribeToHomeSaving'>>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
   runtime: Pick<RuntimeTurnOperations, 'readSessionIdentity' | 'describeExternalTranscriptSource' | 'subscribeRuntimeIdentityPublication'>;
   providerSessionMetadataKey?: string | null;
@@ -72,7 +72,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let nativeIdentityPublication: NativeSessionIdentityPublication | null = null;
   // An identity Home could not be reached for is written again on the next connection.
   let writeNativeIdentityAgain: (() => void) | undefined;
-  let unsubscribeConnection: (() => void) | undefined;
+  let unsubscribeHomeSaving: (() => void) | undefined;
   let initialProviderIdentity: Promise<string> | undefined;
   let resolveInitialProviderIdentity: ((providerSessionId: string) => void) | undefined;
   let openingPublicationLifetime: AbortController | undefined;
@@ -167,9 +167,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       lastPublishedNativeIdentity = acknowledgedNativeIdentity;
       if (!homeUnavailable || disposed) return;
       writeNativeIdentityAgain = () => publishProviderSessionId(rawProviderSessionId, rawNativeSessionLogPath);
-      unsubscribeConnection ??= params.session.subscribeToSessionConnectionState?.(state => {
-        if (state.phase === 'online') writeNativeIdentityAgain?.();
-      });
+      unsubscribeHomeSaving ??= params.session.subscribeToHomeSaving?.(() => { writeNativeIdentityAgain?.(); });
     };
     const result = params.sessionState.writeHappierField({
       sessionId: params.session.sessionId,
@@ -284,7 +282,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     disposed = true;
     openingPublicationLifetime?.abort(createNativeSessionIdentityPublicationError('Native Session identity publisher retired'));
     unsubscribeIdentityPublication?.();
-    unsubscribeConnection?.();
+    unsubscribeHomeSaving?.();
   };
   return Object.assign(unsubscribe, {
     observeRuntimeEvent,
