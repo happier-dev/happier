@@ -8,6 +8,7 @@ import {
     type UnsplashMediaSourceErrorV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { INTEGRATIONS_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/integrationsEntries';
+import { UNSPLASH_MEDIA_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { Fastify } from '@/app/api/types';
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
@@ -45,12 +46,14 @@ export function registerUnsplashMediaSourceRoutes(app: Fastify): void {
         createServerFeatureGatePreHandler('happierCloud.builtInContentServices', process.env, unavailable),
     ];
     app.get(UNSPLASH_MEDIA_SOURCE_PATHS_V1.search, {
+        config: { allowAdmittedRemoteMcpAction: UNSPLASH_MEDIA_ACTION_IDS_V1.search },
         preHandler,
         schema: { querystring: UnsplashPhotoSearchInputV1Schema, response: { 200: UnsplashPhotoSearchResponseV1Schema, ...errors } },
     }, (request, reply) => serveHomeMediaSource(request, reply, INTEGRATIONS_SERVER_CONFIG.HAPPIER_UNSPLASH_ACCESS_KEY, unavailable,
         (key, signal) => searchUnsplashPhotos(request.query, key, signal), formatResult));
 
     app.post(UNSPLASH_MEDIA_SOURCE_PATHS_V1.acquire, {
+        config: { allowAdmittedRemoteMcpAction: UNSPLASH_MEDIA_ACTION_IDS_V1.acquire },
         preHandler,
         schema: { body: UnsplashPhotoAcquireInputV1Schema, response: { 200: UnsplashPhotoAcquireResponseV1Schema, ...errors } },
     }, (request, reply) => serveHomeMediaSource(request, reply, INTEGRATIONS_SERVER_CONFIG.HAPPIER_UNSPLASH_ACCESS_KEY, unavailable,

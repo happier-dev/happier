@@ -110,6 +110,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     teamsApp.post(homeDomainActionPathForMethod("teams.members.list", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: true },
         schema: {
             body: TeamMembersListInputV1Schema,
             response: { 200: TeamMembersPageV1Schema, ...TEAM_ERROR_RESPONSES },

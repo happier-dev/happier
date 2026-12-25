@@ -28,6 +28,7 @@ import { admitRequestedSessionEncryptionMode } from '@/app/session/create/prepar
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from './executeAdmittedHomeDomainAction';
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
+import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1944,12 +1945,14 @@ export function registerExternalActionRoutes(
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,
                             actionInput: input.data, principal, surface });
                         execution = !admission.ok
-                            ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
+                            ? { ok: false as const, errorCode: admission.errorCode,
+                                error: admission.errorCode === 'present_user_required' && request.apiTokenPrincipal
+                                    ? API_TOKEN_PRESENT_USER_REFUSAL : admission.errorCode }
                             : read
                                 ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
                                 : homeClearInput
                                     ? await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data, {
-                                        encryptionMode: admission.encryptionMode, signal: lifetime.signal,
+                                        encryptionMode: admission.encryptionMode, namedToken: admission.namedToken, signal: lifetime.signal,
                                     })
                                     : await executeAdmittedWorkflowRunCancelAction(app, request, input.data);
                     }

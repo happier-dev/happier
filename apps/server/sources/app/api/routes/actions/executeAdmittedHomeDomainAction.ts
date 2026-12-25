@@ -46,7 +46,7 @@ export async function executeAdmittedHomeDomainAction(
     request: FastifyRequest,
     actionId: ActionId,
     input: unknown,
-    execution?: Readonly<{ encryptionMode: "plain" | "e2ee"; signal: AbortSignal }>,
+    execution?: Readonly<{ encryptionMode: "plain" | "e2ee"; signal: AbortSignal; namedToken?: boolean }>,
 ): Promise<HomeDomainActionResult | null> {
     if (!isHomeDomainActionIdV1(actionId)) {
         return null;
@@ -100,7 +100,7 @@ export async function executeAdmittedHomeDomainAction(
     const shareKind = actionId === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 ? "create" as const
         : actionId === TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 ? "update" as const : null;
     if (shareKind) {
-        return await executeTeamCredentialShareAtHome(app, request, shareKind, input, execution?.encryptionMode);
+        return await executeTeamCredentialShareAtHome(app, request, shareKind, input, execution);
     }
     let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
     try {
@@ -119,7 +119,7 @@ export async function executeAdmittedHomeDomainAction(
         }
         return { ok: true, result };
     }
-    const effect = await executeBoundHomeDomainAction(app, request, actionId, bound);
+    const effect = await executeBoundHomeDomainAction(app, request, actionId, bound, execution?.namedToken);
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
         return effect;
     }
@@ -152,7 +152,7 @@ async function executeTeamCredentialShareAtHome(
     request: FastifyRequest,
     kind: "create" | "update",
     input: unknown,
-    encryptionMode: "plain" | "e2ee" | undefined,
+    execution: Readonly<{ encryptionMode: "plain" | "e2ee"; namedToken?: boolean }> | undefined,
 ): Promise<HomeDomainActionResult | null> {
     const call = async (homeActionId: HomeDomainActionIdV1, value: unknown): Promise<unknown> => {
         let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
@@ -161,12 +161,12 @@ async function executeTeamCredentialShareAtHome(
         } catch (error) {
             return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
         }
-        const effect = await executeBoundHomeDomainAction(app, request, homeActionId, bound);
+        const effect = await executeBoundHomeDomainAction(app, request, homeActionId, bound, execution?.namedToken);
         if (!effect) throw new HomeShareCallEnded(null);
         return effect.ok ? effect.result : effect;
     };
     const host = {
-        openRecord: async () => ({ mode: encryptionMode === "plain" ? "plain" as const : "no_record" as const }),
+        openRecord: async () => ({ mode: execution?.encryptionMode === "plain" ? "plain" as const : "no_record" as const }),
         readResource: async (resourceId: string) => {
             const resource = await call(TEAM_CREDENTIAL_GET_ACTION_ID_V1, { resourceId });
             const failure = readActionFailureEnvelope(resource);
@@ -216,6 +216,7 @@ async function executeBoundHomeDomainAction(
     request: FastifyRequest,
     actionId: ActionId,
     bound: Readonly<{ method: string; path: string; body: unknown | undefined }>,
+    namedToken?: boolean,
 ): Promise<HomeDomainActionResult | null> {
     const injected = await runWithAdmittedInternalMcpDispatch(
         {
@@ -223,6 +224,7 @@ async function executeBoundHomeDomainAction(
             sourceRequest: request,
             targetMethod: bound.method,
             targetUrl: bound.path,
+            namedToken,
         },
         (internalHeaders) => app.inject({
             method: bound.method as "GET" | "POST" | "PUT" | "DELETE" | "PATCH",

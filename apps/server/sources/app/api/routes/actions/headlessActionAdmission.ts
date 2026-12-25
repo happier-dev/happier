@@ -1,5 +1,5 @@
 import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
-import { resolveActionApprovalRouting } from "@happier-dev/protocol/actions/actionApprovalPolicy";
+import { readPersonsYesV1, resolveActionApprovalRouting } from "@happier-dev/protocol/actions/actionApprovalPolicy";
 import { getActionSpec, type ActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { resolveCredentialActionAdmissionV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { resolveActionSurfaceAvailability } from "@happier-dev/protocol/actions/actionSurfaceAvailability";
@@ -82,5 +82,6 @@ export async function admitHeadlessAction(input: Readonly<{
         } as const;
     }
 
-    return { ok: true, context, encryptionMode: encryption.mode } as const;
+    return { ok: true, context, encryptionMode: encryption.mode,
+        namedToken: readPersonsYesV1(context, actionId, actionInput) === "named_token" } as const;
 }

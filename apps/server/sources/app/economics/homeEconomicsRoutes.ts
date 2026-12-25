@@ -56,7 +56,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsPeriodInputV1Schema,
             response: { 200: HomeEconomicsPeriodV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -70,7 +70,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsOverviewInputV1Schema,
             response: { 200: HomeEconomicsOverviewV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -83,7 +83,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsAnalysisInputV1Schema, response: { 200: HomeEconomicsAnalysisV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -97,7 +97,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsCsvInputV1Schema,
             response: { 200: HomeEconomicsCsvV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -114,7 +114,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsRatesReadInputV1Schema,
             response: { 200: HomeEconomicsRatesV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
         const outcome = await readEconomicsInSnapshot(request, tx => readOperatorCostRateHistoryInTx(tx));
@@ -137,7 +137,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsFixedCostsReadInputV1Schema, response: { 200: HomeEconomicsFixedCostsV1Schema, ...responses } },
-        config,
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
         const outcome = await readEconomicsInSnapshot(request, tx => readOperatorFixedCostsInTx(tx, request.body.monthKey));

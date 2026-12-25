@@ -166,12 +166,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
     const hostFailures: string[] = [];
     const diagnosticCodes: string[] = [];
     let bearer: Readonly<{ authorization: string }>;
+    let fullBearer: Readonly<{ authorization: string }>;
 
-    const issue = async (ids: ActionId[]) => {
+    const issue = async (ids?: ActionId[]) => {
         const tokenId = randomUUID();
         const token = await auth.createApiToken({
             accountId, tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Scoped Home reads'),
-            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } },
+            grant: ids ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } } : API_TOKEN_FULL_GRANT_V1,
         });
         return { authorization: `Bearer ${token.token}` };
     };
@@ -203,6 +204,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
+        fullBearer = await issue();
         const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         server.setSerializerCompiler(serializerCompiler);
         server.setValidatorCompiler(validatorCompiler);
@@ -267,7 +269,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const response = await direct(actionId, input);
         expect(response.statusCode, response.body).toBe(403);
         expect(response.json()).toEqual({ error: 'present_user_required' });
-        await expect(mcp(actionId, input)).resolves.toMatchObject({ errorCode: 'present_user_required' });
+        await expect(mcp(actionId, input, fullBearer)).resolves.toMatchObject({ errorCode: 'present_user_required' });
     });
 
     it.each(['plain', 'e2ee'] as const)('returns a typed Account custody refusal for a %s Temporary Computer preview', async mode => {
@@ -743,9 +745,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     it.each([...casesWithStrictRefusals, ...otherReads])('returns the native Home refusal through external HTTP for $actionId', async ({ actionId, input }) => {
-        const external = await invoke(actionId, input);
+        const external = await invoke(actionId, input, fullBearer);
         expect(external.statusCode, external.body).toBe(200);
         expect(external.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
+    });
+
+    it.each([casesWithStrictRefusals[0], ...otherReads])('leaves $actionId to its own Home role check for a token that names it', async ({ actionId, input }) => {
+        const external = await invoke(actionId, input);
+        expect(external.json(), external.body).toMatchObject({ execution: { ok: false, errorCode: 'home_governance_forbidden' } });
+        await expect(mcp(actionId, input)).resolves.toMatchObject({ errorCode: 'home_governance_forbidden' });
     });
 
     it.each([
@@ -1717,24 +1725,25 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await expect(mcp(actionId, {}, grant)).resolves.toEqual(result);
     });
 
-    it('does not admit a PAT raw event export through the same native endpoint', async () => {
+    it('takes a raw event export to its own check for a token that names it, and not for a full token', async () => {
         const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
-        const grant = await issue([actionId]);
+        const named = await issue([actionId]);
         const { serverId, environmentId, since, until } = analyticsCase.input.input;
         const input = { operation: 'export', input: {
             serverId, environmentId, since, until, limit: 1,
         } };
-        const response = await invoke(actionId, input, grant);
+        const response = await invoke(actionId, input, fullBearer);
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ execution: {
             ok: false, errorCode: 'present_user_required',
             error: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
         } });
-        // The token names the export, so no approval question comes first and both ways in give the same refusal.
-        await expect(mcp(actionId, input, grant)).resolves.toMatchObject({
-            errorCode: 'present_user_required',
-            message: expect.stringContaining('signed-in Happier app'),
-        });
+        // A full token first meets the approval question, which an encrypted Account can only answer on a computer.
+        await expect(mcp(actionId, input, fullBearer)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
+        // This Home has no analytics store, so the export's own handler answers.
+        const reached = await invoke(actionId, input, named);
+        expect(reached.json(), reached.body).toMatchObject({ execution: { ok: false, errorCode: 'hosted_analytics_not_configured' } });
+        await expect(mcp(actionId, input, named)).resolves.toMatchObject({ errorCode: 'hosted_analytics_not_configured' });
     });
 
     it('requests approval by default for raw event export on external MCP', async () => {

@@ -27,6 +27,7 @@ function parsePost(value: unknown): CloudScheduledSocialPost | null {
 export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
     const { get, list } = SOCIAL_SCHEDULED_POST_ACTION_V1;
     app.get(SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[list].path, {
+        config: { allowAdmittedRemoteMcpAction: list },
         preHandler: app.authenticate,
         schema: { querystring: listQuery.partial(), response: { 200: SocialScheduledPostActionOutputSchemasV1[list] } },
     }, async request => createHostedGrowthStore(request.userId).listScheduledSocialPostMetadata({
@@ -34,6 +35,7 @@ export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
     }));
 
     app.get(SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[get].path, {
+        config: { allowAdmittedRemoteMcpAction: get },
         preHandler: app.authenticate,
         schema: { params: postParams, response: { 200: SocialScheduledPostActionOutputSchemasV1[get] } },
     }, async request => {

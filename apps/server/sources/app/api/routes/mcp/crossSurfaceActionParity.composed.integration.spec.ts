@@ -1171,7 +1171,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
-    it("runs an API token's Account Actions on the Home without a computer, as the token's own person", async () => {
+    it("runs the Account Actions a token names on the Home without a computer, and none of them for a full token", async () => {
         vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED", "1");
         vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME", "1");
         const allowed = ["account.name.set", "account.username.set", "account.avatar.remove", "friends.add"] as const;
@@ -1182,7 +1182,10 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             } } }) } });
         const friend = await db.account.create({ data: { encryptionMode: "plain", username: `friend-${crypto.randomUUID().slice(0, 8)}` } });
         const { token } = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Account Actions") });
+            label: await preparePlainAccountApiTokenLabel(account.id, "Account Actions"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [...allowed] } }) });
+        const full = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Full access") });
         const headers = { authorization: `Bearer ${token}` };
         const app = createComposedParityApp();
         enableSchemaValidation(app);
@@ -1196,6 +1199,15 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             select: { name: true, username: true, avatar: true } });
         try {
             const username = `person-${crypto.randomUUID().slice(0, 8)}`;
+            const untouched = await readAccount();
+            for (const [actionId, input] of [["account.name.set", { name: "After" }], ["account.username.set", { username }],
+                ["account.avatar.remove", {}], ["friends.add", { uid: friend.id }]] as const) {
+                expect(await callMcpAction(app, full.token, actionId, input), actionId)
+                    .toMatchObject({ failed: true, body: { errorCode: "present_user_required" } });
+            }
+            expect(await readAccount()).toEqual(untouched);
+            expect(await db.userRelationship.count({ where: { fromUserId: account.id } })).toBe(0);
+
             expect(await call("account.name.set", { name: "After" })).toMatchObject({ failed: false });
             expect(await call("account.username.set", { username })).toMatchObject({ failed: false });
             expect(await call("account.avatar.remove", {})).toMatchObject({ failed: false });
@@ -1203,9 +1215,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             expect(await readAccount()).toEqual({ name: "After", username, avatar: null });
             expect(await db.userRelationship.count({ where: { fromUserId: account.id, toUserId: friend.id } })).toBe(1);
 
-            // The person's own choice still comes first, and the bare token still can't use the route.
-            await db.account.update({ where: { id: account.id }, data: { settings: null } });
-            expect(await call("account.name.set", { name: "Unasked" })).toMatchObject({ body: { errorCode: "approval_required" } });
+            // The bare token still can't use the route.
             const direct = await app.inject({ method: "POST", url: "/v1/account/profile", headers, payload: { name: "Unasked" } });
             expect([direct.statusCode, direct.json()]).toEqual([403, { error: "present_user_required" }]);
             expect(await readAccount()).toMatchObject({ name: "After" });
@@ -1235,7 +1245,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
-    it("keeps the Actions only a signed-in person may run closed to a token without a computer, also when they need no approval", async () => {
+    it("keeps the Actions only a signed-in person may run closed to a token without a computer, also when it names them", async () => {
         const machineId = crypto.randomUUID();
         const secret = { resourceId: "closed-secret", displayName: "Closed secret", kind: "token", accountGrants: [], teamGrants: [], groupGrants: [],
             encryptionMode: "plain", storedContent: { t: "plain", v: { v: 1, name: "Closed secret", kind: "token", value: "fixture" } } };
@@ -1264,7 +1274,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             } } }) } });
         await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}" } });
         const { token } = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
-            label: await preparePlainAccountApiTokenLabel(account.id, "Closed Actions") });
+            label: await preparePlainAccountApiTokenLabel(account.id, "Closed Actions"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: closed.map(([id]) => id) } }) });
         const app = createComposedParityApp(createExternalActionDaemonDispatcher({ io: new Server() }));
         registerSavedSecretResourceRoutes(app);
         registerMachineMaintenanceRoutes(app);

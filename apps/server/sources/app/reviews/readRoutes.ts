@@ -109,7 +109,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('reviews.list', 'POST'), {
-        config: { allowApiToken: true },
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'reviews.list' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewListRequestV1Schema, response: { 200: ReviewListResponseV1Schema, ...errorResponses } },
@@ -123,7 +123,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('review.get', 'POST'), {
-        config: { allowApiToken: true },
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'review.get' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
@@ -148,7 +148,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('review.history.list', 'POST'), {
-        config: { allowApiToken: true },
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'review.history.list' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewHistoryRequestV1Schema, response: { 200: ReviewHistoryResponseV1Schema, ...errorResponses } },

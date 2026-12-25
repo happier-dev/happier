@@ -134,6 +134,8 @@ export type AdmittedInternalMcpDispatchContext = Readonly<{
     sourceRequest: FastifyRequest;
     targetMethod: string;
     targetUrl: string;
+    /** Decided where the Home admitted the Action: the caller's token names it, which is the person's own yes. */
+    namedToken?: boolean;
 }>;
 
 const INTERNAL_MCP_DISPATCH_HEADER = `x-happier-internal-mcp-${randomBytes(8).toString("hex")}`;
@@ -227,13 +229,21 @@ export function enableAuthentication(app: Fastify) {
                 request.authTokenLegacy = source.authTokenLegacy;
                 request.authTokenAuthenticationEvidence = source.authTokenAuthenticationEvidence;
             }
-            // The Home admitted this one Action (grant, person's choice and approval) before it dispatched, and
-            // bound it to the Action's own route. So every Account Action is accepted here, for each kind of
-            // caller alike. The route still applies its own person and role checks.
+            const routeOptionsWithInternalMcp = {
+                ...request.routeOptions,
+                config: {
+                    ...request.routeOptions?.config,
+                    allowOAuthMcpToken: true as const,
+                },
+            };
+            const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
+            // A token that names the Action is accepted at that Action's own route. A wider token needs the route's own word.
+            const routeAcceptsAction = allowedAction === true || allowedAction === internalMcpDispatch.actionId
+                || internalMcpDispatch.namedToken === true;
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
-                externalActionExecutionAuthorized: true,
-                routeOptions: request.routeOptions,
+                externalActionExecutionAuthorized: routeAcceptsAction,
+                routeOptions: routeOptionsWithInternalMcp,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
                     ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
@@ -241,7 +251,9 @@ export function enableAuthentication(app: Fastify) {
                         ?? PRESENT_USER_REQUIRED_ERROR;
                 return sendAuthenticationForbidden(reply, { error });
             }
-            request.admittedInternalActionId = internalMcpDispatch.actionId;
+            if (routeAcceptsAction) {
+                request.admittedInternalActionId = internalMcpDispatch.actionId;
+            }
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
         }

@@ -6,7 +6,7 @@ import {
     encodeV2SessionListCursorV1,
     V2SessionRecordSchema,
 } from '@happier-dev/protocol';
-import { SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import {
@@ -513,6 +513,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: {
             apiTokenSessionAction: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
+            allowAdmittedRemoteMcpAction: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
         },
         schema: {
@@ -553,6 +554,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'sessions.list'),
+            allowAdmittedRemoteMcpAction: SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1,
         },
         schema: {
             response: {

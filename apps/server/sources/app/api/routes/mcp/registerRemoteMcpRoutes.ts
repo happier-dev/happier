@@ -557,7 +557,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             request,
             actionId,
             admittedInput,
-            { encryptionMode: admission.encryptionMode, signal },
+            { encryptionMode: admission.encryptionMode, namedToken: admission.namedToken, signal },
         );
         if (result) {
             if (result.ok) return formatMcpToolSuccess(result.result);
