@@ -2279,7 +2279,7 @@ async function prepareOriginalAccountAction(
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           preparedFinalSessionId: sessionId,
-          metadata: buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, connectedServices: startConnectedServices, directory: sessionSpawnAdmission.directory }), agentState: null,
+          metadata: buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory }), agentState: null,
           writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });
