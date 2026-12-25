@@ -224,7 +224,8 @@ describe('workflow Action refusal classification', () => {
       Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details })) } as unknown as ActionExecutorDeps);
     await expect(actions.execute('workflow.definition.get', { definitionId }, { surface: 'ui' }))
       .resolves.toEqual({ ok: false, errorCode: 'target_unavailable', error: expect.stringMatching(/machine or agent.*available/i), details,
-        failureCause: { phase: 'workflow.definition.get', errorClass: 'Error', errorCode: null, httpStatus: null } });
+        // An operation record keeps only the cause, so the reason has to be in it as well.
+        failureCause: { phase: 'workflow.definition.get', errorClass: 'Error', errorCode: null, httpStatus: null, nativeErrorReason: 'agent_probe_failed' } });
     expect(normalizeWorkflowActionThrownError(Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' })))
       .toMatchObject({ errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' } });
   });

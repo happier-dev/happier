@@ -6,7 +6,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -113,12 +113,16 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   // Codeless failures still identify their class and failing boundary. In
   // particular, an internal schema failure must not lose that cause merely
   // because it has no native code or HTTP response.
-  const causeFields = { failureCause: sourceTurnReason === undefined ? projectedCause : {
+  // An operation record keeps the cause but not these details, so the cause names the reason too.
+  const targetReason = sourceCause === undefined && code === 'target_unavailable'
+    ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(details).data?.reason : undefined;
+  const nativeErrorReason = sourceTurnReason ?? targetReason;
+  const causeFields = { failureCause: nativeErrorReason === undefined ? projectedCause : {
     phase: projectedCause.phase,
     errorClass: projectedCause.errorClass,
     errorCode: projectedCause.errorCode,
     httpStatus: projectedCause.httpStatus,
-    nativeErrorReason: sourceTurnReason,
+    nativeErrorReason,
   } };
   const failure = WorkflowActionFailureV1Schema.safeParse({
     ok: false,
