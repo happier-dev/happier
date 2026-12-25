@@ -53,7 +53,7 @@ import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import type { IssueMcpTestRequestAuth, McpTestRequestAuthAttachment } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
-import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
+import { canPreviewInstalledMachineEnvironmentForHost, resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
@@ -265,12 +265,17 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         sessionRequesterHomeServerIdentityId: bootstrap.homeServerIdentityId,
         sessionCustodianAccountId: context?.machineAdmission?.custodianAccountId } : {}) });
     await assertMachineMcpCurrent(context);
+    // Manage runs this Machine; the custodian's Account, its servers and its secrets stay the custodian's.
+    const isCustodian = canPreviewInstalledMachineEnvironmentForHost(identity, (context?.machineAdmission
+      ?? context?.admittedHostWorkflowRequester ?? context?.localActionContext?.admittedHostWorkflowRequester
+      ?? context?.callerInputAuthorization?.binding)?.custodianAccountId);
     // Effects reuse the exact original receiving admission, not a new identity
     // selection or a snapshot retained across preparation awaits.
-    return { identity, hostHomeServerIdentityId, assertCurrent: () => assertMachineMcpCurrent(context) };
+    return { identity, isCustodian, hostHomeServerIdentityId, assertCurrent: () => assertMachineMcpCurrent(context) };
   };
   const requireCustodianMcpSource = async (context?: RpcHandlerContext) => {
     const source = await captureMcpSource(context);
+    if (!source.isCustodian) return refuseMcpExecutionSource('requester_authority_unavailable');
     await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity });
     return source.assertCurrent;
   };
@@ -318,7 +323,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
       const source = await captureMcpSource(context);
       let requesterOperation: RequesterMcpTestOperation | undefined;
       let isolationSnapshot: HostAgentIsolationLaunchSnapshot | undefined;
-      if (isHostRequesterUnrestrictedOwner(source.identity)) {
+      if (source.isCustodian) {
         await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity });
       } else {
         isolationSnapshot = params.deps?.agentIsolation?.read();
@@ -326,7 +331,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           return refuseMcpExecutionSource('requester_authority_unavailable');
         requesterOperation = await prepareRequesterTest({ ingress: context,
           isolationSnapshot,
-          requesterIdentity: { ...source.identity, homeServerIdentityId: source.hostHomeServerIdentityId } });
+          requesterIdentity: { ...resolveHostRequesterAgentExecutionIdentity(source.identity), homeServerIdentityId: source.hostHomeServerIdentityId } });
       }
       const assertCurrent = async () => { await source.assertCurrent(); await requesterOperation?.assertCurrent(); };
       const finishCleanup = async (cleanup: () => void | Promise<void>) => {

@@ -233,18 +233,17 @@ describe('Machine MCP catalog admission', () => {
   afterEach(() => { childBoundary.observe = undefined; resetInMemoryAccountSettingsContextForTests(); sourceEnvironment.restore(); });
 
   it('refuses a member before selecting the distinct custodian catalog or probe environment', async () => {
-    const manager = register({ requester: 'member', requesterRole: 'manage' });
-    await expect(manager.rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST,
-      { t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row' }))
-      .resolves.toMatchObject({ ok: true, toolCount: 1 });
-    vi.mocked(axios.get).mockClear();
-    const owner = register({ requester: 'member' });
-    await expect(owner.rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST,
-      { t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row' }))
-      .rejects.toMatchObject({ code: 'agent_isolation_unavailable', retryable: false });
-    expect(owner.readCredentialReads()).toBe(0);
-    expect(vi.mocked(axios.get)).not.toHaveBeenCalled();
-    expect(owner.probe).not.toHaveBeenCalled();
+    // Manage runs this Machine; it never opens the custodian's Account.
+    for (const requesterRole of [undefined, 'manage'] as const) {
+      vi.mocked(axios.get).mockClear();
+      const owner = register({ requester: 'member', ...(requesterRole ? { requesterRole } : {}) });
+      await expect(owner.rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST,
+        { t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row' }))
+        .rejects.toMatchObject({ code: 'agent_isolation_unavailable', retryable: false });
+      expect(owner.readCredentialReads()).toBe(0);
+      expect(vi.mocked(axios.get)).not.toHaveBeenCalled();
+      expect(owner.probe).not.toHaveBeenCalled();
+    }
   });
 
   it('does not substitute a fixture or ambient Home when the held Machine origin is unavailable', async () => {
