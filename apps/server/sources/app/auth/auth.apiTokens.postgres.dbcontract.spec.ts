@@ -167,7 +167,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
 
             expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(1);
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
-                .toEqual({ seq: 1 });
+                // The writer's change and the new key's own, which other devices show.
+                .toEqual({ seq: 2 });
         });
 
         it("mints a child without conflicting with a concurrent Account cursor writer", async () => {
@@ -232,7 +233,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
             expect(await db.accountApiToken.findUnique({ where: { id: childTokenId } }))
                 .toMatchObject({ accountId: account.id, parentTokenId: parent.tokenId });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
-                .toEqual({ seq: 1 });
+                // The parent key's change and the writer's. A child key isn't listed, so it publishes none.
+                .toEqual({ seq: 2 });
         });
 
         it("leaves no child with the old rules when a profile change overlaps its mint", async () => {
