@@ -590,10 +590,24 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     await expect(crawl).resolves.toMatchObject({ state: 'succeeded' });
     await expect(moveResult)
         .resolves.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
-    expect(await placementService.read(site.id)).toMatchObject({ placement: cloud });
+    const portable = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    const reopen = async () => {
+        const status = await host.invokeAction(SEO_ACTION_IDS.sitePlacement, { siteId: site.id }, portable);
+        return status as { placement: { revision: number; placement: typeof machine | typeof cloud }; rebindPending: boolean };
+    };
+    const committed = await placementService.read(site.id);
+    expect(committed).toMatchObject({ placement: cloud });
+    expect(triggers.size).toBe(0);
+    const reopened = await reopen();
+    expect(reopened).toEqual({ placement: committed, rebindPending: true });
     fail.dailyTrigger = false;
-    const result = await action('sites/move', { siteId: site.id, destination: cloud });
-    expect(result).toMatchObject({ placement: cloud });
+    const result = await action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: null });
+    expect(result).toMatchObject(committed!);
+    expect(await reopen()).toEqual({ placement: committed, rebindPending: false });
+    expect([...triggers.values()]).toEqual([expect.objectContaining({
+        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }),
+    })]);
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: null })).resolves.toMatchObject(committed!);
     expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
         value: expect.objectContaining({ table: 'search_daily' }) })]));
     expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
@@ -601,7 +615,6 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     await expect(host.invokeAction('gsc/report', { siteId: site.id },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
         .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
-    const portable = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
     await expect(host.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id }, portable))
         .resolves.toMatchObject({ items: [{ terms: [{ keyword: 'discoverable documentation', targetUrl: 'https://move.example/' }] }] });
     await expect(host.invokeAction(SEO_ACTION_IDS.audit, { siteId: site.id }, portable)).resolves.toMatchObject({
@@ -1496,6 +1509,15 @@ it.each([
     expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'present_user')).toBe(!pressDecides);
     expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'account_automation')).toBe(true);
     expect(pluginActionRequiresPresentUserIntent(action, 'agent', {}, 'account_automation')).toBe(true);
+});
+
+it('uses the existing Site Move consent only to finish rebinding from the present user UI', () => {
+    const declaration = plugin.manifest.contributes.actions.find(action => action.id === SEO_ACTION_IDS.siteMove)!;
+    const recovery = { siteId: 'site-1', destination: null };
+    expect(pluginActionRequiresPresentUserIntent(declaration, 'ui', recovery, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(declaration, 'ui', recovery, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(declaration, 'ui', { ...recovery, destination: { kind: 'cloud' } },
+        'present_user')).toBe(true);
 });
 
 it.each([

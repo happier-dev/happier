@@ -213,6 +213,21 @@ export type TriggerKind = 'deploy' | 'daily';
 export const triggerKinds: readonly TriggerKind[] = ['deploy', 'daily'];
 type TriggerRef = ReturnType<typeof triggerRef.parse>;
 export type SiteTriggers = Partial<Record<TriggerKind, TriggerRef>>;
+
+export function wantsTrigger(site: Site, kind: TriggerKind) {
+    return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
+}
+
+export function matchesSiteTriggerPlacement(site: Site, kind: TriggerKind, ref: TriggerRef | undefined,
+    placementKind: 'cloud' | 'machine'): boolean {
+    if (!wantsTrigger(site, kind)) return ref === undefined;
+    return ref !== undefined && (ref.placementKind ?? 'machine') === placementKind;
+}
+
+export function siteTriggersNeedRebinding(site: Site, placementKind: 'cloud' | 'machine'): boolean {
+    return triggerKinds.some(kind => !matchesSiteTriggerPlacement(site, kind, site.workflowTriggers?.[kind], placementKind));
+}
+
 export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): boolean {
     return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
 }

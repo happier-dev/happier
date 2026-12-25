@@ -7,6 +7,7 @@ import { SeoLabStartBody, SeoSpeedTab, type SeoSpeedTabProps } from './Speed.js'
 import { SeoSearchSources, SeoUrlInspection } from './Crawl.js';
 import { SeoSiteMoveSurface } from './SiteMove.js';
 import type { Site } from '../sites.js';
+import { SEO_ACTION_IDS } from '../seoActionIds.js';
 import { SeoKeywordLibrary } from './Keywords.js';
 import { SeoReferrals, type SeoReferralColumn } from './Referrals.js';
 import { SeoLearning, teamSeatLine } from './Learning.js';
@@ -555,6 +556,30 @@ describe('Learning and Always-On', () => {
     await mounted.pressByName('Move to Happier Cloud');
     expect(calls).toEqual(['sites/placement', 'sites/move']);
     expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
+  });
+
+  it.each([false, true])('resumes unfinished Site Move rebinding after reopening (first recovery fails: %s)', async (failsOnce) => {
+    const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
+    const cloud = { kind: 'cloud' };
+    const inputs: unknown[] = [];
+    mounted = await mountSeo(() => <SeoSiteMoveSurface site={site} machineName="dev-box-2"
+      onClose={() => undefined} />, { executeAction: ({ action, input }) => {
+      if (action.localId === SEO_ACTION_IDS.sitePlacement) return { placement: { revision: 3, placement: cloud },
+        rebindPending: true };
+      inputs.push(input);
+      if (failsOnce && inputs.length === 1) throw new PluginError({ code: 'seo_history_machine_unavailable' });
+      return { placement: cloud };
+    } });
+    await act(async () => {});
+    expect(mounted.text()).not.toContain('Move to dev-box-2');
+    const recovery = { siteId: site.id, destination: null };
+    expect(inputs).toEqual([recovery]);
+    if (failsOnce) {
+      await mounted.pressByName('Retry');
+      expect(inputs).toEqual([recovery, recovery]);
+    }
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
+    expect(mounted.byTestId('seo-site-move-primary')).toBeNull();
   });
 
   it('keeps the site in place when the person declines first-use Cloud Terms', async () => {

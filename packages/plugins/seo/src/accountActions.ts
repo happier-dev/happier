@@ -148,6 +148,7 @@ const actions = {
         run: listSites },
     [ids.siteMove]: { ...global, title: { key: 'bundledPlugins.seo.text.moveAnSeoSite', fallback: 'Move an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true,
         execution,
+        confirmationWhen: { presentUserUi: { op: 'not' as const, predicate: { op: 'eq' as const, path: 'destination', value: null } } },
         confirmation: { title: { key: 'bundledPlugins.seo.text.moveSeoSite', fallback: 'Move SEO site' }, body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' } },
         cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
         inputSchema: moveSiteInput, run: moveSite },

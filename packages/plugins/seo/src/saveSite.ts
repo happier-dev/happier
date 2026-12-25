@@ -6,15 +6,12 @@ import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1,
     PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { hasSiteTriggerWork, httpUrl, mutateHistory, readHistoryPlacement, readSite, removeTrigger, saveSiteInput, siteCollection, SITE_PAGE_LIMIT,
-    triggerKinds, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+import { hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
+    removeTrigger, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, triggerKinds, wantsTrigger,
+    type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 
 type AddTrigger = Exclude<PluginActionInputById['workflow.trigger.add'], { observationOnly: unknown }>;
-
-function wantsTrigger(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
-}
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
     return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey),
@@ -154,7 +151,8 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const refs: SiteTriggers = { ...old?.workflowTriggers };
     const placement = hasSiteTriggerWork(site, refs)
         ? (await readHistoryPlacement(site.id, context)).placement : null;
-    const cloud = placement?.placement.kind === 'cloud';
+    const placementKind = placement?.placement.kind === 'cloud' ? 'cloud' : 'machine';
+    const cloud = placementKind === 'cloud';
     const store = siteCollection(context);
     const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },
         { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
@@ -162,9 +160,9 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     try {
         const removals = triggerKinds.filter((kind) => {
             const ref = refs[kind];
-            return Boolean(ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old && triggerProject(old), project)
-                || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud))
-                || (ref.placementKind ?? 'machine') !== (cloud ? 'cloud' : 'machine')));
+            return Boolean(ref && (!matchesSiteTriggerPlacement(site, kind, ref, placementKind)
+                || !isDeepStrictEqual(old && triggerProject(old), project)
+                || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud))));
         });
         const settledRemovals = await Promise.allSettled(removals.map(async (kind) => {
             await removeTrigger(refs[kind]!, context);
