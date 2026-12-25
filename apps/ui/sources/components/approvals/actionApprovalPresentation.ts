@@ -356,7 +356,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
     if (settingsReview) {
         const title = t(settingsReview.titleKey);
-        const consequence = settingsReview.summaryKey ? t(settingsReview.summaryKey) : settingsReview.summary;
+        const consequence = t(settingsReview.summaryKey);
         const notice = readRecord(input.preview).accountEncryptionNotice;
         const limit = notice === ROTATED_E2EE_REENABLE_UNAVAILABLE ? t('settingsAccount.rotatedE2eeReenableUnavailable')
             : notice === ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE ? t('settingsAccount.encryptionStaysOnHere') : null;

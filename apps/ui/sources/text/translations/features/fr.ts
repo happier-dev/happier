@@ -3505,6 +3505,7 @@ const fr: Copy = {
     recoverAutomationTemplatesComplete: 'Déclencheurs récupérés. L’ancienne clé reste sur cet appareil jusqu’à ce que tu décides de l’oublier.',
     recoverAutomationTemplatesRetained: 'Récupération vérifiée. Certains déclencheurs restent chiffrés, verrouillés ou modifiés. L’ancienne clé reste sur cet appareil.',
     turnOffEncryption: 'Désactiver le chiffrement',
+    turnOffEncryptionSummary: "Sans chiffrement de bout en bout, ce Home peut lire le contenu de ton compte et les éléments qui t’appartiennent. Cela comprend les commentaires et les revues que d’autres personnes y ont écrits, même celles qui n’y ont plus accès.",
     forgetEncryptionKey: 'Oublier l’ancienne clé de chiffrement',
     forgetEncryptionKeyDescription: 'Les anciennes sessions chiffrées deviennent verrouillées sur cet appareil.',
     forgetEncryptionKeyAction: 'Oublier',

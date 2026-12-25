@@ -77,6 +77,7 @@ import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_R
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { t } from '@/text';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -743,10 +744,7 @@ describe('Account encryption historical material custody', () => {
             // The canonical Modal boundary receives the actual mounted review's header.
             const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome;
             const disclosure = chrome && 'subtitle' in chrome ? chrome.subtitle : null;
-            expect(disclosure).toMatch(/Home.*read/i);
-            expect(disclosure).toMatch(/Artifacts.*own/i);
-            expect(disclosure).toMatch(/Review comments.*event details.*verdict.*collaborators/i);
-            expect(disclosure).toMatch(/after.*access.*removed/i);
+            expect(disclosure).toBe(t('settingsAccount.turnOffEncryptionSummary'));
             expect(h.migrations).toEqual([]);
         };
         try {

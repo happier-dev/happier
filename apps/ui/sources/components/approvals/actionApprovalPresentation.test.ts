@@ -4,6 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
+import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
@@ -272,6 +273,8 @@ describe('the shared Action approval presentation owner', () => {
         const confirmation = presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs });
         expect(confirmation).toMatchObject({ title: name, confirmLabel: name });
         expect(confirmation.summary).toBeTruthy();
+        // The consequence is read in the person's own language, not in the agent summary's English.
+        expect(confirmation.summary === readAccountEncryptionConversionApprovalCopyV1(actionArgs)?.summary).toBe(language === 'en');
         // A retained request says the same name and keeps its approval verb.
         expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs }))
             .toMatchObject({ title: name, confirmLabel: t('approvals.approve') });

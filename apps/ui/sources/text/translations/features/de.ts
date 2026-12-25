@@ -3482,6 +3482,7 @@ const de: Copy = {
     recoverAutomationTemplatesComplete: 'Ältere Auslöser wiederhergestellt. Der alte Schlüssel bleibt auf diesem Gerät, bis du ihn vergisst.',
     recoverAutomationTemplatesRetained: 'Wiederherstellung geprüft. Einige Auslöser bleiben verschlüsselt, gesperrt oder geändert. Der alte Schlüssel bleibt auf diesem Gerät.',
     turnOffEncryption: 'Verschlüsselung deaktivieren',
+    turnOffEncryptionSummary: "Ohne Ende-zu-Ende-Verschlüsselung kann dieses Home deine Kontoinhalte und die Elemente lesen, die dir gehören. Dazu gehören auch Kommentare und Reviews, die andere dazu geschrieben haben, selbst wenn sie keinen Zugriff mehr haben.",
     forgetEncryptionKey: 'Den alten Verschlüsselungsschlüssel vergessen',
     forgetEncryptionKeyDescription: 'Ältere verschlüsselte Sessions werden auf diesem Gerät gesperrt.',
     forgetEncryptionKeyAction: 'Vergessen',

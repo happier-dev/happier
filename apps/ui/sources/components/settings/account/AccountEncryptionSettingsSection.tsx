@@ -513,7 +513,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                     title={t('settingsAccount.forgetEncryptionKey')}
                                     subtitle={t('settingsAccount.forgetEncryptionKeyDescription')}
                                     showChevron={false}
-                                    accessoryLayout="stacked"
                                     rightElement={<RoundButton testID="settings-account-encryption-forget-key"
                                         title={t('settingsAccount.forgetEncryptionKeyAction')} display="destructive" size="small"
                                         disabled={accountEncryptionModeLoading || accountEncryptionModeSaving}

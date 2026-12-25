@@ -15,7 +15,7 @@ describe('Account encryption conversion approval copy', () => {
     const off = readAccountEncryptionConversionApprovalCopyV1(convert('plain'));
     expect(on?.titleKey).toBe('settingsAccount.enableEncryptionConfirmTitle');
     expect(off?.titleKey).toBe('settingsAccount.turnOffEncryption');
-    expect(off?.summary).toContain('Turn off end-to-end encryption');
+    expect(off?.summary).not.toBe(on?.summary);
     expect(describeSettingsDeclarationApprovalSummaryV1('settings.invoke', convert('plain'))).toBe(off?.summary);
     expect(describeSettingsDeclarationApprovalSummaryV1('settings.invoke', convert('e2ee'))).toBe(on?.summary);
   });

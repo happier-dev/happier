@@ -3364,6 +3364,7 @@ const es: Copy = {
     recoverAutomationTemplatesComplete: 'Disparadores recuperados. La clave anterior permanece en este dispositivo hasta que decidas olvidarla.',
     recoverAutomationTemplatesRetained: 'Recuperación comprobada. Algunos disparadores siguen cifrados, bloqueados o modificados. La clave anterior permanece en este dispositivo.',
     turnOffEncryption: 'Desactivar el cifrado',
+    turnOffEncryptionSummary: "Sin cifrado de extremo a extremo, este Home puede leer el contenido de tu cuenta y los elementos que te pertenecen. Eso incluye los comentarios y las revisiones que otras personas escribieron en ellos, incluso las que ya no tienen acceso.",
     forgetEncryptionKey: 'Olvidar la clave de cifrado anterior',
     forgetEncryptionKeyDescription: 'Las sesiones cifradas anteriores se bloquean en este dispositivo.',
     forgetEncryptionKeyAction: 'Olvidar',

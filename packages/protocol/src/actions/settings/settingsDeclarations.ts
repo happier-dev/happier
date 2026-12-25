@@ -166,8 +166,8 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
   }
   return {
     titleKey: 'settingsAccount.turnOffEncryption',
-    summaryKey: null,
-    summary: 'Turn off end-to-end encryption for this Account. This Home will be able to read its data and the content of Artifacts you own, including associated Review comments, event details and verdict prose written by collaborators, even after their access was removed.',
+    summaryKey: 'settingsAccount.turnOffEncryptionSummary',
+    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access.',
   } as const;
 }
 
