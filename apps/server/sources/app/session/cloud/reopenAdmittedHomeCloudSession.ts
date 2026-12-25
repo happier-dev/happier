@@ -36,12 +36,13 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         actionContext: projectHomeCloudActionContext(requester, params.context),
         admittedSessionCaller: requester.sessionActionOrigin?.caller,
     });
-    if (control === 'authority_unavailable' || control === 'other_persons_session') {
-        return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
-            details: { cause: 'action_scope_restricted' } } as const;
-    }
     if (control === 'held_by_person' || control === 'session_archived') {
         return { ok: false, errorCode: control, error: control } as const;
+    }
+    // Only these go on; any other answer refuses.
+    if (control !== 'person' && control !== 'manager' && control !== 'automatic') {
+        return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
+            details: { cause: 'action_scope_restricted' } } as const;
     }
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });

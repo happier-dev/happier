@@ -265,11 +265,11 @@ export async function requestInactiveSessionResume(params: Readonly<{
   if (resumeIntent === 'other_persons_session') {
     return { ok: false, code: 'authority_unavailable', message: 'This Session belongs to somebody else, so an Agent can\'t resume it' };
   }
-  if (resumeIntent === 'authority_unavailable') {
+  if (resumeIntent === 'held_by_person') {
+    if (params.crossesStopHold !== true) return { ok: false, code: 'held_by_person', message: 'Session is held after explicit Stop' };
+  } else if (resumeIntent !== 'person' && resumeIntent !== 'manager' && resumeIntent !== 'automatic') {
+    // Only these go on; any other answer refuses.
     return { ok: false, code: 'authority_unavailable', message: 'Could not check who may resume this Session' };
-  }
-  if (resumeIntent === 'held_by_person' && params.crossesStopHold !== true) {
-    return { ok: false, code: 'held_by_person', message: 'Session is held after explicit Stop' };
   }
   const rawSessionId = readNonEmptyString(params.rawSession.id);
   if (!rawSessionId || rawSessionId !== params.sessionId) {
