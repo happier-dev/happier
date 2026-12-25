@@ -7,7 +7,6 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { createActionExecutor, type ActionExecuteResult, type ActionExecutorContext, type ActionId } from '@happier-dev/protocol';
 import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
 import { bindSessionToolActions } from '@/mcp/runtime/sessionToolActions';
-import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import { SESSION_MCP_CODE_MODE_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
@@ -85,6 +84,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     const [
         { McpServer: McpServerCtor },
         { registerHappierMcpBuiltInTools },
+        { cacheMcpToolList },
         { createManagedMcpNativeRequestServer },
         { createStatelessMcpRequestHandler },
         { registerSessionMcpEndpointSession },
@@ -92,6 +92,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     ] = await Promise.all([
         import('@/mcp/sdk/server'),
         import('@/mcp/server/registerHappierMcpBuiltInTools'),
+        import('@/mcp/server/cacheMcpToolList'),
         import('@/mcp/runtime/sessionMcpToolsBridge'),
         import('@/mcp/runtime/statelessMcpRequestHandler'),
         import('@/mcp/runtime/sessionMcpHostEndpoint'),

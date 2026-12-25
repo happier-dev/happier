@@ -14,7 +14,7 @@ import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentL
 import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './supervisedStdioTransport';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
 import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
-import { createSessionMcpCustomToolsBridge, type ManagedSessionMcpToolsBridge, type SessionMcpCustomToolsBridge, type SessionCustomMcpServer } from './sessionMcpToolsBridge';
+import type { createSessionMcpCustomToolsBridge, ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge, SessionCustomMcpServer } from './sessionMcpToolsBridge';
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
@@ -676,6 +676,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
     const nativeServerNames = new Set([...customServers.keys()].filter(name => !onDemand.has(name)));
     const deferredNames = [...onDemand].flatMap(([name, displayName]) => customServers.has(name) ? [displayName] : [])
       .sort((a, b) => a.localeCompare(b));
+    const { createSessionMcpCustomToolsBridge } = await import('./sessionMcpToolsBridge');
     pool = createSessionCustomMcpClientPool({ processEnv, signal: input.signal, isCurrent: operationContext.isCurrent });
     const tools = createSessionMcpCustomToolsBridge({
       pool,
@@ -1069,6 +1070,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       .some(([name, server]) => server.enabled && shouldRegisterManagedRelay(name)));
   const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
   const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !resolvedMcpServers;
+  const { createSessionMcpCustomToolsBridge } = await import('./sessionMcpToolsBridge');
   const pool = createSessionCustomMcpClientPool({
     processEnv: params.admittedStdio?.environment ?? env,
     signal: sourceSignal,

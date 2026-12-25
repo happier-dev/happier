@@ -68,4 +68,9 @@ describe("W77 CLI engine adapter boundary lazy imports", () => {
     const bridge = await collectStaticImports("apps/cli/src/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge.ts");
     expect(bridge.externals.some((e) => e.startsWith("@modelcontextprotocol/"))).toBe(false);
   }, 60_000);
+
+  it("keeps the Run runtime static graph free of the MCP SDK", async () => {
+    const runtime = await collectStaticImports("apps/cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun.ts");
+    expect(runtime.externals.filter((entry) => entry.startsWith("@modelcontextprotocol/"))).toEqual([]);
+  }, 60_000);
 });
