@@ -394,6 +394,12 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     const latestSeqByDiscussion = new Map(params.discussions.map(discussion => [discussion.id, discussion.messageSeq]));
     const latestByDiscussion = new Map(summaryMessages.filter(row => latestSeqByDiscussion.get(row.discussionId) === row.seq)
         .map(row => [row.discussionId, row as DiscussionMessageRow]));
+    // A public link's guest can take back the last comment; the one before it is then the latest.
+    for (const { id, publicReviewArtifactId } of params.discussions) {
+        if (publicReviewArtifactId === null || latestByDiscussion.has(id)) continue;
+        const latest = await tx.discussionMessage.findFirst({ where: { discussionId: id }, orderBy: { seq: 'desc' }, select: DISCUSSION_MESSAGE_SELECT });
+        if (latest) latestByDiscussion.set(id, latest);
+    }
     const firstByDiscussion = new Map(summaryMessages.filter(row => row.seq === 1).map(row => [row.discussionId, row as DiscussionMessageRow]));
 
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));

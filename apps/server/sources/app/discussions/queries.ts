@@ -48,7 +48,9 @@ export async function projectDiscussionForViewerInTx(tx: Tx, input: Readonly<{
         discussions: [input.discussion], contexts: new Map([[input.discussion.id, input.context]]), messageAdmissions: input.messageAdmissions,
         ...(input.recipientKeyPreparationRequired === undefined ? {} : { recipientKeyPreparationRequiredByDiscussionId:
             new Map([[input.discussion.id, input.recipientKeyPreparationRequired]]) }) });
-    return result.ok ? discussionSuccess(result.value[0]!) : result;
+    if (!result.ok) return result;
+    const [summary] = result.value;
+    return summary ? discussionSuccess(summary) : discussionFailure('discussion_not_found');
 }
 
 /** Summary pages keep latest rows, actors, authors and private cursor reads set-oriented. */
@@ -85,7 +87,9 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
         includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors,
         contexts: input.contexts });
-    for (const discussion of input.discussions) {
+    // A public link's Discussion whose guests took back every comment has nothing to show until the next one.
+    const discussions = input.discussions.filter(row => row.publicReviewArtifactId === null || facts.has(row.id));
+    for (const discussion of discussions) {
         const context = input.contexts.get(discussion.id), current = facts.get(discussion.id);
         if (!context || !current) return discussionFailure('discussion_invalid_content');
         const failure = validateDiscussionStoredContent(discussion.titleContent, context.storageMode, 'title');
@@ -128,8 +132,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     }
     const actorAudiences = new Map([...input.contexts].flatMap(([discussionId, context]) => context.audienceAccountIds
         ? [[discussionId, context.audienceAccountIds] as const] : []));
-    const participantSubjects = input.discussions.flatMap(row => facts.get(row.id)!.participantAccountSubjects);
-    const latestRows = input.discussions.map(row => messageAdmissions.get(facts.get(row.id)!.latestMessage.id)!);
+    const participantSubjects = discussions.flatMap(row => facts.get(row.id)!.participantAccountSubjects);
+    const latestRows = discussions.map(row => messageAdmissions.get(facts.get(row.id)!.latestMessage.id)!);
     const actorRows = new Map(latestRows.map(row => [row.id, row]));
     if (input.messageActors) {
         for (const row of input.messages ?? []) actorRows.set(row.id, messageAdmissions.get(row.id)!);
@@ -150,8 +154,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     const ownsReview = (discussion: DiscussionRow) => discussion.publicReviewArtifactId !== null
         && discussion.ownerAccountId === input.viewerAccountId;
     const reviewLinks = await readOwnedReviewDiscussionLinksInTx(tx, { accountId: input.viewerAccountId,
-        discussionIds: input.discussions.filter(ownsReview).map(row => row.id) });
-    return discussionSuccess(input.discussions.map((discussion, i) => {
+        discussionIds: discussions.filter(ownsReview).map(row => row.id) });
+    return discussionSuccess(discussions.map((discussion, i) => {
         const context = input.contexts.get(discussion.id)!;
         const current = facts.get(discussion.id)!;
         const summary = projectDiscussionSummaryV1({ context, discussion, viewerAccountId: input.viewerAccountId,

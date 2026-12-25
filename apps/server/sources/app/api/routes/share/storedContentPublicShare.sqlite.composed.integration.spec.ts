@@ -39,7 +39,7 @@ import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { PublicShareReviewEmailV1Schema, PublicShareReviewOpenV1Schema, PublicShareReviewOwnerCommentsV1Schema, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
-import { listDiscussions, readDiscussionMessages } from '@/app/discussions/queries';
+import { getDiscussion, listDiscussions, readDiscussionMessages } from '@/app/discussions/queries';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { publishCloudDesignPreview } from '@/app/share/cloudDesignPreviewPublication';
 import { registerCloudDesignPreviewPublicationRoutes } from '@/app/accountDirectory/registerCloudDesignPreviewPublicationRoutes';
@@ -599,6 +599,20 @@ describe("stored-content public share owner (real SQLite)", () => {
                         publicReview: { name: 'Ada', pin: { frameId: 'frame', nodeId: 'node', x: 0.25, y: 0.5 } } } } } });
             expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: a })).statusCode).toBe(200);
             expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: b })).statusCode).toBe(200);
+            // A guest who takes back the only comment leaves nothing to list; the next comment brings the Discussion back.
+            const listed = async () => {
+                const result = await listDiscussions({ actorAccountId: owner.id, state: 'active', publicReviewArtifactId: artifactId,
+                    authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
+                if (!result.ok) throw new Error(result.error);
+                return result.value.discussions;
+            };
+            const only = await post(a);
+            const [opened] = await listed();
+            expect((await app.inject({ method: 'DELETE', url: `${url}/comments/${only.json().comment.id}`, headers: a })).statusCode).toBe(200);
+            expect(await listed()).toEqual([]);
+            expect(await getDiscussion({ actorAccountId: owner.id, discussionId: opened!.id,
+                authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) }))
+                .toEqual({ ok: false, error: 'discussion_not_found' });
             const posted = await post(a);
             expect(posted.statusCode, posted.body).toBe(200);
             const { comment } = posted.json();
@@ -696,6 +710,8 @@ describe("stored-content public share owner (real SQLite)", () => {
             const ownDelete = await removeGuestComment(b);
             expect(ownDelete.statusCode, ownDelete.body).toBe(200);
             expect(await db.discussionMessage.findUnique({ where: { id: disposableId } })).toBeNull();
+            // The last comment is gone; the owner's list goes on with the one before it.
+            expect(await listed()).toMatchObject([{ latestMessage: { id: directedReply.json().comment.id } }]);
 
             expect((await setVisibility('own_and_replies')).statusCode).toBe(200);
             const replyId = directedReply.json().comment.id;
