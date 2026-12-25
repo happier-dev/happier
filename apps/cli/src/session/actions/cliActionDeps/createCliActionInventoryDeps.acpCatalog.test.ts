@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import axios from 'axios';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -50,6 +50,7 @@ const privateDefinitionRecord = { v: 1, definitions: [{ ...record.definitions[0]
 const servers: Server[] = [];
 const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'row-review', configuredBackendId: 'row-review', sourceKind: 'configured' });
 afterEach(async () => {
+  vi.useRealTimers();
   resetActiveAccountSettingsSnapshotForTests();
   await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))));
 });
@@ -744,6 +745,8 @@ describe('ACP Action inventory row authority', () => {
   });
 
   it.each([false, true])('settles both public mutation Actions on the saved row and leaves settings history alone (custody retires after the write: %s)', async retireOnWrite => {
+    const savedAt = Date.now();
+    vi.setSystemTime(savedAt);
     for (const actionId of ['agents.acp.backends.upsert', 'agents.acp.backends.delete'] as const) {
       const { credentials, operationContext, requests, writes, incumbent, readRow } = await createInventory('ready', { retireOnWrite });
       const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
@@ -752,10 +755,11 @@ describe('ACP Action inventory row authority', () => {
       const result = await executor.execute(actionId, actionId === 'agents.acp.backends.upsert' ? { backend } : { backendId: backend.id }, {
         surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId },
       });
+      const savedBackend = { ...backend, updatedAt: savedAt };
       expect(writes).toHaveLength(1);
-      expect(readRow()).toEqual({ revision: 5, record: { v: 1, definitions: actionId === 'agents.acp.backends.upsert' ? [backend] : [] } });
+      expect(readRow()).toEqual({ revision: 5, record: { v: 1, definitions: actionId === 'agents.acp.backends.upsert' ? [savedBackend] : [] } });
       expect(result).toMatchObject({ ok: true, result: actionId === 'agents.acp.backends.upsert'
-        ? { backend, revision: 5 } : { backendId: backend.id, deleted: true } });
+        ? { backend: savedBackend, revision: 5 } : { backendId: backend.id, deleted: true } });
       expect(result).not.toHaveProperty('result.cleanup');
       expect(requests.filter(request => request.includes('/account/settings'))).toEqual([]);
       expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
@@ -767,10 +771,13 @@ describe('ACP Action inventory row authority', () => {
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null }));
     const backend = { ...record.definitions[0], title: 'Action edit' };
+    const savedAt = Date.now();
+    vi.setSystemTime(savedAt);
+    const savedBackend = { ...backend, updatedAt: savedAt };
     expect(await executor.execute('agents.acp.backends.upsert', { backend }, { surface: 'cli', authority: 'present_user',
-      presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } })).toMatchObject({ ok: true, result: { backend, revision: 5 } });
+      presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } })).toMatchObject({ ok: true, result: { backend: savedBackend, revision: 5 } });
     expect(await executor.execute('agents.acp.backends.get', { backendId: backend.id }, { surface: 'cli', authority: 'present_user' }))
-      .toEqual({ ok: true, result: { backend, revision: 5 } });
+      .toEqual({ ok: true, result: { backend: savedBackend, revision: 5 } });
     expect(await executor.execute('agents.acp.backends.delete', { backendId: backend.id }, { surface: 'cli', authority: 'present_user',
       presentUserConfirmation: { actionId: 'agents.acp.backends.delete' } })).toMatchObject({ ok: true, result: { backendId: backend.id, deleted: true } });
     expect(await executor.execute('agents.acp.backends.get', { backendId: backend.id }, { surface: 'cli', authority: 'present_user' }))
@@ -805,7 +812,9 @@ describe('ACP Action inventory row authority', () => {
     });
     const updated = { ...backend, title: 'Updated configured definition',
       launch: { ...backend.launch, args: [...backend.launch.args, '--updated'] } };
-    expect(await save(updated)).toMatchObject({ ok: true, result: { backend: updated, revision: 6 } });
+    const savedAt = Date.now();
+    vi.setSystemTime(savedAt);
+    expect(await save(updated)).toMatchObject({ ok: true, result: { backend: { ...updated, updatedAt: savedAt }, revision: 6 } });
     const updatedLaunch = await resolveAccountConfiguredAcpLaunch(backend.id, runnerOperation);
     expect(updatedLaunch).toMatchObject({
       configuredBackend: { backendId: backend.id, title: updated.title, launch: updated.launch },

@@ -143,7 +143,7 @@ describe('Caddy public TLS materialization', () => {
             expect(() => location('https://[PRIVATE-invalid-host'))
                 .toThrowError(expect.objectContaining({ code: 'invalid_parameters' }));
             expect(logged).toHaveBeenCalledWith('[Deployment] Domain redirect parse failed', expect.objectContaining({
-                phase: 'deployment.domain.redirect_parse', errorClass: 'TypeError', errorCode: null,
+                phase: 'deployment.domain.redirect_parse', errorClass: 'TypeError', errorCode: 'ERR_INVALID_URL',
             }));
             expect(JSON.stringify(logged.mock.calls)).not.toContain('PRIVATE');
         } finally { logged.mockRestore(); }

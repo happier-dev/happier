@@ -34,11 +34,13 @@ describe('plugin invocation lifetime', () => {
         expect(lifetime.redactionLifetimeSignal.aborted).toBe(true);
     });
 
-    it('propagates parent revocation to both lifetimes', () => {
+    it('revokes context immediately and retains redaction until completion', async () => {
         const parent = new AbortController();
         const lifetime = createPluginInvocationLifetime(parent.signal);
         parent.abort(new Error('retired'));
         expect(lifetime.signal.aborted).toBe(true);
+        expect(lifetime.redactionLifetimeSignal.aborted).toBe(false);
+        await lifetime.complete();
         expect(lifetime.redactionLifetimeSignal.aborted).toBe(true);
     });
 });

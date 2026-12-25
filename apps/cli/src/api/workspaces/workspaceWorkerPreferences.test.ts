@@ -166,12 +166,20 @@ describe('captured Account workspace preference carrier', () => {
       .toEqual(resolveCliAccountScopedCryptoMaterial(credentials));
   });
 
-  it('refuses unknown Account mode and missing E2EE material before reading or defaulting config', async () => {
+  it('refuses unknown Account mode and distinguishes absent preferences from locked E2EE content', async () => {
     const request = vi.spyOn(axios, 'request').mockResolvedValue(response({ mode: 'invalid', updatedAt: 1 }));
     expect(await createAccountServerWorkspaceWorkerPreferenceClient(input)).toBeNull();
-    request.mockResolvedValue(response(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' })));
-    const client = await createAccountServerWorkspaceWorkerPreferenceClient(input);
-    expect(await client!.get({ workspace })).toEqual({ status: 'locked' });
     expect(request.mock.calls.every(([config]) => config.url?.endsWith('/v1/account/encryption/currentness'))).toBe(true);
+
+    let row: unknown = { status: 'absent' };
+    request.mockImplementation(async config => {
+      if (config.url?.endsWith('/v1/account/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+      if (config.url?.endsWith(`${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`)) return response(row);
+      throw new Error(`Unexpected HTTP ${config.url}`);
+    });
+    const client = await createAccountServerWorkspaceWorkerPreferenceClient(input);
+    expect(await client!.get({ workspace })).toMatchObject({ status: 'ready', revision: 'absent', provenance: 'default' });
+    row = { status: 'present', revision: 1, content: { t: 'encrypted', c: 'Y2lwaGVydGV4dA==' } };
+    expect(await client!.get({ workspace })).toEqual({ status: 'locked' });
   });
 });
