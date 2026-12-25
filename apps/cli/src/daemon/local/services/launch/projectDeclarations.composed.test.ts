@@ -487,6 +487,28 @@ describe('accepted Project Service declaration starter', () => {
         expect((await row())?.actions).toContain('start');
     });
 
+    it.skipIf(process.platform === 'win32').each([
+        { name: 'a code', command: 'exit 3', exitCode: 3 },
+        { name: 'a code and a reason', command: 'echo "No database here" >&2; exit 3', exitCode: 3, lastStderrLine: 'No database here' },
+        { name: 'nothing at all', command: 'exit 0', exitCode: 0 },
+    ])('fails a service whose shell ends at once with $name, and offers it again', async ({ command, exitCode, lastStderrLine }) => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_553,
+            source: { kind: 'command', command } } } }));
+        const review = await h.selectStart();
+        const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode, ...(lastStderrLine ? { lastStderrLine } : {}) } });
+        expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: h.workspace.machineId }).items
+            .find(item => item.actionId === 'localServices.launcher.start')).toMatchObject({ state: 'failed' });
+        const [failed] = h.owner.listProjectServices();
+        const feed = createLocalServiceLauncherFeed({ machineId: h.workspace.machineId, projectManagedServices: h.owner,
+            inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
+        expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failed! },
+            terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
+    });
+
     it.skipIf(process.platform === 'win32')('ends a program its command left in the background, and says so', async () => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         const pidPath = join(h.root, 'pid');
