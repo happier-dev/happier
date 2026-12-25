@@ -31,7 +31,7 @@ import { admitRequesterSessionBootstrap, createRequesterSessionRuntimeContextRes
   type AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'concurrent_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed'] as const)(
+it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'concurrent_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed'] as const)(
   'retires current requester custody across %s',
   async replacement => {
     const directory = await mkdtemp(join(tmpdir(), 'requester-exit-lifetime-'));
@@ -75,6 +75,8 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
         return { status: 200, data: {} };
       }
       if (url.endsWith('/initial-admission')) return { status: initialAdmissionAvailable ? 200 : 401, data: {} };
+      // A withdrawn sign-in opens nothing at the Home any more.
+      if (replacement === 'sign_in_withdrawn' && !initialAdmissionAvailable) return { status: 401, data: { error: 'invalid_token' } };
       const metadata = { machineId: 'machine', path: '/repo', ...(stopRunner ? {
         hostPid: stopRunner.pid, hostProcessStartTimeMs: stopRunner.startTimeMs,
         lifecycleState: 'running', terminal: { mode: 'plain' },
@@ -108,11 +110,13 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
       // An encrypted Session keeps its keys only on its own person's Machine.
       const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: accountMode === 'e2ee' ? material : null };
       if (accountMode === 'e2ee') onTestFinished(await installOwnAccountSignIn({ directory, serverId: 'bob-home', accountId: 'bob', encryption: material }));
-      const request = proveSessionRequesterRequestV1({ kind: 'requester_session_bootstrap_v1' as const, input: SessionSpawnNewInputV2Schema.parse({
+      const opened = { kind: 'requester_session_bootstrap_v1' as const, input: SessionSpawnNewInputV2Schema.parse({
         executionTarget: { serverId: 'bob-home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
         requesterBootstrap: { v: 1 as const, disposition: 'ordinary_requester' as const, credentials: await encodeRequesterCredentials(requesterCredentials) },
-      }, resolveAccountProofKeys(requesterCredentials));
+      };
+      // Only the person's own Machine asks for the proof; a plain Account has no key to make one.
+      const request = accountMode === 'e2ee' ? proveSessionRequesterRequestV1(opened, resolveAccountProofKeys(requesterCredentials)) : opened;
       const admitBootstrap = async () => {
         const admitted = await admitRequesterSessionBootstrap({
           bootstrap: request.requesterBootstrap, provenRequest: readProvenSessionRequesterRequestV1(request),
@@ -130,7 +134,7 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
         // observation still belongs to the runtime's local custody lifetime.
         admitted.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true, async () => {
           if ((initial && (replacement === 'shared_predecessor_recovery' || replacement === 'concurrent_recovery'))
-            || replacement === 'stop_publication_home_changed') {
+            || replacement === 'stop_publication_home_changed' || replacement === 'sign_in_withdrawn') {
             return (await axios.get('https://bob-home.test/initial-admission')).status === 200;
           }
           if (pauseIncumbentCurrentness) await axios.get('https://bob-home.test/incumbent-currentness-barrier');
@@ -228,6 +232,15 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
         getApiMachineForSessions: () => null });
       const exit = await exited;
       expect(exit.code).toBe(1);
+      if (replacement === 'sign_in_withdrawn') {
+        tracked.processStartTimeMs = 100;
+        tracked.requesterSessionRuntimeContext = requester;
+        initialAdmissionAvailable = false;
+        pendingExit = host.runtime.onChildExited(pid, { reason: 'process-exited', ...exit });
+        await pendingExit;
+        expect(trackedSessions.size, 'An ended Session must not stay listed because its person signed out').toBe(0);
+        return;
+      }
       if (replacement.startsWith('stop_publication')) {
         const expectedRunner = { pid, startTimeMs: 100 };
         stopRunner = expectedRunner;

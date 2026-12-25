@@ -8428,11 +8428,14 @@ export async function startDaemonSessionControlRuntime(
           // Exit tracking has already marked this runner as retiring. Consume
           // its retained Account lifetime before cleanup releases it; resolving
           // a new live-runner requester here would correctly refuse that exit.
-          await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl, () => retire({
+          // Once that person signed out, nothing can be written for them and the ended Session just goes.
+          if (await requester.isCurrent()) await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl, () => retire({
             credentials: requester.bootstrap.credentials,
             currentness: { verifyCurrent: () => requester.isCurrent() },
           }));
-        } else {
+        } else if (!isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null)) {
+          // Without the other person's sign-in this Machine can't write to their Session, and none can be
+          // fetched for a runner that already ended: waiting for one would keep the ended Session forever.
           await withSessionStopMetadataContext(sessionId, retire,
             tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1);
         }
