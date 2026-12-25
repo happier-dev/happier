@@ -11,11 +11,7 @@ export type BundledPluginTranslationKey =
     | 'agentInput.connectedServiceLabel.codex'
     | 'agentInput.connectedServiceLabel.copilot'
     | 'agentInput.connectedServiceLabel.gemini'
-    | 'channels.discord.guide.bitfield'
-    | 'channels.discord.guide.create'
     | 'channels.discord.guide.invite'
-    | 'channels.discord.guide.permissions'
-    | 'channels.discord.guide.token'
     | 'channels.discord.provider.description'
     | 'channels.discord.setup.credential'
     | 'channels.discord.setup.credential.description'
@@ -63,14 +59,10 @@ export type BundledPluginTranslationKey =
     | 'channels.email.setup.trustDescription'
     | 'channels.email.trust.missing'
     | 'channels.github.provider.description'
-    | 'channels.slack.guide.appToken'
-    | 'channels.slack.guide.appTokenScope'
     | 'channels.slack.guide.botEvents'
     | 'channels.slack.guide.botScopes'
-    | 'channels.slack.guide.create'
-    | 'channels.slack.guide.install'
+    | 'channels.slack.guide.invite'
     | 'channels.slack.guide.scopes'
-    | 'channels.slack.guide.socket'
     | 'channels.slack.provider.description'
     | 'channels.telegram.automation.setup.chat'
     | 'channels.telegram.automation.setup.chat.description'
@@ -1159,7 +1151,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.page.approvalsSession'
     | 'plugins.channels.page.bot'
     | 'plugins.channels.page.botAttentionDescription'
-    | 'plugins.channels.page.connectBot'
     | 'plugins.channels.page.connectBotUnavailable'
     | 'plugins.channels.page.conversation'
     | 'plugins.channels.page.deletingDescription'
@@ -1357,8 +1348,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.anotherConnectionTitle'
     | 'plugins.channels.surface.back'
     | 'plugins.channels.surface.bestEffort'
-    | 'plugins.channels.surface.bestEffortBeforeDurableAdmissionDescription'
-    | 'plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle'
     | 'plugins.channels.surface.bindingApprovalEnabledRequest'
     | 'plugins.channels.surface.bindingApprovalEnabledSession'
     | 'plugins.channels.surface.bindingApprovalProfile'
@@ -1667,12 +1656,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionBeingRemovedTitle'
     | 'plugins.channels.surface.connectionCreatedAwaitingBinding'
     | 'plugins.channels.surface.connectionDeleted'
-    | 'plugins.channels.surface.connectionDetailsTitle'
     | 'plugins.channels.surface.connectionFix'
     | 'plugins.channels.surface.connectionNoAttention'
     | 'plugins.channels.surface.connectionOriginMismatch'
     | 'plugins.channels.surface.connectionPaused'
-    | 'plugins.channels.surface.connectionPolicyTitle'
     | 'plugins.channels.surface.connectionRetest'
     | 'plugins.channels.surface.connectionRetestFailedTitle'
     | 'plugins.channels.surface.connectionRetestNotReadyTitle'
@@ -1689,8 +1676,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionReviewReplayNone'
     | 'plugins.channels.surface.connectionReviewReplaySession'
     | 'plugins.channels.surface.connectionReviewTitle'
-    | 'plugins.channels.surface.connectionSourceChangedDescription'
-    | 'plugins.channels.surface.connectionSourceChangedTitle'
     | 'plugins.channels.surface.connectionTransfer'
     | 'plugins.channels.surface.connectionTransferCancel'
     | 'plugins.channels.surface.connectionTransferConfirm'
@@ -1847,6 +1832,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.intakeOffDescription'
     | 'plugins.channels.surface.intakeOffTitle'
     | 'plugins.channels.surface.intakeTurnOn'
+    | 'plugins.channels.surface.inviteDescription'
+    | 'plugins.channels.surface.inviteTitle'
     | 'plugins.channels.surface.liveUpdatesEndedTitle'
     | 'plugins.channels.surface.loadingConnections'
     | 'plugins.channels.surface.loadingTitle'
@@ -1985,7 +1972,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.routerRoutesDescription'
     | 'plugins.channels.surface.routerRoutesTitle'
     | 'plugins.channels.surface.routerTargetSummary'
-    | 'plugins.channels.surface.save'
     | 'plugins.channels.surface.saveUnknownDescription'
     | 'plugins.channels.surface.saveUnknownTitle'
     | 'plugins.channels.surface.saved'
@@ -11699,11 +11685,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "agentInput.connectedServiceLabel.codex",
   "agentInput.connectedServiceLabel.copilot",
   "agentInput.connectedServiceLabel.gemini",
-  "channels.discord.guide.bitfield",
-  "channels.discord.guide.create",
   "channels.discord.guide.invite",
-  "channels.discord.guide.permissions",
-  "channels.discord.guide.token",
   "channels.discord.provider.description",
   "channels.discord.setup.credential",
   "channels.discord.setup.credential.description",
@@ -11751,14 +11733,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.email.setup.trustDescription",
   "channels.email.trust.missing",
   "channels.github.provider.description",
-  "channels.slack.guide.appToken",
-  "channels.slack.guide.appTokenScope",
   "channels.slack.guide.botEvents",
   "channels.slack.guide.botScopes",
-  "channels.slack.guide.create",
-  "channels.slack.guide.install",
+  "channels.slack.guide.invite",
   "channels.slack.guide.scopes",
-  "channels.slack.guide.socket",
   "channels.slack.provider.description",
   "channels.telegram.automation.setup.chat",
   "channels.telegram.automation.setup.chat.description",
@@ -12847,7 +12825,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.page.approvalsSession",
   "plugins.channels.page.bot",
   "plugins.channels.page.botAttentionDescription",
-  "plugins.channels.page.connectBot",
   "plugins.channels.page.connectBotUnavailable",
   "plugins.channels.page.conversation",
   "plugins.channels.page.deletingDescription",
@@ -13045,8 +13022,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.anotherConnectionTitle",
   "plugins.channels.surface.back",
   "plugins.channels.surface.bestEffort",
-  "plugins.channels.surface.bestEffortBeforeDurableAdmissionDescription",
-  "plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle",
   "plugins.channels.surface.bindingApprovalEnabledRequest",
   "plugins.channels.surface.bindingApprovalEnabledSession",
   "plugins.channels.surface.bindingApprovalProfile",
@@ -13355,12 +13330,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionBeingRemovedTitle",
   "plugins.channels.surface.connectionCreatedAwaitingBinding",
   "plugins.channels.surface.connectionDeleted",
-  "plugins.channels.surface.connectionDetailsTitle",
   "plugins.channels.surface.connectionFix",
   "plugins.channels.surface.connectionNoAttention",
   "plugins.channels.surface.connectionOriginMismatch",
   "plugins.channels.surface.connectionPaused",
-  "plugins.channels.surface.connectionPolicyTitle",
   "plugins.channels.surface.connectionRetest",
   "plugins.channels.surface.connectionRetestFailedTitle",
   "plugins.channels.surface.connectionRetestNotReadyTitle",
@@ -13377,8 +13350,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionReviewReplayNone",
   "plugins.channels.surface.connectionReviewReplaySession",
   "plugins.channels.surface.connectionReviewTitle",
-  "plugins.channels.surface.connectionSourceChangedDescription",
-  "plugins.channels.surface.connectionSourceChangedTitle",
   "plugins.channels.surface.connectionTransfer",
   "plugins.channels.surface.connectionTransferCancel",
   "plugins.channels.surface.connectionTransferConfirm",
@@ -13535,6 +13506,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.intakeOffDescription",
   "plugins.channels.surface.intakeOffTitle",
   "plugins.channels.surface.intakeTurnOn",
+  "plugins.channels.surface.inviteDescription",
+  "plugins.channels.surface.inviteTitle",
   "plugins.channels.surface.liveUpdatesEndedTitle",
   "plugins.channels.surface.loadingConnections",
   "plugins.channels.surface.loadingTitle",
@@ -13673,7 +13646,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.routerRoutesDescription",
   "plugins.channels.surface.routerRoutesTitle",
   "plugins.channels.surface.routerTargetSummary",
-  "plugins.channels.surface.save",
   "plugins.channels.surface.saveUnknownDescription",
   "plugins.channels.surface.saveUnknownTitle",
   "plugins.channels.surface.saved",
