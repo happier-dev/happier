@@ -14,7 +14,7 @@ import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { currentWorkspaceSource, runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
@@ -29,6 +29,17 @@ type ArtifactWorkspaceDestination = Readonly<{
   overwrite?: boolean;
   signal?: AbortSignal;
 }>;
+
+/** Reads and writes happen where the Session's folder is: in its managed workspace, or on this computer. */
+async function runInCallerWorkspace<T>(caller: ArtifactWorkspaceCaller, effect: (workspace: WorkspaceSource) => Promise<T>): Promise<T> {
+  const hosted = readHostedSessionScope();
+  const workspace = caller.sessionId !== undefined
+    ? await selectWorkspaceSource({ sessionId: caller.sessionId }, placement =>
+      (hosted?.sessionId === caller.sessionId ? hosted.workspaceSource : undefined) ?? resolveSessionTargetWorkspace(placement),
+      caller.requiresManagedTarget ? async () => ({ requiresManagedTarget: true }) : undefined)
+    : localWorkspaceSource;
+  return await runWithWorkspaceSourceDemand(workspace, () => effect(workspace));
+}
 
 function resolveArtifactWorkspaceDestination(params: ArtifactWorkspaceDestination & Readonly<{ sizeBytes: number }>) {
   params.signal?.throwIfAborted();
@@ -47,23 +58,28 @@ function resolveArtifactWorkspaceDestination(params: ArtifactWorkspaceDestinatio
 
 /** The same destination, looked at before the person is asked; the write itself still refuses a file that appears later. */
 export async function checkArtifactWorkspaceDestination(params: ArtifactWorkspaceDestination & Readonly<{ sizeBytes: number }>) {
-  const target = resolveArtifactWorkspaceDestination(params);
-  if (params.overwrite) return;
-  const existing = await currentWorkspaceSource().lstat(target.destPath).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw error;
+  await runInCallerWorkspace(params.caller, async workspace => {
+    const target = resolveArtifactWorkspaceDestination(params);
+    if (params.overwrite) return;
+    const existing = await workspace.lstat(target.destPath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (existing) throw destinationExists(params.path);
   });
-  if (existing) throw destinationExists(params.path);
 }
 
 const destinationExists = (path: string) => createActionExecuteFailureError({ ok: false, errorCode: 'EEXIST', effectAttempted: false,
   error: `${path} already exists. Choose another path, or pass overwrite: true to replace it.` });
 
+type WriteArtifactWorkspaceFileInput = ArtifactWorkspaceDestination & Readonly<{ bytes: Uint8Array; sha256: string }>;
+
 /** Account bytes use the incumbent confined upload target and transfer finalizer. */
-export async function writeArtifactWorkspaceFile(params: ArtifactWorkspaceDestination & Readonly<{
-  bytes: Uint8Array;
-  sha256: string;
-}>) {
+export async function writeArtifactWorkspaceFile(params: WriteArtifactWorkspaceFileInput) {
+  return await runInCallerWorkspace(params.caller, () => writeArtifactToWorkspace(params));
+}
+
+async function writeArtifactToWorkspace(params: WriteArtifactWorkspaceFileInput) {
   const target = resolveArtifactWorkspaceDestination({ ...params, sizeBytes: params.bytes.byteLength });
   const transfers = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
   const lifecycle = createTransferSessionLifecycle({ store: transfers, chunkSizeBytes: configuration.filesTransferChunkBytes });
@@ -104,14 +120,7 @@ export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFil
   if ((!params.caller.sessionId && !params.caller.rootPath) || !params.caller.machineId || !isAbsolute(params.caller.directory)) {
     throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
   }
-  const { caller } = params;
-  const hosted = readHostedSessionScope();
-  const workspace = caller.sessionId !== undefined
-    ? await selectWorkspaceSource({ sessionId: caller.sessionId }, placement =>
-      (hosted?.sessionId === caller.sessionId ? hosted.workspaceSource : undefined) ?? resolveSessionTargetWorkspace(placement),
-      caller.requiresManagedTarget ? async () => ({ requiresManagedTarget: true }) : undefined)
-    : localWorkspaceSource;
-  return await runWithWorkspaceSourceDemand(workspace, () => readArtifactFromSource(params, workspace));
+  return await runInCallerWorkspace(params.caller, workspace => readArtifactFromSource(params, workspace));
 }
 
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {

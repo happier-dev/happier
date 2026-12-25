@@ -2543,7 +2543,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       actionCaller: { kind: 'host' as const }, defaultSessionId: sessionId, defaultSessionMachineId: 'local-machine' };
     const publish = (effectContext: ActionExecutorContext) => host.artifactAction!({ actionId: 'artifact.publish_from_file',
       input: { path: 'README.md', mime: 'text/markdown' }, context: effectContext });
-    await expect(publish(context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_unavailable' });
+    // A call that nobody typed doesn't get the Session's folder this way.
+    await expect(publish({ ...context, authority: 'account_automation' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_unavailable' });
     const replay = { ...context, approvedActionReplay: { artifactId: 'approval',
       origin: { surface: 'cli' as const, caller: context.actionCaller, sessionId, accountId: 'owner' } } };
     const guestPath = (path: string) => join(guestDirectory, relative(directory, path));
@@ -2559,6 +2560,19 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
     expect(decodePlainArtifactStoredContent(String(written.body))).toEqual({ body: 'Guest README witness' });
     await expect(publish(replay)).resolves.toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    // The Session's folder is in its guest. Without that guest a document isn't written to the same path on this computer.
+    const artifactId = '33333333-3333-4333-8333-333333333333';
+    const answerHome = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => !url.endsWith(`/v1/artifacts/${artifactId}`) ? answerHome(url) : ({ status: 200, data: {
+      id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ title: 'Plan' }), headerVersion: 1,
+      body: encodePlainArtifactStoredContent({ body: '# Plan' }), bodyVersion: 1,
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 1 } }));
+    for (const readOnly of [false, true]) {
+      await expect(host.artifactAction!({ actionId: 'artifact.export', input: { artifactId, path: 'plan.md', overwrite: true },
+        context, ...(readOnly ? { readOnly } : {}) })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    }
+    await expect(readFile(join(directory, 'plan.md'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('never falls back to the ambient Session for an explicit workspace publication source', async () => {

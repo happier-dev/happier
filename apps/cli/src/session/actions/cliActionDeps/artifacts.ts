@@ -14,6 +14,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
+import { configuration } from '@/configuration';
+import { isOriginalCliActionContext } from './terminalClientActions';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -206,6 +208,11 @@ export function createCliArtifactsActionDeps(
             } });
         }, resolvePublishCaller: async (context, workspace) => {
           if (!workspace) {
+            // The person's own typed command may name one of their Sessions. It only says where: the request stays theirs.
+            if (!context.approvedActionReplay && !configuration.isDaemonProcess && isOriginalCliActionContext(context)
+              && context.authority !== 'account_automation') {
+              return await resolveWorkspacePublishCaller({ ...context, actionCaller: { kind: 'host' } }, context.defaultSessionId ?? undefined);
+            }
             const origin = context.approvedActionReplay?.origin;
             const reviewedWorkspaceSessionId = args.actionId === 'artifact.publish_from_file'
               && origin?.caller.kind === 'host' && origin.accountId === homeAccountId
