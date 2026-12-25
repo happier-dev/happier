@@ -448,5 +448,6 @@ export function isActionApprovalDeclinedErrorCode(code: unknown): boolean {
  * predicate over that code.
  */
 export function isActionTurnedOffErrorCode(code: unknown): boolean {
-  return code === 'action_disabled';
+  // The second is the same refusal of a plugin's own Action, as the published plugin contract spells it.
+  return code === 'action_disabled' || code === 'plugin_action_disabled';
 }

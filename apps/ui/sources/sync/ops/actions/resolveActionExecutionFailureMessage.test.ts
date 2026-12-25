@@ -25,6 +25,16 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('says a plugin Action is turned off and where to change it, also behind a host code of denied', () => {
+        const expected = t('actionConfirmations.turnedOffUnnamedMessage');
+        // The Session Board's front door hands on the reason; a plugin page hears "denied" with the reason beside it.
+        for (const failure of [{ errorCode: 'plugin_action_disabled' },
+            { errorCode: 'denied', details: { reason: 'plugin_action_disabled', actionId: 'acme.tasks/actions/move' } }]) {
+            expect(presentActionExecutionFailure({ ok: false, ...failure }).reason).toBe(expected);
+        }
+        expect(presentActionExecutionFailure({ ok: false, errorCode: 'denied' }).reason).toBe(t('errors.permissionDenied'));
+    });
+
     it('localizes a typed webhook enrollment refusal and preserves other feature refusals', async () => {
         await preloadTranslations('de');
         const previous = getPreferredLanguage();

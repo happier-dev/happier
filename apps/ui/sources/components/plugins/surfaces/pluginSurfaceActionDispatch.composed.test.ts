@@ -3777,9 +3777,9 @@ describe('Board task controls through the contributed Action front door', () => 
             said.mockClear();
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             expect(requests).toHaveLength(1);
-            // The refusal keeps its own reason; a change that still waits for approval says that, not nothing.
-            await vi.waitFor(() => expect(said).toHaveBeenCalledOnce());
-            expect(said.mock.calls[0]).not.toContain(t('pluginRuntime.actionFailed'));
+            // The refusal says who can change it and where; a change that still waits for approval says that, not nothing.
+            await vi.waitFor(() => expect(said).toHaveBeenCalledWith(t('actionConfirmations.turnedOffTitle', { action: t('workflows.page.blocks.menuAction') }),
+                t('actionConfirmations.turnedOffMessage'), [expect.anything(), expect.objectContaining({ text: t('actionConfirmations.openActionSettings') })]));
             said.mockClear();
             getStorage().setState(state => ({ settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));

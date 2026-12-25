@@ -1244,6 +1244,11 @@ function isContributedActionEnabled(
     );
 }
 
+/** Names the Action, so the person's notice can lead to exactly that Action's setting. */
+function contributedActionTurnedOffFailure(identity: PluginContributionIdentityV1) {
+    return failure('denied', 'plugin_action_disabled', { details: { reason: 'plugin_action_disabled', actionId: formatQualifiedPluginActionId(identity) } });
+}
+
 function isDirectActiveMountedUi(
     input: DispatchPluginSurfaceActionInput,
     context: ActionExecutorContext | undefined,
@@ -1435,7 +1440,7 @@ async function settleDaemonActionPresentUserIntent(
     // The receiving daemon owns Environment admission. Skip Machine-RPC schema
     // reads for unpinned Link-carrier or non-reviewed Environment-scoped actions.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon && !isReviewedChild) {
-        if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
+        if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return contributedActionTurnedOffFailure(identity);
         return { ok: true };
     }
     const invocationAuthority = await contributedInvocationAuthority(input, addressed?.binding.serverId);
@@ -1487,7 +1492,7 @@ async function settleDaemonActionPresentUserIntent(
         if (prepared.kind === 'settled') return projectDaemonActionPreparationFailure(prepared.result, projectedAction, settledInput, binding);
         normalizedInput = prepared.input;
     }
-    if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
+    if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return contributedActionTurnedOffFailure(identity);
     const reviewedInput = normalizedInput === undefined ? settledInput : normalizedInput;
     const approvedInvocation = { action: identity, ...(reviewedInput === undefined ? {} : { input: reviewedInput }) };
     const confirmInvocation = (inputDigest: string) => ({
@@ -3284,7 +3289,7 @@ async function executeContributedAction(
         return failure('unavailable', 'plugin_action_resource_placement_unavailable');
     }
     if (!isContributedActionEnabled(identity, input.invocationSurface ?? 'ui', input.hostAction?.context)) {
-        return failure('denied', 'plugin_action_disabled');
+        return contributedActionTurnedOffFailure(identity);
     }
     if (input.admissionOnly) {
         if (!projectedAction.surfaces.includes(input.invocationSurface ?? 'ui')) {

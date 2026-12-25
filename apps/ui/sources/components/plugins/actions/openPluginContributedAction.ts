@@ -5,6 +5,7 @@ import type { PopoverAnchor } from '@/components/ui/popover';
 import { t } from '@/text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { projectPluginActionFailure, type PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
 
@@ -27,6 +28,8 @@ export function alertPluginActionFailure(
     }
     const details = typeof failure.details === 'object' && failure.details !== null
         ? failure.details as Readonly<Record<string, unknown>> : null;
+    if (typeof details?.actionId === 'string'
+        && presentActionTurnedOffNoticeIfOff({ errorCode: failure.reason }, details.actionId)) return;
     const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, fallback,
         pluginId ? { pluginId } : undefined);
     alertActionFailure({

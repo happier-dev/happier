@@ -412,7 +412,8 @@ export function createPluginSurfaceFeedbackHandlers(
             if (!policy) {
                 return createPluginSurfaceHostApiError('unavailable', ['plugin_surface_confirm_action_unavailable']);
             }
-            if (!policy.enabled) return createPluginSurfaceHostApiError('denied', ['plugin_action_disabled']);
+            if (!policy.enabled) return createPluginSurfaceHostApiError('denied', ['plugin_action_disabled'], undefined,
+                { details: { reason: 'plugin_action_disabled' } });
             if (!policy.approvalRequired) return { confirmed: true };
         }
         if (!interactions) {
