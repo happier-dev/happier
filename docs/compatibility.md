@@ -358,6 +358,11 @@ them; their earlier answer travels in the grant's rows (`trustedSetup`), and wit
 asks. A start that carried no sign-in can't ask and leaves them out. Load the Home first, then daemons, then Apps: an older
 Home refuses the grant, and an older daemon the field.
 
+An encrypted requester's `workflow.run.start` for a repository Workflow on another person's Machine carries
+`trustedWorkflows` in its request rows: the digests, by path, of the files they agreed to. That Machine compares
+them with the files it runs. Without a match it sends a review back; the requester's App asks, saves the answer
+and starts again. Load App and daemon together: an older daemon refuses the field.
+
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
 skills from the requester's own library travel from there in the Session's `startSkills` grant.
