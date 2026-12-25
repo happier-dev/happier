@@ -508,17 +508,19 @@ async function detectTmuxVersion(params: { resolvedPath: string; env: NodeJS.Pro
     }
 }
 
-/** Sign-in for detection is the same held fact the spawn path reads (P03 S4), never a second probe path. */
-async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean; sessionSource?: 'cloud' }): Promise<Readonly<{
-    status: CliAuthStatus | null;
-    observesLocalCredentials: boolean;
-}>> {
-    const agent = readCurrentContributionRegistry().agentDefinitionsById.get(params.name);
-    const declared = await readCurrentCatalogHook(params.name, async (entry) => ({
+/** What the Agent declares about signing in; it stays known when the status command itself times out. */
+async function readCliAuthDeclaration(name: DetectCliName) {
+    return await readCurrentCatalogHook(name, async (entry) => ({
         nativeHome: (await entry.getConnectedServiceStateSharingDescriptor?.())?.nativeHome,
         authSpec: await entry.getCliAuthSpec?.() ?? null,
     })).catch(() => null);
-    const status = await readHeldNativeAgentCliAuthStatus({
+}
+
+/** Sign-in for detection is the same held fact the spawn path reads (P03 S4), never a second probe path. */
+async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean; sessionSource?: 'cloud'; declaration: ReturnType<typeof readCliAuthDeclaration> }): Promise<CliAuthStatus | null> {
+    const agent = readCurrentContributionRegistry().agentDefinitionsById.get(params.name);
+    const declared = await params.declaration;
+    return await readHeldNativeAgentCliAuthStatus({
         agentId: params.name,
         resolvedPath: params.resolvedPath,
         timeoutMs: params.timeoutMs,
@@ -530,7 +532,6 @@ async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: 
         fresh: params.fresh,
         ...(params.sessionSource ? { sessionSource: params.sessionSource } : {}),
     });
-    return { status, observesLocalCredentials: declared?.authSpec?.observesLocalCredentials === true };
 }
 
 async function resolveCliPathForName(
@@ -692,7 +693,8 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     ...(readOnly ? { readOnly } : {}), platform, env: resolutionEnvironment })
                 : null;
 
-            const [versionResult, authStatusResult, resolvedCommandResult] = await Promise.all([
+            const authDeclaration = includeLoginStatus ? readCliAuthDeclaration(name) : null;
+            const [versionResult, authStatusResult, resolvedCommandResult, declarationResult] = await Promise.all([
                 // The process boundary owns the deadline and drains finished output after a
                 // stalled loop. A competing timer here would discard that successful result.
                 includeVersion ? cliVersionCache.read({ name, resolvedPath, fresh, resolveCommand,
@@ -704,9 +706,9 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                         env: resolutionEnvironment, cwd,
                     }),
                 }).then(version => ({ version })) : Promise.resolve({ version: null }),
-                includeLoginStatus
+                authDeclaration
                     ? withCliSnapshotProbeTimeout(
-                        detectCliAuthStatus({ name, resolvedPath, timeoutMs: probeTimeoutMs, env: resolutionEnvironment, cwd, fresh,
+                        detectCliAuthStatus({ name, declaration: authDeclaration, resolvedPath, timeoutMs: probeTimeoutMs, env: resolutionEnvironment, cwd, fresh,
                             ...(data.cloudReadinessAgentIds?.has(name) ? { sessionSource: 'cloud' } : {}),
                         }),
                         probeTimeoutMs,
@@ -716,6 +718,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     resolveCliLaunchCommand({ resolvedPath, env: resolutionEnvironment, cwd }),
                     probeTimeoutMs,
                 ),
+                authDeclaration ? withCliSnapshotProbeTimeout(authDeclaration, probeTimeoutMs) : Promise.resolve(null),
             ]);
 
             const authStatus = (() => {
@@ -728,10 +731,11 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                         source: 'command',
                     } satisfies CliAuthStatus;
                 }
-                return authStatusResult?.status ?? null;
+                return authStatusResult;
             })();
             // An empty local credential inventory cannot reject an effective launch route.
-            const observedLocalCredentials = authStatusResult !== CLI_SNAPSHOT_PROBE_TIMEOUT && authStatusResult?.observesLocalCredentials;
+            const declaredAuth = declarationResult === CLI_SNAPSHOT_PROBE_TIMEOUT ? null : declarationResult?.authSpec;
+            const observedLocalCredentials = declaredAuth?.observesLocalCredentials;
             const signInStatus = authStatus?.state === 'logged_in' ? 'signedIn'
                 : authStatus?.state === 'logged_out' && !observedLocalCredentials ? 'signedOut' : 'unknown';
 
@@ -754,6 +758,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 signIn: {
                     status: signInStatus,
                     loginSupport: setupFacts.signIn.loginSupport,
+                    ...(declaredAuth?.worksWithoutSignIn ? { required: false } : {}),
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
                 ...(observedLocalCredentials ? { observesLocalCredentials: true as const } : {}),

@@ -36,6 +36,7 @@ export type MachineAgentsTranslation = Readonly<{
     actionGuide: string;
     actionRemove: string;
     setupSignInTitle: string;
+    setupSignInOptional: string;
     setupChangeSignIn: string;
     chooseAccountOrKey: string;
     setupCliTitle: string;
@@ -183,6 +184,7 @@ export const en: MachineAgentsTranslation = {
     actionGuide: 'Setup guide',
     actionRemove: 'Remove',
     setupSignInTitle: 'Sign-in',
+    setupSignInOptional: 'Works without one. You can connect an account.',
     setupChangeSignIn: 'Change',
     chooseAccountOrKey: 'Choose account or key',
     setupCliTitle: 'Command line',

@@ -11493,6 +11493,7 @@ const es: MachineAgentsTranslation = {
     actionGuide: 'Guía de instalación',
     actionRemove: 'Quitar',
     setupSignInTitle: 'Inicio de sesión',
+    setupSignInOptional: 'Funciona sin ella. Puedes conectar una cuenta.',
     setupChangeSignIn: 'Cambiar',
     chooseAccountOrKey: 'Elegir cuenta o clave',
     setupCliTitle: 'Línea de comandos',

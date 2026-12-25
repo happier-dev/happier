@@ -11553,6 +11553,7 @@ const ja: MachineAgentsTranslation = {
     actionGuide: 'セットアップガイド',
     actionRemove: '削除',
     setupSignInTitle: 'サインイン',
+    setupSignInOptional: 'サインインなしで使えます。アカウントを接続することもできます。',
     setupChangeSignIn: '変更',
     chooseAccountOrKey: 'アカウントまたはキーを選ぶ',
     setupCliTitle: 'コマンドライン',

@@ -41,11 +41,14 @@ export function buildCliCapabilityData(opts: {
 
 /**
  * A guest's Session never runs on the sign-in of the computer's owner (`resolveScopedSessionCredentialRefusal`), so for
- * them it is none. An Agent that also runs without a sign-in stays unknown, which refuses nothing.
+ * them it is none. An Agent whose start needs no credential of theirs stays unknown, which refuses nothing; any other
+ * doesn't count as working without a sign-in for them.
  */
 function withoutOwnerSignIn(entry: DetectCliEntry): DetectCliEntry {
-    if (entry.signIn?.status !== 'signedIn') return entry;
-    const { accountLabel: _owner, ...signIn } = entry.signIn;
+    if (!entry.signIn) return entry;
+    const { accountLabel: _owner, required, ...facts } = entry.signIn;
+    const signIn = { ...facts, ...(required || (required === false && entry.observesLocalCredentials) ? { required } : {}) };
+    if (signIn.status !== 'signedIn') return { ...entry, signIn };
     return { ...entry, signIn: { ...signIn, status: entry.observesLocalCredentials ? 'unknown' : 'signedOut' },
         isLoggedIn: entry.observesLocalCredentials ? null : false, authStatus: null };
 }

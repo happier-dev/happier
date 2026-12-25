@@ -38,6 +38,8 @@ Happier keeps package-manager-owned installations under that package manager's c
 
 ## Local authentication in Happier
 
+OpenCode works without a sign-in, so in 0.3 development it is ready once it is installed. Connecting an account is optional.
+
 OpenCode supports machine-local auth management in **Settings → Agents → OpenCode**. From there you can:
 
 - check whether OpenCode is authenticated on the selected machine
@@ -58,6 +60,8 @@ OpenCode has two runtime paths in Happier:
 
 - **Server-native (default)**: Happier talks to the OpenCode server and session APIs directly. This is the normal path for new OpenCode sessions.
 - **ACP (legacy fallback)**: available when you explicitly switch OpenCode to ACP mode. Work limited to a list of tools, or by a Role that must not change files, needs server mode and is refused here. With OpenCode 2, **Deny** ends the turn in ACP mode; in server mode the Agent goes on. If your own OpenCode config has permission rules for the agent you use, they can still open some tools in **Read only** and **Plan** in ACP mode, but not in server mode. Permission rules for the default agent in an `OPENCODE_CONFIG_CONTENT` variable are not used in ACP mode; its other settings are.
+
+In 0.3 development, your choice between the two applies to every new Session, also one that another Agent, a Workflow or the terminal starts. If Happier can't read your settings at that moment, the start is refused with that reason instead of using the default.
 
 By default, Happier runs a **managed local OpenCode server** on the machine and reuses it across sessions. Advanced users can set an explicit OpenCode server URL in settings; when you do, Happier keeps using that explicit server for the session.
 

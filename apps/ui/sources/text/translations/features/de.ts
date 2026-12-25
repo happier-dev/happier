@@ -11607,6 +11607,7 @@ const de: MachineAgentsTranslation = {
     actionGuide: 'Einrichtungsanleitung',
     actionRemove: 'Entfernen',
     setupSignInTitle: 'Anmeldung',
+    setupSignInOptional: 'Funktioniert ohne Anmeldung. Du kannst ein Konto verbinden.',
     setupChangeSignIn: 'Ändern',
     chooseAccountOrKey: 'Konto oder Schlüssel wählen',
     setupCliTitle: 'Befehlszeile',

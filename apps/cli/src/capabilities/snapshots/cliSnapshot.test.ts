@@ -942,7 +942,7 @@ describe('detectCliSnapshotOnDaemonPath', () => {
         name: 'opencode',
         stdout: [
           'if [ "$1" = "--version" ] || [ "$1" = "version" ] || [ "$1" = "-v" ]; then',
-          '  echo "0.4.1"',
+          '  echo "1.4.1"',
           '  exit 0',
           'fi',
           'if [ "$1" = "auth" ] && [ "$2" = "list" ]; then',
@@ -995,7 +995,35 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       response: { protocolVersion: 1, results: { 'cli.opencode': { ok: true, data } } },
     });
     expect(inventory.items).toHaveLength(1);
-    expect(resolveMachineAgentExecutionStateV1(inventory.items[0]!)).toBe('unknown');
+    expect(inventory.items[0]!.signIn).toMatchObject({ status: 'unknown', required: false });
+    expect(resolveMachineAgentExecutionStateV1(inventory.items[0]!)).toBe('ready');
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    // Kilo's free models answer without a Kilo sign-in; a guest's start there still needs a credential of their own.
+    ['kilo', 'ready', 'unknown'],
+    // Copilot's sign-in can't be observed for certain either, but it needs one.
+    ['copilot', 'unknown', 'unknown'],
+  ] as const)('tells an installed %s that works without a sign-in from one whose sign-in is only unobserved', async (agentId, ownerState, guestState) => {
+    const binDir = join(workDir, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    makeExecutableShim({ dir: binDir, name: agentId, stdout: 'echo "7.11.2"' });
+    setEnv('PATH', binDir);
+    nativeRuntime ??= await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController });
+
+    const snapshot = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: [agentId] });
+    const stateFor = (askedByGuest: boolean) => {
+      const data = buildCliCapabilityData({
+        request: { id: `cli.${agentId}`, params: { includeLoginStatus: true } },
+        entry: snapshot.clis[agentId], askedByGuest,
+      });
+      return resolveMachineAgentExecutionStateV1(projectMachineAgentsDetectResponse({
+        agents: [{ agentId, title: agentId }],
+        response: { protocolVersion: 1, results: { [`cli.${agentId}`]: { ok: true, data } } },
+      }).items[0]!);
+    };
+    expect(stateFor(false)).toBe(ownerState);
+    expect(stateFor(true)).toBe(guestState);
   });
 
   it('detects Kilo from the canonical `kilo` binary', async () => {

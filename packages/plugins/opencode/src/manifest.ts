@@ -270,6 +270,7 @@ export const OPENCODE_PLUGIN = definePlugin({
       cliAuth: {
         // The inventory has no view of the selected open or configured model route.
         observesLocalCredentials: true,
+        worksWithoutSignIn: true,
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>
           await detectOpenCodeCliAuthStatus({
             runCommand: async args => await runDeclaredSystemToolCommand({

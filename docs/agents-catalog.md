@@ -1666,6 +1666,13 @@ tools, and continues to own command resolution, process lifetime, cancellation,
 environment, and bounds. Claude, Codex, Kiro, and OpenCode are current positive
 consumers; no host table or private aggregate selects this behavior.
 
+An Agent that answers without any sign-in declares `cliAuth.worksWithoutSignIn`. The
+daemon then sends `signIn.required: false`, so the installed Agent counts as ready and setup
+offers an account as a choice. It says nothing about a guest: only an Agent whose launch
+needs no credential of theirs keeps it for them. OpenCode and Kilo declare it.
+`observesLocalCredentials` is a different fact: the status can't be known for certain, but a
+sign-in may still be needed.
+
 When a CLI's versions need different arguments for a declared `loginLaunches`
 entry, the entry may add `cliAuth.resolveLoginArgs`, which gets the declared
 arguments and the same command service. If it fails, the declared arguments are

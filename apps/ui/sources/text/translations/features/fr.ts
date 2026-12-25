@@ -11631,6 +11631,7 @@ const fr: MachineAgentsTranslation = {
     actionGuide: 'Guide d’installation',
     actionRemove: 'Retirer',
     setupSignInTitle: 'Connexion',
+    setupSignInOptional: 'Fonctionne sans connexion. Tu peux connecter un compte.',
     setupChangeSignIn: 'Modifier',
     chooseAccountOrKey: 'Choisir un compte ou une clé',
     setupCliTitle: 'Ligne de commande',

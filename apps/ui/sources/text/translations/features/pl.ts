@@ -11633,6 +11633,7 @@ const pl: MachineAgentsTranslation = {
     actionGuide: 'Przewodnik',
     actionRemove: 'Usuń',
     setupSignInTitle: 'Logowanie',
+    setupSignInOptional: 'Działa bez logowania. Możesz połączyć konto.',
     setupChangeSignIn: 'Zmień',
     chooseAccountOrKey: 'Wybierz konto lub klucz',
     setupCliTitle: 'Wiersz poleceń',

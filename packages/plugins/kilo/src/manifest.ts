@@ -219,7 +219,7 @@ export const KILO_PLUGIN = definePlugin({
       },
       externalSessions: kiloExternalSessionsContribution,
       externalSessionObservation: kiloExternalSessionObservation,
-      cliAuth: { detectAuthStatus: detectKiloCloudReadiness },
+      cliAuth: { worksWithoutSignIn: true, detectAuthStatus: detectKiloCloudReadiness },
     },
   },
   systemTools: {

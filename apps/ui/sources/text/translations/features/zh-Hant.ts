@@ -11513,6 +11513,7 @@ const zhHant: MachineAgentsTranslation = {
     actionGuide: '安裝指南',
     actionRemove: '移除',
     setupSignInTitle: '登入',
+    setupSignInOptional: '無需登入即可使用。你也可以連接帳號。',
     setupChangeSignIn: '變更',
     chooseAccountOrKey: '選擇帳號或金鑰',
     setupCliTitle: '命令列',

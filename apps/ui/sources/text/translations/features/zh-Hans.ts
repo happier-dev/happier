@@ -11493,6 +11493,7 @@ const zhHans: MachineAgentsTranslation = {
     actionGuide: '安装指南',
     actionRemove: '移除',
     setupSignInTitle: '登录',
+    setupSignInOptional: '无需登录即可使用。你也可以连接账号。',
     setupChangeSignIn: '更改',
     chooseAccountOrKey: '选择账号或密钥',
     setupCliTitle: '命令行',

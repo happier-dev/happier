@@ -11642,6 +11642,7 @@ const ru: MachineAgentsTranslation = {
     actionGuide: 'Руководство',
     actionRemove: 'Удалить',
     setupSignInTitle: 'Вход',
+    setupSignInOptional: 'Работает без входа. Можно подключить аккаунт.',
     setupChangeSignIn: 'Изменить',
     chooseAccountOrKey: 'Выбрать аккаунт или ключ',
     setupCliTitle: 'Командная строка',

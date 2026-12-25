@@ -352,6 +352,7 @@ function describeSignedIn(agent: MachineAgent): string | null {
 function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetupPhase; compact: boolean }>) {
     const { agent, handlers, testID } = props;
     const [changing, setChanging] = React.useState(false);
+    const worksWithoutSignIn = agent.signIn.status !== 'signedIn' && agent.signIn.native?.required === false;
     const canChange = agent.signIn.connectedServices.length > 0 || offersMachineAgentNativeSignIn(agent, props.canManage !== false);
     if (changing) {
         return (
@@ -371,9 +372,9 @@ function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: Agent
                 <Item
                     testID={`${testID}.signInRow`}
                     title={t('machineAgents.setupSignInTitle')}
-                    subtitle={describeSignedIn(agent) ?? formatMachineAgentExecutionState('ready')}
+                    subtitle={describeSignedIn(agent) ?? (worksWithoutSignIn && canChange ? t('machineAgents.setupSignInOptional') : formatMachineAgentExecutionState('ready'))}
                     rightElement={canChange ? (
-                        <RoundButton testID={`${testID}.changeSignIn`} size="small" display="secondary" title={t('machineAgents.setupChangeSignIn')} onPress={() => setChanging(true)} />
+                        <RoundButton testID={`${testID}.changeSignIn`} size="small" display="secondary" title={worksWithoutSignIn ? t('machineAgents.connect') : t('machineAgents.setupChangeSignIn')} onPress={() => setChanging(true)} />
                     ) : undefined}
                     rightElementOutsidePressable
                     showChevron={false}

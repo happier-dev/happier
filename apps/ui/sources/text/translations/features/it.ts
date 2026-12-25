@@ -11606,6 +11606,7 @@ const it: MachineAgentsTranslation = {
     actionGuide: 'Guida',
     actionRemove: 'Rimuovi',
     setupSignInTitle: 'Accesso',
+    setupSignInOptional: 'Funziona anche senza. Puoi collegare un account.',
     setupChangeSignIn: 'Cambia',
     chooseAccountOrKey: 'Scegli account o chiave',
     setupCliTitle: 'Riga di comando',

@@ -31,6 +31,8 @@ export type CliAuthSpec = Readonly<{
   isSafeForBackgroundChecks: boolean;
   /** Local credentials can change independently of the Agent and cannot authorize its launch. */
   observesLocalCredentials?: true;
+  /** The Agent's own declaration (see AgentCliAuthContributionV1.worksWithoutSignIn). */
+  worksWithoutSignIn?: true;
   /** The Agent's declared on-disk sign-in state (see AgentCliAuthContributionV1.signInState). */
   signInState?: Readonly<{ paths: readonly string[]; platforms: readonly NodeJS.Platform[] }>;
   detectAuthStatus?: (args: Readonly<{

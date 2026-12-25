@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import {
   AGENT_INSTALL_JOB_VERIFY_STEP_ID,
@@ -78,7 +78,7 @@ function pi(
     signIn: {
       status: input.signIn ?? 'unknown',
       loginSupport: input.loginSupport ?? 'login_terminal',
-      ...(input.signInRequired ? { required: true } : {}),
+      ...(input.signInRequired === undefined ? {} : { required: input.signInRequired }),
     },
     platform: { supported: true },
     install: {
@@ -189,6 +189,17 @@ describe('agent setup steps', () => {
         expect(screen.findByTestId(`setup.${primary}`), screen.getTextContent()).not.toBeNull();
       } finally { await screen.unmount(); }
     }
+  });
+
+  it('finishes a just-installed agent that works without a sign-in, and offers an account as a choice', async () => {
+    const installedHere = job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded' });
+    const agent = pi({ installed: true, signIn: 'unknown', signInRequired: false, job: installedHere });
+    const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent} machineName="devbox" layout="full" handlers={HANDLERS} />);
+    expect(screen.findAllByTestId('setup.steps')).toHaveLength(0);
+    expect(screen.findAllByTestId('setup.unknown')).toHaveLength(0);
+    expect(screen.getTextContent()).toContain(t('machineAgents.setupSignInOptional'));
+    await pressTestInstanceAsync(screen.findByTestId('setup.changeSignIn'));
+    expect(screen.findAllByTestId('setup.openTerminal').length).toBeGreaterThan(0);
   });
 
   it('starts the contributed device-code login through the native sign-in choice', async () => {

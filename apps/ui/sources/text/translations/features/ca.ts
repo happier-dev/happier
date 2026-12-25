@@ -11598,6 +11598,7 @@ const ca: MachineAgentsTranslation = {
     actionGuide: 'Guia d’instal·lació',
     actionRemove: 'Elimina',
     setupSignInTitle: 'Inici de sessió',
+    setupSignInOptional: 'Funciona sense iniciar sessió. Pots connectar un compte.',
     setupChangeSignIn: 'Canvia',
     chooseAccountOrKey: 'Tria un compte o una clau',
     setupCliTitle: 'Línia d’ordres',

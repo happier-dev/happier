@@ -360,6 +360,8 @@ export type AgentCliAuthCommandResultV1 = Readonly<{
 export type AgentCliAuthContributionV1 = Readonly<{
   /** Reports local credential inventory for display. The selected model route owns launch authentication. */
   observesLocalCredentials?: true;
+  /** The installed Agent answers without any sign-in, for example with free models. Setup then offers an account as a choice. */
+  worksWithoutSignIn?: true;
   /**
    * Where a terminal sign-in or sign-out is observable on disk, and on which platforms that holds.
    * The host reads only stat metadata of these home-relative paths (never contents) and remembers a

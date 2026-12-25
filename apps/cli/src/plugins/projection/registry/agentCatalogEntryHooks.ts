@@ -759,6 +759,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
             ],
             isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(params.cli),
             ...(params.cliAuth.observesLocalCredentials ? { observesLocalCredentials: true as const } : {}),
+            ...(params.cliAuth.worksWithoutSignIn ? { worksWithoutSignIn: true as const } : {}),
             ...(params.cliAuth.signInState ? { signInState: params.cliAuth.signInState } : {}),
             detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs, nativeExecution, sessionSource }): Promise<CliAuthStatusDraft> => {
                 if (!params.isCurrent()) {
