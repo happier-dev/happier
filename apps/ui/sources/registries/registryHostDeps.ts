@@ -58,7 +58,7 @@ function mayCarryRegistrySource(scope: ServerAccountScope, machine: Machine, sou
 function registryReadMachines(scope: ServerAccountScope, machines: readonly Machine[], source: RegistrySourceDescriptorV1 | null | undefined,
     explicit: ActionExecutorContext['externalActionTarget'], plainRead: boolean | undefined): readonly Machine[] {
     const carriers = machines.filter(machine => mayCarryRegistrySource(scope, machine, source, explicit));
-    return plainRead && !explicit && source?.origin.kind === 'built_in' && !source.token
+    return plainRead && !explicit && source && !('packageContent' in source) && source.origin.kind === 'built_in' && !source.token
         ? [...carriers, ...machines.filter(machine => !carriers.includes(machine))] : carriers;
 }
 
