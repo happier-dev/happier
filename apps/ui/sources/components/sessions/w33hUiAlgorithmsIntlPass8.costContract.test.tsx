@@ -193,7 +193,9 @@ describe('W33-H UI Pass 8 — O(N^2)/O(N^3) Projections & Guarded Intl Allocatio
 
         const audienceOptions = model.rootStep.sections.flatMap((section) => section.kind === 'static' && section.id === 'audiences' ? section.options : []);
         expect(audienceOptions).toHaveLength(teamCount);
-        expect(audienceOptions[0]?.openStep?.sections[0]?.options).toHaveLength(1 + groupsPerTeam);
+        const teamSection = audienceOptions[0]?.openStep?.sections[0];
+        if (teamSection?.kind !== 'static') throw new Error('Expected a static Team audience section');
+        expect(teamSection.options).toHaveLength(1 + groupsPerTeam);
         // BEFORE: 120 teams * 360 group candidates = 43,200+ teamId reads
         // AFTER: O(A) pre-bucket = <= 2,000 reads
         expect(candidateTeamIdReads).toBeLessThanOrEqual(2_000);

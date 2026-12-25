@@ -101,14 +101,14 @@ describe('SessionListSelectionContext', () => {
         const initialSelection = store.getSnapshot();
         renders.clear();
         await act(async () => { store.setJumpCursor('base:a'); });
-        expect(screen.findByTestId('attention:a').props.active).toBe(false);
-        expect(screen.findByTestId('base:a').props.active).toBe(true);
+        expect(screen.findByTestId('attention:a')?.props.active).toBe(false);
+        expect(screen.findByTestId('base:a')?.props.active).toBe(true);
         expect([...renders.keys()].sort()).toEqual(['attention:a', 'base:a']);
         expect(shellRenders).toBe(initialShellRenders);
         expect(store.getSnapshot()).toBe(initialSelection);
         renders.clear();
         await act(async () => { store.setJumpCursor(null); });
-        expect(screen.findByTestId('attention:a').props.active).toBe(true);
+        expect(screen.findByTestId('attention:a')?.props.active).toBe(true);
         expect([...renders.keys()].sort()).toEqual(['attention:a', 'base:a']);
     });
 

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
 import { readReanimatedFrameCallbacks, resetReanimatedFrameCallbacks } from '@/dev/testkit/mocks/reanimated';
 import { BotFace } from './BotFace';
 import type { BotFaceIdentity } from './botFaceIdentity';
@@ -49,7 +49,7 @@ it('draws a working Lively face on one native canvas through its resting loop, w
       mood="working" motion motionMode="lively" />)}
   </>);
   try {
-    const canvases = () => screen.root.findAll(node => node.type === 'Canvas').length;
+    const canvases = () => findAllHostTestInstances(screen.root, node => node.type === 'Canvas').length;
     const seen: number[] = [];
     for (let window = 0; window < 6; window++) {
       await live(5000);
