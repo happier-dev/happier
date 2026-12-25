@@ -14,6 +14,12 @@ export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngrade
   }
 }
 
+/** A start or Agent change this refusal stopped: the person reads its sentence, and trying again can't help. */
+export function projectAccountModeRefusalLaunchError(refusal: CliAccountModeDowngradeUnverifiedError) {
+  return { kind: 'launch_error' as const, code: refusal.code, message: refusal.message, failureCause: {
+    code: refusal.code, phase: 'authentication' as const, failureReason: 'unknown' as const, retryable: refusal.retryable } };
+}
+
 /**
  * The credential that made the request. An in-hand credential supplies its own
  * custody; a caller holding only a bearer reads the stored credential for it.

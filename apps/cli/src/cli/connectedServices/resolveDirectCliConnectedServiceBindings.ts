@@ -8,7 +8,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resolveSpawnConnectedServicesDefaultDisposition } from '@/session/services/spawnConnectedServicesDefaults';
 import { HappierActionError } from '@happier-dev/sdk';
-import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { readActiveConnectedAccountCatalogForStart } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 
 /**
  * Dev's generic direct-CLI selection owner. Provider variation remains in the
@@ -38,7 +38,7 @@ export async function resolveDirectCliConnectedServiceBindings(params: Readonly<
     ? resolveSpawnConnectedServicesDefaultDisposition({
         accountSettings: params.accountSettings,
         agentId: params.agentId,
-        purposeCatalog: await readActiveConnectedAccountCatalog({ credentials: params.credentials, key: 'purposes' }),
+        purposeCatalog: await readActiveConnectedAccountCatalogForStart({ credentials: params.credentials, key: 'purposes' }),
       })
     : { kind: 'native' as const };
 

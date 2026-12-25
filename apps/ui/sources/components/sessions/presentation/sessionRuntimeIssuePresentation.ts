@@ -1,3 +1,4 @@
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -23,6 +24,7 @@ import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@h
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { t, type TranslationKey } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
+import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
@@ -130,6 +132,9 @@ function resolveSessionStartupFailureCause(
 ): string | null {
     if (code === PAIRING_CONTENT_RELINK_REQUIRED) {
         return t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') });
+    }
+    if (code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+        return `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`;
     }
     if (typeof code === 'string' && Object.hasOwn(SESSION_WORKSPACE_FAILURE_PREVIEWS, code)) {
         const workspaceCode = code as SessionWorkspaceFailureCodeV1;

@@ -142,9 +142,9 @@ it.each([
     : expect.objectContaining({ type: 'error', errorDetail: expect.objectContaining({ code: 'target_unavailable' }) }));
 });
 
-function execute(options: SpawnSessionOptions) {
+function execute(options: SpawnSessionOptions, launchCredentials: persistence.StoredCredentials = credentials) {
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => executeSpawnSessionRequest({
-    options, credentials, api: await ApiClient.create(credentials),
+    options, credentials: launchCredentials, api: await ApiClient.create(launchCredentials),
     connectedServicesMaterializationBaseDir: configuration.happyHomeDir,
     connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
     connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
@@ -391,6 +391,21 @@ describe('fresh daemon spawn Account purpose defaults', () => {
           reason: 'connected_account_purpose_catalog_unavailable', phase: 'purpose_binding', catalogReason: 'unreachable' },
       } },
     });
+    expect(beforeSessionRunnerLaunch).not.toHaveBeenCalled();
+  });
+
+  it('tells the person which command confirms the encryption change, and offers no useless retry', async () => {
+    installHome('empty');
+    const heldKeys = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    vi.mocked(persistence.readStoredCredentials).mockResolvedValue(heldKeys);
+    const beforeSessionRunnerLaunch = vi.fn(async () => false);
+    const result = await execute({ directory: configuration.happyHomeDir, agentTarget, beforeSessionRunnerLaunch }, heldKeys);
+    if (result.type !== 'error') throw new Error('Expected the encryption change refusal');
+    expect(result.errorMessage).toContain('happier auth keep-encryption-keys');
+    const refusal = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(result));
+    expect(refusal).toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+      code: 'account_mode_downgrade_unverified', message: expect.stringContaining('happier auth keep-encryption-keys'),
+    } });
     expect(beforeSessionRunnerLaunch).not.toHaveBeenCalled();
   });
 

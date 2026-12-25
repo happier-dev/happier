@@ -5,10 +5,11 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveDirectCliConnectedServiceBindings } from '@/cli/connectedServices/resolveDirectCliConnectedServiceBindings';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { resolveSessionSpawnConnectedServicesDefaultsPayload, resolveSpawnConnectedServicesDefaultDisposition } from './spawnConnectedServicesDefaults';
+import { requireSessionSpawnConnectedServicesPurposeCatalog, resolveSessionSpawnConnectedServicesDefaultsPayload, resolveSpawnConnectedServicesDefaultDisposition } from './spawnConnectedServicesDefaults';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -97,6 +98,56 @@ describe('spawn defaults from the current purpose catalog', () => {
       });
     },
   );
+
+  it.each(['launch defaults', 'purpose catalog', 'terminal start', 'Team model'] as const)('keeps an unconfirmed encryption change its own refusal (%s)', async demand => {
+    const credentials = { token: 'purpose-held-keys', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 7,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 32,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+    const serverHttpBaseUrl = 'https://purpose-held-keys.example';
+    await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      const snapshot = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey(credentials), loadedAtMs: 1,
+        settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] };
+      if (demand === 'terminal start') setActiveAccountSettingsSnapshot(snapshot);
+      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, snapshot,
+        isCurrent: async () => true });
+      if (demand === 'Team model') {
+        const warnings: unknown[] = [];
+        // A Team model has its own admission, so an unreadable default only warns.
+        await resolveSessionSpawnConnectedServicesDefaultsPayload({ agentId: 'codex', credentials, operationContext,
+          explicitBindings: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } },
+          teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
+            expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' },
+          onConnectedServicesDefaultWarning: warning => { warnings.push(warning); } });
+        expect(warnings).toMatchObject([{ reason: 'connected_account_purpose_catalog_unavailable', catalogReason: 'account-mode-mismatch' }]);
+        return;
+      }
+      await expect(demand === 'terminal start'
+        ? resolveDirectCliConnectedServiceBindings({ agentId: 'codex', credentials, accountSettings: snapshot.settings,
+          authRaw: undefined, authJsonRaw: undefined })
+        : demand === 'purpose catalog'
+        ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext })
+        : resolveSessionSpawnConnectedServicesDefaultsPayload({ agentId: 'codex', credentials, operationContext }),
+      ).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified', message: expect.stringContaining('happier auth keep-encryption-keys') });
+    });
+  });
+
+  it('does not call encrypted settings without a key here an unreachable Home', async () => {
+    vi.spyOn(axios, 'get').mockImplementation(async input => new URL(String(input)).pathname === '/v2/account/settings'
+      ? { status: 200, data: { version: 7, content: { t: 'encrypted', c: 'sealed' } } }
+      : { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+    await runWithServerHttpBaseUrl('https://settings-without-key.example', async () => {
+      await expect(resolveSessionSpawnConnectedServicesDefaultsPayload({ agentId: 'codex',
+        credentials: { token: 'settings-without-key', encryption: null }, isCurrent: async () => true }))
+        .rejects.toMatchObject({ code: 'connected_services_default_unavailable', catalogReason: 'encryption-material-unavailable' });
+    });
+  });
 
   it('projects the qualified declared group and native purposes without a Settings mirror', () => {
     const scope = declaredPurpose();

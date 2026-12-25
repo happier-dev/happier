@@ -25,6 +25,7 @@ import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { withoutNamedConnectedAccountAlternatives } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentSpawnPurposeDeclarations, resolveLaunchPurposeDeclarations, resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { projectTeamCredentialLaunchReadinessRefusal, type readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -81,11 +82,14 @@ export function readTeamModelPurposeCatalogWarning(
   signal?: AbortSignal,
 ): ConnectedServicesDefaultUnavailableDetailsV1 | undefined {
   signal?.throwIfAborted();
-  return teamCredentialModel && error instanceof ConnectedServicesDefaultUnavailableError
-    && error.details.source === 'account_default'
-    && error.details.reason === 'connected_account_purpose_catalog_unavailable'
-    && error.details.catalogReason !== 'scope-retired'
-    ? error.details
+  const unavailable = isAccountModeDowngradeUnverifiedError(error)
+    ? new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'account-mode-mismatch')
+    : error;
+  return teamCredentialModel && unavailable instanceof ConnectedServicesDefaultUnavailableError
+    && unavailable.details.source === 'account_default'
+    && unavailable.details.reason === 'connected_account_purpose_catalog_unavailable'
+    && unavailable.details.catalogReason !== 'scope-retired'
+    ? unavailable.details
     : undefined;
 }
 
@@ -208,7 +212,7 @@ type SessionSpawnConnectedServicesDefaultContext = Readonly<{
 export async function withSessionSpawnConnectedServicesDefaultContext<T>(
   params: SessionSpawnConnectedServicesDefaultAccount,
   use: (context: SessionSpawnConnectedServicesDefaultContext) => T | Promise<T>,
-  onUnavailable?: (error: ConnectedServicesDefaultUnavailableError) => T | Promise<T>,
+  onUnavailable?: (error: unknown) => T | Promise<T>,
 ): Promise<T> {
   const scope = params.credentials.requesterSessionCredentialScope;
   const requesterHome = scope?.requesterSession ? scope.serverHttpBaseUrl : undefined;
@@ -243,7 +247,8 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
       }
       context = { settings: admittedSnapshot.settings, purposeCatalog, operationContext };
     } catch (error) {
-      const unavailable = error instanceof ConnectedServicesDefaultUnavailableError
+      // An unconfirmed encryption change keeps its own sentence: it names the command that resolves it.
+      const unavailable = error instanceof ConnectedServicesDefaultUnavailableError || isAccountModeDowngradeUnverifiedError(error)
         ? error
         : isAccountSettingsContentInvalidError(error)
           ? new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid')

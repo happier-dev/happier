@@ -1,3 +1,4 @@
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -90,13 +91,17 @@ describe('Session spawn defaults at admission', () => {
     });
   });
 
-  it.each([false, true])('uses an exact Team model without optional member defaults unless the model is locked (%s)', async locked => {
+  it.each([
+    { locked: false, catalogReason: 'unreachable' }, { locked: true, catalogReason: 'unreachable' },
+    { locked: false, catalogReason: 'account-mode-mismatch' }, { locked: true, catalogReason: 'account-mode-mismatch' },
+  ] as const)('uses an exact Team model without optional member defaults unless the model is locked ($locked, $catalogReason)', async ({ locked, catalogReason }) => {
     const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
       source: 'team_resource' as const, agentTargetKey: targetKey, modelId: 'team-model',
       teamId: 'team', resourceId: 'model-resource', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
     } };
-    const catalogUnavailable = new ConnectedServicesDefaultUnavailableError(
-      'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'unreachable');
+    // The purpose read passes an unconfirmed encryption change on as its own refusal.
+    const catalogUnavailable = catalogReason === 'account-mode-mismatch' ? new CliAccountModeDowngradeUnverifiedError()
+      : new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', catalogReason);
     const readPurposeCatalog = vi.fn(async () => { throw catalogUnavailable; });
     const result = resolveSessionSpawnManagedDefaults({
       executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target, modelSelection,
@@ -113,7 +118,7 @@ describe('Session spawn defaults at admission', () => {
     } else {
       await expect(result).resolves.toMatchObject({ modelSelection, connectedServices: { v: 2, bindingsByServiceId: {} } });
       await expect(result).resolves.toMatchObject({ connectedServicesDefaultWarning: {
-        reason: 'connected_account_purpose_catalog_unavailable', catalogReason: 'unreachable',
+        reason: 'connected_account_purpose_catalog_unavailable', catalogReason,
       } });
     }
   });

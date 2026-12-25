@@ -50,6 +50,7 @@ import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionSe
 import {
   generateConnectedServiceMaterializationIdentityV1,
 } from '@/daemon/connectedServices/materialization/identity';
+import { CliAccountModeDowngradeUnverifiedError, projectAccountModeRefusalLaunchError } from '@/api/client/accountModeAdmission';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
@@ -434,7 +435,7 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
      */
     teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | undefined;
   }>
-  | Readonly<{ ok: false; cause: ConnectedServicesDefaultUnavailableError }>
+  | Readonly<{ ok: false; cause: ConnectedServicesDefaultUnavailableError | CliAccountModeDowngradeUnverifiedError }>
 > {
   let resolved: Awaited<ReturnType<SessionAgentTransitionDeps['resolveSpawnConnectedServicesDefaults']>>;
   try {
@@ -449,7 +450,9 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
       ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}),
     });
   } catch (error) {
-    if (error instanceof ConnectedServicesDefaultUnavailableError) return { ok: false, cause: error };
+    if (error instanceof ConnectedServicesDefaultUnavailableError || error instanceof CliAccountModeDowngradeUnverifiedError) {
+      return { ok: false, cause: error };
+    }
     throw error;
   }
   if (!resolved) return { ok: true, connectedServices: null, teamCredentialBindings: undefined };
@@ -1092,6 +1095,9 @@ export async function runSessionAgentTransition(
   });
   if (!targetConnectedServices.ok) {
     const { cause } = targetConnectedServices;
+    if (cause instanceof CliAccountModeDowngradeUnverifiedError) {
+      return effects.rejected('target_unavailable', projectAccountModeRefusalLaunchError(cause));
+    }
     const detail = candidate || cause.details.source === 'team_credential' ? {
       kind: 'launch_error' as const,
       code: cause.code,

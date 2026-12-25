@@ -581,6 +581,21 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
     expect(captured.currentView).toBeNull();
   });
 
+  it('refuses with the command that confirms the encryption change, and leaves the source untouched', async () => {
+    const { harness, captured } = createHarness({ readTeamCatalog: async () => buildTeamCatalog([]) });
+    const heldKeys = { ...TEST_CREDENTIALS, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+
+    const result = await runSessionAgentTransition({ credentials: TEST_CREDENTIALS, request: buildTransitionRequest(),
+      deps: { ...harness.deps, resolveSpawnConnectedServicesDefaults: input =>
+        resolveSessionSpawnConnectedServicesDefaultsPayload({ ...input, credentials: heldKeys }) } });
+
+    expect(result).toMatchObject({ type: 'rejected', code: 'target_unavailable', sourceEffect: 'none', errorDetail: {
+      code: 'account_mode_downgrade_unverified', message: expect.stringContaining('happier auth keep-encryption-keys'),
+      failureCause: { retryable: false } } });
+    expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+    expect(captured.currentView).toBeNull();
+  });
+
   it('refuses typed when the Home catalog cannot be read for a Team default', async () => {
     const { harness, captured } = createHarness({ readTeamCatalog: async () => null });
 

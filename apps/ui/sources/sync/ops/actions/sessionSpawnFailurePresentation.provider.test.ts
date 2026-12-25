@@ -140,6 +140,20 @@ describe('Provider causes in Session-start failures', () => {
         },
     );
 
+    it('says how to confirm the encryption change on the Machine', async () => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const message = resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { kind: 'launch_error', code: 'account_mode_downgrade_unverified', message: 'English daemon sentence' } });
+            const howTo = t('machineDetailPage.recovery.enrollmentOwner', { command: 'happier auth keep-encryption-keys' });
+            expect(message).toContain(howTo);
+            expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'account_mode_downgrade_unverified',
+                error: 'account_mode_downgrade_unverified' })).toContain(howTo);
+            expect(message).not.toContain('English daemon sentence');
+        } finally { setPreferredLanguageFromSettings('en'); }
+    });
+
     it.each(['WORKSPACE_SETUP_FAILED', 'Session launch failed', 'Permission denied: token=secret-value']) (
         'localizes the launch phase and redacts daemon explanation %s', async explanation => {
             await preloadTranslations('en');

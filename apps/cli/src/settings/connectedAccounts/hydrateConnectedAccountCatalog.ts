@@ -1,6 +1,8 @@
 import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1, ConnectedAccountCatalogUnavailableReasonV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -19,6 +21,8 @@ type ConnectedAccountCatalogRefreshInput = Readonly<{
   operationContext?: SavedSecretOperationContextV1;
   authorizeRequest?: Parameters<typeof createCliConnectedAccountCatalogStore>[0]['authorizeRequest'];
   readMode?: 'admitted';
+  /** Sees the original read failure behind the published reason. */
+  onReadFailure?: (error: unknown) => void;
 }>;
 
 /** One classification for catalog transport/opening failures, including admission bootstrap. */
@@ -27,9 +31,10 @@ export function readConnectedAccountCatalogUnavailableReason(error: unknown, sig
   return signal?.aborted ? 'cancelled'
     : code === 'scope-retired' || code === 'unauthorized' || code === 'forbidden' || code === 'unsupported'
       || code === 'account-mode-mismatch' || code === 'database_transaction_conflict_exhausted' ? code
+    : isAccountModeDowngradeUnverifiedError(error) ? 'account-mode-mismatch'
     : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
     : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable'
-      ? 'encryption-material-unavailable'
+      || code === ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE ? 'encryption-material-unavailable'
     : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable';
 }
 
@@ -73,14 +78,17 @@ function refreshConnectedAccountCatalog(
     while (true) {
       if (!context) reloadAfterPending.delete(workKey);
       let catalog: ConnectedAccountCatalogSnapshotV1;
+      let readFailure: unknown;
       try {
         catalog = await store.readCatalog(input.key, async ready => {
           if (context || !reloadAfterPending.has(workKey)) await publish(ready);
         }, input.readMode === 'admitted' ? { maintainSource: false } : undefined);
       } catch (error) {
+        readFailure = error;
         catalog = { status: 'unavailable', reason: readConnectedAccountCatalogUnavailableReason(error, input.signal) };
       }
       if (!context && reloadAfterPending.has(workKey)) continue;
+      if (readFailure) input.onReadFailure?.(readFailure);
       try {
         if (!await publish(catalog)) return { status: 'unavailable', reason: 'scope-retired' };
       } catch { return { status: 'unavailable', reason: 'scope-retired' }; }
@@ -97,11 +105,25 @@ function refreshConnectedAccountCatalog(
   return work;
 }
 
+/** For a start: an encryption change nobody confirmed here stays its own refusal, because it names the command that resolves it. */
+async function readForStart<Input extends ConnectedAccountCatalogRefreshInput>(input: Input,
+  read: (input: Input) => Promise<ConnectedAccountCatalogSnapshotV1>): Promise<ConnectedAccountCatalogSnapshotV1> {
+  let refusal: unknown;
+  const catalog = await read({ ...input,
+    onReadFailure: error => { if (isAccountModeDowngradeUnverifiedError(error)) refusal = error; } });
+  if (refusal) throw refusal;
+  return catalog;
+}
+
 /** Session admission activates a missing catalog and leaves source maintenance to the transfer owner. */
 export function refreshConnectedAccountCatalogForAdmission(
   input: ConnectedAccountCatalogRefreshInput & Readonly<{ operationContext: SavedSecretOperationContextV1 }>,
 ): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true);
+  return readForStart(input, started => refreshConnectedAccountCatalog({ ...started, readMode: 'admitted' }, true));
+}
+
+export function readActiveConnectedAccountCatalogForStart(input: ConnectedAccountCatalogRefreshInput): Promise<ConnectedAccountCatalogSnapshotV1> {
+  return readForStart(input, readActiveConnectedAccountCatalog);
 }
 
 export async function readActiveConnectedAccountCatalog(input: Parameters<typeof refreshActiveConnectedAccountCatalog>[0]) {

@@ -33,6 +33,7 @@ import { buildProviderSpawnErrorResult } from '../spawn/buildProviderSpawnErrorR
 import { AcpCatalogUnavailableError, resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolvePreparedSessionDirectory } from './resolvePreparedSessionDirectory';
+import { CliAccountModeDowngradeUnverifiedError, projectAccountModeRefusalLaunchError } from '@/api/client/accountModeAdmission';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
 import {
     resolveColdSessionRuntimeSnapshot,
@@ -453,6 +454,10 @@ export async function prepareExecuteSpawnSessionRequest(
                     await createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(params.request.credentials)?.(request) ?? null,
             });
         } catch (error) {
+            if (error instanceof CliAccountModeDowngradeUnverifiedError) {
+                return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.message,
+                    errorDetail: projectAccountModeRefusalLaunchError(error) };
+            }
             if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;
             if (error.code !== 'connected_services_default_unavailable') params.onTeamCredentialRefusal?.({ code: error.code, phase: error.phase });
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
