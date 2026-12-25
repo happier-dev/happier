@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "请选择开始日期早于结束日期的时间段。",
   "plugins.seo.failure.gsc_deploy_not_found": "此部署不在站点的历史记录中。",
   "plugins.seo.failure.bing_connection_required": "请先为此站点连接 Bing Webmaster 账户。",
-  "plugins.seo.failure.bing_access_denied": "Bing 拒绝了访问。请检查所连接的账户能否读取此站点。",
+  "plugins.seo.failure.bing_access_denied": "Bing 拒绝了此 API 密钥，或该密钥无法读取此站点。",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster 目前不可用。请稍后再试。",
   "plugins.seo.failure.invalid_provider_response": "搜索服务返回了无法读取的响应。",
   "plugins.seo.failure.crux_unavailable": "Chrome 实测数据目前不可用。请稍后再试。",

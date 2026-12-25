@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "請選擇開始日期早於結束日期的期間。",
   "plugins.seo.failure.gsc_deploy_not_found": "此部署不在網站的歷程中。",
   "plugins.seo.failure.bing_connection_required": "請先為此網站連接 Bing Webmaster 帳號。",
-  "plugins.seo.failure.bing_access_denied": "Bing 拒絕了存取。請檢查所連接的帳號能否讀取此網站。",
+  "plugins.seo.failure.bing_access_denied": "Bing 拒絕了此 API 金鑰，或該金鑰無法讀取此網站。",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster 目前無法使用。請稍後再試。",
   "plugins.seo.failure.invalid_provider_response": "搜尋服務傳回了無法讀取的回應。",
   "plugins.seo.failure.crux_unavailable": "Chrome 實測資料目前無法使用。請稍後再試。",

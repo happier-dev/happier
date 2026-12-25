@@ -226,6 +226,26 @@ describe('Connected Services index purpose source admission', () => {
         } finally { await hook.unmount(); retireConnectedAccountDescriptorProjection(lifetime); }
     });
 
+    it.each([
+        { localId: 'gsc', reads: ['m1'], name: 'only a Machine publishes' },
+        { localId: 'bing', reads: [], name: 'the Account offers itself' },
+    ])('asks the selected Machine when a sheet opens on a service that $name ($localId)', async ({ localId, reads }) => {
+        const Wrapper = createIndexWrapper('m1');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected sheet Account lifetime');
+        installConnectedAccountDescriptorProjection(advanceConnectedAccountDescriptorProjectionState(
+            createConnectedAccountDescriptorProjectionLoadingState('fresh-page'),
+            { kind: 'ready', descriptors: [], conflicts: [] }), lifetime);
+        machineRpc.mockClear();
+        const request = { service: { pluginId: 'happier.seo', localId }, intent: 'link' as const };
+        const hook = await renderHook(() => useConnectAccountSheetModel(request, filterActionNoop), { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().loading).toBe(false));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect([...new Set(machineRpc.mock.calls.map(([call]) => call.machineId))]).toEqual(reads);
+        } finally { await hook.unmount(); retireConnectedAccountDescriptorProjection(lifetime); }
+    });
+
     it.each([3, 30])('keeps the index quiet while %s other Machines open their content, and offers them all in the Connect sheet', async (others) => {
         const Wrapper = createIndexWrapper('m1');
         const fleet = Array.from({ length: others }, (_, index) => createMachineFixture({ id: `other-${index}`, active: false, activeAt: 1,

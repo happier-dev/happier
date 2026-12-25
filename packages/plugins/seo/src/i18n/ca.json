@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "Tria un període que comenci abans d’acabar.",
   "plugins.seo.failure.gsc_deploy_not_found": "Aquest desplegament no és a l’historial del lloc.",
   "plugins.seo.failure.bing_connection_required": "Primer connecta un compte de Bing Webmaster per a aquest lloc.",
-  "plugins.seo.failure.bing_access_denied": "Bing ha denegat l’accés. Comprova que el compte connectat pugui llegir aquest lloc.",
+  "plugins.seo.failure.bing_access_denied": "Bing ha rebutjat aquesta clau API, o la clau no pot llegir aquest lloc.",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster no està disponible ara mateix. Torna-ho a provar més tard.",
   "plugins.seo.failure.invalid_provider_response": "El servei de cerca ha retornat una resposta il·legible.",
   "plugins.seo.failure.crux_unavailable": "Les dades de camp de Chrome no estan disponibles ara mateix. Torna-ho a provar més tard.",

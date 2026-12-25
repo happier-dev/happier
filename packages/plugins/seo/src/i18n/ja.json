@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "開始日が終了日より前になる期間を選択してください。",
   "plugins.seo.failure.gsc_deploy_not_found": "このデプロイはサイトの履歴にありません。",
   "plugins.seo.failure.bing_connection_required": "まず、このサイトの Bing Webmaster アカウントを接続してください。",
-  "plugins.seo.failure.bing_access_denied": "Bing へのアクセスが拒否されました。接続したアカウントにこのサイトの閲覧権限があるか確認してください。",
+  "plugins.seo.failure.bing_access_denied": "Bing がこの API キーを拒否したか、このキーではこのサイトを読み取れません。",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster は現在利用できません。後でもう一度お試しください。",
   "plugins.seo.failure.invalid_provider_response": "検索サービスから読み取れない応答が返されました。",
   "plugins.seo.failure.crux_unavailable": "Chrome のフィールドデータは現在利用できません。後でもう一度お試しください。",

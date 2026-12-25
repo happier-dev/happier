@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "Choose a period that starts before it ends.",
   "plugins.seo.failure.gsc_deploy_not_found": "This deploy is not in the site’s history.",
   "plugins.seo.failure.bing_connection_required": "Connect a Bing Webmaster account for this site first.",
-  "plugins.seo.failure.bing_access_denied": "Bing refused access. Check that the connected account may read this site.",
+  "plugins.seo.failure.bing_access_denied": "Bing refused this API key, or the key may not read this site.",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster is not available right now. Try again later.",
   "plugins.seo.failure.invalid_provider_response": "The search service returned an unreadable response.",
   "plugins.seo.failure.crux_unavailable": "Chrome field data is not available right now. Try again later.",

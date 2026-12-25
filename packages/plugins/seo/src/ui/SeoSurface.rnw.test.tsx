@@ -1851,6 +1851,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     })]);
     await settle(mounted, 'https://fathom.dev/');
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
+    // A wrong or replaced key is changed where the source is shown as connected.
+    await mounted.pressByName('Change account');
+    await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledTimes(2));
   });
 
   it.each(['saved property', 'no property yet', 'dismissed', 'refused'] as const)('connects Search Console with its Google account (%s)', async (scenario) => {

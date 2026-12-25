@@ -735,7 +735,7 @@
   "plugins.seo.failure.gsc_invalid_date": "Elige un periodo que empiece antes de terminar.",
   "plugins.seo.failure.gsc_deploy_not_found": "Este despliegue no está en el historial del sitio.",
   "plugins.seo.failure.bing_connection_required": "Primero conecta una cuenta de Bing Webmaster para este sitio.",
-  "plugins.seo.failure.bing_access_denied": "Bing ha denegado el acceso. Comprueba que la cuenta conectada pueda leer este sitio.",
+  "plugins.seo.failure.bing_access_denied": "Bing ha rechazado esta clave API, o la clave no puede leer este sitio.",
   "plugins.seo.failure.bing_unavailable": "Bing Webmaster no está disponible ahora mismo. Vuelve a intentarlo más tarde.",
   "plugins.seo.failure.invalid_provider_response": "El servicio de búsqueda devolvió una respuesta ilegible.",
   "plugins.seo.failure.crux_unavailable": "Los datos de campo de Chrome no están disponibles ahora mismo. Vuelve a intentarlo más tarde.",

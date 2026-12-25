@@ -4,6 +4,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
+import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { buildConnectedServiceSetupCatalog } from './buildConnectedServiceSetupCatalog';
 import { useConnectedAccountPurposeSetup } from './useConnectedAccountPurposeSetup';
 import { resolveConnectSheetOpening, resolveConnectSheetTarget } from './connectSheetOpening';
@@ -35,8 +36,12 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
     // A chosen service is the shown one, so its machine demand is read before the catalog resolves the target.
     const chosenNeedsMachine = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) && machineDemand.required;
+    // Only a Machine publishes some services; without its answer the sheet has no method to show or to report a demand.
+    const projectedRegistry = useProjectedConnectedServicesRegistry();
+    const chosenUnpublished = chosenTarget.kind !== 'catalog' && !(purposeSetup.registry ?? projectedRegistry).entries.some(entry =>
+        entry.service && buildQualifiedPluginContributionKey(entry.service) === chosenTarget.serviceKey);
     const { indexModel, targetSelection } = useConnectedServicesIndex({
-        agents: chosenNeedsMachine || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry: purposeSetup.registry,
+        agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry: purposeSetup.registry,
         targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
         serviceKey: chosenTarget.kind === 'catalog' ? undefined : chosenTarget.serviceKey });
     const catalog = React.useMemo(() => purposeSetup.filterCatalog(buildConnectedServiceSetupCatalog(indexModel)),

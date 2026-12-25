@@ -334,7 +334,17 @@ export function SeoSearchSources(
               : text('plugins.seo.ui.notConnectedImportYourSites', 'Not connected. Import your sites from Search Console, or paste an API key; it is kept in Secrets. Bing columns show a dash until then, never 0.')
           }
           {...(sources.bing
-            ? { detail: text('plugins.seo.ui.connected', 'Connected') }
+            ? {
+                detail: text('plugins.seo.ui.connected', 'Connected'),
+                accessory: (
+                  <Button
+                    title={text('plugins.seo.ui.changeAccount', 'Change account')}
+                    variant="secondary"
+                    size="small"
+                    onPress={() => props.onConnect('bing')}
+                  />
+                ),
+              }
             : {
                 accessory: (
                   <Button

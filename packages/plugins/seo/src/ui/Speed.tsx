@@ -364,7 +364,7 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
     .slice(0, 16)
     .replace('T', ' ');
   return (
-    <Row gap="medium" align="center" testID={`seo-lab-row-${run.id}`}>
+    <Row gap="medium" align="center" style={SECTION_INSET} testID={`seo-lab-row-${run.id}`}>
       <Stack grow gap="none">
         <Text variant="label" value={run.url} numberOfLines={1} />
         <Text
