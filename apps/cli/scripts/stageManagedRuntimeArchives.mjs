@@ -93,7 +93,7 @@ export async function stageManagedRuntimeArchives({
   platformDirs,
   repoRoot = REPO_ROOT,
   runCommand = execOrThrow,
-  yarn = resolvePnpmCommand({}),
+  pnpm = resolvePnpmCommand({}),
   stageManagedRuntime = stageCliProxyApiManagedRuntime,
   stageProcessCustody = stageProcessCustodyRuntime,
 } = {}) {
@@ -112,7 +112,7 @@ export async function stageManagedRuntimeArchives({
     for (const entry of selected) {
       const target = resolveBinaryTargetForPlatformDir(entry.platformDir);
       const payloadDir = join(stagingRoot, entry.platformDir);
-      await stageManagedRuntime({ repoRoot, payloadDir, target, yarn, runCommand });
+      await stageManagedRuntime({ repoRoot, payloadDir, target, pnpm, runCommand });
       await stageProcessCustody({ repoRoot, payloadDir, target, runCommand });
 
       const sourceDir = join(payloadDir, 'tools', 'unpacked');

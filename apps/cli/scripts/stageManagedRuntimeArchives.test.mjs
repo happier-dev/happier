@@ -14,21 +14,21 @@ test('publication archive carries both managed wrapper and process-custody helpe
   const archivesDir = join(root, 'archives');
   const platformDir = 'x64-linux';
 
+  const licensesDir = join(root, 'packages', 'plugins', 'cliproxyapi', 'managed-runtime', 'licenses');
+  await mkdir(licensesDir, { recursive: true });
+  await writeFile(join(licensesDir, 'CLIProxyAPI-LICENSE'), 'license');
+  await writeFile(join(licensesDir, 'THIRD-PARTY-NOTICES'), 'notices');
+
   await stageManagedRuntimeArchives({
     archivesDir,
     platformDirs: [platformDir],
     repoRoot: root,
-    runCommand: async () => undefined,
-    yarn: { cmd: 'yarn', args: [] },
-    stageManagedRuntime: async ({ payloadDir }) => {
-      const output = join(payloadDir, 'tools', 'unpacked');
-      await mkdir(output, { recursive: true });
-      await Promise.all([
-        writeFile(join(output, 'happier-cliproxyapi-managed'), 'wrapper'),
-        writeFile(join(output, 'CLIProxyAPI-LICENSE'), 'license'),
-        writeFile(join(output, 'CLIProxyAPI-THIRD-PARTY-NOTICES'), 'notices'),
-      ]);
+    // The Go build is the outside program; the staging owner itself runs.
+    runCommand: async (command, args) => {
+      assert.equal(command, 'pnpm');
+      await writeFile(args[args.indexOf('--output') + 1], 'wrapper');
     },
+    pnpm: { cmd: 'pnpm', args: [] },
     stageProcessCustody: async ({ payloadDir }) => {
       const output = join(payloadDir, 'tools', 'unpacked');
       await mkdir(output, { recursive: true });
