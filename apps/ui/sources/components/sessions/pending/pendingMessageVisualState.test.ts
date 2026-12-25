@@ -524,6 +524,17 @@ describe('getPendingMessageVisualState', () => {
         expect(presentation.rows[1]!.hasBlockedEarlierRow).toBe(true);
     });
 
+    it('stops telling to resume a Session that runs again, for a message its earlier start never took', () => {
+        const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
+        const said = (message: PendingMessage, active: boolean) =>
+            getPendingMessageVisualState(message, { session: { active, activeAt: 1 } }).deliveryBlockedPresentation?.labelKey;
+        expect(said(blocked, false)).toBe('session.pendingMessages.deliveryBlockedReasons.targetUnavailable');
+        expect(said(blocked, true)).toBe('session.pendingMessages.discarded.failedTitle');
+        // A message for a Run waits for that Run, not for the Session.
+        expect(said({ ...blocked, recipient: { kind: 'execution_run', runId: 'run-1' } }, true))
+            .toBe('session.pendingMessages.deliveryBlockedReasons.targetUnavailable');
+    });
+
     it('says that the computer keeps no start of this Session, and offers a new Session', () => {
         const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
         const session = { active: false, activeAt: 1, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const },

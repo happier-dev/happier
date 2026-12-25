@@ -400,7 +400,7 @@ function readOwnStartFailure(message: Pick<PendingMessage, 'id' | 'localId'>, se
 }
 
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'id' | 'localId' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
+    message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
@@ -438,6 +438,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
             : reason === 'session_input_target_unavailable' && session
                 && isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))
                 ? 'session.pendingMessages.admissionRejected.takeoverRequired'
+            // The start it waited for failed and the Session runs again since: nothing to resume, the row's Send now sends it.
+            : reason === 'session_input_target_unavailable' && session?.active === true && !message.recipient
+                ? 'session.pendingMessages.discarded.failedTitle'
                 : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
         ...(providerMessage ? { message: providerMessage } : {}),
