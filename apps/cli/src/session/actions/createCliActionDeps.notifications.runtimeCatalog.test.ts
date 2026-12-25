@@ -295,6 +295,11 @@ describe('CLI Notify me host composition', () => {
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
       notificationChannelCatalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
+    // A failed read is read again; the saved channels are still unreadable.
+    vi.spyOn(persistenceBoundary, 'readStoredCredentials').mockResolvedValue({ token: accountToken, encryption: null });
+    const readHome = boundary.get.getMockImplementation()!;
+    boundary.get.mockImplementation(async (url: string, options: unknown) => url.endsWith(NOTIFICATION_CHANNELS_ROUTE_V1)
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, channels: 'damaged' } } } } : readHome(url, options));
     const deps = host(settings);
     await expect(deps.notificationChannelsList?.({ surface: 'cli' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'notification_channel_catalog_unavailable' });
@@ -322,6 +327,10 @@ describe('CLI Notify me host composition', () => {
         settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
         notificationChannelCatalog: { status: 'unavailable', reason: 'forbidden' } },
       serverHttpBaseUrl: requesterHome, isCurrent: async () => true }));
+    // The Home still refuses the requester when the failed read is tried again.
+    const readHome = boundary.get.getMockImplementation()!;
+    boundary.get.mockImplementation(async (url: string, options: unknown) => url === `${requesterHome}${NOTIFICATION_CHANNELS_ROUTE_V1}`
+      ? { status: 403, data: {} } : readHome(url, options));
     const deps = createCliActionDeps({ ...hostParams(settings), savedSecretOperationContext: operationContext });
     await expect(deps.notificationChannelsList?.({ surface: 'cli' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'notification_channel_catalog_unavailable', details: { reason: 'forbidden' } });
@@ -547,11 +556,13 @@ describe('CLI Notify me host composition', () => {
       }
       const mutation = NotificationChannelCatalogMutationV1Schema.parse(body);
       expect(mutation.expectedRevision).toBe(revision);
-      expect(mutation.settingsMutation).toBeUndefined();
+      // The topic and its phone alert are one choice: both are saved together.
+      expect(mutation.settingsMutation).toMatchObject({ expectedSettingsVersion: 1, content: { t: 'plain', v: { ...settings,
+        attentionDeliveryPolicyV1: { channels: { expo_push: { events: { service_health: { enabled: false } } } } } } } });
       if (mutation.content?.t !== 'plain') throw new Error('Expected the requester’s plain catalog');
       record = mutation.content.v;
       revision += 1;
-      return { status: 200, data: { status: 'updated', revision, cursor: revision } };
+      return { status: 200, data: { status: 'updated', revision, cursor: revision, settingsVersion: 2 } };
     });
     const automationIndex = vi.spyOn(axios, 'request')
       .mockRejectedValue(new AxiosError('Connection refused', 'ECONNREFUSED'));
