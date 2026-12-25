@@ -130,7 +130,8 @@ describe('installed filesystem Action operation custody', () => {
       expect(settled, JSON.stringify({ error: settled.kind === 'found' ? settled.operation.error : settled.kind,
         continuationReads: fixture.postDownloadReadCredentials().length, transferActivity: (await fixture.lifecycle.activity.read()).items.length }))
         .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { status: 'completed' } } });
-      const originalCredential = ingress === 'agent deferred approval' ? 'terminal' : 'account';
+      // Deferred work waits on Alice's Machine with the sign-in the Home made from Bob's for that Machine.
+      const originalCredential = ingress === 'agent deferred approval' ? 'other-computer' : 'account';
       expect(fixture.postDownloadReadCredentials()).toEqual([originalCredential, originalCredential]);
       expect(fixture.originalRootVerifications()).toBe(rootVerificationsAtAcceptance);
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);

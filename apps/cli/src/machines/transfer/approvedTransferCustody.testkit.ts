@@ -17,6 +17,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, Actio
 import { ApiMachineClient } from '@/api/apiMachine';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
@@ -78,6 +79,9 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   const token = (accountId: string, terminal = false) => `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: terminal ? 'terminal' : 'account', authority: terminal ? 'account_automation' : 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token: token('alice', true), encryption: null };
+  // Bob's work on Alice's Machine: his own sign-in, or the one the Home made from it for that Machine.
+  const bobSignInForMachine = createOtherComputerSignInToken('bob', 'machine');
+  const bobSignIns = [token('bob'), token('bob', true), bobSignInForMachine];
   const currentness = await createRequesterCurrentnessSocketHarness();
   const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   const settings = { actionsSettingsV1: { v: 1, ...(approvalRequired
@@ -86,7 +90,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   let artifact: Record<string, unknown> | undefined;
   let requesterRevoked = false;
   let originalRootVerifications = 0;
-  const postDownloadReadCredentials: Array<'account' | 'terminal'> = [];
+  const postDownloadReadCredentials: Array<'account' | 'terminal' | 'other-computer'> = [];
   let notifyApproval!: () => void;
   const approvalCreated = new Promise<void>(resolve => { notifyApproval = resolve; });
   const cancellation = new AbortController();
@@ -116,7 +120,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     const requesterResponse = readRequesterHome?.(new URL(String(url)));
     if (requesterResponse) {
       // A foreign Machine's installed Account cannot lend its catalog or credentials.
-      if (![token('bob'), token('bob', true)].some(value => options?.headers?.Authorization === `Bearer ${value}`)) {
+      if (!bobSignIns.some(value => options?.headers?.Authorization === `Bearer ${value}`)) {
         return { status: 403, data: { error: 'access_denied' } };
       }
       return requesterResponse;
@@ -133,13 +137,14 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     // The canonical requester port spends Bob's retained Account credential;
     // Alice's custodian/approval credential must never satisfy this boundary.
     const authorization = options.headers?.Authorization;
-    if (![token('bob'), token('bob', true)].some(value => authorization === `Bearer ${value}`))
+    if (!bobSignIns.some(value => authorization === `Bearer ${value}`))
       return { status: 403, data: { error: 'access_denied' } };
     expect(options.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBeUndefined();
     expect(options.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBeUndefined();
     expect(options.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
     {
-      postDownloadReadCredentials.push(authorization === `Bearer ${token('bob', true)}` ? 'terminal' : 'account');
+      postDownloadReadCredentials.push(authorization === `Bearer ${bobSignInForMachine}` ? 'other-computer'
+        : authorization === `Bearer ${token('bob', true)}` ? 'terminal' : 'account');
       // Observe the real payload disposal (including its requester release),
       // not merely the receiver ACK, before the handler's next service call.
       if (postDownloadReadCredentials.length === 1) await new Promise<void>((resolve, reject) => {
@@ -162,6 +167,8 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const path = new URL(String(url)).pathname;
+    const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, options);
+    if (otherComputerSignIn) return otherComputerSignIn;
     const availability = readBundledPluginAvailabilityHttpFixture(path, body);
     if (availability) return { status: 200, data: availability };
     if (path === '/v1/artifacts/read') return artifactReadResponse(body,
