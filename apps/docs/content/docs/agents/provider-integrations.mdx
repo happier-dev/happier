@@ -29,6 +29,21 @@ In unreleased 0.3 development, saving a key with a selected Machine tests the co
 
 For an unlisted service, choose **Add custom provider**, select the compatibility contract the service actually implements, enter its base URL, add an API key if required, and fetch or manually add its model ids.
 
+### Add a custom provider from the CLI
+
+In Happier 0.3 development builds, use `happier providers add --custom` from the terminal. If the endpoint requires a key, declare how it expects the key. For example, for an Anthropic Messages endpoint that uses the `x-api-key` header, run:
+
+```bash
+happier providers add --custom --name "Company gateway" --protocol anthropic \
+  --base-url https://gateway.example --catalog manual --credential-style x-api-key
+```
+
+Enter the key at the hidden prompt or add `--saved-secret-id <id>` to use an existing Saved Secret. To add the key later, press Enter at the prompt and keep the returned connection ID. Run `happier providers bind-secret <connection-id> --scope account --saved-secret-id <id>` to use a Saved Secret, or `happier providers replace-secret <connection-id> --scope account` to enter the key at a hidden prompt.
+
+If the connection was created without a credential style, edit it with `happier providers edit <connection-id> --advanced-json <custom-template-file>`. Supply the custom provider's template with the required credential transport, then bind the key. Keep the key itself in Saved Secrets or enter it at the hidden prompt.
+
+After saving the key, fetch or add the model IDs, enable the connection and choose one of its models in a compatible Agent.
+
 A model appears only for Agents whose protocol and required capabilities are compatible. An unverified pairing may appear as **Experimental** and can be used without a confirmation; an incompatible pairing is not selectable.
 
 This also applies to unreleased [Team credential pairings](/accounts/team-credentials#experimental-model-pairings). If the vendor refuses the model, the Session says so.

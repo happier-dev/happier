@@ -26,8 +26,9 @@ const MACHINE_FLAGS = new Set(['--machine', '--json']);
 const LOAD_MODEL_FLAGS = new Set(['--machine', '--model', '--json']);
 const REMOVE_FLAGS = new Set(['--json']);
 const EDIT_FLAGS = new Set([
-  '--machine', '--name', '--automatic-name', '--scope', '--endpoint-template', '--base-url', '--clear-endpoint', '--json',
+  '--machine', '--name', '--automatic-name', '--scope', '--endpoint-template', '--base-url', '--clear-endpoint', '--advanced-json', '--json',
 ]);
+const EDIT_TEMPLATE_FLAGS = new Set(['--advanced-json', '--json']);
 const SECRET_FLAGS = new Set(['--machine', '--scope', '--saved-secret-id', '--json']);
 const MODEL_ADD_FLAGS = new Set(['--machine', '--models', '--reasoning-effort-levels', '--json']);
 const MODEL_REMOVE_FLAGS = new Set(['--machine', '--model', '--json']);
@@ -118,6 +119,17 @@ async function resolveTarget(args: readonly string[], deps: ProviderCliDependenc
   return { snapshot, connection, machineId, selectedMachineId };
 }
 
+async function readCustomProviderTemplate(path: string, deps: ProviderCliDependencies) {
+  return CustomProviderTemplateV1Schema.parse(await deps.readJsonFile(path));
+}
+
+function invalidCustomProvider(error: unknown): never {
+  if (error instanceof ProviderCliError) throw error;
+  throw new ProviderCliError('custom_provider_invalid', 'Custom provider configuration is invalid', {
+    issues: error && typeof error === 'object' && 'issues' in error ? error.issues : undefined,
+  });
+}
+
 async function addCustom(args: readonly string[], deps: ProviderCliDependencies): Promise<ProviderCliResult> {
   assertPositionalArity(args, 0);
   let template;
@@ -125,7 +137,7 @@ async function addCustom(args: readonly string[], deps: ProviderCliDependencies)
     const advancedPath = readFlag(args, '--advanced-json');
     if (advancedPath) {
       assertOnlyAllowedFlags(args, CUSTOM_ADVANCED_FLAGS);
-      template = CustomProviderTemplateV1Schema.parse(await deps.readJsonFile(advancedPath));
+      template = await readCustomProviderTemplate(advancedPath, deps);
     } else {
       assertOnlyAllowedFlags(args, CUSTOM_SIMPLE_FLAGS);
       const name = readFlag(args, '--name') ?? await deps.prompt('Provider connection name: ');
@@ -150,15 +162,12 @@ async function addCustom(args: readonly string[], deps: ProviderCliDependencies)
       });
     }
   } catch (error) {
-    if (error instanceof ProviderCliError) throw error;
-    throw new ProviderCliError('custom_provider_invalid', 'Custom provider configuration is invalid', {
-      issues: error && typeof error === 'object' && 'issues' in error ? (error as { issues: unknown }).issues : undefined,
-    });
+    invalidCustomProvider(error);
   }
   let savedSecretId = readFlag(args, '--saved-secret-id');
   let preparedSavedSecret: Awaited<ReturnType<ProviderCliDependencies['createSavedSecret']>> | null = null;
   if (template.credential && !savedSecretId) {
-    const value = await deps.promptSecret('API key (input hidden): ');
+    const value = await deps.promptSecret('API key (input hidden, press Enter to add it later): ');
     if (value.trim()) {
       preparedSavedSecret = await deps.createSavedSecret({ name: `${template.name} API key`, value });
       savedSecretId = preparedSavedSecret.id;
@@ -329,6 +338,17 @@ export async function executeProvidersCommand(
   }
   if (subcommand === 'edit') {
     assertOnlyAllowedFlags(args.slice(1), EDIT_FLAGS);
+    const advancedPath = readFlag(args, '--advanced-json');
+    if (advancedPath) {
+      assertOnlyAllowedFlags(args.slice(1), EDIT_TEMPLATE_FLAGS);
+      const { connection, machineId } = await resolveTarget(args.slice(1), deps);
+      const template = await readCustomProviderTemplate(advancedPath, deps).catch(invalidCustomProvider);
+      const result = await deps.connections.update({
+        action: 'update', machineId, connectionId: connection.connectionId, expectedRevision: connection.revision, template,
+      });
+      if (result.status === 'error') throwServiceError(result);
+      return { ok: true, kind: 'providers_edit', data: serializeConnectionDetail(result) };
+    }
     const target = await resolveTarget(args.slice(1), deps);
     const name = readFlag(args, '--name');
     const automaticName = hasFlag(args, '--automatic-name');

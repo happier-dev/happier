@@ -10,6 +10,7 @@ import {
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { DaemonProviderConnectionViewV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -832,6 +833,34 @@ describe('happier providers command domain', () => {
     });
     expect(Object.values(providerSettings.secretBindingsByConnectionId)[0]?.account).toEqual({ apiKey: existingSavedSecret.id });
     expect(JSON.stringify(providerSettings)).not.toContain('sk-');
+  });
+
+  it('configures a credential on an existing custom connection and binds a saved key', async () => {
+    const form = { name: 'Company', protocol: 'anthropic', baseUrl: 'https://gateway.example', catalog: 'manual' } as const;
+    const h = harness({ readJsonFile: async () => normalizeCustomProviderTemplateV1({ ...form, credentialStyle: 'x-api-key' }) },
+      [existingSavedSecret]);
+    const run = async (command: string[]) => {
+      const args = ['providers', ...command, '--json'];
+      const priorExitCode = process.exitCode;
+      const output = captureStdoutJsonOutput<Record<string, unknown>>();
+      try {
+        await handleProvidersCliCommand({ args, rawArgv: args, terminalRuntime: null }, async () => h.deps);
+        return output.json();
+      } finally {
+        output.restore();
+        process.exitCode = priorExitCode;
+      }
+    };
+    expect(await run(['add', '--custom', '--name', form.name, '--protocol', form.protocol,
+      '--base-url', form.baseUrl, '--catalog', form.catalog])).toMatchObject({ ok: true, data: { connectionId: 'pc_1' } });
+    const bind = ['bind-secret', 'pc_1', '--scope', 'account', '--saved-secret-id', existingSavedSecret.id];
+    expect(await run(bind)).toMatchObject({ ok: false, error: { code: 'provider_credential_transport_unavailable' } });
+    expect(await run(['edit', 'pc_1', '--advanced-json', '/tmp/company-provider.json'])).toMatchObject({ ok: true });
+    expect(await run(bind)).toMatchObject({ ok: true });
+    const catalog = settings(h.getRaw());
+    expect(catalog.connections.map(connection => connection.id)).toEqual(['pc_1']);
+    expect(catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse('pc_1')]?.account).toEqual({ apiKey: existingSavedSecret.id });
+    expect(h.deps.promptSecret).not.toHaveBeenCalled();
   });
 
   it('rejects a SavedSecret binding that does not exist in the current CAS snapshot', async () => {

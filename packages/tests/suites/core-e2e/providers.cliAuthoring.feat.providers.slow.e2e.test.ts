@@ -14,6 +14,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
   openProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -147,7 +148,7 @@ describe('core e2e: terminal-only Provider authoring', () => {
       settings: seededSettings,
     });
 
-    const runProviderCli = async (label: string, args: string[]): Promise<JsonEnvelope> => await runCliJson({
+    const runProviderCli = async (label: string, args: string[], acceptedExitCodes?: readonly number[]): Promise<JsonEnvelope> => await runCliJson({
       testDir,
       cliHomeDir: cliHome,
       serverUrl: server!.baseUrl,
@@ -160,6 +161,7 @@ describe('core e2e: terminal-only Provider authoring', () => {
       },
       label,
       args: ['providers', ...args, '--json'],
+      acceptedExitCodes,
       timeoutMs: 120_000,
       launchOptions: {
         preferSourceEntrypoint: true,
@@ -171,10 +173,21 @@ describe('core e2e: terminal-only Provider authoring', () => {
     const custom = await runProviderCli('providers.add.custom', [
       'add', '--custom', '--name', 'Company gateway', '--protocol', 'openai-responses',
       '--base-url', 'http://127.0.0.1:11434/v1', '--catalog', 'manual',
-      '--credential-style', 'bearer', '--saved-secret-id', savedSecretId,
     ]);
     expect(custom).toMatchObject({ ok: true, kind: 'providers_add' });
     const customConnectionId = readConnectionId(custom);
+    const bindCustomKey = ['bind-secret', customConnectionId, '--scope', 'account', '--saved-secret-id', savedSecretId];
+    await expect(runProviderCli('providers.bind-secret.keyless-custom', bindCustomKey, [1]))
+      .resolves.toMatchObject({ ok: false, error: { code: 'provider_credential_transport_unavailable' } });
+    const templatePath = join(testDir, 'company-provider.json');
+    await writeFile(templatePath, JSON.stringify(normalizeCustomProviderTemplateV1({
+      name: 'Company gateway', protocol: 'openai-responses', baseUrl: 'http://127.0.0.1:11434/v1',
+      catalog: 'manual', credentialStyle: 'bearer',
+    })), 'utf8');
+    await expect(runProviderCli('providers.edit.custom-template', ['edit', customConnectionId, '--advanced-json', templatePath]))
+      .resolves.toMatchObject({ ok: true, kind: 'providers_edit', data: { connectionId: customConnectionId } });
+    await expect(runProviderCli('providers.bind-secret.configured-custom', bindCustomKey))
+      .resolves.toMatchObject({ ok: true, kind: 'providers_bind_secret' });
 
     const builtIn = await runProviderCli('providers.add.openrouter', [
       'add', OPENROUTER_CANONICAL_CONTRIBUTION_KEY, '--saved-secret-id', savedSecretId,
