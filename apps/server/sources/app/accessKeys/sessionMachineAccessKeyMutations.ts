@@ -81,7 +81,11 @@ type SessionMachineBindingAdmission = Readonly<{
     denial?: Extract<MachineAdmission, { kind: 'denied' }>;
 }>;
 
-type SessionMachineOperationBinding = SessionMachineAccessKeyBinding & Readonly<{ rpcMethod?: string }>;
+type SessionMachineOperationBinding = SessionMachineAccessKeyBinding & Readonly<{
+    rpcMethod?: string;
+    /** The caller isn't the Run's own computer, so an open Run's assignment doesn't answer for it. */
+    currentAccessOnly?: boolean;
+}>;
 
 /** The Session must belong to the Account and the Machine must be available. */
 export async function readSessionMachineBindingStateInTx(
@@ -121,7 +125,7 @@ async function resolveSessionMachineBindingAdmissionFromFactsInTx(
     if (facts.session?.accountId !== binding.accountId) return { state: "missing" };
     // Finite Workflow work keeps its admitted assignment. The Run owner settles
     // that authority; ordinary Sessions still use current Machine admission.
-    if (!binding.rpcMethod && facts.session.originKind === 'run_step' && facts.session.originRunId
+    if (!binding.rpcMethod && !binding.currentAccessOnly && facts.session.originKind === 'run_step' && facts.session.originRunId
         && facts.machine?.installationId && classifyMachineAvailabilityState(facts.machine) === 'available') {
         const activeAssignment = await tx.automationRunAssignment.findFirst({ where: {
             runId: facts.session.originRunId, machineId: binding.machineId,

@@ -70,7 +70,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
 
     // Attachments require Use; headerless filesystem transfers require Manage.
     // Both enter the real protected receiver guard after Session admission.
-    it.each([['attachment', 'plain'], ['raw', 'plain'], ['raw', 'e2ee']] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s, %s owner)', async (transferCarrier, ownerEncryptionMode) => {
+    it.each([['attachment', 'plain', 'ordinary'], ['raw', 'plain', 'ordinary'], ['raw', 'e2ee', 'ordinary'], ['raw', 'plain', 'Workflow step']] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s, %s owner, %s Session)', async (transferCarrier, ownerEncryptionMode, sessionKind) => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const guest = await db.account.create({ data: { encryptionMode: ownerEncryptionMode } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
@@ -85,6 +85,14 @@ describe('Session work admission after Machine grant withdrawal', () => {
             .toMatchObject({ kind: 'saved' });
         const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(),
             encryptionMode: ownerEncryptionMode, metadata: '{}' } });
+        if (sessionKind === 'Workflow step') {
+            const at = new Date();
+            const run = await db.automationRun.create({ data: { accountId: guest.id, originKind: 'direct', causeKind: null,
+                state: 'running', scheduledAt: at, dueAt: at, workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: 'accepted-by-workflow-owner', assignments: { create: { machineId: machine.id,
+                    admittedMachineInstallationId: machine.installationId, admittedMachineRole: 'use' } } } });
+            await db.session.update({ where: { id: session.id }, data: { originKind: 'run_step', originRunId: run.id } });
+        }
         expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: guest.id,
             machineId: machine.id, sessionId: session.id, data: 'opaque-session-key' }))).toMatchObject({ ok: true });
         const admitted = await resolveSessionScopedSocketBinding({ userId: guest.id, machineId: machine.id, sessionId: session.id });
@@ -109,6 +117,13 @@ describe('Session work admission after Machine grant withdrawal', () => {
             clientType: 'user-scoped', accountStoredContentCompatibility,
         } }), { handshake: { auth: { token } } });
         registerSocketRpcHandlers({ userId: guest.id, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+        // The computer that runs the Session: what its Agent asks for itself arrives here.
+        const hostToken = await createAccountTokenForTests(custodian.id, { kind: 'terminal', authority: 'account_automation' });
+        const hostDaemon = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+            clientType: 'machine-scoped', machineId: machine.id, authTokenKind: 'terminal', authAuthority: 'account_automation',
+            verifiedMachineInstallationId: machine.installationId, accountStoredContentCompatibility,
+        } }), { handshake: { auth: { token: hostToken } } });
+        registerSocketRpcHandlers({ userId: custodian.id, socket: hostDaemon as unknown as Socket, io, sessionPublisherPresence: presence });
         const call = async (rpcMethod: string, requestingSocket = caller) => {
             const method = `${session.id}:${rpcMethod}`;
             io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: guest.id, method }), new Set([target.id]));
@@ -118,6 +133,10 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 ...(transferCarrier === 'attachment' && rpcMethod === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT ? { transferRouting: {
                     t: 'session_attachment_upload_v1', sessionId: session.id, method: rpcMethod,
                 } } : {}),
+                ...(requestingSocket === hostDaemon ? { authorization: { kind: 'session.action', sessionId: session.id, origin: {
+                    v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 1 },
+                    sourceTurnId: 'admitted-turn', requestId: randomUUID(), callerPermissionMode: 'default',
+                } } } : {}),
             }, callback);
             expect(callback).toHaveBeenCalledOnce();
             return callback.mock.calls[0]![0];
@@ -186,6 +205,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             for (const method of workMethods) {
                 expect(await call(method), method).toMatchObject({ ok: true, result: { delivered: true } });
             }
+            expect(await call(SESSION_RPC_METHODS.SESSION_GOAL_SET, hostDaemon)).toMatchObject({ ok: true, result: { delivered: true } });
             expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
                 machineId: machine.id, principal: { kind: 'account', accountId: guest.id } })))
                 .toMatchObject({ kind: 'removed' });
@@ -194,6 +214,9 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 expect.soft(await call(method), method).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
                 expect.soft(emitWithAck, method).not.toHaveBeenCalled();
             }
+            // An accepted Run goes on: its own Agent on its own computer keeps what it may ask for itself.
+            expect.soft(await call(SESSION_RPC_METHODS.SESSION_GOAL_SET, hostDaemon), 'own computer').toMatchObject(
+                sessionKind === 'Workflow step' ? { ok: true, result: { delivered: true } } : { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             for (const method of [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
                 SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL, SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1,
                 SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, SESSION_RPC_METHODS.SESSION_GOAL_CLEAR,

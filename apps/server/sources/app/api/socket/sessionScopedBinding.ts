@@ -125,6 +125,8 @@ type SessionScopedMachineBinding = Readonly<{
     machineId: string;
     sessionId: string;
     rpcMethod?: string;
+    /** See `readSessionMachineBindingAdmissionInTx`. */
+    currentAccessOnly?: boolean;
     /** Prepared append already holds its Account/Session/resource parents. */
     lockAuthority?: boolean;
     currentFacts?: CurrentSessionScopedMachineAccessFacts;

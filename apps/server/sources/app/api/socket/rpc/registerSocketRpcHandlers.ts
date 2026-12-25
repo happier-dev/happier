@@ -2145,7 +2145,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             callback?.(buildForbiddenRpcResponse());
                             return;
                         }
-                        const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId };
+                        // An accepted Run goes on: its own computer may ask for the Session it runs. An App, a token or
+                        // an Agent elsewhere needs the Session owner's access as it is now.
+                        const fromOwnComputer = !verifiedExternalAction && sessionActionOrigin?.caller.sessionId === sessionId
+                            && readMachineScopedSocketMachineId(params.socket) === target.machineId;
+                        const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId,
+                            currentAccessOnly: !fromOwnComputer };
                         if (resetCreditRoot) {
                             if (resetCreditRoot.target.kind !== 'session' || resetCreditRoot.target.sessionId !== sessionId
                                 || resetCreditRoot.machineId !== target.machineId || resetCreditRoot.installationId !== target.installationId) {
