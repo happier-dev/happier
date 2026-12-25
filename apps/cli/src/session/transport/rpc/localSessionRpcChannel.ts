@@ -1064,10 +1064,12 @@ export type LocalSessionHostAdmission = Readonly<{
   /** Retire only if the host still has no Session or hold. */
   stopIfIdle(): boolean;
   /**
-   * Keep the host alive until the returned release is called. A New Session intent also preloads
-   * the runner by default. Throws `SessionHostClosingError` when the host no longer admits.
+   * Keep the host alive until the returned release is called. `warmth` (a host waiting unused) also
+   * preloads the runner; `intent` (a person is about to start a Session) preloads all a Session starts
+   * with, which a host at rest leaves out for its memory. Throws `SessionHostClosingError` when the host
+   * no longer admits.
    */
-  hold(kind: 'add' | 'intent' | 'spawn'): () => void;
+  hold(kind: 'add' | 'intent' | 'spawn' | 'warmth'): () => void;
   /** The daemon that launched this host (or adopted it after a restart): the only caller admitted. */
   readTrustedCaller(): Promise<ProcessBirthWitness | null>;
 }>;
@@ -1244,10 +1246,10 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     return;
   }
   if (request.url === HOST_HOLD_PATH) {
-    const preloadRunner = (body as { preloadRunner?: unknown } | null)?.preloadRunner !== false;
+    const requested = (body as { kind?: unknown } | null)?.kind;
     let release: () => void;
     try {
-      release = host.hold(preloadRunner ? 'intent' : 'spawn');
+      release = host.hold(requested === 'spawn' || requested === 'warmth' ? requested : 'intent');
     } catch (error) {
       if (!(error instanceof SessionHostClosingError)) throw error;
       reply(response, 503, { error: error.message, errorCode: SESSION_HOST_CLOSING });
@@ -1525,14 +1527,14 @@ function openLocalSessionHostSession(input: Readonly<{ hostPid: number; path: st
  * Hold the session host `hostPid`. `held` is true once the host admitted the hold; it lasts until
  * `release()` (or this process ends) closes the connection. `closed` settles when the connection is gone.
  */
-export function holdLocalSessionHost(input: Readonly<{ hostPid: number; preloadRunner?: false }>): Readonly<{
+export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: 'intent' | 'spawn' | 'warmth' }>): Readonly<{
   held: Promise<boolean>;
   closed: Promise<void>;
   release(): void;
 }> {
   const descriptor = readHostDescriptor(input.hostPid);
   if (!descriptor) return { held: Promise.resolve(false), closed: Promise.resolve(), release: () => {} };
-  const body = input.preloadRunner === false ? JSON.stringify({ preloadRunner: false }) : '{}';
+  const body = JSON.stringify({ kind: input.kind ?? 'intent' });
   let resolveHeld!: (held: boolean) => void;
   const held = new Promise<boolean>(resolve => { resolveHeld = resolve; });
   const outgoing = httpRequest({

@@ -62,6 +62,8 @@ export async function startSessionHost(params: Readonly<{
   holdHomeFeatures?: LocalSessionHostAdmission['holdHomeFeatures'];
   /** Loads the runner code a Session command runs, before the first held-for Session arrives. */
   preloadSessionRunner?: () => Promise<unknown>;
+  /** Loads the rest of what a Session starts with, once a person is about to start one. */
+  preloadSessionRuntime?: () => Promise<unknown>;
   process?: Pick<EventEmitter, 'on' | 'removeListener'>;
   exit?: (code: number) => void;
 }>): Promise<SessionHost> {
@@ -90,7 +92,9 @@ export async function startSessionHost(params: Readonly<{
   let workChanges = 0;
   let holds = 0;
   let pendingAdmissions = 0;
-  let runnerPreload: 'pending' | 'settled' | undefined;
+  let runnerPreload: Promise<void> | undefined;
+  let runtimePreload: Promise<void> | undefined;
+  let pendingPreloads = 0;
   let idleReclaim: import('node:inspector').Session | null = null;
   let reclaimUnavailable = false;
   let retireEndpoint: (() => Promise<void>) | null = null;
@@ -136,7 +140,7 @@ export async function startSessionHost(params: Readonly<{
     });
   };
   const reclaimIdleMemory = (): void => {
-    if (!isIdle() || runnerPreload === 'pending' || idleReclaim || reclaimUnavailable) return;
+    if (!isIdle() || pendingPreloads > 0 || idleReclaim || reclaimUnavailable) return;
     try {
       const inspector: typeof import('node:inspector') | undefined = process.getBuiltinModule('node:inspector');
       if (!inspector) {
@@ -256,27 +260,37 @@ export async function startSessionHost(params: Readonly<{
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;
   const readSessionLiveWork = (trackingKey: string) => sessions.get(trackingKey)?.scope?.readLiveWork?.() ?? null;
+  const preload = async (load: () => Promise<unknown>): Promise<void> => {
+    pendingPreloads += 1;
+    try {
+      await load();
+    } catch (error) {
+      // The Session command loads the same code itself; a failed preload only loses the head start.
+      logger.warn('[session-host] Runner preload failed', { error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      pendingPreloads -= 1;
+    }
+  };
   const hold: LocalSessionHostAdmission['hold'] = (kind) => {
     if (closing) throw new SessionHostClosingError('The session host is ending');
     holds += 1;
-    if (kind !== 'intent') pendingAdmissions += 1;
+    const speculative = kind === 'intent' || kind === 'warmth';
+    if (!speculative) pendingAdmissions += 1;
     disconnectIdleReclaim();
     // A Spawn or an Add already admitted to this endpoint takes priority over speculative work.
-    if (kind === 'intent' && pendingAdmissions === 0 && !runnerPreload && params.preloadSessionRunner) {
-      runnerPreload = 'pending';
-      void params.preloadSessionRunner().catch((error: unknown) => {
-        // The Session command loads the same code itself; a failed preload only loses the head start.
-        logger.warn('[session-host] Runner preload failed', { error: error instanceof Error ? error.message : String(error) });
-      }).finally(() => {
-        runnerPreload = 'settled';
-      });
+    if (speculative && pendingAdmissions === 0) {
+      if (params.preloadSessionRunner) runnerPreload ??= preload(params.preloadSessionRunner);
+      if (kind === 'intent' && params.preloadSessionRuntime) {
+        const { preloadSessionRuntime } = params;
+        runtimePreload ??= Promise.resolve(runnerPreload).then(() => preload(preloadSessionRuntime));
+      }
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       holds -= 1;
-      if (kind !== 'intent') pendingAdmissions -= 1;
+      if (!speculative) pendingAdmissions -= 1;
     };
   };
   // Update: the same path as a crash, without the loss. No Session is ended (ending one would end its

@@ -126,6 +126,10 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
         const { preloadSessionRunner } = await import('@/agent/runtime/lifecycle/sessionRunnerPreload');
         await preloadSessionRunner();
       }),
+      preloadSessionRuntime: () => observeEventLoopOperation('runtime_preload', async () => {
+        const { preloadSessionRuntime } = await import('@/agent/runtime/lifecycle/sessionRuntimePreload');
+        await preloadSessionRuntime();
+      }),
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);
     await host.whenEnded;

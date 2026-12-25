@@ -481,9 +481,9 @@ export function createDaemonSessionHost(params: Readonly<{
       await retireIdleHost(host);
       return;
     }
-    // Use the same credential-free preload as New Session intent. The hold
-    // starts that preload and is released as soon as the host acknowledges it.
-    const hold = holdLocalSessionHost({ hostPid: host.pid });
+    // The hold starts the credential-free preload and is released as soon as
+    // the host acknowledges it.
+    const hold = holdLocalSessionHost({ hostPid: host.pid, kind: 'warmth' });
     releaseWarmHold = hold.release;
     const held = await hold.held;
     releaseWarmHold = null;
@@ -641,7 +641,7 @@ export function createDaemonSessionHost(params: Readonly<{
         return undefined;
       });
       if (!host || 'type' in host || signal.aborted) return;
-      const hold = holdLocalSessionHost({ hostPid: host.pid, preloadRunner: options?.preloadRunner });
+      const hold = holdLocalSessionHost({ hostPid: host.pid, kind: options?.preloadRunner === false ? 'spawn' : 'intent' });
       const release = () => hold.release();
       signal.addEventListener('abort', release, { once: true });
       await hold.closed;

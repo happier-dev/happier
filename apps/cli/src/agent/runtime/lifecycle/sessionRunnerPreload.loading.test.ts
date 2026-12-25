@@ -11,11 +11,12 @@ it('warms the Session runner and loads its attach owner without loading the turn
   const repo = resolve(import.meta.dirname, '../../../../../..');
   const source = resolve(repo, 'apps/cli/src/agent/runtime');
   const preload = pathToFileURL(resolve(source, 'lifecycle/sessionRunnerPreload.ts'));
+  const runtimePreload = pathToFileURL(resolve(source, 'lifecycle/sessionRuntimePreload.ts'));
   const runtime = pathToFileURL(resolve(source, 'session/loop/runHostSessionRuntime.ts'));
   await withTempDir('happier-session-runner-loading-', async (home) => {
     const script = [
       "import { registerHooks } from 'node:module';",
-      'let turnLifecycleLoaded = false;',
+      'let turnLifecycleLoaded = false, engineLoaded = false;',
       'const deferredLoaded = new Set();',
       'const deferredFiles = ' + JSON.stringify({
         'Agents barrel': '/packages/agents/src/index.ts',
@@ -27,12 +28,17 @@ it('warms the Session runner and loads its attach owner without loading the turn
       '  for (const [name, path] of Object.entries(deferredFiles)) {',
       '    if (url.endsWith(path)) deferredLoaded.add(name);',
       '  }',
+      "  if (url.endsWith('/agent/runtime/registry/engineRegistry/runtimeCore.ts')) engineLoaded = true;",
       '  return next(url, context);',
       '}});',
       'const { preloadSessionRunner } = await import(' + JSON.stringify(preload.href) + ');',
       'await preloadSessionRunner();',
       "console.log('hold: turnLifecycleLoaded=' + turnLifecycleLoaded);",
       "console.log('hold: deferredLoaded=' + JSON.stringify([...deferredLoaded].sort()));",
+      "console.log('hold: engineLoaded=' + engineLoaded);",
+      'const { preloadSessionRuntime } = await import(' + JSON.stringify(runtimePreload.href) + ');',
+      'await preloadSessionRuntime();',
+      "console.log('intent: engineLoaded=' + engineLoaded);",
       'await import(' + JSON.stringify(runtime.href) + ');',
       "console.log('attach: turnLifecycleLoaded=' + turnLifecycleLoaded);",
     ].join('\n');
@@ -45,6 +51,9 @@ it('warms the Session runner and loads its attach owner without loading the turn
     ], { cwd: repo, env: { ...env, HAPPIER_HOME_DIR: home,
       HAPPIER_SERVER_URL: 'https://runner.test.invalid', TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
     expect(stdout).toContain('hold: turnLifecycleLoaded=false\n');
+    // A host at rest leaves the engine out for its memory; one held for a person about to start a Session has it.
+    expect(stdout).toContain('hold: engineLoaded=false\n');
+    expect(stdout).toContain('intent: engineLoaded=true\n');
     expect(stdout).toContain('attach: turnLifecycleLoaded=false\n');
     // The Session needs the Agents package at its start, so the waiting host has it ready; prices it doesn't.
     expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual(['Agents barrel', 'built-in skill content']);

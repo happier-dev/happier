@@ -29,6 +29,7 @@ const census = vi.hoisted(() => ({
   runnerLaunches: 0,
   /** Runner-code preloads the hosts performed (a prestarted host loads the runner before its first Session). */
   runnerPreloads: 0,
+  runtimePreloads: 0,
   /** The environment each session host was launched with. */
   hostLaunchEnvironments: [] as Array<Record<string, string | undefined>>,
   startHost: null as null | (() => Promise<EventEmitter>),
@@ -245,6 +246,7 @@ async function createHarness(startupFailure?: Error,
       },
       readTrustedCaller,
       preloadSessionRunner: async () => { census.runnerPreloads += 1; },
+      preloadSessionRuntime: async () => { census.runtimePreloads += 1; },
       process: hostProcess,
       exit: hostExit,
     });
@@ -2522,6 +2524,23 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     await harness.sessionHost.setIdleWarmth(false);
     expect(harness.hosts[1]!.exit).toHaveBeenCalledExactlyOnceWith(0);
     expect(harness.hosts).toHaveLength(2);
+  });
+
+  it('loads what a Session starts with only once a person is about to start one, not in a host at rest', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const { runnerPreloads, runtimePreloads } = census;
+    await harness.sessionHost.setIdleWarmth(true);
+    await vi.waitFor(() => expect(census.runnerPreloads - runnerPreloads).toBe(1));
+    expect(census.runtimePreloads - runtimePreloads).toBe(0);
+
+    const intent = new AbortController();
+    const held = harness.sessionHost.prestart(intent.signal);
+    await vi.waitFor(() => expect(census.runtimePreloads - runtimePreloads).toBe(1));
+    expect(harness.hosts).toHaveLength(1);
+    expect(census.runnerPreloads - runnerPreloads).toBe(1);
+    intent.abort();
+    await held;
+    await harness.sessionHost.setIdleWarmth(false);
   });
 
   it('rechecks Guard retirement against an active New Session hold and a newly admitted Session', { timeout: 120_000 }, async () => {
