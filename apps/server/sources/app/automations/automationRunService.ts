@@ -1143,7 +1143,7 @@ export async function failInvalidAutomationRunBeforeClaimTx(params: {
     if ((errorCode === "source_unavailable" || workflowCustodyState !== null) && params.state !== "queued") return null;
     const result = await failAutomationRunWithoutContentInTx({ tx: params.tx,
         accountId: params.accountId, runId: params.runId, previousState: params.state,
-        errorCode, settleWorkflowCustody: workflowCustodyState !== null, now: params.now,
+        errorCode, settleWorkflowCustody: workflowCustodyState !== null, now: params.now, tellPerson: true,
         where: {
             id: params.runId,
             accountId: params.accountId,

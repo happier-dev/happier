@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -16,6 +17,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -25,11 +27,21 @@ import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/session
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
+
+// Only the external push service is replaced.
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+    async getPushNotificationReceiptsAsync() { return {}; }
+} }));
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -37,7 +49,7 @@ let harness: LightSqliteHarness | undefined;
 
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-machine-gone-', initAuth: true, initEncrypt: true,
-        env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+        env: { HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true', HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
 afterEach(async () => {
@@ -477,6 +489,75 @@ it.each([
         expect(used.e2b.state.created).toBe(1);
     } finally { await used.worker.stop(); }
 }, 120_000);
+
+describe('a Run this Home ends before a computer began it', () => {
+    /** The person's phone, and what this Home was told of their alert choice. */
+    async function addPhone(accountId: string, settings?: unknown) {
+        sendPush.mockClear();
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId, token, clientServerUrl: 'https://home.example.test' } });
+        if (settings) await db.account.update({ where: { id: accountId }, data: { remoteAlertPolicy: { settingsVersion: 1, policy: deriveAccountRemoteAlertPolicyV1(settings) } } });
+        return token;
+    }
+    const pushes = () => sendPush.mock.calls.flatMap(([batch]) => batch as Array<Record<string, unknown>>);
+
+    it.each(['plain', 'e2ee'] as const)('tells every device of its own %s Account once, without sound, when no alert choice is known', async mode => {
+        const used = await createUsedComputer();
+        try {
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await addPhone(other.id);
+            const token = await addPhone(used.account.id);
+            const runId = await used.admitWaitingRun();
+            await editSecret('withdrawn consent', used);
+            if (mode === 'e2ee') await db.account.update({ where: { id: used.account.id }, data: { encryptionMode: mode, ...createSignedAccountContentBinding() } });
+            await used.hearNothing();
+            await used.look();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed' });
+            await vi.waitFor(() => expect(sendPush).toHaveBeenCalled());
+            expect(pushes()).toEqual([expect.objectContaining({ to: token, title: 'Workflow failed', body: 'Open it to see what went wrong.', priority: 'normal',
+                data: { topic: 'workflow_run_update', runId, updateKind: 'failed', accountId: used.account.id, serverUrl: 'https://home.example.test' } })]);
+            expect(pushes()[0]).not.toHaveProperty('sound');
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('follows the alert choice this Home was told', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            await used.turnCloudRunsOff();
+            await addPhone(used.account.id, { attentionDeliveryPolicyV1: { channels: { expo_push: { enabled: false } } } });
+            expect(await runDueSchedule(used)).toMatchObject({ state: 'failed' });
+            // The Home reads the choice after the Run ended, and then hands the push service nobody to tell.
+            await vi.waitFor(() => expect(sendPush.mock.calls).toEqual([[[]]]));
+            await db.account.update({ where: { id: used.account.id }, data: { remoteAlertPolicy: { settingsVersion: 2,
+                policy: deriveAccountRemoteAlertPolicyV1({ sessionRemoteAlertsEnabled: true }) } } });
+            const run = await runDueSchedule(used);
+            await vi.waitFor(() => expect(sendPush).toHaveBeenCalledTimes(2));
+            // Nothing for the first one, a sound for the second.
+            expect(pushes()).toEqual([expect.objectContaining({ priority: 'high', sound: expect.anything(), data: expect.objectContaining({ runId: run.id }) })]);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('says nothing about a Run the person stopped, and tells them about one they follow', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            await used.turnCloudRunsOff();
+            await addPhone(used.account.id);
+            const stopped = await used.admitRun();
+            await cancelAutomationRun({ accountId: used.account.id, runId: stopped });
+            await used.look();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: stopped } })).toMatchObject({ state: 'cancelled' });
+            const followed = await used.admitRun();
+            await db.accountSessionFollow.create({ data: { accountId: used.account.id, sourceKey: `workflow_run:${followed}`, sourceWorkflowRunId: followed } });
+            await used.look();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: followed } })).toMatchObject({ state: 'failed' });
+            await vi.waitFor(() => expect(sendPush).toHaveBeenCalled());
+            // The follow report comes from a computer, and this person has none that is on.
+            expect(pushes().map(push => push.data)).toEqual([expect.objectContaining({ runId: followed })]);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});
 
 describe.each([
     ['its owner no longer allows the Home to use it', 'automation_resource_consent_required'],

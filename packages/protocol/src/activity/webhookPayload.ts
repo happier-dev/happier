@@ -223,6 +223,8 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
   reason: z.optional(WorkflowRunUpdateReasonV1Schema),
 }));
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
+/** What a failed Run says on a phone, from the computer that ran it or from the Home that ended it before one did. */
+export const WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1 = { title: 'Workflow failed', body: 'Open it to see what went wrong.' } as const;
 
 const ActivityWebhookContentV1Schema = lazyZodSchema(() => z.object({
   title: z.string(),

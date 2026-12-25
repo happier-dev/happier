@@ -1,3 +1,4 @@
+import { submitRunFailedAlert } from '@/app/activity/remoteAlerts/submitRunFailedAlert';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
@@ -53,6 +54,8 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     tx: Tx; accountId: string; runId: string; previousState: WorkflowRunSummaryV1['state'];
     where: Prisma.AutomationRunWhereInput;
     errorCode: string; settleWorkflowCustody: boolean; now: Date;
+    /** This Home ends the Run by itself: no computer reports it, and the person didn't cause it just now. */
+    tellPerson?: boolean;
 }>): Promise<Readonly<{ changed: boolean; run: AutomationRunItem | null }>> {
     const changed = await params.tx.automationRun.updateMany({ where: { ...params.where,
         id: params.runId, accountId: params.accountId, state: params.previousState }, data: {
@@ -64,6 +67,10 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: 'failed', now: params.now,
         eventPayload: { errorCode: params.errorCode } });
+    // Only a Workflow has the page this news opens.
+    if (params.tellPerson && run && run.workflowCustodyState !== null) {
+        afterTx(params.tx, () => { void submitRunFailedAlert({ accountId: params.accountId, runId: params.runId }); });
+    }
     return { changed: true, run };
 }
 

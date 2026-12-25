@@ -42,6 +42,15 @@ import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployme
 import { createPrivateProvisionBrokerArmSigningInputV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
+// Only the external push service is replaced.
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+    async getPushNotificationReceiptsAsync() { return {}; }
+} }));
+
 const MACHINE_ID = "machine-schedule-firing";
 
 function executionRecipe() {
@@ -292,8 +301,11 @@ describe("Automation schedule trigger firing (integration)", () => {
         { withdrawn: 'an account needs a new sign-in, after a check that failed for a moment', placed: false },
         { withdrawn: 'an account needs a new sign-in, after a check that failed for a moment', placed: true },
     ] as const)('ends a preset first start whose arm no longer holds: $withdrawn (placed: $placed)', async ({ withdrawn, placed }) => {
+        process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = 'true';
+        sendPush.mockClear();
         const homeId = await getOrCreateServerIdentityId();
         const { accountId, tokenEpoch } = await createRotatedE2eeAccount();
+        await db.accountPushToken.create({ data: { accountId, token: `ExponentPushToken[${randomUUID()}]` } });
         const account = { id: accountId };
         const binding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, accountId));
         if (!binding) throw new Error('Expected the current Account binding');
@@ -365,6 +377,10 @@ describe("Automation schedule trigger firing (integration)", () => {
         await expect(claim()).resolves.toMatchObject({ run: null });
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
             .resolves.toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' });
+        // No computer ever had this Run, so the Home tells the person.
+        await vi.waitFor(() => expect(sendPush).toHaveBeenCalled());
+        expect(sendPush.mock.calls.flatMap(([batch]) => batch)).toEqual([expect.objectContaining({ title: 'Workflow failed',
+            data: { topic: 'workflow_run_update', runId: run.id, updateKind: 'failed', accountId } })]);
     });
 
     it('materializes the installed Account’s signed Run ID for the exact funded once occurrence', async () => {

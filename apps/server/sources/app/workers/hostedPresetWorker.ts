@@ -831,6 +831,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     settleWorkflowCustody: true,
                     where: { claimedByMachineId: null, assignments: { none: {} } },
                     now,
+                    tellPerson: true,
                 });
                 // Nobody is left to do what a person pressed for either. One that reported before gets it when it is started again.
                 if (row.enrolledMachine && isNeverReportedMachine(row.enrolledMachine)
@@ -954,6 +955,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                     settleWorkflowCustody: true,
                                     where: { claimedByMachineId: null, assignments: { none: {} } },
                                     now: endedAt,
+                                    // Somebody's own Delete is no news to them.
+                                    tellPerson: current.desired !== 'delete',
                                 });
                             });
                         } else if (privateExpiresAt !== undefined && privateExpiresAt > leaseNow + input.retryDelayMs) {
@@ -1425,6 +1428,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 settleWorkflowCustody: true,
                 where: { claimedByMachineId: null, assignments: { none: {} } },
                 now: clockNow(),
+                tellPerson: true,
             }));
         } catch (settlementError) {
             onError(settlementError);
@@ -1946,7 +1950,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
                         previousState: 'queued', errorCode, settleWorkflowCustody: true,
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
-                        now: new Date(),
+                        now: new Date(), tellPerson: true,
                     })).changed);
                     if (failed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
                         signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs,

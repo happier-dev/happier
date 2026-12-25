@@ -1,0 +1,60 @@
+import {
+    AccountRemoteAlertPolicyBindingV1Schema, DeviceRemoteAlertPolicyV1Schema, resolveRemoteAlertPolicyDecision, type AccountRemoteAlertPolicyV1,
+} from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import {
+    resolveAttentionDeliveryPolicyDecision, shouldMuteMobileAlertsForComputerFocus,
+} from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { eventRouter } from '@/app/events/eventRouter';
+import { db } from '@/storage/db';
+import { log } from '@/utils/logging/log';
+
+import { sendAccountExpoPushMessages } from '../accountPushTransport';
+import { buildRemoteAlertDelivery } from './remoteAlertMessage';
+
+type HomeAlertEvent = 'service_health' | 'task_failed';
+
+function decide(policy: AccountRemoteAlertPolicyV1 | null, devicePolicy: unknown, event: HomeAlertEvent, now: Date) {
+    // Failed work is shared as off as long as the person shares no Session alerts, so it only counts when it is on.
+    const alert = { event: event === 'task_failed' && policy?.events.task_failed?.enabled ? event : 'service_health', now } as const;
+    if (policy && devicePolicy !== null) return resolveRemoteAlertPolicyDecision({ accountPolicy: policy, devicePolicy, ...alert });
+    if (policy) return resolveAttentionDeliveryPolicyDecision({ policy, channel: 'expo_push', ...alert });
+    if (DeviceRemoteAlertPolicyV1Schema.safeParse(devicePolicy).data?.enabled === false) return null;
+    // The Home was told nothing about this Account's quiet hours, so it does not ring.
+    return { delivery: 'silent', sound: { kind: 'none', volume: 0 } } as const;
+}
+
+/**
+ * Sends a person news this Home alone has, on every device of theirs. The last alert choice this Home was told turns it
+ * off or quiet, even when newer settings it cannot read exist. The page it opens shows the news whether or not a phone could be told.
+ */
+export async function submitHomeAlert(alert: Readonly<{
+    accountId: string; event: HomeAlertEvent; title?: string; body: string; logModule: string;
+    /** Asked only when there is a device to tell. */
+    keepsQuiet?: () => Promise<boolean>;
+    readData: (device: Readonly<{ clientServerUrl: string | null }>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+}>): Promise<void> {
+    const { accountId, title, body, logModule } = alert;
+    try {
+        // A Home without this feature refuses every alert choice, so a person could never tell it that these alerts are off.
+        if (!await isServerFeatureEnabledForHome('sessions.following')) return;
+        const devices = await db.accountPushToken.findMany({ where: { accountId }, select: { token: true, remoteAlerts: true, clientServerUrl: true } });
+        if (devices.length === 0 || await alert.keepsQuiet?.()) return;
+        const account = await db.account.findUnique({ where: { id: accountId }, select: { remoteAlertPolicy: true } });
+        const told = AccountRemoteAlertPolicyBindingV1Schema.safeParse(account?.remoteAlertPolicy);
+        const policy = told.success ? told.data.policy : null;
+        if (policy?.mutePhoneWhenComputerFocused === true && shouldMuteMobileAlertsForComputerFocus({ mutePhoneWhenComputerFocused: true,
+            computerFocused: (await eventRouter.hasFocusedComputerUiForAccounts([accountId])).has(accountId) })) return;
+        const now = new Date();
+        const deliveries = [];
+        for (const { token, remoteAlerts, clientServerUrl } of devices) {
+            const decision = decide(policy, remoteAlerts, alert.event, now);
+            if (!decision || decision.delivery === 'suppress') continue;
+            deliveries.push(buildRemoteAlertDelivery({ accountId, token, title, body, data: await alert.readData({ clientServerUrl }), decision }));
+        }
+        await sendAccountExpoPushMessages(deliveries, logModule);
+    } catch (error) {
+        log({ module: logModule, level: 'warn', err: error }, 'Home alert submission failed');
+    }
+}
