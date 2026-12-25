@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fastify from 'fastify';
 import { logger } from '@/ui/logger';
 import {
@@ -80,6 +80,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCompactSessionListRowFixture,
     createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
 import { buildUsageLimitIssueFingerprint, SESSION_USAGE_LIMIT_WAITS_PATH_V1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { settleLostRuntimeAuthUsageLimitWait } from '../connectedServices/usageLimitRecovery/settleLostRuntimeAuthUsageLimitWait';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -131,8 +132,8 @@ function emptyMachineRpcLifecycleRegistration(
     ..._args: Parameters<ConnectedApiMachineForBootstrap['setRPCHandlers']>
 ): ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']> {
     // The concrete boundary always returns a lifecycle registration. These
-    // focused bootstrap fixtures do not exercise any registered sub-owner.
-    return {} as ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']>;
+    // focused bootstrap fixtures only reach its reconnect restore, with no wait to restore.
+    return { restoreSessionAccountUsageLimitRecovery: async () => {} } as ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']>;
 }
 
 function createManagedConnectionState(phase: ManagedConnectionPhase): ManagedConnectionState {
@@ -274,6 +275,8 @@ function createProviderServerFeatures(enabled: boolean): FeaturesResponse {
 }
 
 describe('bootstrapMachineSyncRuntime', () => {
+    // The real singleton's shutdown is terminal, not a per-case reset.
+    afterAll(async () => { await pluginReloadController.shutdown(); });
     it('recovers independent Sessions, requester bindings, Follow and Workflow while an earlier startup waits', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-independent-recovery-' }, async ({ homeDir }) => {
             const machineId = 'recovery-machine';
@@ -314,7 +317,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 connect: (options: typeof connectOptions) => { connectOptions = options; },
                 updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
                 emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
-                sendMachineLiveStreamRelayEnvelope: vi.fn(),
+                sendMachineLiveStreamRelayEnvelope: vi.fn(), listPendingRequesterSessionBootstraps: async () => [],
                 getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
                 requestSessionMessageReplyRecoveryForSession: async (sessionId: string) => {
                     effects.push(`requester:${sessionId}`);
@@ -535,7 +538,9 @@ describe('bootstrapMachineSyncRuntime', () => {
             let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
             const enqueue = vi.fn<ConnectedApiMachineForBootstrap['enqueueSessionPendingByMachine']>(async request => {
                 expect(request).toMatchObject({ sessionId, reply: { mode: 'return', discussion: addressing },
-                    requestedAction: { v: 1, kind: state === 'accepted' || state === 'denied' || retryStorage ? 'send_now' : 'enqueue' } });
+                    requestedAction: { v: 1, kind: 'enqueue' } });
+                // It keeps its turn behind waiting messages; only a Session it may start is asked for beside it.
+                expect(request.resumeWhenAvailable).toBe(state === 'accepted' || state === 'denied' || retryStorage ? true : undefined);
                 effects.push('pending');
                 if (retryStorage && enqueue.mock.calls.length === 1) return state === 'storage_retry'
                     ? { status: 'rejected', code: 'session_input_storage_unavailable' }
@@ -598,13 +603,17 @@ describe('bootstrapMachineSyncRuntime', () => {
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-follow-wake-' }, async ({ homeDir }) => {
             const agentRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
                 runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
-            onTestFinished(async () => { await agentRuntime.dispose(); await pluginReloadController.shutdown(); });
+            onTestFinished(() => agentRuntime.dispose());
             const accountId = 'follow-wake-account';
             const machineId = 'follow-wake-machine';
             const destinationSessionId = 'c123456789012345678901234';
             const sourceSessionId = 'c123456789012345678901235';
             const installationId = readOrCreateInstallationIdentitySync().installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+            // The daemon has its Account's settings before its feed reconnects.
+            setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+                settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
             const target = { homeId: 'srv_follow_home', accountId, sessionId: destinationSessionId, machineId, installationId };
             const requesterAccountId = 'manager-notice-requester';
             const requesterSessionId = 'c123456789012345678901237';
@@ -1573,10 +1582,11 @@ describe('bootstrapMachineSyncRuntime', () => {
             apiMachine: null,
             apiMachineForSessions: null,
             automationWorker: null,
-            memoryWorker: null,
-            voiceInferenceWorker: null,
+            roleActivations: null,
             daemonConnectivityCoordinator: null,
             daemonSessionMutationCustody: null,
+            stopProviderAccountSettings: expect.any(Function),
+            refreshPeerMediationEndpointPublication: expect.any(Function),
             cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: expect.any(Function),
             recoverWaitingSessionStarts: expect.any(Function),
             disposeInactiveSessionUsageLimitRecovery: expect.any(Function),
@@ -2297,6 +2307,11 @@ describe('bootstrapMachineSyncRuntime', () => {
         app.get('/v1/account/entity-rows/notification-channels', async () => ({ status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, channels: [] } } }));
         app.get(`/v2/sessions/${resumeSessionId}`, async () => ({ session: resumeSession }));
+        // The stopped turn worked for the Session's own Account, so it goes on as the owner's.
+        for (const path of ['turns', 'messages']) {
+            app.get(`/v1/sessions/${resumeSessionId}/${path}`, async request =>
+                answerLatestTurnInputsRead(`${resolveServerHttpBaseUrl()}${request.url}`, resumeSessionId, 'canonical-failed-turn')?.data);
+        }
         app.post(`/v2/sessions/${resumeSessionId}/pending`, async (request) => {
             pendingSubmissions.push(request.body);
             return { didWrite: true, terminal: false };
@@ -2423,7 +2438,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 sessionId: string;
                 rawSession: Record<string, unknown>;
                 metadata: Record<string, unknown>;
-            }) => Promise<boolean>;
+            }) => Promise<unknown>;
             scheduleInactiveSessionUsageLimitRecoveryCheck?: (input: {
                 sessionId: string;
                 recovery: Record<string, unknown>;
@@ -2450,7 +2465,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         };
         expect(rpcDeps.awaitAgentSessionOpen).toBe(awaitAgentSessionOpen);
 
-        expect(inactiveUsageLimitRecoveryStore.readAll).toHaveBeenCalledOnce();
+        // Once to rebuild the waits early, once to arm their timers after the recovery runners are installed.
+        expect(inactiveUsageLimitRecoveryStore.readAll).toHaveBeenCalledTimes(2);
         expect(rpcDeps.scheduleInactiveSessionUsageLimitRecoveryCheck).toEqual(expect.any(Function));
         expect(rpcDeps.cancelInactiveSessionUsageLimitRecoveryCheck).toEqual(expect.any(Function));
         expect(rpcDeps.cancelConnectedServiceRuntimeAuthRecovery).toBe(cancelConnectedServiceRuntimeAuthRecovery);
@@ -2508,7 +2524,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             sessionId: resumeSessionId,
             rawSession: resumeSession,
             metadata: resumeMetadata,
-        })).resolves.toBe(true);
+        })).resolves.toEqual({ status: 'continued' });
         expect(pendingSubmissions).toEqual([expect.objectContaining({
             localId: expect.stringMatching(/^connected-service-continuation:/),
             deliveryMode: 'continuation_if_no_queued_user_input',
@@ -3572,6 +3588,10 @@ describe('bootstrapMachineSyncRuntime', () => {
         const pid = 999_312_859;
         const processStartTimeMs = 123;
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`, encryption: null };
+        // The end is settled only once the daemon could look, with its Account's settings, for messages left without a runner.
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
         const installation = readOrCreateInstallationIdentitySync();
         const attribution = { serverId: 'fixture-home', machineId: 'machine-k5', installationId: installation.installationId, accountId: 'foreign-requester' };
         const requesterCustody = principal !== 'owner'
@@ -3585,6 +3605,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         app.get('/v2/sessions/startup-orphan', async () => ({ session: createSessionRecordFixture({ id: 'startup-orphan',
             encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 1,
             metadata: JSON.stringify({ path: homeDir, hostPid: pid, hostProcessStartTimeMs: processStartTimeMs }) }) }));
+        app.get('/v2/sessions/startup-orphan/pending', async () => ({ pending: [] }));
         app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
         app.post('/v1/machines/machine-k5/admission/verify', async request => {
@@ -3601,10 +3622,14 @@ describe('bootstrapMachineSyncRuntime', () => {
         });
         app.patch('/v2/sessions/startup-orphan', async request => {
             const mutation = SessionMetadataTuplePatchV1Schema.parse(request.body);
-            expect(mutation).toMatchObject({ mode: 'owner_migration', target: { ownerMetadata: { t: 'plain', v: {
-                runtime: { terminal: { mode: 'plain', controlServiceabilityV1: { retired: true } } } } } } });
+            // An older record is first split unchanged, then the retirement is written to the split record.
+            if (mutation.mode === 'owner_migration') {
+                return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
+            }
+            expect(mutation).toMatchObject({ mode: 'owner', ownerMetadata: { t: 'plain', v: {
+                runtime: { terminal: { mode: 'plain', controlServiceabilityV1: { retired: true } } } } } });
             controlRetired = true;
-            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 3 }, agentState: { version: 0 } };
         });
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
         try {
