@@ -33,6 +33,9 @@ import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throw
 import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
+import { readContinuationCustomResumePrompt, resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
@@ -645,9 +648,40 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             catch (error) {
                 return await failStartup(error);
             }
+            const canRetryNativeCapacity = usesHostHome && !providerLaunch?.providerBinding;
+            let nativeRetryScheduler: ConnectedServiceTemporaryThrottleRetryScheduler | undefined;
             const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
                 const incumbent = connectedServicesEnv;
-                if (!incumbent) return { status: 'failed' };
+                if (!incumbent) {
+                    const classification = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
+                    if (!canRetryNativeCapacity || classification?.kind !== 'capacity') return { status: 'failed' };
+                    if (!nativeRetryScheduler) {
+                        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+                            nowMs: Date.now,
+                            resume: async () => ({ status: 'superseded', reason: 'run_waiter_unavailable' }),
+                        });
+                        nativeRetryScheduler = scheduler;
+                        providerResources.register(async () => {
+                            try { await scheduler.finishRun(connectedServicesRunKey); }
+                            finally { scheduler.dispose(); }
+                        });
+                    }
+                    const result = await recoverConnectedServiceRuntimeFailure({
+                        scope: { kind: 'run', runId: connectedServicesRunKey },
+                        classification, selection: null, switchCoordinator: null,
+                        temporaryThrottleScheduler: nativeRetryScheduler,
+                        continuation: {
+                            interruptedOriginId: input.interruptedOriginId, recoveryKind: 'capacity',
+                            resumePromptMode: await resolveContinuationResumePromptMode({ readAccountSettings: () => opts.accountSettings }),
+                            customResumePrompt: readContinuationCustomResumePrompt(opts.accountSettings),
+                        },
+                        signal: input.signal, isCurrent: () => !signal.aborted,
+                        nowMs: Date.now, onRecoveryWaiting: input.onRecoveryWaiting,
+                    });
+                    if (result.status !== 'continue') return { status: 'failed' };
+                    return { status: 'continue', input: result.input,
+                        prepareResume: async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys }) };
+                }
                 const result = await incumbent.recoverRuntimeFailure(input);
                 input.signal.throwIfAborted();
                 if (result.status !== 'continue') {
@@ -788,8 +822,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.sessionOwnedRunScope ? { sessionOwnedRunScope: opts.sessionOwnedRunScope } : {}),
                 ...(connectedServicesEnv ? {
                     connectedServiceRuntimeAuthRefresh: (...args: Parameters<NonNullable<CreateCliExecutionRunBackendParams['connectedServiceRuntimeAuthRefresh']>>) => connectedServicesEnv!.refreshRuntimeAuth(...args),
+                } : {}),
+                ...(connectedServicesEnv || canRetryNativeCapacity ? {
                     prepareRuntimeFailureRecovery,
-                    connectedServiceRuntimeTurnCompleted: () => connectedServicesEnv!.completeRuntimeTurn(),
+                    connectedServiceRuntimeTurnCompleted: async () => {
+                        if (connectedServicesEnv) await connectedServicesEnv.completeRuntimeTurn();
+                        else await nativeRetryScheduler?.finishRun(connectedServicesRunKey);
+                    },
                 } : {}),
                 get isolation() { return { env: isolationEnv, unsetEnvKeys: isolationUnsetEnvKeys }; },
             };

@@ -386,10 +386,10 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
 /** Consumes the shared policy and scheduler for a retained runtime continuation. */
 export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     scope: Extract<ConnectedServiceRecoveryScope, { kind: 'run' }>;
-    selection: RuntimeSelection;
+    selection: RuntimeSelection | null;
     classification: ConnectedServiceRuntimeFailureClassification;
     switchesThisTurn?: number;
-    switchCoordinator: SwitchCoordinatorLike;
+    switchCoordinator: SwitchCoordinatorLike | null;
     temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable'>;
     continuation: ConnectedServiceTemporaryThrottleContinuationIntent;
     signal: AbortSignal;
@@ -399,11 +399,13 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     refreshCredential?: () => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 }>): Promise<Readonly<{ status: 'continue'; input: string; rematerialize: boolean }> | Readonly<{ status: 'failed'; reason: string }>> {
     if (!input.isCurrent() || input.signal.aborted) return { status: 'failed', reason: 'runtime_recovery_stale' };
+    const selection = input.selection;
+    const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null;
     const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null }>) => ({
         ...timing, scope: input.scope, continuation: input.continuation,
-        serviceId: input.selection.serviceId,
-        profileId: input.selection.kind === 'group' ? input.selection.activeProfileId : input.selection.profileId,
-        groupId: input.selection.kind === 'group' ? input.selection.groupId : null,
+        serviceId: selection?.serviceId ?? input.classification.serviceId,
+        profileId,
+        groupId: selection?.kind === 'group' ? selection.groupId : null,
     });
     const arm = async (timing: Parameters<typeof schedulerInput>[0]) => await input.temporaryThrottleScheduler.enable({
         ...schedulerInput(timing), sessionId: connectedServiceRecoveryScopeKey(input.scope),
@@ -418,7 +420,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
         scope: input.scope, interruption: 'provider_failed_turn',
         prepare: async ({ continuationEnabled }) => {
             const credential = await prepareConnectedServiceRuntimeCredentialRecovery({ scope: input.scope, classification: input.classification,
-                activeProfileId: input.selection.kind === 'group' ? input.selection.activeProfileId : input.selection.profileId,
+                activeProfileId: profileId,
                 refresh: input.refreshCredential,
                 onRefreshed: async (refresh) => ({ status: 'credential_refreshed' as const, refresh }),
             });

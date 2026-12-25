@@ -305,6 +305,37 @@ async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answ
   expect(turnResult(run)).toEqual({ kind: 'text', value: latestToolResult });
 }
 
+it.each(['bounded', 'long_lived'] as const)('retries an overloaded model on the computer sign-in for a %s Run', runClass =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, undefined, runClass);
+    await prompted(ask, engine, runId, 1);
+    const [, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+    const message = 'Claude API overloaded_error: server is overloaded';
+    const rejectedAt = Date.now();
+    await engine.vendor.replay!([
+      { ...assistant, api_error: undefined, api_error_params: undefined, api_error_status: 529,
+        message: { ...assistant?.message, content: [{ type: 'text', text: message }] } },
+      { ...result, api_error: undefined, api_error_status: 529, result: message },
+    ]);
+    await vi.waitFor(async () => {
+      const { run } = await readRun(ask, runId);
+      expect(run).toMatchObject({ status: 'running', usageLimitRecovery: { status: 'waiting', reason: 'capacity' } });
+      expect(run.usageLimitRecovery!.nextCheckAtMs).toBeGreaterThanOrEqual(rejectedAt + 1_000);
+      expect(run.usageLimitRecovery!.nextCheckAtMs).toBeLessThanOrEqual(Date.now() + 1_000);
+    });
+    await prompted(ask, engine, runId, 2);
+    expect(engine.vendor.prompts[1]).toMatchObject({ resumed: engine.vendor.prompts[0]!.conversation });
+    expect(computer.logins[1]).toBe(computer.logins[0]);
+    if (runClass === 'bounded') return await finishWith(ask, engine, runId, 'The build is repaired');
+    await engine.vendor.say('The build is repaired');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+      status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'The build is repaired' } } },
+    }), { timeout: 5_000 });
+  })), 60_000);
+
 it('changes to the other login at a limit, gives its one result to the person who started it and can be reopened', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
