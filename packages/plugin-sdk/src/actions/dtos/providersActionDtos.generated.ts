@@ -89,11 +89,11 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.enable_detected": {
         machineId: string;
-        connectionId: string;
-        action: 'enableDetected';
         candidateId: string;
-        displayName: null | string;
-        savedSecretId: null | string;
+        connectionId?: string | undefined;
+        displayName?: null | string | undefined;
+        savedSecretId?: null | string | undefined;
+        action?: 'enableDetected' | undefined;
     };
     readonly "providers.connections.start_local": {
         action: 'startLocal';
