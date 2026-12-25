@@ -123,6 +123,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     type AdoptedMcpEvent = Readonly<{
         entry: (typeof adoptedOwners)[number];
         definition: AutomationEventSourceDefinitionV1;
+        serverId: string;
         sourceIdentity: string;
     }>;
     let mcpDefinitions = new Map<string, AdoptedMcpEvent>();
@@ -177,8 +178,12 @@ export function assembleAutomationRuntime(input: Readonly<{
                 mcpConfig.onStatus?.(status);
                 const adopted = mcpDefinitions.get(status.subscriptionId);
                 if (!adopted || adopted.sourceIdentity !== status.sourceIdentity) return;
+                // Until the first connection nothing has watched, so the trigger asks for attention instead of showing a pause.
+                const neverConnected = status.state === 'backingOff' && mcpEventDemand?.hasConnection(adopted.serverId) === false;
                 return reportMcpEventStatus(adopted, status.admissionStatus ? {
                     ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
+                } : neverConnected ? {
+                    ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE,
                 } : {
                     ...mcpEventStatus(adopted), state: status.state,
                     code: status.code === 'historyGap' ? 'historyGap'
@@ -310,22 +315,13 @@ export function assembleAutomationRuntime(input: Readonly<{
                     || definition.eventRef.localId !== buildMcpEventContributionLocalId(config.data.serverId, config.data.eventName)) continue;
                 const sourceIdentity = buildMcpEventSourceIdentity(config.data);
                 const subscriptionId = mcpEventSubscriptionId(definition, sourceIdentity);
-                next.set(subscriptionId, { entry, definition, sourceIdentity });
+                next.set(subscriptionId, { entry, definition, serverId: config.data.serverId, sourceIdentity });
                 specs.push({ subscriptionId, serverId: config.data.serverId, eventName: config.data.eventName,
                     ...(config.data.input ? { input: config.data.input } : {}), mode: transport.kind === 'socket' ? 'stream' : 'poll' });
             }
         }
         mcpDefinitions = next;
-        try {
-            await mcpEventDemand.reconcileDemand(specs, lifecycle.retirementSignal);
-        } finally {
-            // Without a connection nothing watches, so the trigger says so instead of keeping its last status.
-            await Promise.all(specs.filter(({ serverId }) => lifecycle.isCurrent() && !input.mcpEvents?.resolveTransport(serverId))
-                .map(async ({ subscriptionId }) => {
-                    const adopted = mcpDefinitions.get(subscriptionId);
-                    if (adopted) await reportMcpEventStatus(adopted, { ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE });
-                }));
-        }
+        await mcpEventDemand.reconcileDemand(specs, lifecycle.retirementSignal);
     }
     async function refreshActivatedPlugin(pluginId?: string): Promise<void> {
         const credentials = input.credentials;

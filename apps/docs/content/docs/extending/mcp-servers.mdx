@@ -271,7 +271,7 @@ In **unreleased 0.3 development**, a remote MCP server (one with a URL) can prov
 - **Added from a registry or from Found on your machines:** Happier tests it once when you add it in the app.
 - **Typed in, pasted or added with the CLI:** choose **Test** on the server's page, or run `happier mcp servers test`.
 
-Editing the server keeps its events and its running triggers. After you change its address, headers or sign-in, a running trigger connects again with the new ones. Test again after such a change, or after you sign in: a test finds which events the server offers now. If the watching Machine can't get an event from its server, the trigger's History says so and links to the server.
+Editing the server keeps its events and its running triggers. After you change its address, headers or sign-in, a running trigger connects again with the new ones. Test again after such a change, or after you sign in: a test finds which events the server offers now. If the watching Machine can't get an event from its server, the trigger's History says so and links to your MCP servers. The Machine keeps trying, also when the server was down as Happier started.
 
 You can watch a server you added yourself or from a registry on any of your own Machines where it is on. If you turn the server off for a Machine, its events stop there. A server from **Found on your machines** is watched only on the Machine where it was found. The trigger keeps the Machine you chose, called the watching Machine below. A later test on another Machine doesn't move or stop it. A server that runs as a command provides no events.
 

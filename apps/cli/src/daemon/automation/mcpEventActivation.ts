@@ -4,6 +4,8 @@ import {
   type Sep3415ClientTransport,
   type Sep3415SubscriptionSpec,
 } from '@/mcp/events/sep3415EventObserver';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { MCP_EVENT_SOURCE_UNAVAILABLE } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 type DaemonMcpEventRegistry = Required<Pick<
@@ -24,13 +26,16 @@ export type DaemonMcpEventActivationOwner = Readonly<{
   /**
    * Strictly demand-driven subscription reconciliation:
    * - 0 connections and 0 timers when 0 specs are active.
-   * - Opens and registers transports only for demanded server IDs.
+   * - Registers a transport only for demanded server IDs; the observer's first request opens its connection,
+   *   and the observer's own retry opens it again after a failure.
    * - Unregisters and closes daemon-opened clients when demand drops to 0.
    */
   reconcileDemand(
     specs: readonly Sep3415SubscriptionSpec[],
     signal?: AbortSignal,
   ): Promise<void>;
+  /** Whether the server's connection has been opened. */
+  hasConnection(serverId: string): boolean;
   getOpenConnectionCount(): number;
   getDemandedServerCount(): number;
   dispose(): Promise<void>;
@@ -44,8 +49,9 @@ export function createDaemonMcpEventActivationOwner(
 ): DaemonMcpEventActivationOwner {
   const { connectServer, registry } = options;
 
+  type ServerConnection = NonNullable<Awaited<ReturnType<DaemonMcpEventActivationOwnerOptions['connectServer']>>>;
   type ManagedServerConnection = {
-    unregister: () => void;
+    isOpen: () => boolean;
     close: () => Promise<void>;
   };
 
@@ -54,11 +60,76 @@ export function createDaemonMcpEventActivationOwner(
   const retirement = new AbortController();
   let pendingDemand: Promise<void> | null = null;
 
+  function manageServer(serverId: string, demandSignal: AbortSignal): ManagedServerConnection {
+    const released = new AbortController();
+    const signal = AbortSignal.any([demandSignal, released.signal]);
+    const listListeners = new Set<() => void>();
+    let open: Sep3415ClientTransport | undefined;
+    let pending: Promise<Sep3415ClientTransport> | undefined;
+    let closeConnection: (() => Promise<void> | void) | undefined;
+
+    let stopWatchingList: (() => void) | undefined;
+
+    function watchList(): void {
+      if (listListeners.size === 0) return;
+      stopWatchingList ??= open?.onListChanged?.(() => { for (const listener of [...listListeners]) listener(); });
+    }
+
+    async function connect(): Promise<Sep3415ClientTransport> {
+      signal.throwIfAborted();
+      const connected: ServerConnection | null = await connectServer(serverId, signal);
+      if (!connected) throw new Error(MCP_EVENT_SOURCE_UNAVAILABLE);
+      const close = () => connected.close ? connected.close() : connected.client.close();
+      if (signal.aborted) {
+        await close();
+        throw signal.reason;
+      }
+      closeConnection = close;
+      open = connected.transport ?? createMcpClientSep3415Transport(connected.client);
+      watchList();
+      return open;
+    }
+    /** Every trigger of the server shares one attempt; the next one after a failure starts anew. */
+    const use = (requestSignal?: AbortSignal): Promise<Sep3415ClientTransport> => {
+      if (open) return Promise.resolve(open);
+      pending ??= connect().finally(() => { pending = undefined; });
+      return raceWithAbort(pending, requestSignal);
+    };
+    const unregister = registry.registerMcpEventTransport(serverId, {
+      listEvents: async (params, requestSignal) => (await use(requestSignal)).listEvents(params, requestSignal),
+      pollEvents: async (params, requestSignal) => (await use(requestSignal)).pollEvents(params, requestSignal),
+      async openEventStream(params, handlers, requestSignal) {
+        const transport = await use(requestSignal);
+        if (!transport.openEventStream) throw new Error(MCP_EVENT_SOURCE_UNAVAILABLE);
+        return await transport.openEventStream(params, handlers, requestSignal);
+      },
+      onListChanged(listener) {
+        listListeners.add(listener);
+        watchList();
+        return () => {
+          listListeners.delete(listener);
+          if (listListeners.size > 0) return;
+          stopWatchingList?.();
+          stopWatchingList = undefined;
+        };
+      },
+      publishCatalogObservation: async (events, requestSignal) => open?.publishCatalogObservation?.(events, requestSignal),
+    });
+    return {
+      isOpen: () => open !== undefined,
+      async close() {
+        released.abort();
+        unregister();
+        await pending?.catch(() => undefined);
+        await closeConnection?.();
+      },
+    };
+  }
+
   async function releaseConnection(serverId: string): Promise<void> {
     const conn = managedConnections.get(serverId);
     if (!conn) return;
     managedConnections.delete(serverId);
-    conn.unregister();
     await conn.close().catch(() => undefined);
   }
 
@@ -67,40 +138,12 @@ export function createDaemonMcpEventActivationOwner(
     const demandedServerIds = new Set(enabledSpecs.map((spec) => spec.serverId));
     hasDemand = enabledSpecs.length > 0;
 
-    let connectionFailure: { cause: unknown } | undefined;
-    const missingServerIds = [...demandedServerIds].filter((serverId) => !managedConnections.has(serverId));
-    if (missingServerIds.length > 0) {
-      const settled = await Promise.allSettled(
-        missingServerIds.map(async (serverId) => ({
-          serverId,
-          connected: await connectServer(serverId, signal),
-        })),
-      );
-      for (const outcome of settled) {
-        if (outcome.status === 'rejected') {
-          connectionFailure ??= { cause: outcome.reason };
-          continue;
-        }
-        const { serverId, connected } = outcome.value;
-        if (!connected) continue;
-        const close = async () => {
-          if (connected.close) await connected.close();
-          else await connected.client.close();
-        };
-        if (signal.aborted) {
-          await close().catch(() => undefined);
-          continue;
-        }
-        const transport = connected.transport ?? createMcpClientSep3415Transport(connected.client);
-        const unregister = registry.registerMcpEventTransport(serverId, transport);
-        managedConnections.set(serverId, { unregister, close });
-      }
+    for (const serverId of demandedServerIds) {
+      if (!managedConnections.has(serverId)) managedConnections.set(serverId, manageServer(serverId, signal));
     }
 
     try {
-      signal.throwIfAborted();
       await registry.reconcileMcpEventSubscriptions(enabledSpecs);
-      if (connectionFailure) throw connectionFailure.cause;
     } finally {
       const staleServerIds = [...managedConnections.keys()].filter((id) => !demandedServerIds.has(id));
       await Promise.all(staleServerIds.map((id) => releaseConnection(id)));
@@ -119,6 +162,10 @@ export function createDaemonMcpEventActivationOwner(
       });
       pendingDemand = work;
       await work;
+    },
+
+    hasConnection(serverId) {
+      return managedConnections.get(serverId)?.isOpen() === true;
     },
 
     getOpenConnectionCount(): number {

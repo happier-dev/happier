@@ -29,7 +29,7 @@ import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWar
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readMcpEventTriggerSourceV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { MCP_COLLECTION_ROUTE, mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowFailedStepEditRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -501,10 +501,12 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent);
     const mcpMachineId = observation?.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observingMachineId;
-    const mcpSource = isMcpEvent && mcpMachineId && mcpCatalog.status === 'ready' && mcpCatalog.value
-        ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId) : null;
+    // Undefined until the list of servers has been read; null once the trigger's server isn't in it any more.
+    const mcpSource = isMcpEvent && mcpCatalog.status === 'ready' && mcpCatalog.value
+        ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId ?? '') : undefined;
+    const mcpEventUnavailable = mcpSource === null || Boolean(mcpMachineId && mcpSource?.offered === false);
     // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
-    const observationWarning = mcpSource?.offered === false && eventTrigger?.enabled && automation?.enabled
+    const observationWarning = mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
         ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
             formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
         : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
@@ -549,9 +551,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={sync.refreshAutomations} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} action={mcpSource ? {
+            tone="warning" reason={observationWarning} action={mcpSource !== undefined ? {
                 label: t('capabilities.notice.openMcp'),
-                onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId) as never); },
+                onPress: () => { if (isCurrentRoute()) router.push((mcpSource ? mcpServerRoute(mcpSource.serverId) : MCP_COLLECTION_ROUTE) as never); },
             } : observingMachineId && sourceHomeId ? {
                 label: t('workflows.triggers.activity.history.openSourceMachine'),
                 onPress: () => {

@@ -367,12 +367,12 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 
-it('says when the computer that watched an MCP event may not use its server any more, and opens that server', async () => {
+it.each(['turned off there', 'deleted'])('says when the server of an MCP event is %s, and opens the way out', async (state) => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
   const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
   const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
-  const { mcpServerRoute } = await import('@/components/settings/mcpServers/collection/mcpServerCollectionModel');
+  const { MCP_COLLECTION_ROUTE, mcpServerRoute } = await import('@/components/settings/mcpServers/collection/mcpServerCollectionModel');
   const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId('shop', 'orders.created') };
   const watcher = { machineId: 'shop-machine', pluginId: eventRef.pluginId, materializationId: 'mcp-watcher' };
   const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
@@ -392,17 +392,17 @@ it('says when the computer that watched an MCP event may not use its server any 
   home.answer(serverId, '/v3/automations', { body: page });
   const rule = (id: string, target: object, enabled: boolean) => ({ id, serverId: 'shop', target, enabled, createdAt: 1, updatedAt: 1 });
   home.answer(serverId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
-    servers: [{ id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} }, env: {},
+    servers: state === 'deleted' ? [] : [{ id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} }, env: {},
       createdAt: 1, updatedAt: 1, toolsSnapshot: { checkedAt: 1, machineId: watcher.machineId, tools: [],
         events: { v: 1, configUpdatedAt: 1, descriptors: [{ name: 'orders.created', delivery: ['poll'] }] } } }],
-    bindings: [rule('everywhere', { t: 'allMachines' }, true), rule('off', { t: 'machine', machineId: watcher.machineId }, false)] } } } });
+    bindings: state === 'deleted' ? [] : [rule('everywhere', { t: 'allMachines' }, true), rule('off', { t: 'machine', machineId: watcher.machineId }, false)] } } } });
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const warningId = 'session-work-trigger-history:hourly-observation';
   await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_source_unavailable'));
   await screen.pressByTestIdAsync(`${warningId}-action`);
-  expect(routerPush).toHaveBeenLastCalledWith(mcpServerRoute('shop'));
+  expect(routerPush).toHaveBeenLastCalledWith(state === 'deleted' ? MCP_COLLECTION_ROUTE : mcpServerRoute('shop'));
 });
 
 it('tests a saved Folder filter from empty History without starting a Run', async () => {

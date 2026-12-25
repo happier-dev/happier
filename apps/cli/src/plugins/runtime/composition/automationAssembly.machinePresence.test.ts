@@ -188,7 +188,7 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
     expect(profileCalls.length > 0).toBe(!hasOwner);
 });
 
-it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an MCP event the Workflow could not accept yet again over %s and only then advances its cursor (server reachable: %s)', async (delivery, reachable) => {
+it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an MCP event the Workflow could not accept yet again over %s and only then advances its cursor (server reachable at first: %s)', async (delivery, reachable) => {
     const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
     const declared = declareMachineMcpEvents({
         sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: [delivery] }] }],
@@ -220,9 +220,10 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
                 displayLabel: 'MCP Issue', filter: null, maximumObservationAgeMs: null } }) };
     let admitCalls = 0;
     let transientUnavailable = true;
-    const reports: unknown[] = [];
+    const reports: Array<{ input: { state: string; code: string } }> = [];
+    let connections = 0;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        if (String(url).endsWith('/source-status/report')) { reports.push(body); return { status: 200, data: {} }; }
+        if (String(url).endsWith('/source-status/report')) { reports.push(body as (typeof reports)[number]); return { status: 200, data: {} }; }
         if (String(url).endsWith('/events/admit')) {
             admitCalls += 1;
             return {
@@ -304,7 +305,8 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         // Declaration, adopted definitions, demand, admission and cursor decisions stay real.
         mcpEventDemand: {
             connectServer: async () => {
-                if (!reachable) throw new Error('connection refused');
+                connections += 1;
+                if (!reachable && connections === 1) throw new Error('connection refused');
                 return { client: new Client({ name: 'event14-mcp-boundary', version: '1.0.0' }), transport, close: async () => {} };
             },
             registerTransport: (serverId, connected) => {
@@ -321,9 +323,12 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
     try {
         await assembly.refreshActivatedPlugin();
         if (!reachable) {
-            expect(reports).toEqual([expect.objectContaining({ input: expect.objectContaining({ automationId: binding.automationId, triggerId,
-                state: 'attention', code: 'mcp_event_source_unavailable' }) })]);
-            return;
+            // The trigger says that nothing watches yet, until the next attempt connects.
+            await vi.waitFor(() => expect(reports.map(({ input }) => [input.state, input.code]))
+                .toEqual([['attention', 'mcp_event_source_unavailable']]));
+            await vi.waitFor(() => expect(reports.some(({ input }) => input.state === 'observing' && input.code === 'none')).toBe(true),
+                { timeout: 5_000 });
+            expect(connections).toBe(2);
         }
 
         // First read: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
