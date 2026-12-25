@@ -63,6 +63,7 @@ import {
     isSessionModelGatewaySlotSection,
     oneEndpointPerConnectedAccountModel,
     sessionModelConnectionTitle,
+    sessionModelGroupsOfSameAccount,
     type ConnectedAccountTitle,
     withSessionModelSourceSuffixes,
     type SessionModelPickerOption,
@@ -460,6 +461,19 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
                 favoriteEntries={nativeFavorites}
                 scope={scope}
                 onSelect={onSelectNative}
+            />;
+        }
+        if (browseScope.connectedAccount) {
+            return <SessionModelPickerPane
+                {...props}
+                nativeModels={EMPTY_NATIVE_MODELS}
+                providerGroups={sessionModelGroupsOfSameAccount(props.providerGroups, browseScope.connectionId)}
+                allowAutomatic={false}
+                canEnterCustomValue={false}
+                teamCredentialResources={undefined}
+                selectedTeamCredentialModel={undefined}
+                favoriteEntries={undefined}
+                scope={scope}
             />;
         }
         if (props.sourceBrowse) return <SessionModelSourceBrowse key={browseScope.connectionId} picker={props} sourceBrowse={props.sourceBrowse}

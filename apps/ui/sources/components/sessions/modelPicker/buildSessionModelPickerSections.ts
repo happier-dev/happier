@@ -5,6 +5,7 @@ import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId }
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
@@ -175,6 +176,14 @@ export function sessionModelConnectionTitle(group: SessionModelProjectionGroup, 
     return group.connectedAccountTarget
         ? connectedAccountTitle?.(group) ?? group.connectionName
         : providerConnectionSourceLabel(group);
+}
+
+/** Every group of the connected account that one of its groups names. */
+export function sessionModelGroupsOfSameAccount(
+    groups: readonly SessionModelProjectionGroup[], connectionId: string,
+): readonly SessionModelProjectionGroup[] {
+    const target = groups.find(group => group.connectionId === connectionId)?.connectedAccountTarget;
+    return target ? groups.filter(group => sameStrictJsonValue(group.connectedAccountTarget, target)) : [];
 }
 
 /**

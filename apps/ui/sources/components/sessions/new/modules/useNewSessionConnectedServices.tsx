@@ -94,6 +94,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
 }>;
 
 const NO_BINDINGS_BY_SERVICE_ID: Readonly<Record<string, never>> = {};
+const NO_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 
 function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarningCode | undefined): string | undefined {
   const key = resolveConnectedServicesAuthWarningTranslationKey(warningCode);
@@ -588,6 +589,11 @@ export function useNewSessionConnectedServices(params: Readonly<{
 
   // Direct delivery says where agents run on the selected Machine now (MI-2), from facts its record holds.
   const directDelivery = useDirectDeliveryDisclosure(params.sourceMachineId, targetServerId);
+  // The model picker reads with these accounts too, so "Runs through" names the same sources.
+  const routeSources = React.useMemo(() => params.routeSources?.pickerRead ? {
+    ...params.routeSources,
+    pickerRead: { ...params.routeSources.pickerRead, connectedServices: connectedServicesBindingsPayload ?? NO_CONNECTED_SERVICES },
+  } : params.routeSources, [connectedServicesBindingsPayload, params.routeSources]);
   const connectedServicesAuthPopoverContent = React.useCallback(({ maxHeight }: AgentInputContentPopoverRenderArgs) => (
     <NewSessionConnectedServicesSelectionContent
       inventoryInput={connectedServiceOptionsInput ?? undefined}
@@ -608,7 +614,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
         router.push(teamCredentialDetailPath({ serverId: targetServerId, teamId: resource.teamId }, resource.id));
       }}
       setBindingForService={setBindingForService}
-      routeSources={params.routeSources}
+      routeSources={routeSources}
       nativeAgentTargetKey={params.nativeAgentTargetKey}
       appliedRoute={routePresentation.applied}
       defaultProfileIdByServiceId={settings.connectedServicesDefaultProfileByServiceId}
@@ -648,7 +654,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     params.teamCredentialResourceStatusByKey,
     params.teamNameById,
     directDelivery,
-    params.routeSources,
+    routeSources,
     params.nativeAgentTargetKey,
     params.sourceMachineId,
     params.providerProjection,

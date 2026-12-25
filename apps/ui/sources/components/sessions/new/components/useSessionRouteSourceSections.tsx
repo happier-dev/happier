@@ -8,10 +8,14 @@ import { readProviderGatewayViewDeclarations } from '@/components/settings/provi
 import { openAddProviderForPicker, useAddProviderTargetForPicker } from '@/components/sessions/modelPicker/openAddProviderForPicker';
 import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
-import { useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
+import { oneEndpointPerConnectedAccountModel, sessionModelConnectionTitle } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
+import { useGatewaySlotTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
+import { useProviderModelProjection, useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { buildSessionRouteSourceRows, presentSessionRouteSourceSubtitle, type SessionRouteSourceRow } from '@/providers/session/buildSessionRouteSourceRows';
 import { t } from '@/text';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { DaemonProviderModelProjectionGroupV1 } from '@happier-dev/protocol/rpc';
 import type { SessionRoute } from '@/providers/session/resolveSessionRoutePresentation';
 
 /** What the "Runs through" popover needs to name an Agent's Gateways and Providers and browse one. */
@@ -19,9 +23,14 @@ export type SessionRouteSources = Readonly<{
     machineId: string | null;
     serverId: string | null;
     agentTargetKey: string;
-    shownSources: readonly Readonly<{ connectionId: string; rows: readonly unknown[] }>[];
+    shownSources: readonly (DaemonProviderModelProjectionGroupV1 | Readonly<{ connectionId: string; rows: readonly unknown[] }>)[];
     hiddenSources: readonly Readonly<{ connectionId: string; modelCount: number }>[];
+    /** The model picker's own read for this Agent, repeated while the popover is open so both list the same sources. */
+    pickerRead?: Pick<Parameters<typeof useProviderModelProjection>[0], 'connectedServices' | 'includeSavedConnections' | 'favoriteSelections' | 'currentSelection'>;
 }>;
+
+const NO_SERVICES: readonly string[] = [];
+const NO_KEPT_KEYS: ReadonlySet<string> = new Set();
 
 function RouteSourceIcon(props: Readonly<{ contributionKey: string | null; icon: string | null; dimmed: boolean }>) {
     const { theme } = useUnistyles();
@@ -48,6 +57,7 @@ export function RouteSourceChevron() {
 export function useSessionRouteSourceSections(
     sources: SessionRouteSources | undefined,
     appliedRoute?: SessionRoute,
+    listedServiceIds: readonly string[] = NO_SERVICES,
 ): Readonly<{ sources: readonly SelectionListSectionDescriptor[];
     /** "Add provider", the list's last line, once the sources it adds to are known. */
     add: readonly SelectionListSectionDescriptor[] }> {
@@ -61,8 +71,18 @@ export function useSessionRouteSourceSections(
     });
     const views = connections.data?.connections;
     const agentTargetKey = sources?.agentTargetKey;
-    const shownSources = sources?.shownSources;
-    const hiddenSources = sources?.hiddenSources;
+    const picker = useProviderModelProjection({
+        enabled: sources?.pickerRead !== undefined && browse !== undefined && sources.machineId !== null,
+        machineId: sources?.machineId ?? null, serverId: sources?.serverId ?? null,
+        agentTargetKey: agentTargetKey ?? null, ...sources?.pickerRead,
+    });
+    const shownSources = picker.data?.groups ?? sources?.shownSources;
+    const hiddenSources = picker.data?.hiddenSources ?? sources?.hiddenSources;
+    const accountGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(
+        (shownSources ?? []).flatMap(source => 'connectedAccountTarget' in source && source.connectedAccountTarget ? [source] : []),
+        { keptKeys: NO_KEPT_KEYS }), [shownSources]);
+    const slotTitle = useGatewaySlotTitle(accountGroups, sources?.serverId ?? null);
+    const appliedAccounts = appliedRoute?.kind === 'provider' ? appliedRoute.connectedAccountBindings : undefined;
     const selectedConnectionId = appliedRoute?.kind === 'provider' ? appliedRoute.connectionId : null;
 
     const sections = React.useMemo(() => {
@@ -70,6 +90,8 @@ export function useSessionRouteSourceSections(
         const rows = buildSessionRouteSourceRows({
             declarationContext: connections.declarationContext,
             agentTargetKey, views, shownSources: shownSources ?? [], hiddenSources: hiddenSources ?? [],
+            accountSources: { groups: accountGroups, listedServiceIds,
+                title: group => sessionModelConnectionTitle(group, account => slotTitle?.({ target: account.connectedAccountTarget! }) ?? null) },
             isGateway: view => (readProviderGatewayViewDeclarations(view, connections.declarationContext)?.length ?? 0) > 0,
         });
         const section = (id: 'gateways' | 'providers', title: string, group: readonly SessionRouteSourceRow[]): SelectionListSectionDescriptor[] => (
@@ -83,11 +105,14 @@ export function useSessionRouteSourceSections(
                     subtitle: presentSessionRouteSourceSubtitle(row),
                     icon: <RouteSourceIcon contributionKey={row.contributionKey}
                         icon={row.icon} dimmed={row.worksWith !== null} />,
-                    selected: row.connectionId === selectedConnectionId,
+                    selected: row.connectedAccountTarget
+                        ? appliedAccounts?.some(binding => sameStrictJsonValue(binding.target, row.connectedAccountTarget)) === true
+                        : row.connectionId === selectedConnectionId,
                     ...(row.worksWith ? { disabled: true } : {
                         rightAccessory: <RouteSourceChevron />,
                         accessibilityLabel: t('agentInput.model.browseSource', { source: row.label }),
-                        onSelect: () => browse(agentTargetKey, { connectionId: row.connectionId, label: row.label }),
+                        onSelect: () => browse(agentTargetKey, { connectionId: row.connectionId, label: row.label,
+                            ...(row.connectedAccountTarget ? { connectedAccount: true } : {}) }),
                     }),
                 })),
             }]
@@ -96,7 +121,8 @@ export function useSessionRouteSourceSections(
             ...section('gateways', t('settingsProvidersCollection.gateway.railGroup'), rows.gateways),
             ...section('providers', t('settingsProviders.title'), rows.providers),
         ];
-    }, [connections.declarationContext, agentTargetKey, browse, hiddenSources, selectedConnectionId, shownSources, views]);
+    }, [accountGroups, appliedAccounts, connections.declarationContext, agentTargetKey, browse, hiddenSources, listedServiceIds,
+        selectedConnectionId, shownSources, slotTitle, views]);
     const addTarget = useAddProviderTargetForPicker(sources?.serverId, sources?.machineId);
     const known = views !== undefined;
     const add = React.useMemo((): readonly SelectionListSectionDescriptor[] => !known || !agentTargetKey || !browse || !addTarget ? [] : [{

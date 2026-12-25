@@ -295,7 +295,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         setBindingForService,
     ]);
 
-    const { sources: routeSourceSections, add: addSourceSections } = useSessionRouteSourceSections(props.routeSources, props.appliedRoute);
+    const { sources: routeSourceSections, add: addSourceSections } = useSessionRouteSourceSections(props.routeSources, props.appliedRoute, props.supportedServiceIds);
     // What can run reads first; everything that can't, from accounts to sources, sits in one group last.
     const rootStep = React.useMemo(() => ({
         ...listModel.rootStep,

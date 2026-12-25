@@ -19,6 +19,8 @@ export type SessionModelHiddenSource =
 export type SessionModelBrowseScope = Readonly<{
   label: string;
 } & ({ connectionId: string;
+  /** A connected account, not a saved connection: the picker's own list already holds its models. */
+  connectedAccount?: true;
   /** Added from the picker just now: the chosen model goes on through it when it has the same one. */
   added?: true } | { connectionId: null })>;
 
@@ -57,6 +59,7 @@ export function SessionModelHiddenSources(
       <Text accessibilityRole="header" style={styles.sourcesTitle}>{t('agentInput.model.moreSources')}</Text>
       {props.nativeSource ? <OptionPickerPaneRow
         testID="model-picker-native-source"
+        accessibilityLabel={props.nativeSource.label}
         title={props.nativeSource.label}
         trailing={<Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />}
         onPress={props.nativeSource.onSelect}

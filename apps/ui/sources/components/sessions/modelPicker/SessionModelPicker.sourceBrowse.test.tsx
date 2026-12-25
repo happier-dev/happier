@@ -751,6 +751,62 @@ describe('SessionModelPicker source browsing', () => {
       .toEqual({ runsThrough: offered, sourceMenu: offered });
   });
 
+  it('names a connected account whose models the picker lists in Runs through too, and opens the picker on exactly those models', async () => {
+    const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+    const exact = (modelId: string, endpointTemplateId: string) => ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account', agentTargetKey: AGENT, modelId,
+      purpose: { consumer: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, purpose: 'model-inference' }, endpointTemplateId });
+    const target = { kind: 'account', account: { service, accountId: 'plain' } } as const;
+    // The Machine answers one group per endpoint that reaches the account; a person picks the account.
+    const group = (endpoint: string, models: readonly string[]) => createProviderModelProjectionGroupFixture({
+      connectionId: `connected-source:${endpoint}`, providerName: 'OpenRouter', connectionName: 'OpenRouter plain', connectedAccountTarget: target,
+      rows: models.map(id => { const ref = exact(id, endpoint);
+        return { ...gatewayRow(id, id), ref, gatewaySlots: [{ purpose: ref.purpose, target }] }; }) });
+    const native = createProviderModelProjectionGroupFixture({ connectionId: 'pc_saved', providerName: 'Saved', connectionName: 'Saved',
+      rows: [gatewayRow('saved-model', 'saved-model')] });
+    describeProviderModels.mockImplementation((payload: { connectedServices?: unknown }) => ({ ...createProviderModelProjectionFixture({
+      agentTargetKey: AGENT, groups: payload.connectedServices ? [native, group('responses', ['nova-2', 'haiku']), group('chat', ['nova-2', 'haiku'])] : [],
+    }), combinedProjection: { savedConnections: { status: 'success', groupCount: 1 }, managedSources: { status: 'success' } } }));
+    rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({ connections: [] });
+    const browse = vi.fn();
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
+    const scope = { machineId: CUSTOM_PROVIDER_MACHINE, serverId };
+    const runsThrough = (supportedServiceIds: readonly string[]) => <InjectedAuthProvider credentials={{ token }}>
+      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse }}>
+        <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={supportedServiceIds} profileOptionsByServiceId={{}}
+          groupOptionsByServiceId={{}} bindingsByServiceId={{}} setBindingForService={() => {}} onOpenSettings={() => {}} maxHeight={420}
+          routeSources={{ ...scope, agentTargetKey: AGENT, shownSources: [], hiddenSources: [],
+            pickerRead: { connectedServices, includeSavedConnections: true } }} />
+      </SessionModelSourceBrowseHandoffContext.Provider></InjectedAuthProvider>;
+    const screen = await renderScreen(runsThrough([]));
+    type Row = { id: string; label: string; subtitle?: string; onSelect?: () => void };
+    const rows = (): Row[] => screen.findByType(SelectionList).props.rootStep.sections.flatMap((section: { options: Row[] }) => section.options);
+    const accountRows = () => rows().filter(row => row.id.startsWith('route-source:connected-source:'));
+    await waitForHomeGovernance(() => expect(accountRows()).toHaveLength(1));
+    expect(accountRows()[0]!.subtitle).toBe(t('settingsProviders.detail.modelCount', { count: 2 }));
+    await act(async () => accountRows()[0]!.onSelect!());
+    expect(browse).toHaveBeenCalledOnce();
+    const [agentTargetKey, requestedScope] = browse.mock.calls[0]!;
+    // A service the popover already lists the accounts of is not named a second time.
+    await screen.update(runsThrough(['happier.provider.openrouter/openrouter-api-key']));
+    expect(accountRows()).toHaveLength(0);
+    await screen.unmount();
+
+    projectionRequests.length = 0;
+    const choose = vi.fn();
+    const picker = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
+      request: { agentTargetKey, scope: requestedScope, key: 1 }, taken: () => {}, browse: () => {} }}>
+      <SessionModelPicker agentTargetKey={AGENT} declarationContext={{ kind: 'account' }} nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
+        providerGroups={[]} providerProjectionAuthoritative selected={null} onSelect={choose} includeProviderConnectedAccounts sourceBrowse={scope} />
+    </SessionModelSourceBrowseHandoffContext.Provider>);
+    const models = () => picker.findByType(SelectionList).props.rootStep.sections
+      .flatMap((section: { options: { label: string }[] }) => section.options).map((option: { label: string }) => option.label);
+    await waitForHomeGovernance(() => expect(models()).toEqual(['nova-2', 'haiku']));
+    // The account has no saved connection to ask the Machine for.
+    expect(projectionRequests.map(request => (request.payload as { sourceConnectionId?: string }).sourceConnectionId)).toEqual(projectionRequests.map(() => undefined));
+    expect(choose).not.toHaveBeenCalled();
+  });
+
   it('commits its own sign-in when a native model is picked, including the already selected model', async () => {
     const serviceId = 'happier.agent.codex/openai-codex';
     function Composer() {

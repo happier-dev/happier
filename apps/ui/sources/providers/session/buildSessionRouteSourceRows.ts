@@ -1,8 +1,11 @@
 import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
-import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { DaemonProviderConnectionViewV1, DaemonProviderModelProjectionGroupV1 } from '@happier-dev/protocol/rpc';
 import { resolveProviderConnectionIcon } from '@/components/settings/providers/collection/providerCollectionModel';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { presentProviderConnection, PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 
 import { providerConnectionSourceLabel } from './resolveSessionRoutePresentation';
@@ -10,6 +13,8 @@ import { providerConnectionSourceLabel } from './resolveSessionRoutePresentation
 /** One Gateway or Provider the "Runs through" popover names for an Agent. It only browses; it never commits. */
 export type SessionRouteSourceRow = Readonly<{
     connectionId: string;
+    /** Set when the source is a connected account rather than a saved connection. */
+    connectedAccountTarget?: QualifiedConnectedAccountPurposeBindingTargetV1;
     label: string;
     /** Already-admitted qualified identity for packaged artwork, absent for custom sources. */
     contributionKey: string | null;
@@ -23,6 +28,15 @@ export type SessionRouteSourceRow = Readonly<{
     worksWith: readonly string[] | null;
     availability: 'available' | 'unavailable';
     unavailableReason: string | null;
+}>;
+
+/** The connected accounts whose models the picker lists as a source of their own, not as the Agent's sign-in. */
+export type SessionRouteAccountSources = Readonly<{
+    /** Each model once, as the picker lists them. */
+    groups: readonly DaemonProviderModelProjectionGroupV1[];
+    title: (group: DaemonProviderModelProjectionGroupV1) => string;
+    /** Services whose accounts the surface already lists by themselves. */
+    listedServiceIds: readonly string[];
 }>;
 
 /** The connection's own answer that this Agent cannot use it. */
@@ -45,6 +59,7 @@ export function buildSessionRouteSourceRows(input: Readonly<{
     isGateway: (view: DaemonProviderConnectionViewV1) => boolean;
     shownSources: readonly Readonly<{ connectionId: string; rows: readonly unknown[] }>[];
     hiddenSources: readonly Readonly<{ connectionId: string; modelCount: number }>[];
+    accountSources?: SessionRouteAccountSources;
 }>): Readonly<{ gateways: readonly SessionRouteSourceRow[]; providers: readonly SessionRouteSourceRow[] }> {
     const gateways: SessionRouteSourceRow[] = [];
     const providers: SessionRouteSourceRow[] = [];
@@ -77,6 +92,20 @@ export function buildSessionRouteSourceRows(input: Readonly<{
                     : incompatible ? t('connectedServices.authChip.worksWith', { agents: worksWith.join(', ') })
                         : t(PROVIDER_CONNECTION_STATUS_KEY[presentation.status]),
         });
+    }
+    for (const group of input.accountSources?.groups ?? []) {
+        const target = group.connectedAccountTarget;
+        if (!target || !group.rows.some(row => 'source' in row.ref)) continue;
+        const service = buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service);
+        if (input.accountSources!.listedServiceIds.includes(service)) continue;
+        const same = providers.findIndex(row => sameStrictJsonValue(row.connectedAccountTarget, target));
+        if (same >= 0) {
+            providers[same] = { ...providers[same]!, modelCount: (providers[same]!.modelCount ?? 0) + group.rows.length };
+            continue;
+        }
+        providers.push({ connectionId: group.connectionId, connectedAccountTarget: target, label: input.accountSources!.title(group),
+            contributionKey: null, icon: target.kind === 'account' ? 'user-circle' : 'stack', modelCount: group.rows.length,
+            hiddenFromPicker: false, worksWith: null, availability: 'available', unavailableReason: null });
     }
     const byLabel = (left: SessionRouteSourceRow, right: SessionRouteSourceRow) =>
         Number(left.availability === 'unavailable') - Number(right.availability === 'unavailable')

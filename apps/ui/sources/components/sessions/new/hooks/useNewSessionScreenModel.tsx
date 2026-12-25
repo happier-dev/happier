@@ -2220,8 +2220,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: selectedBackendTargetKey,
         shownSources: selectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
         hiddenSources: selectedProviderSourceProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
-    } : undefined, [capabilityServerId, selectedProviderSourceProjection.data?.hiddenSources, providersFeatureEnabled,
-        selectedBackendTargetKey, modelMachineId, selectedRouteProviderSources]);
+        // The chosen accounts join this read in useNewSessionConnectedServices, which owns them.
+        pickerRead: {
+            includeSavedConnections: true as const,
+            favoriteSelections: favoriteSelectionRefs,
+            ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
+        },
+    } : undefined, [capabilityServerId, favoriteSelectionRefs, pickerModelSelection, selectedProviderSourceProjection.data?.hiddenSources,
+        providersFeatureEnabled, selectedBackendTargetKey, modelMachineId, selectedRouteProviderSources]);
     const hiddenNativeModelKeys = React.useMemo(
         () => hiddenModelVisibilityKeys(
             providerSettingsForProfileIntent,
