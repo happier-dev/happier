@@ -40,7 +40,7 @@ it.each(['portable', 'bundled'] as const)('reads Triage Session relationships th
     if (source !== 'portable') release.setBundledFallback();
     // Home HTTP persistence is the system boundary; the real Collection host
     // retains schema admission, mode checks, index encoding and row decoding.
-    const collections = new Map([
+    const collections = new Map<string, ReturnType<typeof createHttpCollectionBoundary>>([
         CORPUS_SESSION_LINKS_COLLECTION, CORPUS_SOURCE_INSTANCES_COLLECTION,
     ].map(definition => [definition.id, createHttpCollectionBoundary(definition.indexes, 'plain')]));
     const reads: string[] = [];
