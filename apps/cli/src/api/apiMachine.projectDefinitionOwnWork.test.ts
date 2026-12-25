@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { WorkspaceExecutionConfigReadResponseV1Schema, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
@@ -128,11 +129,12 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
     return { signal: new AbortController().signal, callerAuthority: 'present_user', transportRequestId: `guest-definition-${actionId}`,
       callerInputAuthorization: authorization, machineAdmission: admission, verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() };
   };
-  const call = async (actionId: DefinitionActionId, project: 'own' | 'owner', basis?: 'present', raw?: 'raw') => {
+  const call = async (actionId: DefinitionActionId, project: 'own' | 'owner', basis?: 'present', raw?: 'raw',
+    read: ProjectDefinitionInspectRead = { kind: 'editor', target: 'repository' }) => {
     const ref = project === 'own' ? guestRef : ownerRef;
     const workspace = { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath, workspaceId: ref.id };
     const current = await readFile(join(roots[project], '.happier/project.json'), 'utf8');
-    const input = actionId === 'projects.inspect' ? { workspace, read: { kind: 'editor', target: 'repository' } }
+    const input = actionId === 'projects.inspect' ? { workspace, read }
       : actionId === 'projects.manifest.update' ? { workspace, bytes: '{"version":1,"scripts":{}}',
         expectedBasis: basis ? { kind: 'present', hash: createHash('sha256').update(current).digest('hex') } : { kind: 'absent' } }
       : { workspace };
@@ -170,6 +172,18 @@ describe("a Use guest's signed Project definition Action on an installed Machine
     expect(await g.call('projects.manifest.update', 'own', 'present')).toMatchObject({ status: 'saved' });
     expect(await g.call('projects.worktree.ports.reassign', 'own')).toMatchObject({ kind: expect.any(String) });
     expect(refusalCode(await g.call('projects.inspect', 'owner'))).toBe('project_workspace_unavailable');
+  }, 60_000);
+
+  it.each([['plain', false], ['encrypted', true]] as const)("shows a guest with a %s Account every part of their own Project's page", async (_label, encrypted) => {
+    const g = await guestOnInstalledMachine(off, encrypted);
+    const reads: ProjectDefinitionInspectRead[] = [{ kind: 'overview', detectedRows: 5 }, { kind: 'rail', detectedRows: 5 },
+      ...(['scripts', 'imports', 'guidance', 'create', 'tools', 'services', 'setup', 'placement', 'applications'] as const).map(kind => ({ kind }))];
+    const refused: Record<string, unknown> = {};
+    for (const read of reads) {
+      const result = await g.call('projects.inspect', 'own', undefined, undefined, read);
+      if (!result || typeof result !== 'object' || !('definition' in result)) refused[read.kind] = result;
+    }
+    expect(refused).toEqual({});
   }, 60_000);
 
   it.each([
