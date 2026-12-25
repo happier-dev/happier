@@ -355,18 +355,21 @@ export function createLocalServicesRuntimeActionExecutor(
             if (source.kind !== 'resolved') {
                 return refuse(source.kind === 'missing' ? 'workspace_ref_not_accepted' : `workspace_ref_${source.kind}`);
             }
+            // A remote Workspace is on no computer, so no computer can move its service.
+            const sourceMachineId = source.ref.machineId;
+            if (!sourceMachineId) return refuse('target_unavailable');
             const target = args.context.externalActionTarget;
-            if (target && (target.kind !== 'machine' || target.machineId !== source.ref.machineId)) {
+            if (target && (target.kind !== 'machine' || target.machineId !== sourceMachineId)) {
                 return refuse('target_unavailable');
             }
             if (!input.executeOnMachine) return disabledResult('local_services_runtime_action_unbacked');
             const result = await input.executeOnMachine({ ...args, input: request, context: {
                 ...args.context,
-                externalActionTarget: target ?? { kind: 'machine', machineId: source.ref.machineId },
+                externalActionTarget: target ?? { kind: 'machine', machineId: sourceMachineId },
             } });
             const outcome = ProjectServiceRelocateResultV1Schema.safeParse(result);
             if (outcome.success && ['accepted', 'moved', 'unchanged'].includes(outcome.data.status)) {
-                for (const machineId of new Set([source.ref.machineId, request.currentTarget.machineId, request.selectedTarget.machineId])) {
+                for (const machineId of new Set([sourceMachineId, request.currentTarget.machineId, request.selectedTarget.machineId])) {
                     invalidateServiceStores({ machineId, serverId: request.workspace.serverId });
                 }
             }

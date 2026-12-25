@@ -240,6 +240,22 @@ describe('UI local-services runtime action executor', () => {
         }
     });
 
+    it('refuses to move a service of a Workspace that no computer holds', async () => {
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const executeOnMachine = vi.fn();
+        const execute = createLocalServicesRuntimeActionExecutor({ resolveMachineId: () => 'session-machine', executeOnMachine,
+            readWorkspaceRefs: () => ({ serverId: 'source-home', accountId: 'account-a',
+                refs: [{ id: 'remote-ref', serverId: 'source-home', rootPath: '/source', createdAtMs: 1 }] }) });
+        const workspace = { serverId: 'source-home', refId: 'remote-ref' };
+        await expect(execute(runtimeArgs({ actionId: 'projects.service.relocate', input: { workspace, sourceMachineId: 'source-controller',
+            serviceName: 'web', requestId: 'move-1', currentTarget: { kind: 'managed_service', managedServiceId: 'native-old', machineId: 'source-controller' },
+            destination: { kind: 'primary' }, selectedTarget: { machineId: 'source-controller' },
+            desiredPlacement: { workspace, serviceName: 'web', expectedRevision: 'absent', expected: { kind: 'absent' },
+                value: { runsOn: { kind: 'primary' }, unavailable: 'fail' } } },
+            context: { serverId: 'source-home', runtimeAccountId: 'account-a' } }))).resolves.toEqual({ status: 'refused', reasonCode: 'target_unavailable' });
+        expect(executeOnMachine).not.toHaveBeenCalled();
+    });
+
     it('requires the accepted source ref for relocation without falling back to the current worker or session machine', async () => {
         const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
         const scope = { serverId: 'source-home', accountId: 'account-a' };
