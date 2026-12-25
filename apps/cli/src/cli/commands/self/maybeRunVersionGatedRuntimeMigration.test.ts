@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { putSystemctlOnPath } from '@/testkit/process/serviceManagerCommand';
 
 type MockDaemonServiceListEntry = {
+  /** A service without these is only named, never replaced. */
+  happierHomeDir: string;
+  verification: 'verified';
   serverId: string;
   name: string;
   installed: boolean;
@@ -51,9 +55,13 @@ vi.mock('@/terminal/prompts/promptInput', () => ({
 }));
 
 describe('maybeRunVersionGatedRuntimeMigration', () => {
+  let systemctl: ReturnType<typeof putSystemctlOnPath>;
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    // A repair keeps whether the service starts with the computer, so it asks the service manager.
+    systemctl = putSystemctlOnPath('echo LoadState=loaded; echo ActiveState=active; echo UnitFileState=enabled');
   });
+  afterEach(() => systemctl.restore());
 
   function mockUserPinnedServiceMigrationWork(): void {
     resolveDaemonServiceCliRuntimeFromEnvMock.mockImplementation((_params?: unknown) => ({
@@ -83,6 +91,8 @@ describe('maybeRunVersionGatedRuntimeMigration', () => {
           releaseChannel: 'preview',
           label: 'happier-daemon.preview.company',
           targetMode: 'pinned',
+          happierHomeDir: '/tmp/user/.happier',
+          verification: 'verified',
         }];
       }
       return [];
@@ -143,6 +153,8 @@ describe('maybeRunVersionGatedRuntimeMigration', () => {
           releaseChannel: 'preview',
           label: 'happier-daemon.preview.company',
           targetMode: 'pinned',
+          happierHomeDir: '/tmp/user/.happier',
+          verification: 'verified',
         }];
       }
       return [];
@@ -245,6 +257,7 @@ describe('maybeRunVersionGatedRuntimeMigration', () => {
   });
 
   it('skips automatic migration when aggregated repair would require system-mode actions without root', async () => {
+    mockUserPinnedServiceMigrationWork();
     resolveDaemonServiceListEntriesMock.mockImplementation(async (_runtime: unknown, options?: unknown) => {
       const normalizedOptions = options as { mode?: 'user' | 'system' } | undefined;
       if (normalizedOptions?.mode === 'system') {
@@ -258,6 +271,8 @@ describe('maybeRunVersionGatedRuntimeMigration', () => {
           releaseChannel: 'preview',
           label: 'happier-daemon.preview.company',
           targetMode: 'pinned',
+          happierHomeDir: '/tmp/user/.happier',
+          verification: 'verified',
         }];
       }
       return [];
@@ -291,6 +306,8 @@ describe('maybeRunVersionGatedRuntimeMigration', () => {
           releaseChannel: 'preview',
           label: 'happier-daemon.preview.company',
           targetMode: 'pinned',
+          happierHomeDir: '/tmp/user/.happier',
+          verification: 'verified',
         }];
       }
       return [];

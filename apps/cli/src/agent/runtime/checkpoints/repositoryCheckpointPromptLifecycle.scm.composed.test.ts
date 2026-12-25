@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createHostScmCommandRunner, createScmCommandRunnerFromExecService, runScmCommand, runWithScmCommandRunner, type ScmCommandRunner } from '@/scm/runtime';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
@@ -55,7 +56,9 @@ async function openNativeSession(cwd: string, session: ReturnType<typeof createM
         throw new Error(`Missing native fixture Agent binding: ${JSON.stringify(diagnostics)}`);
     }
     const unavailable = createUnavailablePluginServices();
-    const services = { ...unavailable, exec: pluginExec };
+    // Every Session start asks the plugin's exec service to prepare the Agent's project.
+    const services: PluginServices = { ...unavailable, exec: pluginExec,
+        availability: serviceId => serviceId === 'exec' ? { status: 'available' } : unavailable.availability(serviceId) };
     let current = true;
     let withdrawAfterAdmission = false;
     let online = true;

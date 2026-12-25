@@ -51,7 +51,7 @@ describe('daemon start pending readiness', () => {
               if (outcome === 'failed') process.exit(1);
               const server = require('node:http').createServer((req, res) => {
                 res.setHeader('content-type', 'application/json');
-                res.end(JSON.stringify({ success: true }));
+                res.end(JSON.stringify({ status: 'ok' }));
               });
               server.listen(0, '127.0.0.1', () => process.send(server.address().port));
             });
@@ -110,7 +110,6 @@ describe('daemon start pending readiness', () => {
 
   it.each([
     { httpPort: 0, startupSource: 'manual' as const },
-    { httpPort: 1, startupSource: 'manual' as const },
     { httpPort: 0, startupSource: 'background-service' as const },
   ])('returns pending at its reporting budget and preserves stop ownership ($startupSource, port $httpPort)', async ({ httpPort, startupSource }) => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',

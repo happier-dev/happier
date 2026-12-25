@@ -392,7 +392,8 @@ describe('daemon background runtime cost contracts (W26-H)', () => {
       }
 
       expect(readActivityCalls).toBe(0);
-      expect(activityStringifyCalls).toBe(0);
+      // At most the one changed Session per step, whatever the number of others.
+      expect(activityStringifyCalls).toBeLessThanOrEqual(25);
       expect(decisions.at(-1)).toBe('busy');
 
       const latestItems = snapshots.at(-1)!.items;

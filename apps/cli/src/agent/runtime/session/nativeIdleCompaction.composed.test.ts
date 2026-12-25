@@ -218,7 +218,7 @@ async function openCodeFixture(): Promise<NativeFixture> {
       const assistant = { info: {
         id: 'assistant', role: 'assistant', sessionID: 'native', parentID, providerID: 'anthropic', modelID: 'sonnet', finish: 'stop',
         time: { created: turnStartedAtMs, completed: lastNonModelItemAtMs },
-        tokens: { input: 220_000, output: 2, cache: { read: 0, write: 0 } },
+        tokens: { input: 220_000, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
       }, parts: [{ id: 'assistant-text', type: 'text', sessionID: 'native', messageID: 'assistant', text: 'done' }] };
       messages.push(assistant);
       await operations.handleProviderEvent({ type: 'message.updated', properties: { info: assistant.info } });

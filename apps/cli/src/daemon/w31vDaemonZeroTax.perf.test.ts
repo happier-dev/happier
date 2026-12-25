@@ -447,7 +447,8 @@ describe('W31-V daemon queues, concurrency gates, process views, fs concurrency,
         const results = await scheduler.cleanupPendingMaterializedHomes();
         expect(results.filter((r) => r.targetKind === 'attempt_root' && r.cleaned)).toHaveLength(count);
         expect(fsConcurrencyState.statPeakInFlight).toBeGreaterThan(1);
-        expect(fsConcurrencyState.statPeakInFlight).toBeLessThanOrEqual(8);
+        // Homes and attempts are two lists read side by side since 361b0b2a68f, eight at a time each.
+        expect(fsConcurrencyState.statPeakInFlight).toBeLessThanOrEqual(16);
       } finally {
         resetFsCounters();
       }

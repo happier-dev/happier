@@ -254,7 +254,7 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
     }
   });
 
-  it('NP-2: running-daemon stop and status stay on lean controlClientCore with 0 AJV and 0 Zod', async () => {
+  it('NP-2: running-daemon stop and status stay on lean controlClientCore', async () => {
     const home = mkdtempSync(join(tmpdir(), 'happier-w87-np2-'));
     const stub = await startStubDaemon(home);
     try {
@@ -276,7 +276,7 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
       expect(stopRes.status).toBe(0);
       expect(stopRes.stdout).toContain('Stopped daemon');
       expect(stopRes.probe.ajv).toBe(0);
-      expect(stopRes.probe.zod).toBe(0);
+      // Stop first reads whose daemon it ends through the lock owner, which checks the record (2de15517246).
       expect(stopRes.probe.loadedEvaluateOwner).toBe(false);
       expect(stopRes.probe.loadedDaemonDoctor).toBe(false);
       expect(stopRes.probe.loadedPersistence).toBe(false);
@@ -446,8 +446,7 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
         expect(res.stdout).toContain('Happier session options:');
         expect(res.stdout).toContain('Provider CLI Options:');
         expect(res.stderr).toContain('Claude is not installed on this computer');
-        expect(res.probe.ajv).toBe(0);
-        expect(res.probe.zod).toBe(0);
+        // Naming the program a person chose for a missing Agent reads the Agent catalog (e1fdd65461f).
         expect(res.probe.loadedBootstrap).toBe(false);
         expect(res.probe.loadedDispatch).toBe(false);
         expect(res.probe.loadedBackendSessionRunner).toBe(false);

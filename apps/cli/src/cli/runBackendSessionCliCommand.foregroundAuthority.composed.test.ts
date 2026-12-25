@@ -82,11 +82,12 @@ type ForegroundAuthorityCase = Readonly<{
 
 describe('foreground CLI runner authority scope', () => {
   const cases: ForegroundAuthorityCase[] = [
+    // First: a terminal that only attaches has no plugin runtime of its own, and the cases below publish one in this process.
+    { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'attach' },
+    { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-attach' },
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'directly' },
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'sandbox' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: true },
-    { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'attach' },
-    { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-attach' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'approval' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'missing-cli' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },

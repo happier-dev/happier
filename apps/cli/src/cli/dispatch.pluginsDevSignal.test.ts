@@ -32,7 +32,7 @@ async function withDevelopmentDaemon(
       }
       response.setHeader('content-type', 'application/json');
       if (request.url === '/ping') {
-        response.end(JSON.stringify({ ok: true }));
+        response.end(JSON.stringify({ status: 'ok' }));
         return;
       }
       if (request.url === PLUGIN_DEVELOPMENT_CONTROL_PATH) {
@@ -86,11 +86,11 @@ describe('dispatchCli command cancellation', () => {
       let requests = 0;
       const server = http.createServer((request, response) => {
         request.resume();
-        if (request.url === '/ping') { response.end(JSON.stringify({ ok: true })); return; }
+        if (request.url === '/ping') { response.end(JSON.stringify({ status: 'ok' })); return; }
         if (request.url !== '/session-runners/restart-all') { response.writeHead(404).end(); return; }
         requests += 1;
-        release = () => response.end(JSON.stringify({ ok: true, mode: 'force_current_cli',
-          requestedCount: 0, restartedCount: 0, skippedCount: 0, failedCount: 0, results: [] }));
+        release = () => void (response.writableEnded || response.end(JSON.stringify({ ok: true, mode: 'force_current_cli',
+          requestedCount: 0, restartedCount: 0, skippedCount: 0, failedCount: 0, results: [] })));
         started();
       });
       await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
@@ -146,7 +146,7 @@ describe('dispatchCli command cancellation', () => {
         request.resume();
         if (request.url !== '/session-runners/restart') { response.writeHead(404).end(); return; }
         requests += 1;
-        release = () => response.end(JSON.stringify({ ok: true, status: 'restarted', sessionId: 'session' }));
+        release = () => void (response.writableEnded || response.end(JSON.stringify({ ok: true, status: 'restarted', sessionId: 'session' })));
         started();
       });
       await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));

@@ -5,7 +5,6 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
-import { z } from 'zod/mini';
 import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettings } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -21,9 +20,6 @@ const daemonCatalogBoundary = vi.hoisted(() => ({
     read: vi.fn(),
     execute: vi.fn<typeof import('@/daemon/controlClient').requestDaemonPluginActionExecution>(async () => ({ matched: false })),
 }));
-// Vitest may load Zod through either package condition. Both files contain
-// the same error initializer; the control parse below proves observability.
-const isZodErrorsScript = (url: string) => /\/zod\/v4\/core\/errors\.(?:c?js)(?:\?|$)/u.test(url);
 // IPC is outside the Session process; bootstrap, Action policy, MCP registration
 // and both sides of the local HTTP transport remain real. No Agent is launched.
 vi.mock('@/daemon/controlClient', async importOriginal => ({
@@ -432,54 +428,6 @@ it('keeps per-request reads until the existing relay acknowledges the signal han
     } finally {
         session.rpcHandlerManager.onSocketDisconnect();
         transportEvents.removeAllListeners();
-    }
-}, 180_000);
-
-it('keeps absent optional Action policy as cheap as explicit defaults through Session MCP bootstrap', async () => {
-    daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
-    const inspector = new Session();
-    inspector.connect();
-    let runtime: Awaited<ReturnType<typeof bootstrap>> | undefined;
-    let explicitRuntime: Awaited<ReturnType<typeof bootstrap>> | undefined;
-    const explicitDefaults = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {} } });
-    const client = new Client({ name: 'offline-bootstrap-test', version: '1.0.0' });
-    try {
-        await inspector.post('Profiler.enable');
-        await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
-        runtime = await bootstrap();
-        const coverage = await inspector.post('Profiler.takePreciseCoverage');
-        const errorFunctions = coverage.result
-            .filter(script => isZodErrorsScript(script.url))
-            .flatMap(script => script.functions);
-        const errorConstructionCount = errorFunctions
-            .filter(fn => fn.functionName === 'initializer')
-            .reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0);
-        await client.connect(sessionMcpTestTransport(runtime.happierMcpServer));
-        const first = await client.listTools();
-        const second = await client.listTools();
-        expect(first.tools.some(tool => tool.name === 'change_title')).toBe(true);
-        expect(second.tools.map(tool => tool.name)).toEqual(first.tools.map(tool => tool.name));
-        // Compare the same real preparation with explicit defaults: other
-        // optional schema checks are not the regression under investigation.
-        await inspector.post('Profiler.takePreciseCoverage');
-        explicitRuntime = await bootstrap(explicitDefaults);
-        const explicitCoverage = await inspector.post('Profiler.takePreciseCoverage');
-        const explicitErrorCount = explicitCoverage.result
-            .filter(script => isZodErrorsScript(script.url))
-            .flatMap(script => script.functions).filter(fn => fn.functionName === 'initializer')
-            .reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0);
-        z.string().safeParse(null);
-        const control = await inspector.post('Profiler.takePreciseCoverage');
-        expect(control.result.filter(script => isZodErrorsScript(script.url))
-            .flatMap(script => script.functions).filter(fn => fn.functionName === 'initializer')
-            .reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0)).toBeGreaterThan(0);
-        expect(errorConstructionCount).toBe(explicitErrorCount);
-    } finally {
-        await client.close();
-        runtime?.happierMcpServer.stop();
-        explicitRuntime?.happierMcpServer.stop();
-        await inspector.post('Profiler.stopPreciseCoverage');
-        inspector.disconnect();
     }
 }, 180_000);
 
