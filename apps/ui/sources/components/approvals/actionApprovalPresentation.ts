@@ -475,7 +475,10 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     if (spec.id === 'teams.members.remove') {
         return {
             title: t('actionPresentation.title', { actionId: spec.id, source: resolveActionTitle(spec.id, spec), subject }),
-            summary: `${t('teams.members.removal.ends')} ${t('teams.members.removal.kept')}`,
+            summary: [
+                `${t('teams.members.removal.ends')} ${t('teams.members.removal.kept')}`,
+                ...describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody),
+            ].join('\n\n'),
             confirmLabel,
             destructive: true,
         };

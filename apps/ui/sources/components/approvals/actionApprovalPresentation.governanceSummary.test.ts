@@ -2,7 +2,8 @@ import { afterEach, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
+import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
@@ -39,6 +40,25 @@ it.each([
         expect(summary).not.toContain(teamId);
         expect(summary).not.toContain(workspaceId);
     }
+});
+
+it.each([{ count: 2 }, { count: 0 }])('shows Team removal consequences with $count locked items', ({ count }) => {
+    const actionId = TEAM_MEMBER_REMOVE_ACTION_ID_V1;
+    const spec = getActionSpec(actionId);
+    const actionArgs = spec.inputSchema.parse({ v: 1, teamId, membershipId: workspaceId });
+    const preview = {
+        summary: buildApprovalPreviewSummary(spec, actionArgs),
+        ...(count === 0 ? {} : { teamArtifactCustody: {
+            status: 'known', teamNames: {},
+            items: [{ artifactId: 'locked-one', teamId, kind: null }, { artifactId: 'locked-two', teamId, kind: null }],
+        } }),
+    };
+    const request = { actionId, actionArgs, status: 'open' as const };
+    const removal = `${t('teams.members.removal.ends')} ${t('teams.members.removal.kept')}`;
+    const expected = count === 0 ? removal
+        : `${removal}\n\n${t('homeGovernance.teamItemsLockAfter', { count, team: null, names: null })}`;
+    expect(presentActionApproval({ ...request, preview, kind: 'confirmation' }).summary).toBe(expected);
+    expect(readApprovalPreviewSummary(preview, request)).toBe(expected);
 });
 
 const group = { intent: { kind: 'group_create', groupId: teamId, instanceIds: [workspaceId], title: 'Design lab' } };

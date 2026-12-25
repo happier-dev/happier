@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { TeamErrorV1Schema } from '@happier-dev/protocol/teams';
+import { TeamErrorV1Schema, TeamMembershipV1Schema } from '@happier-dev/protocol/teams';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -39,19 +39,34 @@ describe('last managing keyholder of encrypted Team items', () => {
         const team = await db.team.create({ data: { name: 'Custody' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
-        const recipient = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [admin.id])).get(admin.id));
-        if (!recipient) throw new Error('The admin has no content key');
-        const seal = async () => await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: recipient.recipient },
-            purpose: 'artifact', dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
-        const [content, provenance] = [await seal(), await seal()];
-        const artifactId = randomUUID();
-        expect(await createArtifact({ actorUserId: admin.id, artifactId, owner: { kind: 'team', teamId: team.id },
-            header: new Uint8Array([1, 2, 3, 4]), body: new Uint8Array([5, 6, 7, 8]),
-            dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(content.encryptedDataKey)),
-            provenanceDataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(provenance.encryptedDataKey)),
-            expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
-            authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
-        return { teamId: team.id, owner, admin, membershipId: membership.id, artifactId,
+        const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [admin.id, owner.id]));
+        const seal = async (accountId: string, dataKey: Uint8Array) => {
+            const recipient = recipients.get(accountId);
+            if (!recipient) throw new Error('The fixture Account has no content key');
+            return await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: recipient.recipient },
+                purpose: 'artifact', dataKey, randomBytes: tweetnacl.randomBytes });
+        };
+        async function createItem(shareWithOwner = false) {
+            const contentKey = tweetnacl.randomBytes(32);
+            const provenanceKey = tweetnacl.randomBytes(32);
+            const content = await seal(admin.id, contentKey);
+            const provenance = await seal(admin.id, provenanceKey);
+            const recipientKeyEnvelopes = shareWithOwner ? [{
+                ...await seal(owner.id, contentKey),
+                encryptedProvenanceDataKey: (await seal(owner.id, provenanceKey)).encryptedDataKey,
+            }] : [];
+            const artifactId = randomUUID();
+            expect(await createArtifact({ actorUserId: admin.id, artifactId, owner: { kind: 'team', teamId: team.id },
+                header: new Uint8Array([1, 2, 3, 4]), body: new Uint8Array([5, 6, 7, 8]),
+                dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(content.encryptedDataKey)),
+                provenanceDataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(provenance.encryptedDataKey)),
+                expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
+                recipientKeyEnvelopes,
+                authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
+            return artifactId;
+        }
+        const artifactId = await createItem();
+        return { teamId: team.id, owner, admin, membershipId: membership.id, artifactId, createItem,
             readMembership: () => db.teamMembership.findUnique({ where: { id: membership.id }, select: { role: true, status: true } }) };
     }
 
@@ -76,9 +91,15 @@ describe('last managing keyholder of encrypted Team items', () => {
     ] as const)('tells an owner what %s locks, then lets it proceed', async (path, extra, after) => {
         const team = await soleKeyholderTeam();
         const target = { v: 1, teamId: team.teamId, membershipId: team.membershipId };
-        const items = [{ artifactId: team.artifactId, teamId: team.teamId, kind: null }];
-        const read = (actor: string) => post('get', actor, { ...target, includeOffboardingImpact: true });
-        expect((await read(team.owner.id)).json()).toMatchObject({ teamArtifactCustodyLoss: items });
+        const secondLockedItem = await team.createItem();
+        await team.createItem(true);
+        const response = await post('get', team.owner.id, { ...target, includeOffboardingImpact: true });
+        expect(response.statusCode).toBe(200);
+        const { teamArtifactCustodyLoss } = TeamMembershipV1Schema.parse(response.json());
+        expect(teamArtifactCustodyLoss).toHaveLength(2);
+        expect(teamArtifactCustodyLoss).toEqual(expect.arrayContaining(
+            [team.artifactId, secondLockedItem].map(artifactId => ({ artifactId, teamId: team.teamId, kind: null })),
+        ));
         expect((await post(path, team.owner.id, { ...target, ...extra })).statusCode).toBe(200);
         expect(await team.readMembership()).toEqual(after);
         // Nothing is deleted, not even when a manager stops sharing it later: the item waits for its keyholder.
