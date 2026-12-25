@@ -1525,8 +1525,8 @@ async function handleLocalRelayFlag(params: Readonly<{
   if (!params.json) {
     console.log(`  (local relay on ${match.channel} channel: ${match.url})`);
   }
-  const activeBefore = await getActiveServerProfile();
-  const needsActivate = activeBefore.id === 'cloud'
+  const activeBefore = await getActiveServerProfile({ required: false });
+  const needsActivate = !activeBefore || activeBefore.id === 'cloud'
     || (activeBefore.serverUrl !== match.url && activeBefore.localServerUrl !== match.url);
   if (needsActivate) {
     await upsertServerProfileByUrl({

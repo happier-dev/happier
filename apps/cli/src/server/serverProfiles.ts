@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
@@ -139,8 +140,6 @@ export class ServerProfileIdentityMismatchError extends Error {
 /** What a person is told when the Home that answered isn't the one saved in this entry, and how to replace it. */
 export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'localServerUrl' | 'homeConnectionDescriptor'>): string {
   const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
-  // Happier Cloud's entry can't be removed.
-  if (profile.id === 'cloud') return refusal;
   // Without a connection record nothing but the sign-in names the old Home. --server refuses such an entry on the local network.
   if (!profile.homeConnectionDescriptor) {
     return `${refusal} If you replaced it, run "happier server use ${profile.id}", then "happier auth logout", and sign in again.`;
@@ -518,6 +517,13 @@ export async function getServerProfile(
     : profileWithUsage;
 }
 
+/** What a person is told when no Home is active: choose a saved one, or set one up when none is saved. */
+export async function describeNoActiveHome(): Promise<string> {
+  return (await listServerProfiles()).length > 0
+    ? 'No Home is active now. Run "happier server use <name>" to choose a saved one.'
+    : 'No Home is set up on this computer. Run "happier setup" to choose one.';
+}
+
 export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;
 export function getActiveServerProfile(): Promise<ServerProfile>;
 export async function getActiveServerProfile(
@@ -527,10 +533,12 @@ export async function getActiveServerProfile(
   const activeId = sanitizeServerIdForFilesystem(settings?.activeServerId ?? 'cloud', 'cloud');
   const servers = settings?.servers && typeof settings.servers === 'object' ? settings.servers : {};
   assertValidStoredHomeDescriptors(servers);
-  const active = coerceProfile((servers as any)[activeId]) ?? coerceProfile((servers as any).cloud);
+  // An empty id records that no Home is active, also while entries are saved.
+  const active = settings?.activeServerId === '' ? null
+    : coerceProfile((servers as any)[activeId]) ?? coerceProfile((servers as any).cloud);
   if (!active) {
     if (options?.required === false) return null;
-    throw new Error(`Active server profile not found: ${activeId}`);
+    throw new Error(await describeNoActiveHome());
   }
   return withProfileUsage(active);
 }
@@ -577,14 +585,16 @@ export async function addServerProfile(opts: Readonly<{
 }>): Promise<ServerProfile> {
   const name = String(opts.name ?? '').trim();
   let id = deriveServerIdFromName(name);
-  if (id.toLowerCase() === 'cloud') {
-    throw new Error('Cannot create a profile with reserved name "cloud"');
-  }
   if (!id) {
     throw new Error('Failed to derive a safe server profile id');
   }
   const serverUrl = String(opts.serverUrl ?? '').trim();
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
+  if (id.toLowerCase() === 'cloud') {
+    // Only Happier Cloud itself can come back under its own name after it was removed.
+    if (!isHappierCloudServerUrl(serverUrl)) throw new Error('Cannot create a profile with reserved name "cloud"');
+    id = 'cloud';
+  }
   if (opts.clientCertificate && readHomeHttpsOrigin(localServerUrl || serverUrl) !== opts.clientCertificate.origin) {
     throw new HomeClientCertificateUnavailableError('invalid_configuration');
   }
@@ -1178,9 +1188,6 @@ export async function removeServerProfile(
   const resolvedId = findProfileIdByIdentifier(servers, identifier);
   if (!resolvedId) {
     throw new Error(`Server profile not found: ${identifier}`);
-  }
-  if (resolvedId === 'cloud') {
-    throw new Error('Cannot remove the Happier Cloud server profile');
   }
 
   const planRemoval = (current: any) => {

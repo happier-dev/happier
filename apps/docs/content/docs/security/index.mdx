@@ -106,7 +106,9 @@ group sign-out or choose **Sign out everywhere**.
 Use **Log out** in the app or `happier auth logout` to sign out your current
 device. If your Home is unreachable, local logout still completes and you are
 told that Home sign-out could not be confirmed. Another signed-in device can
-revoke that sign-in.
+revoke that sign-in. In the unreleased 0.3 CLI, `happier auth logout` asks first
+only when that computer may hold the only copy of your recovery key. With `--all`
+it always asks.
 
 A CLI paired to a Machine can sign out its own device with `happier auth logout`.
 If `happier auth devices sign-out` returns `present_user_required`, open

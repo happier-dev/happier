@@ -1,6 +1,6 @@
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, readFile, symlink, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile, readFile, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdirSync, existsSync } from 'node:fs';
@@ -8,20 +8,17 @@ import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth
 import axios, { AxiosError } from 'axios';
 import fastify from 'fastify';
 
-const terminal = vi.hoisted(() => ({ answer: 'y' }));
+const terminal = vi.hoisted(() => ({ answer: '', interactive: true, questions: 0 }));
 // The terminal is a system boundary; logout and the SkillStore stay real.
-vi.mock('node:readline', async () => {
-  const { EventEmitter } = await import('node:events');
-  return {
-    createInterface: () => Object.assign(new EventEmitter(), {
-      question: (_prompt: string, cb: (answer: string) => void) => cb(terminal.answer),
-      close: () => {},
-    }),
-  };
-});
+vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/terminal/prompts/promptInput')>()),
+  isInteractiveTerminal: () => terminal.interactive,
+  promptInput: async () => { terminal.questions += 1; return terminal.answer; },
+}));
 
-import { reloadConfiguration } from '@/configuration';
-import { readAccountChangesCursors, readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readAccountChangesCursors, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeStoredCredentialsForServerId } from '@/persistence';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { spawnStoppableHttpDaemon, withConfiguredDaemonTestHome, writeDaemonStateFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -45,9 +42,182 @@ async function materializeLogoutSkill(homeDir: string) {
 }
 
 describe('happier auth logout', () => {
-  beforeEach(() => { terminal.answer = 'y'; });
+  beforeEach(() => { Object.assign(terminal, { answer: '', interactive: true, questions: 0 }); });
 
-  it.each([{ answer: 'y', removed: true }, { answer: 'n', removed: false }])(
+  describe('with the recovery key on this computer', () => {
+    const secret = new Uint8Array(32).fill(7);
+    const homeUrl = 'https://home.test';
+
+    /** Runs one logout; the Home's network is the boundary and answers whether the Account has a password. */
+    async function logout(args: string[], home: Readonly<{ password?: true; encryptionMode?: 'plain' }>,
+      check: (result: Readonly<{ text: string; error: unknown; homeDir: string; keyFile: string; signOuts: number }>) => Promise<void>,
+      prepare: () => Promise<void> = () => writeCredentialsLegacy({ token: 'key-token', secret })) {
+      await withConfiguredDaemonTestHome({ prefix: 'auth-logout-key-', env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_WEBAPP_URL: homeUrl } },
+        async ({ homeDir }) => {
+          await prepare();
+          const originalAdapter = axios.defaults.adapter;
+          let signOuts = 0;
+          axios.defaults.adapter = async config => {
+            const { pathname } = new URL(axios.getUri(config));
+            if (pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) signOuts += 1;
+            else if (pathname !== '/v1/account/security') throw new AxiosError('offline', 'ERR_NETWORK');
+            return { status: 200, statusText: 'OK', headers: {}, config, data: pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1
+              ? { status: 'signed_out' }
+              : { v: 1, encryptionMode: home.encryptionMode ?? 'e2ee', nativeEmail: null,
+                  password: home.password ? { status: 'enrolled', revision: 1 } : { status: 'not_enrolled', revision: null } } };
+          };
+          const output = captureConsoleText();
+          let error: unknown;
+          const keyFile = configuration.privateKeyFile;
+          try {
+            await handleAuthCommand(['logout', ...args]).catch((reason: unknown) => { error = reason; });
+          } finally {
+            output.restore();
+            axios.defaults.adapter = originalAdapter;
+          }
+          await check({ text: output.text(), error, homeDir, keyFile, signOuts });
+        });
+    }
+
+    it('asks before removing what may be the only copy, says how to save it, and keeps everything on Enter', async () => {
+      await logout([], {}, async ({ text, keyFile, signOuts }) => {
+        expect(terminal.questions).toBe(1);
+        expect(text).toMatch(/may be the only copy/iu);
+        expect(text).toContain(keyFile);
+        // The advice names a value that really is the recovery key.
+        const stored = JSON.parse(await readFile(keyFile, 'utf8'));
+        expect(parseRecoveryKey(stored.secret)).toEqual({ ok: true, bytes: secret });
+        expect(signOuts).toBe(0);
+      });
+    });
+
+    it.each([
+      { name: 'after yes', answer: 'y', args: [], home: {}, questions: 1 },
+      { name: 'with --yes and no terminal', interactive: false, args: ['--yes'], home: {}, questions: 0 },
+      { name: 'when a password at the Home also opens it', args: [], home: { password: true as const }, questions: 0 },
+    ])('signs out $name', async ({ answer = '', interactive = true, args, home, questions }) => {
+      Object.assign(terminal, { answer, interactive });
+      await logout(args, home, async ({ error, keyFile, signOuts }) => {
+        expect(error).toBeUndefined();
+        expect(terminal.questions).toBe(questions);
+        expect(signOuts).toBe(1);
+        expect(existsSync(keyFile)).toBe(false);
+      });
+    });
+
+    it('asks for the kept key of a Plain Account, which its password does not open', async () => {
+      await logout([], { password: true, encryptionMode: 'plain' }, async ({ keyFile }) => {
+        expect(terminal.questions).toBe(1);
+        expect(existsSync(keyFile)).toBe(true);
+      });
+    });
+
+    it.each([[[]], [['--all']]])('refuses without a terminal and without --yes, and removes nothing (%j)', async args => {
+      terminal.interactive = false;
+      await logout(args, {}, async ({ error, homeDir, keyFile, signOuts }) => {
+        expect(String(error)).toContain('--yes');
+        expect(String(error)).toContain(keyFile);
+        expect(terminal.questions).toBe(0);
+        expect(signOuts).toBe(0);
+        expect(existsSync(homeDir)).toBe(true);
+        expect(existsSync(keyFile)).toBe(true);
+      });
+    });
+
+    it('asks once for --all, however many Homes keep a key here', async () => {
+      const second = 'second';
+      await logout(['--all'], {}, async ({ text, homeDir, keyFile }) => {
+        expect(terminal.questions).toBe(1);
+        expect(text).toContain(keyFile);
+        expect(text).toContain(join(homeDir, 'servers', second, 'access.key'));
+        expect(existsSync(keyFile)).toBe(true);
+      }, async () => {
+        await writeCredentialsLegacy({ token: 'key-token', secret });
+        await writeStoredCredentialsForServerId(second, { token: 'other-token', encryption: { type: 'legacy', secret } });
+      });
+    });
+
+    it.each([
+      { folder: '.happier', hosted: true }, { folder: 'linked', hosted: true }, { folder: 'linked', hosted: false },
+    ])('keeps the Homes hosted on this computer, with their data, when --all removes the sign-ins ($folder, hosted: $hosted)', async ({ folder, hosted }) => {
+      // Inside the default Happier folder: a user-mode Home per release channel, and the Stacks of hstack.
+      const user = await mkdtemp(join(tmpdir(), 'happier-logout-home-'));
+      const happier = join(user, folder);
+      await mkdir(join(user, '.happier'));
+      if (folder === 'linked') await symlink(join(user, '.happier'), happier, process.platform === 'win32' ? 'junction' : 'dir');
+      const kept = hosted ? ['self-host', 'self-host-preview', 'stacks'] : [];
+      const data = kept.map(name => join(happier, name, 'data', 'home.sqlite'));
+      try {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-kept-home-',
+          env: { HOME: user, USERPROFILE: user, HAPPIER_HOME_DIR: happier, HAPPIER_STACK_STORAGE_DIR: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined } }, async () => {
+          await writeCredentialsDataKey({ token: 'paired-token', publicKey: secret, machineKey: secret });
+          const signIn = configuration.privateKeyFile;
+          for (const file of data) {
+            await mkdir(join(file, '..'), { recursive: true });
+            await writeFile(file, 'home data');
+          }
+          const output = captureConsoleText();
+          try {
+            await handleAuthCommand(['logout', '--all', '--yes']);
+          } finally {
+            output.restore();
+          }
+          for (const file of data) expect(await readFile(file, 'utf8')).toBe('home data');
+          expect(existsSync(signIn)).toBe(false);
+          // The real folder is emptied, not only a link to it.
+          expect((await readdir(join(user, '.happier')).catch(() => [])).sort()).toEqual(kept);
+          for (const name of kept) expect(output.text()).toContain(join('.happier', name));
+          if (hosted) expect(output.text()).toMatch(/kept/iu);
+          else {
+            expect(output.text()).not.toMatch(/kept/iu);
+            // Nothing dangling is left where the next sign-in creates the folder.
+            expect(await readdir(user)).toEqual([]);
+          }
+        });
+      } finally {
+        await rm(user, { recursive: true, force: true });
+      }
+    });
+
+    it.each([{ args: ['--all'], other: {} }, { args: [], other: { HAPPIER_TOKEN: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` } }])(
+      'treats a key file it cannot read as possibly the only key ($args)', async ({ args, other }) => {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-damaged-', env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_WEBAPP_URL: homeUrl, ...other } }, async () => {
+          const keyFile = configuration.privateKeyFile;
+          await mkdir(join(keyFile, '..'), { recursive: true });
+          await writeFile(keyFile, '{"token":"cut off');
+          terminal.interactive = false;
+          const error = await handleAuthCommand(['logout', ...args]).catch((reason: unknown) => reason);
+          expect(String(error)).toContain('may be the only copy');
+          expect(String(error)).toContain(keyFile);
+          expect(existsSync(keyFile)).toBe(true);
+        });
+      });
+
+    it('signs out at once when only the keys of a paired computer are here', async () => {
+      await logout([], {}, async ({ keyFile }) => {
+        expect(terminal.questions).toBe(0);
+        expect(existsSync(keyFile)).toBe(false);
+      }, () => writeCredentialsDataKey({ token: 'paired-token', publicKey: secret, machineKey: secret }));
+    });
+
+    it('refuses an option it does not know instead of signing the active Home out', async () => {
+      await logout(['--server', 'other'], {}, async ({ error, keyFile, signOuts }) => {
+        expect(error).toMatchObject({ code: 'invalid_arguments' });
+        expect(signOuts).toBe(0);
+        expect(existsSync(keyFile)).toBe(true);
+      });
+    });
+  });
+
+  it('refuses logout-all without a terminal and without --yes, also when no key is here', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'auth-logout-all-refuse-' }, async ({ homeDir }) => {
+      terminal.interactive = false;
+      await expect(handleAuthCommand(['logout', '--all'])).rejects.toThrow('--yes');
+      expect(existsSync(homeDir)).toBe(true);
+    });
+  });
+
+  it.each([{ answer: 'y', removed: true }, { answer: '', removed: false }])(
     'retires immutable SkillStore data only after logout-all consent ($answer), without following outside links',
     async ({ answer, removed }) => {
       const outside = await mkdtemp(join(tmpdir(), 'happier-logout-outside-'));
@@ -61,6 +231,7 @@ describe('happier auth logout', () => {
           terminal.answer = answer;
           try {
             await handleAuthCommand(['logout', '--all']);
+            expect(terminal.questions).toBe(1);
             expect(existsSync(homeDir)).toBe(!removed);
             expect(existsSync(cachePath)).toBe(!removed);
             expect(await readFile(sentinel, 'utf8')).toBe('outside the selected profile');
@@ -86,7 +257,7 @@ describe('happier auth logout', () => {
       const { store, cachePath } = await materializeLogoutSkill(homeDir);
       try {
         expect(await waitForHttpReady(port)).toBe(true);
-        await expect(handleAuthCommand(['logout', '--all'])).rejects.toThrow(/daemon stop is incomplete/i);
+        await expect(handleAuthCommand(['logout', '--all', '--yes'])).rejects.toThrow(/daemon stop is incomplete/i);
         expect(existsSync(statePath)).toBe(true);
         expect(await readFile(credentialsPath, 'utf8')).toBe('preserve-me');
         expect(existsSync(cachePath)).toBe(true);
@@ -231,7 +402,7 @@ describe('happier auth logout', () => {
         JSON.stringify({ schemaVersion: 5, onboardingCompleted: false, activeServerId: 'cloud', servers }), 'utf-8');
       reloadConfiguration();
 
-      await handleAuthCommand(['logout', '--all']);
+      await handleAuthCommand(['logout', '--all', '--yes']);
 
       expect(signedOutAt).toEqual(expect.arrayContaining([
         { origin: homes.cloud, authorization: 'Bearer tok_cloud', credentialPresent: true },

@@ -157,7 +157,8 @@ export function resolveLightweightActiveServerContext(
         const schemaVersion = Number(rawSettings.schemaVersion ?? 0);
         const servers = rawSettings.servers;
         if (Number.isFinite(schemaVersion) && schemaVersion >= 5 && servers && typeof servers === 'object' && !Array.isArray(servers)) {
-          persistedActiveId = sanitizeServerIdLightweight(String(rawSettings.activeServerId ?? ''), '');
+          // An empty id records that no Home is active, also while a Cloud entry is saved.
+          persistedActiveId = rawSettings.activeServerId === '' ? '' : sanitizeServerIdLightweight(String(rawSettings.activeServerId ?? ''), '');
           const candidate = persistedActiveId ? (servers as Record<string, unknown>)[persistedActiveId] : null;
           if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
             persistedActive = candidate as Record<string, unknown>;
@@ -176,11 +177,12 @@ export function resolveLightweightActiveServerContext(
         apiServerUrl = envLocalServerUrl || local || canonical;
         webappUrl = envWebappUrl || persistedWebapp;
       } else {
-        if (defaultHomeUrl && !envActiveServerId) return null;
+        // Whether the default applies depends on what the settings record; the full selection decides.
+        if (defaultHomeUrl) return null;
         activeServerId = sanitizeServerIdLightweight(envActiveServerId ?? '', 'cloud');
-        serverUrl = defaultHomeUrl;
-        apiServerUrl = defaultHomeUrl;
-        webappUrl = envWebappUrl || resolveDefaultWebappUrlLightweight(defaultHomeUrl, defaultHomeUrl, defaultWebappUrl);
+        serverUrl = '';
+        apiServerUrl = '';
+        webappUrl = envWebappUrl || resolveDefaultWebappUrlLightweight('', defaultHomeUrl, defaultWebappUrl);
       }
     }
 

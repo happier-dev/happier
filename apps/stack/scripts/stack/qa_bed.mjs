@@ -118,8 +118,8 @@ export async function seedAccount({ repoDir, serverUrl, profile, keyFile }) {
 
 async function signInCli({ rootDir, stackName, keyFile }) {
   const recoveryKey = (await readFile(keyFile, 'utf8')).trim();
-  // The Account changes on reset; the canonical logout clears the old credential first.
-  await runRetainedRuntimeCli({ rootDir, stackName, runtimeMode: 'source-snapshot', args: ['auth', 'logout'], kind: 'auth_logout' });
+  // The Account changes on reset; the canonical logout clears the old credential first. Its key is a throwaway bed key.
+  await runRetainedRuntimeCli({ rootDir, stackName, runtimeMode: 'source-snapshot', args: ['auth', 'logout', '--yes'], kind: 'auth_logout' });
   const login = await runRetainedRuntimeCli({ rootDir, stackName, runtimeMode: 'source-snapshot', args: ['auth', 'login', '--secrets-json-stdin'], kind: 'auth_recovery_key_login',
     input: JSON.stringify({ v: 1, secrets: { recoveryKey } }) });
   if (login?.ok !== true) {

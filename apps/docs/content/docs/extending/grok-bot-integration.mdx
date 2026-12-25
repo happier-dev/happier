@@ -41,7 +41,7 @@ The 0.3 development line also supports [MCP resource subscriptions](/extending/h
 
 Treat the bot host as a trusted account client. It can act with the access of the paired account. In an end-to-end encrypted account, the CLI on the bot host decrypts the session content it reads.
 
-To disconnect the integration, stop its Happier MCP process and run `happier auth logout` on the bot host with the same CLI state and server profile it used to sign in.
+To disconnect the integration, stop its Happier MCP process and run `happier auth logout` on the bot host with the same CLI state and server profile it used to sign in. Without a terminal, add `--yes` if the bot signed in with a recovery key you have saved.
 
 On 0.3 development builds, use **Settings → Account → Devices → Sign out** to end the bot host's account session. See [Review a new sign-in](/accounts/account-security#review-a-new-sign-in) for device controls.
 

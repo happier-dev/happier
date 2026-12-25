@@ -154,7 +154,7 @@ describe('happier server add guided flow', () => {
       }
 
       expect(promptQuestions).toEqual([]);
-      expect(output.logs.join('\n')).toContain('No Happier relay answered at https://off.example.test');
+      expect(output.logs.join('\n')).toContain('No Happier Home answered at https://off.example.test');
       expect((await readSettings()).servers?.Off?.serverUrl).toBe('https://off.example.test');
     } finally {
       restoreTty();

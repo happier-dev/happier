@@ -3,12 +3,12 @@ import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema 
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
-const settingsFixture = vi.hoisted(() => ({ homeDir: '', confirm: 'y' }));
+const settingsFixture = vi.hoisted(() => ({ homeDir: '' }));
 
 const {
   clearCredentialsMock,
@@ -35,20 +35,8 @@ const {
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
-  existsSync: () => true,
   rmSync: (...args: unknown[]) => rmSyncMock(...args),
 }));
-
-// The terminal is a system boundary: a readline interface that answers "y" to the confirmation.
-vi.mock('node:readline', async () => {
-  const { EventEmitter } = await import('node:events');
-  return {
-    createInterface: () => Object.assign(new EventEmitter(), {
-      question: (_prompt: string, resolve: (answer: string) => void) => resolve(settingsFixture.confirm),
-      close: vi.fn(),
-    }),
-  };
-});
 
 vi.mock('@/persistence', async importOriginal => ({
   ...(await importOriginal<typeof import('@/persistence')>()),
@@ -92,7 +80,7 @@ import {
 
 describe('happier auth logout token-only authentication', () => {
   beforeEach(async () => {
-    settingsFixture.homeDir = await createTempDir('happier-plain-logout-');
+    settingsFixture.homeDir = await realpath(await createTempDir('happier-plain-logout-'));
     await writeFile(join(settingsFixture.homeDir, 'settings.json'), JSON.stringify({
       schemaVersion: 6, onboardingCompleted: true, machineIdByServerId: { 'plain-server': 'machine' },
       lastChangesCursorByServerIdByAccountId: { 'plain-server': { account: 7 }, other: { account: 9 } },
@@ -200,7 +188,7 @@ describe('happier auth logout token-only authentication', () => {
     }
   });
 
-  it('clears an obsolete stored credential only after confirmation', async () => {
+  it('clears an obsolete stored credential without a question', async () => {
     const persistence = await vi.importActual<typeof import('@/persistence')>('@/persistence');
     const env = createEnvKeyScope(['HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
     env.patch({ HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
@@ -208,21 +196,13 @@ describe('happier auth logout token-only authentication', () => {
     const keyPath = join(settingsFixture.homeDir, 'access.key');
     const payload = Buffer.from(JSON.stringify({ sub: 'obsolete-account', extras: {} })).toString('base64url');
     const obsoleteKey = JSON.stringify({ token: `hdr.${payload}.sig` });
-    readStoredCredentialsMock
-      .mockImplementationOnce(persistence.readStoredCredentials)
-      .mockImplementationOnce(persistence.readStoredCredentials);
+    readStoredCredentialsMock.mockImplementationOnce(persistence.readStoredCredentials);
     clearCredentialsMock.mockImplementationOnce(persistence.clearCredentials);
     try {
       await writeFile(keyPath, obsoleteKey);
-      settingsFixture.confirm = 'n';
-      await handleAuthLogout([]);
-      await expect(readFile(keyPath, 'utf8')).resolves.toBe(obsoleteKey);
-
-      settingsFixture.confirm = 'y';
       await handleAuthLogout([]);
       await expect(readFile(keyPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
-      settingsFixture.confirm = 'y';
       readStoredCredentialsMock.mockReset().mockResolvedValue({ token: 'plain-token', encryption: null });
       clearCredentialsMock.mockReset().mockResolvedValue(undefined);
       log.mockRestore();
@@ -292,7 +272,7 @@ describe('happier auth logout token-only authentication', () => {
     stopAllDaemonsBestEffortMock.mockRejectedValueOnce(incomplete);
 
     try {
-      await expect(handleAuthLogout(['--all'])).rejects.toBe(incomplete);
+      await expect(handleAuthLogout(['--all', '--yes'])).rejects.toBe(incomplete);
 
       expect(stopAllDaemonsBestEffortMock).toHaveBeenCalledTimes(1);
       expect(rmSyncMock).not.toHaveBeenCalled();
@@ -306,7 +286,7 @@ describe('happier auth logout token-only authentication', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     try {
-      await handleAuthLogout(['--all']);
+      await handleAuthLogout(['--all', '--yes']);
 
       expect(stopAllDaemonsBestEffortMock).toHaveBeenCalledTimes(1);
       expect(rmSyncMock).toHaveBeenCalledExactlyOnceWith(

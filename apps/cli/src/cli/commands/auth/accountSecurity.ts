@@ -64,7 +64,7 @@ async function createAccountSecurityActionRuntime(
   };
 }
 
-async function readAccountSecurityRoute(
+export async function readAccountSecurityRoute(
   serverApiUrl: string,
   credentials: StoredCredentials,
   signal?: AbortSignal,

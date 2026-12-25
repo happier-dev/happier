@@ -11094,10 +11094,16 @@ including removed profiles and every release-ring filename. Stop-all opts into s
 lock discovery, while direct Action ingress retains its published-state-only inventory.
 Stop-all attempts siblings after failures, counts only confirmed stopped owners, and repeats
 that inventory after shutdown to reject live successors or startup locks before
-`auth logout --all` deletes the home. Before deleting it, `--all` (and
+`auth logout --all` deletes the Happier home folder, except user-mode Homes hosted in it (the install
+roots `resolveRelayRuntimeDefaults` names for each public ring) and hstack's Stacks folder. Before deleting it, `--all` (and
 `account.credentials.forgetAll`) asks every saved Home that holds a session sign-in to sign this
 device out through the account sign-in logout route, then names the Homes that could not confirm
-(`unconfirmedServerIds`) instead of reporting a clean sign-out. Normal publication cleanup remains owned by the lifecycle
+(`unconfirmedServerIds`) instead of reporting a clean sign-out. `auth logout` asks (or, without a
+terminal and `--yes`, refuses) only when a key file it deletes can't be read, or holds the Account's recovery key and the
+Home reports no enrolled password on an E2EE Account; the Home knows of no other copy, so the text says
+"may be the only copy". `--all` asks in every case, once. Removing the last saved Home stores `activeServerId: ""`: configuration then
+selects no build or policy default Home (a locked policy still wins), while a settings file without that
+record keeps the default. The sign-in service default is separate and unaffected. Normal publication cleanup remains owned by the lifecycle
 holder; persistence owns narrowly scoped departed-publication reclamation for both stop paths.
 Hidden successor uncertainty is scoped to the exact observed publication and lock
 path; unrelated proven-dead release-ring siblings can be reclaimed with the same owner checks.

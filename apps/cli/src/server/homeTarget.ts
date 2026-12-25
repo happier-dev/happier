@@ -1,4 +1,5 @@
 import {
+  HomeTargetResolutionError,
   resolveHomeTarget,
   type HomeTargetInput,
   type ResolvedHomeTarget,
@@ -9,7 +10,7 @@ import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/
 
 import { configuration } from '@/configuration';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
-import { getServerProfile, type ServerProfile } from '@/server/serverProfiles';
+import { describeNoActiveHome, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 
 export function withCliInvocationHomeEndpoints(profile: ServerProfile): ServerProfile {
   // Configuration owns environment precedence. Retain the saved identity and
@@ -65,6 +66,7 @@ async function resolveCliHomeTargetWithProfile(
 }
 
 export async function resolveCurrentCliHomeTargetWithProfile(): Promise<CliHomeTargetWithProfile> {
+  if (!configuration.serverUrl) throw new HomeTargetResolutionError('invalid_target', await describeNoActiveHome());
   return await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), null);
 }
 

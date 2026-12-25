@@ -25,6 +25,8 @@ type PersistedServerProfile = Readonly<{
 
 type PersistedServerSettings = Readonly<{
   activeServerId: string;
+  /** The file records that no Home is active, as after removing the last one. A file without that record gets the default Home. */
+  noActiveHome?: true;
   servers: Record<string, PersistedServerProfile>;
 }>;
 
@@ -60,7 +62,7 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
     }
     // A one-command URL or ID can address a saved profile even when no
     // default CLI profile has been selected on this machine.
-    return { activeServerId, servers };
+    return { activeServerId, ...((raw as any).activeServerId === '' ? { noActiveHome: true as const } : {}), servers };
   } catch {
     return null;
   }
@@ -122,7 +124,6 @@ export function resolveServerSelection(params: Readonly<{
 }> {
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
   const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
-  const defaultHome = policyHome ?? buildDefaultProfile.home;
   if (policyHome?.locked) {
     const comparableKey = createServerUrlComparableKey(policyHome.url);
     const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
@@ -252,7 +253,7 @@ export function resolveServerSelection(params: Readonly<{
     return { activeServerId, serverUrl: envCanonicalServerUrl, apiServerUrl: envApiServerUrl, webappUrl };
   }
 
-  if (params.persisted) {
+  if (params.persisted && !params.persisted.noActiveHome) {
     const active = params.persisted.servers[params.persisted.activeServerId];
     if (active) {
       const canonical = normalizeServerUrl(active.serverUrl);
@@ -266,6 +267,7 @@ export function resolveServerSelection(params: Readonly<{
     }
   }
 
+  const defaultHome = params.persisted?.noActiveHome ? undefined : policyHome ?? buildDefaultProfile.home;
   return {
     activeServerId: resolveActiveServerId(defaultHome ? deriveServerIdFromUrl(defaultHome.url) : ''),
     serverUrl: defaultHome?.url ?? '',

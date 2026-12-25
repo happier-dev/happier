@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
   addServerProfile,
+  describeNoActiveHome,
   getActiveServerProfile,
   getServerProfile,
   listServerProfiles,
@@ -184,7 +185,7 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
     return;
   }
 
-  const headline = `No Happier relay answered at ${params.probeUrl}.`;
+  const headline = `No Happier Home answered at ${params.probeUrl}.`;
   const detailLines = [
     ...relayProbeFailureDetailLines(result),
     ...(!params.fetchImpl && result.status === 400 && params.probeUrl.startsWith('https:')
@@ -236,7 +237,7 @@ async function cmdList(args: string[]): Promise<void> {
     return;
   }
   if (profiles.length === 0) {
-    console.log(neutral('No relay profiles configured'));
+    console.log(neutral(await describeNoActiveHome()));
     return;
   }
 
@@ -264,7 +265,7 @@ async function cmdCurrent(args: string[]): Promise<void> {
     return;
   }
   if (!active) {
-    console.log(neutral('No relay profile configured'));
+    console.log(neutral(await describeNoActiveHome()));
     return;
   }
   console.log(sectionTitle('Active relay profile'));
@@ -314,24 +315,24 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       throw new Error(
         [
           'Non-interactive mode: missing required arguments for `happier server add`.',
-          'Provide: --name <name> --server-url <relay-url> [--local-server-url <url>] [--webapp-url <url>] [--use].',
+          'Provide: --name <name> --server-url <home-url> [--local-server-url <url>] [--webapp-url <url>] [--use].',
           'Optional actions: --start-daemon, --install-service.',
         ].join(' '),
       );
     }
   } else {
     if (!serverUrlRaw) {
-      serverUrlRaw = (await promptInput('Relay URL (https://...): ')).trim();
+      serverUrlRaw = (await promptInput('Home address (https://...): ')).trim();
     }
 
     const serverUrlForDefaults = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
     if (!name) {
       const defaultName = defaultNameFromUrl(serverUrlForDefaults);
-      const answer = await promptInput(`Relay profile name [${defaultName}]: `);
+      const answer = await promptInput(`Name for this Home [${defaultName}]: `);
       name = answer.trim() || defaultName;
     }
     if (!hasUse && !hasNoUse) {
-      const answer = await promptInput('Use this relay as active now? [Y/n]: ');
+      const answer = await promptInput('Use this Home as the active one now? [Y/n]: ');
       shouldUse = parseYesNoWithDefault(answer, true);
     } else if (hasNoUse) {
       shouldUse = false;
@@ -407,7 +408,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
         await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch });
       }
     } else if (interactiveOutput) {
-      console.log(chalk.gray('Saving relay profile without checking whether it answers (--yes).'));
+      console.log(chalk.gray('Saving the Home without checking whether it answers (--yes).'));
     }
   } finally {
     await trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.'));
@@ -429,14 +430,14 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   }
 
   if (shouldUse) reloadConfiguration();
-  console.log(ok(`Saved relay profile: ${created.name} (${created.id})`));
+  console.log(ok(`Saved Home: ${created.name} (${created.id})`));
   if (isLocalishServerUrl(created.serverUrl)) {
     const reach = isLoopbackHttpServerUrl(created.serverUrl) ? 'Only this computer' : 'Only devices on this network';
     console.log(chalk.gray(`  ${reach} can reach ${created.serverUrl}, so other devices can't open this Home there.`));
   }
   const prefix = `happier --server ${created.id}`;
   if (shouldUse) {
-    console.log(chalk.gray(`  Active relay is now: ${created.serverUrl}`));
+    console.log(chalk.gray(`  Active Home is now: ${created.serverUrl}`));
     if (created.localServerUrl && created.localServerUrl !== created.serverUrl) {
       console.log(chalk.gray(`  Local API URL: ${created.localServerUrl}`));
     }
@@ -502,8 +503,16 @@ async function cmdUse(args: string[], options: ServerSubcommandOptions): Promise
 
 async function cmdRemove(args: string[]): Promise<void> {
   const json = wantsJson(args);
-  const identifier = String(args[0] ?? '').trim();
-  if (!identifier) throw new Error('Missing relay profile id/name');
+  const identifier = String(args.find(arg => !arg.startsWith('-')) ?? '').trim();
+  if (!identifier) throw new Error('Missing Home id or name');
+  // Before anything stops: the removal deletes the entry's sign-in with it.
+  const { confirmSignInRemoval } = await import('../auth/confirmSignInRemoval');
+  if (!await confirmSignInRemoval({
+    serverIds: [(await getServerProfile(identifier)).id],
+    yes: args.includes('--yes'),
+    json,
+    question: 'Remove this Home and delete the recovery key from this computer?',
+  })) return;
   const wasActive = await getActiveServerProfile({ required: false });
   const out = await removeServerProfile(identifier);
   reloadConfiguration();
@@ -515,13 +524,13 @@ async function cmdRemove(args: string[]): Promise<void> {
     });
     return;
   }
-  console.log(ok(`Removed relay profile: ${out.removed.name} (${out.removed.id})`));
+  console.log(ok(`Removed Home: ${out.removed.name} (${out.removed.id})`));
   if (out.daemonStopped) {
     console.log(chalk.gray(`  Stopped the background service for ${out.removed.name}. Running Sessions keep running.`));
   }
-  console.log(chalk.gray(out.active ? `  Active relay: ${out.active.name} (${out.active.id})` : '  No relay is active now.'));
+  console.log(chalk.gray(out.active ? `  Active Home: ${out.active.name} (${out.active.id})` : `  ${await describeNoActiveHome()}`));
   if (out.signInRemoved) {
-    console.log(chalk.gray('  The sign-in on this computer was removed too. To end it at the Home as well, run happier auth logout before removing.'));
+    console.log(chalk.gray('  The sign-in on this computer was removed too. To end it at the Home as well, sign this computer out in the Happier App for that Home: Settings → Account → Devices.'));
   }
   // A service that follows the active Home stays stopped until it is started for the next one.
   if (out.daemonStopped && out.active && wasActive?.id === out.removed.id) {

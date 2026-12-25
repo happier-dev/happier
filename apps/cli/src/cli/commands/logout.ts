@@ -9,7 +9,7 @@ export async function handleLogoutCliCommand(context: CommandContext): Promise<v
   if (context.args.includes('--help') || context.args.includes('-h')) { showLogoutHelp(); return; }
   showLogoutDeprecation();
   try {
-    await handleAuthCommand(['logout']);
+    await handleAuthCommand(['logout', ...context.args.slice(1)]);
   } catch (error) {
     console.error(errorFrame('Sign-out failed', [error instanceof Error ? error.message : 'Unknown error']));
     if (process.env.DEBUG) {

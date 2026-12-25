@@ -25,6 +25,11 @@ function assertFilesystemSafeStackName(raw: string): string {
   return stack;
 }
 
+/** Where hstack keeps its Stacks; the owner is apps/stack/scripts/utils/paths/paths.mjs, which the CLI can't import. */
+export function resolveStacksRoot(env: Record<string, string | undefined>): string {
+  return normalizeEnvPath(env.HAPPIER_STACK_STORAGE_DIR) ?? path.join(os.homedir(), '.happier', 'stacks');
+}
+
 export function resolveStackToolTraceDir(params: {
   stack: string;
   env?: Record<string, string | undefined>;
@@ -32,8 +37,5 @@ export function resolveStackToolTraceDir(params: {
   const stack = assertFilesystemSafeStackName(params.stack);
   const env = params.env ?? process.env;
 
-  const storageOverride = normalizeEnvPath(env.HAPPIER_STACK_STORAGE_DIR);
-  const stacksRoot = storageOverride ?? path.join(os.homedir(), '.happier', 'stacks');
-
-  return path.join(stacksRoot, stack, 'cli', 'tool-traces');
+  return path.join(resolveStacksRoot(env), stack, 'cli', 'tool-traces');
 }

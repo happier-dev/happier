@@ -133,7 +133,11 @@ happier server remove company
 happier server test company
 ```
 
-`server remove` also deletes this computer's sign-in for that entry. If the background service runs for it, that is stopped first; running Sessions keep running. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it.
+`server remove` also deletes this computer's sign-in for that entry. If the background service runs for it, that is stopped first; running Sessions keep running. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it, or sign this computer out afterwards in the Happier App for that Home, under **Settings → Account → Devices**.
+
+In the unreleased 0.3 CLI, `server remove` asks first only when it may delete the only copy of your recovery key; `--yes` skips the question.
+
+In 0.3 you can also remove any entry, including Happier Cloud. It stays removed, and nothing connects to it afterwards. If other Homes are still saved, choose one with `happier server use <name>`. If none is left, run `happier setup`. To add Happier Cloud again, choose it there or run `happier server add --name cloud --server-url https://api.happier.dev --use`.
 
 ### Per-command targeting (no default switch)
 

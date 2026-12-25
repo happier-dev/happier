@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 
 import { reloadConfiguration } from '@/configuration';
+import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { addServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -186,6 +187,24 @@ describe('happier server --json', () => {
     } finally {
       output.restore();
       process.exitCode = prevExitCode;
+    }
+  });
+
+  it('says where the sign-in of a removed Home can still be ended', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const added = await addServerProfile({ name: 'B', serverUrl: 'https://b.example.test', webappUrl: 'https://b.example.test', use: false });
+      await writeCredentialsTokenOnlyForServerId(added.id, { token: 'removed-home-token' });
+
+      await handleServerCommand(['remove', added.id]);
+
+      const text = output.logs.join('\n');
+      // The entry is gone, so nothing that needs it can be advised any more.
+      expect(text).not.toContain('before removing');
+      expect(text).toContain('Settings → Account → Devices');
+      expect(text).not.toMatch(/relay/iu);
+    } finally {
+      output.restore();
     }
   });
 

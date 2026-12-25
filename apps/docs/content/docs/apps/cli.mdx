@@ -169,6 +169,19 @@ Advanced:
 
 User guide: [Features → Device linking & restore](/accounts/device-linking-and-restore)
 
+### Sign out
+
+```bash
+happier auth logout         # the active Home
+happier auth logout --all   # every Home, and the local Happier data
+```
+
+In the unreleased 0.3 CLI, `happier auth logout` signs you out at once. It asks first only when this computer holds your recovery key and, as far as Happier can tell, may hold the only copy. The question names the file to save the key from. `--yes` skips it. Without a terminal, the command then stops and removes nothing unless you pass `--yes`. A computer you connected by pairing doesn't hold the recovery key, so it never asks. Earlier versions always ask.
+
+`--all` always asks first, or needs `--yes` without a terminal, because it also deletes the settings and other local data. A Home you host on this computer keeps its data and backups in 0.3, also one from a development Stack. In earlier versions, `--all` deletes them if they are in the Happier folder, so back up that Home first.
+
+To sign out of another saved Home, put the Home first: `happier --server company auth logout`.
+
 ## Account security (Developer Preview)
 
 The development CLI can inspect the selected Home's safe Account Security
@@ -216,6 +229,8 @@ If you have the recovery key for a Plain Account, the same command signs you
 in. A computer that still holds active encryption keys usually follows by itself when you
 turn encryption off in the app. If it asks for confirmation instead,
 run `happier auth keep-encryption-keys` to keep them for your encrypted history.
+A new computer asks once when the Home says your Account isn't encrypted. If that is
+right, answer yes, or add `--keep-encryption-keys` to the sign-in command in a script.
 On a Restricted Machine, the development CLI refuses recovery-key sign-in.
 Use a personal device or a Full Machine to recover your Account.
 

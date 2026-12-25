@@ -17,7 +17,7 @@ afterEach(() => { env.restore(); reloadConfiguration(); });
 it.each([
   { entry: 'without a connection record', record: false, commands: ['happier server use saved', 'happier auth logout'] },
   { entry: 'with a connection record', record: true,
-    commands: ['happier server remove saved --force', 'happier server set --server-url http://127.0.0.1:3005'] },
+    commands: ['happier server remove saved', 'happier server set --server-url http://127.0.0.1:3005'] },
 ])('names the commands that replace an entry $entry', async ({ record, commands }) => {
   await withTempDir('happier-home-route-status-', async homeDir => {
     env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,

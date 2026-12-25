@@ -296,7 +296,7 @@ describe('authenticated Home profile identity reuse', () => {
   it.each([
     { refusal: 'a Home saved under another entry', entry: 'selected', claims: 'srv_owner', help: ['--server owner'], not: ['server remove'] },
     { refusal: 'a replaced Home', entry: 'selected', saved: 'srv_before', claims: 'srv_after', help: ['server remove selected'], not: [] },
-    { refusal: 'a replaced Happier Cloud', entry: 'cloud', saved: 'srv_before', claims: 'srv_after', help: [], not: ['server remove'] },
+    { refusal: 'a replaced Happier Cloud', entry: 'cloud', saved: 'srv_before', claims: 'srv_after', help: ['server remove cloud'], not: [] },
     { refusal: 'a Stack identity owned by another entry', entry: 'selected', saved: 'srv_before', claims: 'srv_owner', replaces: 'srv_before',
       help: [], not: ['--server', 'server remove'] },
   ])('gives the help that fits $refusal', async ({ entry, saved, claims, replaces, help, not }) => {
