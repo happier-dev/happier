@@ -510,6 +510,21 @@ const MARK = '\t';
 const row = ({ text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, known ? 'new' : 'first look', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
+const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
+const OWN_LINE = 'LANDED (writes this line itself): generated files:';
+/** The same in the note that everybody writes to, NOW.md: one line, replaced where it stands, and gone after a good round. */
+export function tellShared(folder, still) {
+  const file = join(folder, 'NOW.md');
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, 'utf8').split('\n');
+  const at = text.findIndex(line => line.includes(OWN_LINE));
+  const own = still ? [`- ${clock(Date.now()).slice(11, 16)}Z ${OWN_LINE} ${standsStill(still)}`] : [];
+  if (at < 0 && !still || at >= 0 && still && text[at].endsWith(own[0].slice(8))) return;
+  text.splice(at < 0 ? 1 : at, at < 0 ? 0 : 1, ...own);
+  writeFileSync(`${file}.landed`, text.join('\n'));
+  renameSync(`${file}.landed`, file);
+}
+
 /** What the time went into: each compiler run, what was left for preparing and waiting for a worker. */
 function took({ seconds, projects = [], worker }) {
   const rest = seconds - projects.reduce((sum, one) => sum + Number(/ (\d+) s$/u.exec(one)?.[1] ?? 0), 0);
@@ -518,7 +533,7 @@ function took({ seconds, projects = [], worker }) {
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
-  const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: standing still since ${clock(state.still.since)}**, ${state.still.reason}`, ''] : [], ...note ? [note, ''] : []];
+  const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
@@ -665,8 +680,9 @@ async function follow(folder) {
         if (/NOT landed|stays: /u.test(landing)) still = landing.replace(/\s*\n\s*/gu, ' | ');
       }
       // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
-      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still };
+      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 1000) };
       else { delete state.still; state.lastGood = Date.now(); }
+      tellShared(folder, state.still);
       publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }

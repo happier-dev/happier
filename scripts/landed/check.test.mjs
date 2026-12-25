@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -217,6 +217,8 @@ test('the page tells what a worker says, and that its files did not land', async
   mkdirSync(join(home, 'worker/repo/scripts/landed'), { recursive: true });
   // The worker hands over a file it made, at a revision nobody can land from. Before it, a line that was cut off when a connection ended.
   writeFileSync(join(home, 'worker/repo/scripts/landed/check.mjs'), `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
+  mkdirSync(join(home, 'out'));
+  writeFileSync(join(home, 'out/NOW.md'), '# Now\n- one\n');
   const settings = { Steps: 'generated tests', Worker: 'here', WorkerDir: join(home, 'worker'), Note: 'Types pause.' };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
@@ -227,7 +229,25 @@ test('the page tells what a worker says, and that its files did not land', async
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
+  assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
   assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
+});
+
+test('a standstill is one line of its own in the note others share, for as long as it lasts', async t => {
+  const { tellShared } = await import('./check.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'landed-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const shared = () => readFileSync(join(home, 'NOW.md'), 'utf8');
+  tellShared(home, { since: 0, reason: 'no disk' });
+  assert.equal(existsSync(join(home, 'NOW.md')), false, 'it does not start the note');
+  writeFileSync(join(home, 'NOW.md'), '# Now\n- one\n- two\n');
+  tellShared(home, { since: 0, reason: 'only 7 GB\nfree' });
+  assert.match(shared(), /^# Now\n- \d\d:\d\dZ [^\n]*generated files: standing still since 1970-01-01 00:00 UTC, only 7 GB \| free\n- one\n- two\n$/u);
+  writeFileSync(join(home, 'NOW.md'), shared().replace('# Now\n', '# Now\n- newer\n'));
+  tellShared(home, { since: 0, reason: 'only 6 GB' });
+  assert.match(shared(), /^# Now\n- newer\n- [^\n]* only 6 GB\n- one\n- two\n$/u);
+  tellShared(home, undefined);
+  assert.equal(shared(), '# Now\n- newer\n- one\n- two\n');
 });
 
 test('ends a generator that runs while the disk falls below the floor', { skip }, t => {
