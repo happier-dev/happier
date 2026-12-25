@@ -1074,6 +1074,29 @@ describe('ApiSessionClient provider-input settlement', () => {
     await client.close();
   });
 
+  it('lets later input through once a person marked an uncertain message handled', async () => {
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    const localId = 'marked-handled';
+    markMaterializedProviderInput(client, localId);
+    listDeliveryStatusesMock.mockResolvedValueOnce([
+      { localId: 'later-local', status: 'queued', deliveryStatus: { status: 'queued' } },
+    ]);
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: { message: {
+        id: 'handled-user-message', seq: 42, localId, sidechainId: null,
+        createdAt: 100, updatedAt: 101, deliveryResolution: { v: 1, kind: 'manual_handled' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'PONG' } } },
+      } },
+    } as never);
+
+    await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization()).resolves.toBe(true);
+    expect(client.hasPendingProviderInput(localId)).toBe(false);
+    await client.close();
+  });
+
   it('does not retire provider custody when an absent Pending row cannot be checked against the transcript', async () => {
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });

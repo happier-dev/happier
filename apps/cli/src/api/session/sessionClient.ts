@@ -6505,8 +6505,10 @@ export class ApiSessionClient extends EventEmitter {
                         sessionId: this.sessionId,
                         localId,
                     });
-                    if (transcript.type === 'found' && transcript.message.localId === localId) continue;
-                    if (transcript.type !== 'not_found') continue;
+                    // A person marking it handled is the one committed message that ends it without the provider.
+                    const markedHandled = transcript.type === 'found' && transcript.message.localId === localId
+                        && transcript.message.deliveryResolution?.kind === 'manual_handled';
+                    if (transcript.type !== 'not_found' && !markedHandled) continue;
                 }
                 if (!this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId)) continue;
                 // Acceptance may also start while the transcript lookup is in flight.
