@@ -1,6 +1,9 @@
 import triagePackage from '../../../../../../packages/plugins/triage/package.json';
 import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 } from '../../../../../../packages/plugins/triage/src/actions/listEntriesProtocol';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -47,8 +50,10 @@ it('admits authored Triage Collections at Home and retains source custody throug
     const home = createHomeHubArtifactHttpBoundary(accountId);
     let claimed: Extract<ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse>,
         { manifest: unknown }> | undefined;
-    const refs = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id,
-        contributions: manifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
+    const admitted = ingestPluginManifestV2(manifest);
+    if (!admitted.ok) throw new Error('Expected the authored Triage manifest to be admitted');
+    const refs = normalizePluginAccountCollectionContractsV1({ pluginId: admitted.manifest.id,
+        contributions: admitted.manifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
         ({ pluginId, collectionId, schemaVersion, contractDigest }));
     const intent = () => ({ pluginId: manifest.id, desiredVersion: null, enabled: true,
         offlineUiHosting: 'disabled', writableCollections: refs, revision: 'source-claim' });
@@ -130,9 +135,15 @@ it('places an Account Action locally through the shared native HTTP adapter unti
     installNativeRuntimeFetchBoundaryForTest();
     installNativeRuntimeFetchBoundaryForTest();
     try {
+        const pluginId = 'example.native-fixture';
+        const [declaration] = portablePlugin(pluginId).manifest.contributes.actions;
+        if (!declaration) throw new Error('Expected the portable read Action');
+        const { inputSchema: _inputSchema, ...projectedDeclaration } = declaration;
+        const projected = PluginProjectedActionV2Schema.parse({ ...projectedDeclaration, pluginId,
+            occurrenceId: 'portable-native-occurrence', available: true });
         const result = await executeContributedActionAtRuntimeHost({ accountScope: { serverId: 'native-fixture', accountId: 'account' },
-            action: { pluginId: 'example.native-fixture', localId: 'read' },
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+            action: { pluginId, localId: declaration.id },
+            execution: projected.execution, definition: projectedActionToDefinition(projected, null),
             input: {}, context: { surface: 'ui' }, signal: new AbortController().signal,
             executeLocal: () => ({ placement: 'native-ui' }) });
         expect(result).toEqual({ placement: 'native-ui' });
