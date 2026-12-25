@@ -20,6 +20,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -89,16 +90,14 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
         },
     });
     onTestFinished(() => home.close());
-    // An installed controller publishes its installation key inside its encrypted Machine content.
-    if (!home.machineEncryptionKey) throw new Error('Expected controller Machine encryption material');
-    const machineContent = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: home.machineEncryptionKey,
-        encryptionVariant: 'dataKey' });
-    const storedController = await db.machine.findUniqueOrThrow({ where: { id: home.machineId }, select: { metadata: true } });
-    const publishedMetadata = machineContent.decodeStored(storedController.metadata);
-    if (!isRecord(publishedMetadata)) throw new Error('Expected controller Machine metadata');
-    await db.machine.update({ where: { id: home.machineId }, data: { metadata: machineContent.encodeStored({
-        ...publishedMetadata, installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
-    }) } });
+    // The person's own Account confirmed the controller's keys when the computer was added.
+    const contentRoot = home.encryption?.contentRoot;
+    const controllerRow = await db.machine.findUniqueOrThrow({ where: { id: home.machineId }, select: { installationXWingPublicKey: true } });
+    if (!contentRoot || !controllerRow.installationXWingPublicKey) throw new Error('Expected encrypted controller key material');
+    await db.machine.update({ where: { id: home.machineId }, data: { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(
+        sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes, target: { homeId: home.serverId, accountId: home.accountId,
+            machineId: home.machineId, installationId: home.installationId, installationPublicKey: home.keys.publicKey,
+            installationXWingPublicKey: new Uint8Array(controllerRow.installationXWingPublicKey) } }), 'base64')) } });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
         () => installationBoundary.getStore() ?? readS0Installation(home));
