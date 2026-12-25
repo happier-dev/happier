@@ -64,6 +64,18 @@ type StartedReplica = Readonly<{
     stopSocket: () => Promise<void>;
 }>;
 
+/** The adapter drops the promise of a publish. As the Server's own adapter client does, a failure of one is handled. */
+function createReplicaRedis(url: string): Redis {
+    const redis = new Redis(url);
+    const publish = redis.publish.bind(redis);
+    redis.publish = ((...args: Parameters<typeof publish>) => {
+        const published = publish(...args);
+        void published.catch(() => {});
+        return published;
+    }) as typeof redis.publish;
+    return redis;
+}
+
 async function startReplica(params: Readonly<{ instanceId: string; redis: Redis }>): Promise<StartedReplica> {
     redisRuntime.activeClient = params.redis;
     process.env.HAPPIER_INSTANCE_ID = params.instanceId;
@@ -171,8 +183,8 @@ describe("ephemeral Runner revocation with the configured Redis adapter", () => 
         const resolvedRedis = await resolveRedisAdapterValidationRedisUrl({ env: {} });
         redisMemory = resolvedRedis.redisMemory;
         harness.resetEnv({ SERVER_ROLE: 'api', HAPPIER_SOCKET_ADAPTER: 'redis-streams', REDIS_URL: resolvedRedis.redisUrl });
-        const redisA = new Redis(resolvedRedis.redisUrl);
-        const redisB = new Redis(resolvedRedis.redisUrl);
+        const redisA = createReplicaRedis(resolvedRedis.redisUrl);
+        const redisB = createReplicaRedis(resolvedRedis.redisUrl);
         redisClients.push(redisA, redisB);
         const replicaA = await startReplica({ instanceId: 'deadline-a', redis: redisA });
         const replicaB = await startReplica({ instanceId: 'deadline-b', redis: redisB });
@@ -261,8 +273,8 @@ describe("ephemeral Runner revocation with the configured Redis adapter", () => 
             data: { id: siblingMachineId, accountId: fixture.accountId, metadata: "{}" },
         });
 
-        const redisA = new Redis(resolvedRedis.redisUrl);
-        const redisB = new Redis(resolvedRedis.redisUrl);
+        const redisA = createReplicaRedis(resolvedRedis.redisUrl);
+        const redisB = createReplicaRedis(resolvedRedis.redisUrl);
         redisClients.push(redisA, redisB);
         // Replica B starts last, so the terminal owner publishes through B while the
         // Runner sockets stay admitted on A: the disconnect must cross the adapter.
