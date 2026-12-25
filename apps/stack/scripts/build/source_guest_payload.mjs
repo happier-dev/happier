@@ -125,7 +125,7 @@ async function buildRetainedGuestTargets(directory, targets, buildTarget) {
 // The commit's own package command, run in the worker's copy of it. Stdout carries only the record and the archives.
 // The package may contain only files of its own checkout, and a worker links the installed packages from elsewhere.
 const WORKER_BUILD = `set -e
-echo '[guest-package] building on this worker' >&2
+echo "[guest-package] building on this worker ($(getconf GNU_LIBC_VERSION 2>/dev/null || uname -s))" >&2
 rm -rf node_modules
 HAPPIER_INSTALL_SCOPE=ui,cli pnpm install --frozen-lockfile --prefer-offline >&2
 out=$(mktemp -d)

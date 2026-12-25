@@ -109,7 +109,8 @@ async function createGuestPayloadFixture(t, { admission = true } = {}) {
   for (const scope of await readdir(sourceModules)) {
     if (scope.startsWith('@')) await mkdir(join(targetModules, scope), { recursive: true });
   }
-  await mountInstalledNodeModules({ sourceModules, targetModules });
+  // This repo has packages of its own, so it does not name the checkout that hstack-exec linked the lender's from.
+  await mountInstalledNodeModules({ sourceModules, targetModules, excludedNames: ['.installed'] });
   const sourceRepoDir = join(sourceCommon, '../..');
   const sourcePackages = await readWorkspacePackages(sourceRepoDir);
   for (const name of workspaceSourcePackageClosure(sourcePackages, ['@happier-dev/cli-common'])) {
