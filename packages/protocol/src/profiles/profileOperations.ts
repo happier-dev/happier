@@ -74,9 +74,12 @@ export type ProfileBuiltinEnabledInputV1 = Readonly<{ subject: Readonly<{ kind: 
 export type ProfileBuiltinEnabledResultV1 = Readonly<{ status: 'preference-updated'; id: string; enabled: boolean; settingsVersion: number }>;
 type ProfileSecretSelectionV1 = Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'resource'; resourceId: string; expectedResourceRevision: number }>;
+type ProfileArtifactRemovalAddressV1 = Readonly<{ artifactId: string; expectedArtifactRevision: ArtifactRevisionV1 }>;
+type ProfileRemovalInputV1 = Readonly<{ id: string }> & (Readonly<{ expectedRevision?: number }> | ProfileArtifactRemovalAddressV1);
 export type ProfileRemovalResult = Exclude<ProfileOperationResult, Readonly<{ status: 'updated' }>>
-  | Readonly<{ status: 'updated'; id: string; revision: number;
-    authoringMemoryCleanup?: Readonly<{ status: 'unavailable'; reason: 'authoring_memory_cleanup_failed' }> }>;
+  | (Readonly<{ status: 'updated'; id: string;
+    authoringMemoryCleanup?: Readonly<{ status: 'unavailable'; reason: 'authoring_memory_cleanup_failed' }> }>
+    & (Readonly<{ revision: number }> | Readonly<{ location: { kind: 'artifact'; artifactId: string } }>));
 export type ProfileDuplicateDraftResultV1 = Readonly<{ status: 'draft'; profile: AiLaunchProfile; secretBindings: ProfileRecordV1['secretBindings']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>
   | Readonly<{ status: 'invalid'; reason: 'legacy-creation-unsupported' | 'invalid-definition'; id: string }>;
 
@@ -140,6 +143,8 @@ export type ProfileOperationsPorts = Readonly<{
   readCatalog: () => ProfileCatalogSnapshotV1;
   writeRecord: (input: Readonly<{ record: ProfileRecordV1; expectedRevision: number | 'absent'; operation: Exclude<ProfileRowMutationV1['operation'], 'remove' | 'import'>; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>) => Promise<ProfileOperationResult>;
   deleteRecord: (input: Readonly<{ id: string; expectedRevision: number; previousDefinition: ProfileRecordV1['definition'] }>) => Promise<ProfileOperationResult>;
+  deleteArtifactProfile?: (artifactId: string, expectedRevision: ArtifactRevisionV1) =>
+    Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
   clearRememberedProfile?: (input: Readonly<{ id: string }>) => Promise<void>;
   builtinNames?: readonly string[];
   agentIds?: readonly string[];
@@ -557,11 +562,26 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         return { ...record, secretBindings };
       });
     },
-    remove: async (input: Readonly<{ id: string; expectedRevision?: number }>): Promise<ProfileRemovalResult> => {
-      const admitted = current(input.id, input.expectedRevision);
-      if (admitted.status !== 'ready') return admitted;
-      const receipt = await ports.deleteRecord({ id: input.id, expectedRevision: admitted.row.revision, previousDefinition: admitted.row.record.definition });
-      if (receipt.status !== 'updated') return receipt;
+    remove: async (input: ProfileRemovalInputV1): Promise<ProfileRemovalResult> => {
+      const { id } = input;
+      let receipt: Extract<ProfileRemovalResult, { status: 'updated' }>;
+      if ('artifactId' in input) {
+        const resource = ports.artifactsById?.().get(input.artifactId);
+        if (resource?.owner?.kind !== 'team' || readLaunchProfileArtifactV1(resource)?.profile.id !== id)
+          return invalid('profile-not-found', id);
+        if (!ports.deleteArtifactProfile) return { status: 'unavailable', reason: 'profile_review_unavailable' };
+        const result = await ports.deleteArtifactProfile(resource.artifactId, input.expectedArtifactRevision);
+        if (!result.ok) return result.errorCode === 'version_mismatch'
+          ? { status: 'conflict', id, revision: -1 }
+          : { status: 'unavailable', reason: result.errorCode };
+        receipt = { status: 'updated', id, location: { kind: 'artifact', artifactId: resource.artifactId } };
+      } else {
+        const admitted = current(id, input.expectedRevision);
+        if (admitted.status !== 'ready') return admitted;
+        const result = await ports.deleteRecord({ id, expectedRevision: admitted.row.revision, previousDefinition: admitted.row.record.definition });
+        if (result.status !== 'updated') return result;
+        receipt = result;
+      }
       try {
         if (!ports.clearRememberedProfile) throw new Error('authoring_memory_cleanup_unavailable');
         await ports.clearRememberedProfile({ id: input.id });

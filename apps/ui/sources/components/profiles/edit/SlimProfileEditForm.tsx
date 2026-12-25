@@ -171,10 +171,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         return () => { props.saveRef!.current = null; };
     }, [handleSave, props.saveRef, readOnly]);
 
+    const usesSharedBody = Boolean(props.profile.artifactId || props.teamId);
     const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
-        setExtraEnvironmentVariables(existing => [...existing, variable]);
+        if (!(usesSharedBody && requirement?.useSecretVault && variable.value === '')) {
+            setExtraEnvironmentVariables(existing => [...existing, variable]);
+        }
         if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);
-    }, [updateSourceRequirement]);
+    }, [updateSourceRequirement, usesSharedBody]);
 
     const header = props.renderHeader?.({ name, onChangeName: setName, description, onChangeDescription: setDescription });
     if (readOnly) return <ItemList style={props.containerStyle}>{header}{props.readOnlyContent}</ItemList>;

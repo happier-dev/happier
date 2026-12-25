@@ -49,12 +49,20 @@ const SaveResult = lazyZodSchema(() => z.union([MutationResult,
   z.strictObject({ ...RowUpdatedResult.shape, revision: z.optional(ProfileRowRevisionV1Schema), location: z.strictObject({ kind: z.literal('artifact'),
     artifactId: z.string().check(z.minLength(1)), ...ArtifactRevisionV1Schema.shape }) }),
 ]));
-const DeleteResult = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RowUpdatedResult, { authoringMemoryCleanup: z.optional(z.strictObject({
+const ArtifactDeleteAddress = lazyZodSchema(() => z.strictObject({
+  ...Address.shape, artifactId: z.string().check(z.minLength(1)), expectedArtifactRevision: ArtifactRevisionV1Schema,
+}));
+const DeleteResult = lazyZodSchema(() => {
+  const authoringMemoryCleanup = z.optional(z.strictObject({
     status: z.literal('unavailable'), reason: z.literal('authoring_memory_cleanup_failed'),
-  })) })),
-  RefusalResult,
-]));
+  }));
+  return z.union([
+    z.strictObject({ ...RowUpdatedResult.shape, authoringMemoryCleanup }),
+    z.strictObject({ status: z.literal('updated'), id: ProfileRecordIdV1Schema, authoringMemoryCleanup,
+      location: z.strictObject({ kind: z.literal('artifact'), artifactId: ArtifactDeleteAddress.shape.artifactId }) }),
+    RefusalResult,
+  ]);
+});
 const EnabledResult = lazyZodSchema(() => z.union([RowUpdatedResult, RefusalResult,
   z.strictObject({ status: z.literal('preference-updated'), id: ProfileRecordIdV1Schema, enabled: z.boolean(),
     settingsVersion: ProfileRowRevisionV1Schema }),
@@ -153,7 +161,7 @@ export const PROFILE_ACTION_INPUT_SCHEMAS_V1 = {
     }), expectedSettingsVersion: ProfileRowRevisionV1Schema, enabled: z.boolean() }),
   ])),
   'launch_profiles.favorite.set': FavoriteInput,
-  'launch_profiles.delete': EditAddress,
+  'launch_profiles.delete': lazyZodSchema(() => z.union([EditAddress, ArtifactDeleteAddress])),
   'launch_profiles.secrets.select': lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, NamedSecretSelection.shape)),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, { selections: z.array(NamedSecretSelection) })),

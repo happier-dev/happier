@@ -12,6 +12,7 @@ import { applyAcknowledgedProfileArtifact, getProfileCatalogSnapshot } from '@/s
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { readUiVisibleProfileCatalogSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { HappyError } from '@/utils/errors/errors';
 import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 
 export type UiProfileOperationsOptions = Readonly<{
@@ -122,6 +123,19 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
         deleteRecord: async input => {
             assertCurrent();
             return acknowledgeProfileRow(options.scope, input.id, await deleteProfileRecordInContext(context, input, options.signal));
+        },
+        deleteArtifactProfile: async (artifactId, expectedRevision) => {
+            assertCurrent();
+            try {
+                const result = await context.workflowArtifacts.delete(artifactId, { expectedRevision, signal: options.signal });
+                if (result.ok) refresh();
+                return result;
+            } catch (error) {
+                if (error instanceof HappyError && error.code === 'artifact_access_forbidden') {
+                    return { ok: false, errorCode: error.code };
+                }
+                throw error;
+            }
         },
         writeArtifactProfile: async ({ profile, record, expectedArtifactRevision }) => {
             assertCurrent();

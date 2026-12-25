@@ -303,6 +303,61 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
   }
 }, 120_000);
 
+it('saves and deletes a Team Preset through the CLI-hosted Actions and Home artifact routes', async () => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-preset-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user',
+      signIn: { none: 'readiness' } }), encryption: null };
+    const team = await db.team.create({ data: { id: 'release-team', name: 'Release Team' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
+          callMachineAction: async () => { throw new Error('Unexpected Machine boundary'); } }),
+      });
+      const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'profile-home' };
+      const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Release setup', createdAt: 1, updatedAt: 1 };
+      const created = await executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent',
+        owner: { kind: 'team', teamId: team.id } }, context);
+      expect(created.ok, JSON.stringify(created)).toBe(true);
+      const opened = await executor.execute('launch_profiles.read', { id: profile.id }, context);
+      expect(opened.ok, JSON.stringify(opened)).toBe(true);
+      const reviewed = getActionSpec('launch_profiles.read').outputSchema.parse(opened.ok ? opened.result : undefined);
+      if (reviewed.status !== 'present' || reviewed.location.kind !== 'artifact' || 'revision' in reviewed) {
+        throw new Error('Expected only the Team artifact');
+      }
+      const { artifactId, headerVersion, bodyVersion } = reviewed.location;
+      const saved = await executor.execute('launch_profiles.save', { id: profile.id, expectedRevision: 'absent',
+        expectedArtifactRevision: { headerVersion, bodyVersion },
+        profile: { ...reviewed.profile, artifactId, updatedAt: 2,
+          envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }] },
+      }, context);
+      expect(saved.ok, JSON.stringify(saved)).toBe(true);
+      const result = getActionSpec('launch_profiles.save').outputSchema.parse(saved.ok ? saved.result : undefined);
+      if (result.status !== 'updated' || !('location' in result)) throw new Error(JSON.stringify(result));
+      const deleteContext = { ...context, presentUserConfirmation: { actionId: 'launch_profiles.delete' as const } };
+      expect(await executor.execute('launch_profiles.delete', { id: profile.id, artifactId,
+        expectedArtifactRevision: { headerVersion, bodyVersion } }, deleteContext))
+        .toMatchObject({ ok: true, result: { status: 'conflict' } });
+      expect(await executor.execute('launch_profiles.delete', { id: profile.id, artifactId,
+        expectedArtifactRevision: { headerVersion: result.location.headerVersion, bodyVersion: result.location.bodyVersion } }, deleteContext))
+        .toEqual({ ok: true, result: { status: 'updated', id: profile.id, location: { kind: 'artifact', artifactId } } });
+      expect(await executor.execute('launch_profiles.read', { id: profile.id }, context))
+        .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'profile-not-found' } });
+    });
+  } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
+
 it('converts disabled unavailable Profile custody into its Role once through real authenticated HTTP and SQLite without reading the missing artifact', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-b1fix-c-profile-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;

@@ -16,6 +16,7 @@ import type { VoiceSettings } from '../domains/settings/voiceSettings';
 import { voiceSettingsEditRegistry } from '@/voice/settings/voiceSettingsEdit';
 import { captureConversationLanguagePreferenceOwner } from '@/voice/settings/language/conversationLanguage';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -264,19 +265,22 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   return [favorites, replace];
 }
 
-export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, expectedRevision?: number,
+type ReviewedProfileDeletion = number | Readonly<{ artifactId: string; expectedArtifactRevision: ArtifactRevisionV1 }>;
+
+export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, reviewed?: ReviewedProfileDeletion,
   operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
   const execute = useProfileActionExecute(options);
-  return React.useCallback(async (profileId: string, expectedRevision?: number, operation?: Pick<UiActionOperation, 'confirmed'>) => {
-    if (expectedRevision === undefined) throw new Error('profile_review_unavailable');
+  return React.useCallback(async (profileId: string, reviewed?: ReviewedProfileDeletion, operation?: Pick<UiActionOperation, 'confirmed'>) => {
+    if (reviewed === undefined) throw new Error('profile_review_unavailable');
+    const input = typeof reviewed === 'number' ? { id: profileId, expectedRevision: reviewed } : { id: profileId, ...reviewed };
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
-      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }, operation));
+      await execute({ actionId: 'launch_profiles.delete', input }, operation));
     requireUpdatedProfileOperation(result);
     return result;
   }, [execute]);
 }
 
-export function requireUpdatedProfileOperation(result: ProfileOperationResult | ProfileBuiltinEnabledResultV1): void {
+export function requireUpdatedProfileOperation(result: ProfileOperationResult | ProfileBuiltinEnabledResultV1 | ProfileRemovalResult): void {
   if (result.status !== 'updated' && result.status !== 'preference-updated') {
     throw new Error(result.status === 'conflict' ? 'profile_revision_conflict' : result.reason);
   }

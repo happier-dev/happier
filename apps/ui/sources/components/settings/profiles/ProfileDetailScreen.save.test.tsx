@@ -75,6 +75,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { refreshProfileCatalog, resetProfileCatalogEngineForTests } = await import('@/sync/engine/settings/profileCatalogEngine');
 const { getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { ProfileDetailScreen } = await import('./ProfileDetailScreen');
+const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { discardMountedProfileDraft } = await import('./profileEditorActionRuntime');
 const { ProfileCollectionRail } = await import('./ProfileCollectionList');
@@ -822,6 +823,39 @@ describe('Profile editor acknowledged save', () => {
         expect(reads).toBe(before);
     });
 
+    it('saves a named secret requirement and deletes the reviewed Team Preset without a private row', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
+        const artifacts = teamPresetArtifactBoundary(team, []);
+        const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
+        const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
+        const header = buildLaunchProfileArtifactHeaderV1(content);
+        const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
+            id: 'release-team-preset', header: { title: shared.name, ...header }, rawHeader: header, title: shared.name,
+            body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'alice');
+        artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
+            access: 'admin', canManageGrants: true, canDelete: true, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' });
+        artifacts.seedAccountGrant(stored.id, 'alice', 'admin');
+        await setupAcknowledgedSave({ teams: true, artifacts });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        await screen.pressByTestIdAsync('profile-environment-add');
+        await act(async () => screen.tree.changeTextByTestId('profile-environment-add-name', 'DEPLOY_TOKEN'));
+        await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
+        await screen.pressByTestIdAsync('profile-environment-add-save');
+        await screen.pressByTestIdAsync('settings.profiles.detail.save');
+
+        const saved = JSON.parse(artifacts.readPlainBody(stored.id) ?? 'null');
+        expect(saved.profile.envVarRequirements).toEqual([{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }]);
+        expect(saved.profile.extraEnvironmentVariables ?? []).toEqual([]);
+        expect(saved.secretBindings).toEqual({});
+
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        const remove = screen.findByType(PageHeaderMenu).props.actions.find(action => action.id === 'delete');
+        if (!remove) throw new Error('Expected the Team manager to have Delete');
+        await act(async () => { await remove.onSelect(); });
+        expect(artifacts.read(stored.id)).toBeNull();
+    });
+
     it('keeps a Team Preset readable and copyable for a member with view access', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
         const artifacts = teamPresetArtifactBoundary(team, []);
@@ -841,6 +875,7 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.findHostByTestId('settings.profiles.detail.save')).toBeNull();
         expect(screen.findHostByTestId('profile-slim-name')).toBeNull();
         expect(screen.findHostByTestId('settings.profiles.detail.menu.trigger')).not.toBeNull();
+        expect(screen.findByType(PageHeaderMenu).props.actions).not.toContainEqual(expect.objectContaining({ id: 'delete' }));
     });
 
     it('says a Team Preset waits for its key, and opens it when the Home says the key has come', async () => {

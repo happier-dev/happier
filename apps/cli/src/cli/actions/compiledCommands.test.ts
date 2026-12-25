@@ -58,6 +58,23 @@ it('discovers signed-in document link Join with the advertised Saved Secret JSON
 });
 
 it.each([
+  [['--id', 'private-preset', '--expected-revision', '4'], { id: 'private-preset', expectedRevision: 4 }],
+  [['--id', 'team-preset', '--artifact-id', 'team-artifact', '--expected-artifact-revision-json', '{"headerVersion":2,"bodyVersion":3}'],
+    { id: 'team-preset', artifactId: 'team-artifact', expectedArtifactRevision: { headerVersion: 2, bodyVersion: 3 } }],
+] as const)('accepts Preset deletion arguments %j', (flags, input) => {
+  const path = ['launch_profiles', 'delete'];
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing Preset deletion command');
+  const parsed = parseActionCliCommandInput(command, [...path, ...flags]);
+  if (!parsed.ok) throw new Error(parsed.message);
+  expect(composeActionCliInput({
+    parsed, canonicalSchema: command.spec.inputSchema, callerSchema: command.callerSchema,
+    wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+    context: { actionId: command.actionId, invocationId: 'preset-delete', commandPath: path },
+  })).toMatchObject({ ok: true, input });
+});
+
+it.each([
   [['--can-approve-permissions', 'yes'], true],
   [['--can-approve-permissions', 'no'], false],
   [['--can-approve-permissions=no'], false],

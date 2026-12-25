@@ -182,6 +182,15 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
           await refreshPrivateSettings();
           return { status: 'preference-updated', id: input.subject.id, enabled: input.enabled, settingsVersion: settled.version };
         },
+        deleteArtifactProfile: async (artifactId, expectedRevision) => {
+          assertCurrent();
+          const { createCredentialedAccountArtifactStore } = await import("@/api/artifacts/accountArtifactStore");
+          const result = await createCredentialedAccountArtifactStore(params.credentials).delete(artifactId, {
+            expectedRevision, signal: context.signal,
+          });
+          if (result.ok) await refresh().catch(() => undefined);
+          return result;
+        },
         writeArtifactProfile: async ({ profile, record, expectedArtifactRevision }) => {
           assertCurrent();
           if (record.definition.kind !== 'artifact') return { status: 'invalid', reason: 'invalid-definition', id: record.id };

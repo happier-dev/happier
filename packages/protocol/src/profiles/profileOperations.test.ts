@@ -681,6 +681,29 @@ describe('Profile semantic operations', () => {
       expect([...viewer.writes, ...editor.writes, ...reader.writes]).toEqual([]);
     });
   });
+  it.each(['deleted', 'artifact_access_forbidden', 'version_mismatch'] as const)('uses the Team Preset artifact deletion outcome %s without a private row', async outcome => {
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+      body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }),
+      owner: { kind: 'team' as const, teamId: 'team-a' }, access: outcome === 'artifact_access_forbidden' ? 'view' as const : 'admin' as const,
+      revision: { headerVersion: 2, bodyVersion: 3 } };
+    const owner = createProfileOperations({
+      readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),
+      artifactsById: () => new Map([[artifact.artifactId, artifact]]),
+      writeRecord: async () => { throw new Error('unexpected private record write'); },
+      deleteRecord: async () => { throw new Error('unexpected private record removal'); },
+      clearRememberedProfile: async () => {},
+      deleteArtifactProfile: async (artifactId: string, expectedRevision: typeof artifact.revision) => {
+        expect({ artifactId, expectedRevision }).toEqual({ artifactId: artifact.artifactId, expectedRevision: artifact.revision });
+        return outcome === 'deleted' ? { ok: true as const } : { ok: false as const, errorCode: outcome };
+      },
+    });
+    const input = { id: profile.id, artifactId: artifact.artifactId, expectedArtifactRevision: artifact.revision };
+    expect(await owner.remove(input)).toEqual(outcome === 'deleted'
+      ? { status: 'updated', id: profile.id, location: { kind: 'artifact', artifactId: artifact.artifactId } }
+      : outcome === 'version_mismatch' ? { status: 'conflict', id: profile.id, revision: -1 }
+        : { status: 'unavailable', reason: outcome });
+  });
+
   it('requires the separately captured Artifact revision before editing an Artifact-owned Profile body', async () => {
     const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,

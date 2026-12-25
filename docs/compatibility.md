@@ -9333,6 +9333,13 @@ server rejects the opt-in shape or lacks the route (HTTP 400 or 404), clients
 use the existing catalog reader. Inactive, absent and legacy rows still use
 that reader. Authentication and typed content failures remain visible.
 
+In unreleased 0.3, `launch_profiles.delete` accepts a Team-owned Preset's
+`id`, `artifactId`, and reviewed `expectedArtifactRevision` (header and body
+versions). Home applies the existing Artifact delete permission and revision
+check. Success identifies the deleted Artifact in `location`. The private-row
+request and result still use their numeric row revisions. Earlier 0.3 Action
+readers reject the Team request shape. No persistence format changes.
+
 In unreleased 0.3, Launch Profile rows and published Profile Artifacts store
 `preferredModelSelection` using the Session Start model selection schema.
 Existing V1 preferences remain valid. Profiles written with a V2 preference
