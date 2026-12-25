@@ -106,7 +106,8 @@ describe('managed Provider packaged runtime launch resolution', () => {
       try {
         const runtime = await writeRuntimeRoot({ runtimeRoot: root, recordRuntimeAsset: false });
         await rm(runtime.manifestPath);
-        await mkdir(join(root, 'src'), { recursive: true });
+        // The npm package and an installed version carry no source.
+        if (kind === 'different source root') await mkdir(join(root, 'src'), { recursive: true });
         await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
         const moduleRoot = kind === 'different source root' ? join(root, 'another-cli') : root;
         await expect(resolveManagedProviderRuntimeExecutable(MANAGED_RUNTIME_REF, {
