@@ -170,7 +170,12 @@ describe('ApiSessionClient live account settings convergence', () => {
             },
         }, 'plain-account-settings'));
 
-        await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()).toMatchObject({
+            settingsVersion: 1, settings: { codexBackendMode: 'appServer' },
+        }));
+        await vi.waitFor(() => expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull());
+        // No message waited for this change.
+        expect(wake).not.toHaveBeenCalled();
         expect(readStoredCredentialsMock).toHaveBeenCalled();
         expect(readCredentialsMock).not.toHaveBeenCalled();
     });
@@ -297,8 +302,14 @@ describe('ApiSessionClient live account settings convergence', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(readProtectedSessionSettings).toHaveBeenCalledWith(6, expect.any(AbortSignal));
             await expect(reconcile()).rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable', retryable: true });
-        } else await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('outcomeUnknown'));
-        expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.anything());
+            expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.anything());
+        } else {
+            // A choice that can't be reached holds no message: it goes out without one, never with the installation's.
+            await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('admitted'));
+            const settlements = sessionSocket.emitWithAck.mock.calls.filter(([event]) => event === 'session-pending-admission-settlement-v1');
+            expect(settlements).toEqual([[expect.anything(), expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit' }) })]]);
+            expect(JSON.stringify(settlements)).not.toContain('autonomousCheckIn');
+        }
         expect(reads.mock.calls.some(([url]) => String(url).includes('/account/settings'))).toBe(false);
         if (transport === 'observation') {
             refreshFailure = undefined;
@@ -660,8 +671,10 @@ describe('ApiSessionClient live account settings convergence', () => {
                 version: 2,
             },
         }, 'valid-account-settings'));
-        await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
-        expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull();
+        await vi.waitFor(() => expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull());
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ settingsVersion: 2 });
+        // No message waited for this change.
+        expect(wake).not.toHaveBeenCalled();
     });
 
     it.each(['ordinary', 'protected'] as const)('wakes Pending once when Settings convergence releases a blocked claim for %s Sessions', async (kind) => {

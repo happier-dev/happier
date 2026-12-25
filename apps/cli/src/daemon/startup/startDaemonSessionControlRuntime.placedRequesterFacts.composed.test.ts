@@ -39,7 +39,8 @@ vi.mock('socket.io-client', async (importOriginal) => {
   return { ...actual, io: (...args: Parameters<typeof actual.io>) =>
     boundary.io.getMockImplementation() ? boundary.io(...args) : actual.io(...args) };
 });
-vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({
+vi.mock('@/api/connection/createLoopbackReadinessProbe', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/connection/createLoopbackReadinessProbe')>(),
   createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
 }));
 // Only Home HTTP and the control listener are substituted. Signed requester
