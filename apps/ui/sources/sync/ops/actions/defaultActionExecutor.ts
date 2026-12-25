@@ -1769,18 +1769,15 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Null when this Session or its computers need no recap: then the computers exchange the Agent's own conversation. */
   const moveOwnSessionByRecap = async (account: LazyActionAccountContext, input: Readonly<{
     sessionId: string; targetMachineId: string; targetPath?: string; workspaceAction?: HandoffWorkspaceActionV1; requestId: string; signal?: AbortSignal;
+    opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>>;
   }>, context: ActionExecutorContext) => {
-    const { sessionId, targetMachineId, signal } = input;
+    const { sessionId, targetMachineId, signal, opened: { session: openedSession, target: openedTarget } } = input;
     const { serverId, accountLifetime } = account;
     const isForeignMachine = (machineId: string) => isUiAccountActionForeignMachine(account, machineId);
-    const readSession = async () => {
-      const { session, target } = await readAccountSessionControlTarget(account, sessionId, signal);
-      return { session, machineId: target?.machineId ?? null };
-    };
-    const opened = await readSession();
-    if (!isSessionAccessOwner(opened.session.access, opened.session.accessLevel)) return null;
+    const readSession = () => readAccountSessionControlTarget(account, sessionId, signal);
+    if (!isSessionAccessOwner(openedSession.access, openedSession.accessLevel)) return null;
     const { moveSessionByRecap } = await import('@/sync/domains/sessionHandoff/moveSessionByRecap');
-    return await moveSessionByRecap({ ...input, serverId, opened, readSession, isForeignMachine, settings: readAccountSettingsSnapshot(),
+    return await moveSessionByRecap({ ...input, serverId, opened: { session: openedSession, machineId: openedTarget?.machineId ?? null }, readSession, isForeignMachine, settings: readAccountSettingsSnapshot(),
       readDataKey: async () => {
         const { readSessionDataKeyForMove } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
         return await readSessionDataKeyForMove({ scope: accountLifetime.scope, sessionId, isCurrent: accountLifetime.isCurrent, signal });
@@ -4408,14 +4405,23 @@ function deferActionPort<T>(create: () => T): () => T {
       const tid = String(targetMachineId ?? '').trim();
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
-      const movedByRecap = accountContext && await moveOwnSessionByRecap(accountContext, { sessionId: sid, targetMachineId: tid,
-        targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {}).catch(error => {
-        if (!(error instanceof SessionSnapshotReadError)) throw error;
-        return { ok: false as const, errorCode: error.errorCode, errorMessage: error.errorCode };
-      });
-      if (movedByRecap) return movedByRecap;
+      let sourceMachineId: string | undefined;
+      if (accountContext) {
+        try {
+          const opened = await readAccountSessionControlTarget(accountContext, sid, signal);
+          // What this device kept of the Session may not name its computer; the Home's answer just now does.
+          sourceMachineId = opened.target?.machineId;
+          const movedByRecap = await moveOwnSessionByRecap(accountContext, { sessionId: sid, targetMachineId: tid, opened,
+            targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {});
+          if (movedByRecap) return movedByRecap;
+        } catch (error) {
+          if (!(error instanceof SessionSnapshotReadError)) throw error;
+          return { ok: false, errorCode: error.errorCode, errorMessage: error.errorCode };
+        }
+      }
       return await startSessionHandoffOp({
         sessionId: sid,
+        ...(sourceMachineId ? { sourceMachineId } : {}),
         targetMachineId: tid,
         ...(targetPath ? { targetPath } : {}),
         ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),

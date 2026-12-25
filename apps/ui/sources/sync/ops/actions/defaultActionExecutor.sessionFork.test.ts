@@ -83,6 +83,7 @@ const { getExistingSessionDraftProjection, resetSessionDraftRepositoryForTests, 
   await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { startSessionHandoff } = await import('@/sync/ops/sessionHandoffs');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
+const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 // These declarations are authored by the actual Agent plugins. The fixture does
@@ -205,6 +206,8 @@ describe('default Action executor Session lifecycle contracts', () => {
     connection = undefined;
     serverScopedRpcSocketPool.resetForTests();
     resetScopedMachineTransportCacheForTests();
+    // What it learned about this case's Home must not reach the next one.
+    await resetServerReachabilitySupervisors();
     await homes.reset();
     storage.setState(originalState, true);
     webLocks?.restore();
@@ -894,24 +897,23 @@ describe('default Action executor Session lifecycle contracts', () => {
     }));
   });
 
-  it('reaches the source daemon when the owner metadata projection is unavailable on this device', async () => {
+  it('reaches the source daemon the Home names when the owner metadata projection is unavailable on this device', async () => {
     installOwnerMetadataUnavailableSession();
     daemonAnswer = () => ({ handoffId: 'handoff_1', status: { handoffId: 'handoff_1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });
     const result = await executor().execute('session.handoff', { sessionId: 'sess_parent', targetMachineId: 'machine_2' }, context());
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.params).toMatchObject({ sessionId: 'sess_parent', targetMachineId: 'machine_2' });
-    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.params).not.toHaveProperty('sessionStorageMode');
+    const [request] = rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3);
+    expect(request?.method).toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+    expect(request?.params).toMatchObject({ sessionId: 'sess_parent', targetMachineId: 'machine_2' });
+    expect(request?.params).not.toHaveProperty('sessionStorageMode');
   });
 
-  it('reaches the source daemon through the direct handoff entry point when the owner metadata projection is unavailable', async () => {
+  it('refuses a handoff when no answer names the Machine of the Session', async () => {
     installOwnerMetadataUnavailableSession();
-    daemonAnswer = () => ({ handoffId: 'handoff_1', status: { handoffId: 'handoff_1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });
-    const result = await startSessionHandoff({ sessionId: 'sess_parent', targetMachineId: 'machine_2', serverId });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.params)
-      .toMatchObject({ sessionId: 'sess_parent', targetMachineId: 'machine_2', accountServerId: serverId });
-    expect(homes.requestsFor('/v1/machines/read-batch'))
-      .toContainEqual(expect.objectContaining({ serverId, input: expect.objectContaining({ machineIds: expect.arrayContaining(['machine_1']) }) }));
+    // A Project or host that looks right is no proof of the Session's own Machine.
+    expect(await startSessionHandoff({ sessionId: 'sess_parent', targetMachineId: 'machine_2', serverId }))
+      .toMatchObject({ ok: false, errorCode: 'machine_not_found' });
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toEqual([]);
   });
 
   it('starts handoff on the linked Claude machine when the owner view has no workspace path or top-level machine', async () => {
@@ -1075,7 +1077,7 @@ describe('default Action executor Session lifecycle contracts', () => {
         expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)[0]?.params).toMatchObject({ agentTarget: { kind: 'agent', identity }, resume: 'external_native_1' });
       } else {
         expect(result, evidence).toMatchObject({ ok: false,
-          errorCode: 'unsupported_action' });
+          errorCode: 'target_unavailable' });
         expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION)).toEqual([]);
         expect(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toEqual([]);
       }
