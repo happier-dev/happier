@@ -28,7 +28,7 @@ it.each([
   // Nobody typed these.
   { surface: 'cli', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
   { surface: 'agent', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
-] as const)('$surface: $step.id with a saved Ask for $savedAsk: $outcome', async ({ surface, step, savedAsk, outcome, authority = 'present_user' }) => {
+] as const)('$surface: $step.id with a saved Ask for $savedAsk: $outcome', async ({ surface, step, savedAsk, outcome, authority = 'present_user' as const }) => {
   const settings = ActionsSettingsV1Schema.parse({ v: 1,
     actions: savedAsk.length === 0 ? {} : { [step.id]: { approvalRequiredSurfaces: savedAsk } } });
   expect(await runPluginStep(surface, authority, step, settings)).toEqual([outcome]);

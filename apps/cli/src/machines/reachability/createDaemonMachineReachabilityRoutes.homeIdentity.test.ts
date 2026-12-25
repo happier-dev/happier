@@ -187,8 +187,8 @@ describe('daemon machine setup operation canonical Home identity projection', ()
         observer: {
           read: () => null,
           inspect: async () => ({
-            status: 'ready' as const,
             observation,
+            checkedAt: 1,
           }),
           dispose: () => {},
         },
@@ -359,7 +359,7 @@ describe('daemon machine setup operation canonical Home identity projection', ()
       homeIdentity: () => canonicalHomeId,
       observer: {
         read: () => observation,
-        inspect: async () => ({ status: 'ready' as const, observation }),
+        inspect: async () => ({ observation, checkedAt: 1 }),
         dispose: () => {},
       },
       captureMetadataPort: () => port,

@@ -83,7 +83,7 @@ it.skipIf(process.platform !== 'linux')('keeps daemon-written direct children pr
             cacheWatcher?.close();
             const { ToolTraceWriter } = await import('../../agent/tools/trace/toolTrace');
             new ToolTraceWriter({ filePath: trace }).record({ v: 2, ts: 1, direction: 'inbound',
-                sessionId: 'synthetic-session', protocol: 'acp', kind: 'tool-result', payload: { content: 'synthetic-private-content' } });
+                sessionId: 'synthetic-session', source: { protocol: 'acp', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }, kind: 'tool-result', payload: { content: 'synthetic-private-content' } });
         };
         const member = join(home, 'member');
         await mkdir(member, { mode: 0o700 });

@@ -224,7 +224,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
             if ('preparation' in frame) throw new Error('Unexpected preparation frame');
             const result = frame.mode === 'check'
                 ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });
+                : await machineSetup.applyMachineSetupEffectPlans({ ...frame, daemonUsername: frame.daemonUsername ?? undefined, backend });
             stdout = JSON.stringify({ type: 'result', result }) + '\n';
         } else if (command.includes('enroll-remote')) {
             const startedAt = Date.now();

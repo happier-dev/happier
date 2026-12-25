@@ -99,7 +99,8 @@ it.each([
         // The Machine receives a press as action.invoke and hands it to the plugin's registry.
         invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => {
             const lease = await fixture.controller.acquireRuntimeRegistry();
-            return { ...lease, registry: { ...lease.registry, targetActionInvocations: registry } };
+            return { ...lease, registry: { ...lease.registry,
+                targetActionInvocations: { ...lease.registry.targetActionInvocations, ...registry } } };
         } }),
         workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, triggers, runs: { execute: unexpected },
             definitions: createWorkflowDefinitionActions({ encodeListCursor: () => 'unused', assertDefinitionWriteAllowed: unexpected,

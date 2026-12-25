@@ -1,3 +1,4 @@
+import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { TeamCredentialShareRecordUnavailableError } from '@/providers/broker/teamCredentialShareAdmission';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
@@ -270,6 +271,12 @@ it('reconciles an admitted binding for a credentialless external connection on t
   } finally { await fixture.cleanup(); }
 });
 
+/** What the running Session was started with, before its Provider catalog became unreadable. */
+const runGatewayLaunchBinding = SessionProviderBindingMetadataV1Schema.parse({ v: 1,
+  connectionId: ProviderConnectionIdSchema.parse('run-gateway'), contributionKey: null, connectionRevision: 0,
+  protocol: 'openai-responses', materialization: 'spawnEnv', compatibilityFingerprint: 'launched', bindingSecurityFingerprint: 'launched',
+  displaySnapshot: { providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'named', connectionDisplayNameMode: 'custom' } });
+
 it('says a saved catalog this Machine cannot read yet may be tried again, not that the connection is gone', async () => {
   const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
   const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'worker', happyHomeDir: fixture.happyHomeDir,
@@ -283,6 +290,7 @@ it('says a saved catalog this Machine cannot read yet may be tried again, not th
     await expect(services.resolveBindingStatus({ machineId: 'worker', agentTargetKey: fixture.agentTargetKey,
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
         providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'model-a' } },
+      launchBinding: runGatewayLaunchBinding,
     })).resolves.toMatchObject({ status: 'incompatible', error: { code: 'provider_catalog_unavailable', action: 'retry' } });
   } finally { await fixture.cleanup(); }
 });
@@ -302,6 +310,7 @@ it('retains a remote model projection transport cause during binding reconciliat
     await expect(services.resolveBindingStatus({ machineId: 'worker', agentTargetKey: fixture.agentTargetKey,
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
         providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'model-a' } },
+      launchBinding: runGatewayLaunchBinding,
     })).resolves.toMatchObject({ status: 'incompatible', error: { code: 'provider_endpoint_unavailable', failureCause } });
   } finally { await fixture.cleanup(); }
 });
@@ -319,6 +328,7 @@ it('projects private native source tickets through the real source catalog and r
     expect(JSON.stringify(projected)).not.toContain('native-source-secret');
     if (projected.status !== 'success' || !projected.groups[0]?.rows[0]) throw new Error('Expected native source row');
     const row = projected.groups[0].rows[0];
+    if (!('providerConnectionId' in row.ref)) throw new Error('Expected a Provider connection row');
     const selectedRequest = { ...request, currentSelection: row.ref, application: row.application };
     const source = await services.prepareTeamCredentialNativeSource(selectedRequest);
     expect(source).toMatchObject({ ok: true, source: { providerTicket: row.nativeSource?.providerTicket } });
@@ -1141,13 +1151,13 @@ describe('runtime provider model-management composition', () => {
       ...firstDescriptor,
       definition: { ...firstDescriptor.definition, id: second.localId },
     }];
-    const providersByContributionKey = new Map([...registry.contributes.providersByContributionKey].map(([key, provider]) => {
+    const providersByContributionKey = new Map([...registry.contributes.providersByContributionKey].map(([key, provider]): [typeof key, typeof provider] => {
       const connectedAccountDeclarations = provider.connectedAccountDeclarations;
       const upstream = connectedAccountDeclarations?.connectedAccounts.find(declaration => declaration.service.localId === first.localId);
-      if (!connectedAccountDeclarations || !upstream) return [key, provider] as const;
+      if (!connectedAccountDeclarations || !upstream) return [key, provider];
       return [key, { ...provider, connectedAccountDeclarations: { ...connectedAccountDeclarations, connectedAccounts: [
         upstream, { ...upstream, service: second, purpose: 'other-upstream' },
-      ] } }] as const;
+      ] } }];
     }));
     const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
       featureGate: { isEnabled: () => true },

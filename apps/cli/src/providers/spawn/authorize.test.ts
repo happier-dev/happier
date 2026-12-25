@@ -1,3 +1,4 @@
+import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -297,8 +298,8 @@ describe('provider spawn authorization lifecycle', () => {
       initial: { ...initial, prepared, binding: { ...initial.binding, agentTargetKey: connection.agentTargetKey,
         endpoint: { ...initial.binding.endpoint, protocol: 'anthropic' }, runtimeCredentialTransport: apiKeyTransport } },
       resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: key } }),
-      materialize: async ({ binding }) => await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1, binding, prepared,
-        credential: { kind: 'apiKey', transport: apiKeyTransport, value: key } }),
+      materialize: async ({ binding }) => AgentProviderBindingMaterializationV1Schema.parse(await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1, binding, prepared,
+        credential: { kind: 'apiKey', transport: apiKeyTransport, value: key } })),
       materializationBaseDir: tmpdir(),
     });
     try {

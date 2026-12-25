@@ -37,6 +37,7 @@ describe('sessionMcpToolInventory lease projection cost contract', () => {
 
         const controller = createSessionMcpToolInventory({
             happierToolsEnabled: true,
+            hasAuthenticatedRuntime: true,
             pluginRuntimeRegistryLease: lease as never,
             actionSettingsProvider: {
                 getActionsSettings: () => ({ v: 1, actions: {} }),

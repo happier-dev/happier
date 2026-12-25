@@ -88,7 +88,7 @@ describe('native Setup reviewed child admission', () => {
         admittedMachineRole: 'manage', workflowActionOrigin: { runId: 'already-admitted-requester-run',
           requestId: 'admitted-setup', reviewedChild: child } } } });
       const executor = fixture.createExecutor(fixture.credentials);
-      const result = await invokeHostAdmittedSignedReviewedChildV1({ context, child: { ...child, input },
+      const result = await invokeHostAdmittedSignedReviewedChildV1({ context, child: { ...child, input: StrictJsonValueSchema.parse(input) },
         execute: (value, admitted) => executor.execute('machines.setup.apply', value, admitted) });
       // The native owner may reject this stale desired revision. It must get
       // that far without asking the custodian to reopen the requester's review.

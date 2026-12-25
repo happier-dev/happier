@@ -115,7 +115,8 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     if (linked.op !== 'link') throw new Error(`Expected linked skills, got ${JSON.stringify(linked)}`);
     const item = linked.items.find(entry => entry.summary.title === 'review');
     if (item?.payload.kind !== 'skill') throw new Error('Expected the linked skill');
-    const files = await fetchRegistry({ op: 'linkFiles', url, itemId: item.summary.itemId, version: item.summary.version, ref: item.payload.skill.ref });
+    const { ref } = item.payload.skill;
+    const files = await fetchRegistry({ op: 'linkFiles', url, itemId: item.summary.itemId, version: item.summary.version, ref });
     if (files.op !== 'files') throw new Error(`Expected skill files, got ${JSON.stringify(files)}`);
     expect(Buffer.from(files.files[0]!.contentBase64, 'base64').toString()).toContain('Review text');
     expect(signedIn()).toEqual([expected.ownerSignIn]);
@@ -187,9 +188,10 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     if (linked.op !== 'link') throw new Error(`Expected linked skills, got ${JSON.stringify(linked)}`);
     const item = linked.items.find(entry => entry.summary.title === 'review');
     if (item?.payload.kind !== 'skill' || !('skill' in item.payload)) throw new Error('Expected the linked skill');
+    const { ref } = item.payload.skill;
     relays = 0;
     const files = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'linkFiles', url, itemId: item.summary.itemId,
-      version: item.summary.version, ref: item.payload.skill.ref }));
+      version: item.summary.version, ref }));
     if (files.op !== 'files') throw new Error(`Expected skill files, got ${JSON.stringify(files)}`);
     expect(files.files).toHaveLength(2);
     expect(relays).toBe(1);

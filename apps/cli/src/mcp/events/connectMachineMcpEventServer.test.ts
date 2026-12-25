@@ -71,7 +71,7 @@ describe('Machine MCP event source custody', () => {
                     descriptors: server.toolsSnapshot.events.descriptors.filter(descriptor => withWebhook || !descriptor.delivery?.includes('webhook')),
                 } },
             }));
-            setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}),
+            setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings: accountSettingsParse({}),
                 mcpServerCatalog: { status: 'ready', authority: 'active', revision: configUpdatedAt, diagnostics: [],
                     catalog: McpServerCatalogV1Schema.parse({ v: 1, bindings: settings.bindings, servers }) },
             });

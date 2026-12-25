@@ -131,7 +131,7 @@ it('retains the exact one-time Apps across Preset Update while Capture saves onl
     return { ok: true, result: { invocations: selected.map(row => row.index), invocationDetails: selected, parentRevision: 1 } };
   };
   const runContext: RpcActionExecutorContext = { ...context, executionRunWorkflowRunId: runId,
-    actionCaller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' } } },
+    actionCaller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
     externalActionExecutionAuthorization: { v: 1, token: 'home-signed-setup', binding: {
       accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId, machineId,
       custodianAccountId: accountId, installationId, actionId: 'machines.setup.apply', requestId: 'setup-apply',

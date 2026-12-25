@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -763,7 +764,8 @@ describe('provider spawn authorization resolver', () => {
     const entered = new Promise<void>(resolve => { enter = resolve; });
     const held = new Promise<void>(resolve => { release = resolve; });
     const secretReads = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
-      const resourceIds: unknown = config?.params?.resourceIds;
+      const params: unknown = config?.params;
+      const resourceIds = isRecord(params) ? params.resourceIds : undefined;
       if (!Array.isArray(resourceIds) || !resourceIds.every(value => typeof value === 'string')) {
         throw new Error('Expected a finite selected Saved Secret material request');
       }
@@ -785,7 +787,10 @@ describe('provider spawn authorization resolver', () => {
       return { status: 200, data: { resources: resources.filter(row => selectedResourceIds.has(row.resourceId)) } };
     });
     const expectSelectedMaterialsAcquiredOnce = () => {
-      const requestedResourceIds = secretReads.mock.calls.flatMap(([, config]) => config?.params?.resourceIds ?? []);
+      const requestedResourceIds = secretReads.mock.calls.flatMap(([, config]) => {
+        const params: unknown = config?.params;
+        return isRecord(params) && Array.isArray(params.resourceIds) ? params.resourceIds : [];
+      });
       expect(requestedResourceIds.sort()).toEqual([
         resourceId,
         ...(companions ? ['provider-companion-key'] : []),
@@ -3375,7 +3380,7 @@ describe('provider spawn authorization resolver', () => {
   });
 
   it('refuses stale grants before adapter preparation or secret decryption', () => {
-    const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const }));
+    const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const, adapterBindingKey: 'unused' }));
     const settings = providerSettings();
     const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },

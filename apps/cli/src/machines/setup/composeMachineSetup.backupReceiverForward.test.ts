@@ -5,7 +5,7 @@ import { resolveWorkflowCombinedRunPlacementV1 } from '@happier-dev/protocol/act
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
@@ -152,7 +152,7 @@ describe('backup receiver Setup Apply forwarding', () => {
 
     const result = await invokeHostReviewedChildV1({
       parent: { actionId: 'deployments.backups.configure', input: fixture.rootInput },
-      child: { ...BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply, input: fixture.applyInput },
+      child: { ...BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply, input: StrictJsonValueSchema.parse(fixture.applyInput) },
       context: fixture.context,
       approvedBy: { accountId: fixture.accountId },
       admittedReview: { ...BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply, surface: 'ui' },

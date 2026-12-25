@@ -1029,7 +1029,7 @@ describe('Session Team credential Provider binding', () => {
       readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction }),
     });
     const binding = launch.options.teamCredentialBindings?.[0];
-    if (!binding) throw new Error('Expected the admitted Team model binding');
+    if (!binding || !('expectedResourceRevision' in binding)) throw new Error('Expected the admitted Team model binding');
     expect(binding.expectedResourceRevision).toBe(selectedModel.expectedResourceRevision);
 
     const opened = await openSessionTeamCredentialProviderBinding({

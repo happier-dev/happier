@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -790,10 +791,10 @@ describe('standalone MCP client Action admission', () => {
     let primaryServerId = portableHomeId;
     const dashboardInput = { surface: { serverId: configuration.activeServerId, accountId: 'viewer',
       owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'costs' } } };
-    const dashboardResult = getActionSpec('widgets.area.layout.select').outputSchema!.parse({
+    const dashboardResult = z.looseObject({}).parse(getActionSpec('widgets.area.layout.select').outputSchema!.parse({
       ...dashboardInput,
-    });
-    const workspaceOpened = getActionSpec('workspace.tabs.open').outputSchema!.parse({ ok: true });
+    }));
+    const workspaceOpened = z.looseObject({}).parse(getActionSpec('workspace.tabs.open').outputSchema!.parse({ ok: true }));
     // The Home HTTP service is a network boundary. Session parsing, Account
     // mode and daemon locality resolution use their real canonical owners.
     const home = createServer((request, response) => {

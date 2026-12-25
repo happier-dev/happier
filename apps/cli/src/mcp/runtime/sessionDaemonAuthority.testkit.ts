@@ -175,6 +175,7 @@ async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }:
     requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'control-token',
     agentRuntimeDaemonServices: { dispatch: async ({ context, operation }, subject) => {
       if (operation.kind === 'action.execute') {
+        if (!subject.signal) throw new Error('Expected the daemon request signal');
         return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation, subject.signal) } };
       }
       if (operation.kind === 'agent_start.policy.read') return readAgentStartPolicy();

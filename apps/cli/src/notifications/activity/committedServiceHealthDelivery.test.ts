@@ -65,7 +65,7 @@ function routeChatPluginActions(options: Readonly<{
     if (action.pluginId !== context.plugin.id || action.localId !== CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 || !deliver) {
       throw new Error(`Unexpected Action ${action.pluginId}/${action.localId}`);
     }
-    return deliver(input, { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution } });
+    return deliver(StrictJsonValueSchema.parse(input), { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution } });
   } };
 }
 

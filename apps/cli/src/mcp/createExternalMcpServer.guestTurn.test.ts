@@ -56,7 +56,7 @@ it.skipIf(!supportsSessionMcpLocalTransport())("a standalone MCP server that an 
     expect(await act()).toEqual({ acted: true, refused: false });
     // Another person's own Session: the turn is theirs, this computer's sign-in isn't.
     asker = 'account-guest';
-    session.ownAccountId = 'account-guest';
+    Object.assign(session, { ownAccountId: 'account-guest' });
     expect(await act()).toEqual({ acted: false, refused: true });
     // Outside a Session, for example in the person's own editor, nobody is asked.
     vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');

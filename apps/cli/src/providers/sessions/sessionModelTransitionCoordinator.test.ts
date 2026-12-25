@@ -829,8 +829,9 @@ describe('createSessionModelTransitionCoordinator', () => {
       // authorizer's binding projection, coordinator and input custody below it.
       authorizeProviderTarget: async request => {
         const target = authorized(request.selection, 'restart_session');
-        return { selection: request.selection, policy: 'restart_session',
-          model: target.sessionBindingMetadata!.model,
+        const model = target.sessionBindingMetadata?.model;
+        if (!model) throw new Error('Expected the authorized model');
+        return { selection: request.selection, policy: 'restart_session', model,
           sessionBindingMetadata: target.sessionBindingMetadata!, runtimeBindingBasis: target.runtimeBindingBasis! };
       },
     });
@@ -3213,7 +3214,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     harness.applyRuntime.mockResolvedValueOnce({ status: 'requires_restart' });
     const answer = (modelId: string) => { running = modelId; observe(modelId); };
     const send = async (selection: ProviderBoundModelRef) => await harness.coordinator.submit(selection, { source: 'prompt',
-      restartRuntime: { run: async () => { if (whileReopening) answer('vendor/first'); } },
+      restartRuntime: { required: false, run: async () => { if (whileReopening) answer('vendor/first'); } },
       runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } });
     try {
       expect(await send(native('default'))).toMatchObject({ ok: true });
@@ -4011,7 +4012,9 @@ describe('createSessionModelTransitionCoordinator', () => {
       },
       runtimeBindingBasis: basis,
     } satisfies AuthorizedSessionModelTransitionTarget;
-    const ref = { source: 'account_provider_connection', ...active } as const;
+    const ref = active.providerConnectionId === null
+      ? { source: 'native' as const, agentTargetKey: active.agentTargetKey, modelId: active.modelId }
+      : { source: 'account_provider_connection' as const, ...active, providerConnectionId: active.providerConnectionId };
     const harness = createHarness({
       initialTarget,
       readModelSelectionIntent: () => ({ v: 2, updatedAt: 1, ref }),
@@ -4076,6 +4079,7 @@ describe('createSessionModelTransitionCoordinator', () => {
         sessionBindingMetadata: metadata,
         runtimeBindingBasis: basis,
       } satisfies AuthorizedSessionModelTransitionTarget;
+      if (!metadata.model) throw new Error('Expected the launched model facts');
       const refreshedModel = { ...metadata.model, name: 'Updated model name' };
       const refreshedMetadata = { ...metadata, model: refreshedModel };
       let publisherCurrent = true;
