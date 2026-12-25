@@ -8,6 +8,8 @@ import { PromptLibraryRecordV1Schema } from '@happier-dev/protocol/prompts/libra
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { convertProfilePromptStackToRoleInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import type { SessionRolePromptContextV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
@@ -28,7 +30,7 @@ import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtim
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
 const serverId = 'context-home';
 const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'context-account' })).toString('base64url')}.signature`, encryption: null };
@@ -40,7 +42,7 @@ let sessionEntryIds: string[];
 let memoryEnabled: boolean;
 let documents: ReturnType<typeof storedDocument>[];
 let onArtifactRead: (() => void) | undefined;
-let beforeArtifactResponse: ((id: string) => Promise<void>) | undefined;
+let beforeArtifactResponse: ((id: string, requestedTogether: readonly string[]) => Promise<void>) | undefined;
 let afterArtifactResponse: ((id: string) => void) | undefined;
 let artifactReadAvailable: boolean;
 let unavailableArtifactId: string | null;
@@ -53,6 +55,7 @@ let projectRowRequests: string[];
 let catalogReadAvailable: boolean;
 let beforeCatalogResponse: (() => Promise<void>) | undefined;
 let selectedProfileId: string | null;
+let roleSelected: boolean;
 let automaticAssetsUnavailable: boolean;
 let notices: unknown[];
 let createSessionPromptPlanResolver: typeof import('./sessionPromptPlan').createSessionPromptPlanResolver;
@@ -108,6 +111,7 @@ beforeEach(async () => {
   catalogReadAvailable = false;
   beforeCatalogResponse = undefined;
   selectedProfileId = 'focused';
+  roleSelected = true;
   automaticAssetsUnavailable = false;
   notices = [];
   taskHome = await createTempDir('happier-project-context-plan-');
@@ -123,7 +127,7 @@ beforeEach(async () => {
     { key: workspaceKey, revision: 1, content: { t: 'plain', v: { key: workspaceKey, value: workspace } } },
     { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { promptStack: [entry('personal')] } } } },
   ];
-  const source = { id: 'source', revision: 2, name: 'Current Source', createdByAccountId: 'context-account', audience: [],
+  const source = { id: 'source', revision: 2, name: 'Current Source', createdByAccountId: 'context-account', owner: { kind: 'account', accountId: 'context-account' }, audience: [],
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' },
     get designBreakpoints() { return projectDesignVersion === undefined ? undefined : [1200, 390]; },
@@ -153,20 +157,21 @@ beforeEach(async () => {
     } else if (path === '/v1/artifacts/read' && request.method === 'POST') {
       let body = '';
       for await (const chunk of request) body += String(chunk);
-      const input = ArtifactReadHeadersBatchInputV1Schema.parse(JSON.parse(body));
+      const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(body));
       const items = await Promise.all(input.artifactIds.map(async artifactId => {
         onArtifactRead?.();
         response.once('finish', () => afterArtifactResponse?.(artifactId));
-        await beforeArtifactResponse?.(artifactId);
+        await beforeArtifactResponse?.(artifactId, input.artifactIds);
         if ((!artifactReadAvailable || artifactId === unavailableArtifactId) && !admitted) {
           return { artifactId, ok: false, error: 'artifact_access_unavailable', status: 500, retryable: true };
         }
         const stored = documents.find(document => document.id === artifactId);
         if (!stored) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+        if (!('projection' in input)) return { artifactId, ok: true, artifact: stored, recipientCensus: null };
         const { body: _body, ...artifact } = stored;
         return { artifactId, ok: true, artifact };
       }));
-      data = ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items });
+      data = ArtifactReadBatchHttpResponseV1Schema.parse('projection' in input ? { projection: input.projection, items } : { items });
     } else if (path === '/v1/artifacts') data = artifactListResponse(request.url ?? '/', documents);
     else if (path === `/v1/artifacts/design-system/revisions/${retainedDesign?.bodyVersion}` && retainedDesign && projectDesignReadable) {
       data = { bodyVersion: retainedDesign.bodyVersion, body: retainedDesign.body, createdAt: 1,
@@ -176,7 +181,7 @@ beforeEach(async () => {
       onArtifactRead?.();
       const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
       response.once('finish', () => afterArtifactResponse?.(id));
-      await beforeArtifactResponse?.(id);
+      await beforeArtifactResponse?.(id, [id]);
       data = id === 'design-system' && !projectDesignReadable ? undefined : documents.find(document => document.id === id);
       if (!data) { status = 404; data = { error: 'artifact_not_found' }; }
       if ((!artifactReadAvailable || id === unavailableArtifactId) && !admitted) { status = 503; data = { error: 'artifact_backend_unavailable' }; }
@@ -242,11 +247,11 @@ async function resolver(withAccount: boolean, withProject: boolean, worker = fal
     profileCatalog: { status: 'ready', authority: 'active', source: 'destination', diagnostics: [], referenceGuardRevision: 1,
       control: null, controlRevision: 'absent', records: [{ revision: 1, record: ProfileRecordV1Schema.parse({
         v: 1, id: 'focused', enabled: true, promptStack: [entry('profile')], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
           ...(profileTitleUpdates ? { codingPromptBehaviorOverrides: { sessionTitleUpdates: profileTitleUpdates } } : {}) } },
       }) }, { revision: 1, record: ProfileRecordV1Schema.parse({
         v: 1, id: 'worker-profile', enabled: true, promptStack: [entry('worker_profile')], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id: 'worker-profile', name: 'Worker', createdAt: 1, updatedAt: 1 } },
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'worker-profile', name: 'Worker', createdAt: 1, updatedAt: 1 } },
       }) }],
     },
   });
@@ -267,16 +272,22 @@ async function resolver(withAccount: boolean, withProject: boolean, worker = fal
     agentId: 'codex', machineId: 'context-machine', directory: withProject ? '/tmp/project' : '/tmp/unassociated', serverId, memoryRecallGuidanceEnabled: false,
     readNativeSessionId: () => 'native', daemonBridge: promptBridge,
     ...(operationContext ? { readOperationContext: () => operationContext } : {}),
-    resolveRoleContext: async () => ({ role: { roleId: 'context-role', name: 'Context role', instructions: 'CONTEXT_ROLE',
+    // A chosen Role brings the documents its Preset had before it was converted; without one the Preset's own apply.
+    resolveRoleContext: async () => !roleSelected ? null : ({ role: { roleId: 'context-role', name: 'Context role',
+      instructions: [
+        ...convertProfilePromptStackToRoleInstructionsV1(withAccount && selectedProfileId ? [entry(worker ? 'worker_profile' : 'profile')] : []),
+        ...roleInstructionsFromTextV1('CONTEXT_ROLE'),
+      ],
       engine: { agentTargetKey: 'agent:codex', modelId: 'test-model' }, runsAs: { kind: 'session' },
       workspaceWrites: 'allow', secondOpinion: 'off', enabled: true }, notes: 'CONTEXT_NOTES' } satisfies SessionRolePromptContextV1),
   });
 }
 
-it('prepares Account → Profile → current Source Project → Session before Role and Notes', async () => {
+it.each([true, false])('prepares Account → Profile → current Source Project → Session before Role and Notes (Role chosen: %s)', async chosen => {
+  roleSelected = chosen;
   const prepare = await resolver(true, true);
   const text = await prepare({ baseOverride: 'CONTEXT_BASE' });
-  const markers = ['BASE', 'ACCOUNT', 'PROFILE', 'SOURCE', 'SESSION', 'ROLE', 'NOTES'];
+  const markers = ['BASE', 'ACCOUNT', 'PROFILE', 'SOURCE', 'SESSION', ...(chosen ? ['ROLE', 'NOTES'] : [])];
   const positions = markers.map(marker => text.indexOf(`CONTEXT_${marker}`));
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((left, right) => left - right));
@@ -398,6 +409,7 @@ it('measures independent HTTP document admission without reusing a completed pro
 it.each([false, true])('reads independent prompt documents concurrently and joins them in authored order (retired: %s)', async retired => {
   const prepare = await resolver(true, true);
   const started: string[] = [];
+  const requests = new Map<string, readonly string[]>();
   const responseOrder: string[] = [];
   const bodies = new Map(['account', 'profile', 'source', 'session'].map(id => {
     let release!: () => void;
@@ -406,7 +418,7 @@ it.each([false, true])('reads independent prompt documents concurrently and join
     const finished = new Promise<void>(resolve => { finish = resolve; });
     return [id, { pending, release, finished, finish }] as const;
   }));
-  beforeArtifactResponse = async id => { started.push(id); await bodies.get(id)?.pending; };
+  beforeArtifactResponse = async (id, together) => { started.push(id); requests.set(id, together); await bodies.get(id)?.pending; };
   afterArtifactResponse = id => { responseOrder.push(id); bodies.get(id)?.finish(); };
   const work = prepare({ baseOverride: 'CONTEXT_BASE' });
   const outcome = work.then(value => ({ value }), error => ({ error: error as unknown }));
@@ -416,13 +428,17 @@ it.each([false, true])('reads independent prompt documents concurrently and join
       const account = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
       account.resetActiveAccountSettingsSnapshotForTests();
     }
+    // Documents read in one request are answered together; the requests are answered last-authored first.
+    const answers: string[] = [];
     for (const id of ['session', 'source', 'profile', 'account']) {
-      const body = bodies.get(id)!;
-      body.release();
-      await body.finished;
+      if (answers.includes(id)) continue;
+      const together = requests.get(id)!;
+      for (const member of together) bodies.get(member)!.release();
+      await bodies.get(id)!.finished;
+      answers.push(...together);
     }
     const result = await outcome;
-    expect(responseOrder).toEqual(['session', 'source', 'profile', 'account']);
+    expect(responseOrder).toEqual(answers);
     if (retired) {
       expect(result).toHaveProperty('error');
       expect(prepare.readStartupInstructions?.()).toBeNull();
@@ -628,8 +644,7 @@ it.each(['enabled', 'account-disabled', 'profile-disabled'] as const)(
   'keeps a captured preparation across unrelated Action policy writes but withdraws changed title guidance (%s)', async (titleBehavior) => {
   const account = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
   const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-  const rawSettings = titleBehavior === 'account-disabled'
-    ? { codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled' } } : {};
+  const rawSettings = { codingPromptBehaviorV1: { sessionTitleUpdates: titleBehavior === 'account-disabled' ? 'disabled' : 'initial' } };
   const profileTitleUpdates = titleBehavior === 'profile-disabled' ? 'disabled' : undefined;
   await resolver(true, false, false, undefined, true, rawSettings, profileTitleUpdates);
   const snapshot = account.getActiveAccountSettingsSnapshot();
@@ -967,7 +982,7 @@ it('measures the removed repeat catalog read against the real captured Account p
   expect(catalogReads - baselineCatalogReads).toBe(0);
 });
 
-it('prepares a worker from its selected Profile and Account/Project context without the lead Session layer', async () => {
+it('prepares a worker from its own Role documents and Account/Project context without the lead Session layer', async () => {
   const prepare = await resolver(true, true, true);
   const text = await prepare({ baseOverride: 'CONTEXT_BASE' });
   const positions = ['ACCOUNT', 'WORKER_PROFILE', 'SOURCE', 'ROLE', 'NOTES']
