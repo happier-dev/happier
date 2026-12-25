@@ -8336,8 +8336,9 @@ export function useSessionComposerController({
                         }
                         // G4 busy-send honesty: when the payload can't steer the active turn, ask the
                         // user (apply & steer / steer without applying / queue / interrupt) before any
-                        // composer state is touched. Explicit intents and the 'off' setting skip this.
-                        const nonSteerablePlan: NonSteerableSendPlan = nativeFeedback || resetStart || outboundDestination.kind === 'armedAgentContinuation'
+                        // composer state is touched. Explicit intents and the 'off' setting skip this, and so does a
+                        // message to a Run, which this Session's turn never delivers.
+                        const nonSteerablePlan: NonSteerableSendPlan = nativeFeedback || resetStart || executionRunRecipient || outboundDestination.kind === 'armedAgentContinuation'
                             || outboundDestination.kind === 'armedRouteContinuation'
                             ? { kind: 'proceed' as const }
                             : await resolveNonSteerableSendPlan({

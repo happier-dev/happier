@@ -2,7 +2,7 @@ import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/ac
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import {
@@ -1613,6 +1613,47 @@ describe('SessionView (direct sessions)', () => {
       expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success).length).toBe(patchesBefore);
       const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
       expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)?.permissionMode).toBe('default');
+    });
+
+    it.each(['Run', 'Session'] as const)('asks how to interrupt a busy Session only for its own message: %s', async (destination) => {
+      settingsState.current = {
+        ...settingsState.current,
+        sessionNonSteerableSendPrompt: 'on', sessionBusySteerSendPolicy: 'steer_immediately',
+        sessionPermissionModeApplyTiming: 'current_turn',
+      };
+      await seatMachineSendRelay();
+      if (destination === 'Run') writeCanonicalSessionDraft({ recipient: { kind: 'execution_run', runId: 'run-1' } });
+      const screen = await renderSessionViewAndSettle();
+      await act(async () => {
+        storage.getState().applySessions([{
+          ...storage.getState().sessions.s1,
+          active: true, activeAt: Date.now(), presence: 'online', thinking: true, thinkingAt: Date.now(),
+          permissionMode: 'read-only', permissionModeUpdatedAt: Date.now(),
+          metadata: { ...storage.getState().sessions.s1.metadata!, version: '999.0.0', permissionMode: 'default', permissionModeUpdatedAt: 1 },
+          agentState: { controlledByUser: false, capabilities: { inFlightSteer: true } },
+          agentStateVersion: storage.getState().sessions.s1.agentStateVersion + 1,
+        }]);
+        storage.getState().updateSessionPermissionMode('s1', 'read-only');
+        findAgentInput(screen).props.onChangeText('one more thing');
+      });
+      const { Modal } = await import('@/modal');
+      const ask = vi.spyOn(Modal, 'alertAsync').mockReturnValue(new Promise<void>(() => {}));
+      onTestFinished(() => ask.mockRestore());
+      // A question that waits for the person keeps the send open, so it is not awaited here.
+      await act(async () => { void findAgentInput(screen).props.onSend(); });
+      await settleDirectSessionView();
+      const { t } = await import('@/text');
+      const asked = ask.mock.calls.map(([title]) => title);
+      if (destination === 'Run') {
+        expect(asked).toEqual([]);
+        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/session.message.send'),
+          JSON.stringify(modalAlertSpy.mock.calls)).toHaveLength(1));
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor('/v1/actions/session.message.send')[0]!.input);
+        expect('input' in envelope ? envelope.input : null).toMatchObject({ message: 'one more thing', recipient: { kind: 'execution_run', runId: 'run-1' } });
+      } else {
+        expect(asked).toEqual([t('agentInput.nonSteerableSend.title')]);
+        expect(homes.requestsFor('/v1/actions/session.message.send')).toEqual([]);
+      }
     });
 
     it('dispatches an armed destination without presenting a source-runtime steer choice', async () => {
