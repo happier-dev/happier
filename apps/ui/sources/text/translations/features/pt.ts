@@ -16386,6 +16386,7 @@ const pt: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Corrigido em ${sha}`,
         retryReviewer: ({ name }) => `Tentar ${name} novamente`,
         chooseAnotherModel: 'Escolher outro modelo',
+        startAgain: 'Começar de novo',
         retryReviewerUnavailable: 'Esta revisão não pode tentar de novo só um revisor. Comece uma nova rodada com todos os revisores.',
         retryRoundDescription: 'Só este revisor lê o código de novo, numa nova rodada. Os resultados dos outros revisores ficam como estão.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} com ${runner}`,

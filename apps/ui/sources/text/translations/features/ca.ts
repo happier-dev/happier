@@ -16392,6 +16392,7 @@ const ca: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Corregit a ${sha}`,
         retryReviewer: ({ name }) => `Torna a provar ${name}`,
         chooseAnotherModel: 'Tria un altre model',
+        startAgain: 'Torna a començar',
         retryReviewerUnavailable: 'Aquesta revisió no pot tornar a provar un sol revisor. Comença una ronda nova amb tots els revisors.',
         retryRoundDescription: 'Només aquest revisor torna a llegir el codi, en una ronda nova. Els resultats dels altres revisors es mantenen.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} amb ${runner}`,

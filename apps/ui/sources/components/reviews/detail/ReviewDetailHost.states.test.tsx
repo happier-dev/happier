@@ -269,6 +269,24 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
+it.each([true, false])('offers Start again on a first round that never got a Run, when its comparison was kept: %s', async kept => {
+  const screen = await renderReview({ reviewId: `never-ran-${kept}`, state: 'failed', comments: [], round: { runs: [],
+    ...(kept ? { comparisonCapture: { target: { kind: 'machine', machineId: 'review-machine' },
+      input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source: { kind: 'workingTree' } } } } : {}) } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed')));
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:failed-start-again') !== null).toBe(kept));
+    if (!kept) return;
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('modal');
+    onTestFinished(() => show.mockRestore());
+    await screen.pressByTestIdAsync('review-detail:failed-start-again');
+    await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+      sessionId: null, workspace: { machineId: 'review-machine', cwd: '/repo' },
+      comparisonReview: expect.objectContaining({ cwd: '/repo', comparison: { kind: 'workingTree' } }) }) })));
+  } finally { await screen.unmount(); }
+});
+
 it('says how long ago the Review started in full words', async () => {
   const screen = await renderReview({ reviewId: 'started-ago', state: 'completed', comments: [],
     round: { startedAt: Date.now() - 5 * 60_000 - 5_000, finishedAt: Date.now() } });

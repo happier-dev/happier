@@ -1239,6 +1239,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       glanceAction={round?.state === 'failed' ? <View style={styles.failedActions}>
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}
+        {newRound.startAgain ? <TextLinkButton size="meta" testID="review-detail:failed-start-again"
+          label={t('reviewWalkthrough.detail.startAgain')} onPress={() => { void newRound.startAgain?.(); }} /> : null}
         <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
           scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
       </View> : null}

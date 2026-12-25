@@ -16428,6 +16428,7 @@ const fr: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Corrigé dans ${sha}`,
         retryReviewer: ({ name }) => `Relancer ${name}`,
         chooseAnotherModel: 'Choisir un autre modèle',
+        startAgain: 'Recommencer',
         retryReviewerUnavailable: 'Cette revue ne peut pas relancer un seul relecteur. Lancez plutôt une nouvelle manche avec tous les relecteurs.',
         retryRoundDescription: 'Seul ce relecteur relit le code, dans une nouvelle manche. Les résultats des autres relecteurs restent tels quels.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} avec ${runner}`,

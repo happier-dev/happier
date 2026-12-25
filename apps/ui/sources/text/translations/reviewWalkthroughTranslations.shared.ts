@@ -271,6 +271,7 @@ export type ReviewWalkthroughTranslations = {
         fixedIn: (params: Readonly<{ sha: string }>) => string;
         retryReviewer: (params: Readonly<{ name: string }>) => string;
         chooseAnotherModel: string;
+        startAgain: string;
         retryReviewerUnavailable: string;
         retryRoundDescription: string;
         reviewerEngineOnRunner: (params: Readonly<{ engine: string; runner: string }>) => string;
@@ -619,6 +620,7 @@ export const en: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Fixed in ${sha}`,
         retryReviewer: ({ name }) => `Retry ${name}`,
         chooseAnotherModel: 'Choose another model',
+        startAgain: 'Start again',
         retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
         retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} on ${runner}`,

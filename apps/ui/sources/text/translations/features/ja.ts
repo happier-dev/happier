@@ -16345,6 +16345,7 @@ const ja: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `${sha} で修正`,
         retryReviewer: ({ name }) => `${name} を再試行`,
         chooseAnotherModel: '別のモデルを選ぶ',
+        startAgain: 'もう一度始める',
         retryReviewerUnavailable: 'このレビューでは 1 人のレビュアーだけを再試行できません。全レビュアーで新しいラウンドを開始してください。',
         retryRoundDescription: 'このレビュアーだけが新しいラウンドでコードを読み直します。他のレビュアーの結果はそのままです。',
         reviewerEngineOnRunner: ({ engine, runner }) => `${runner} で ${engine}`,

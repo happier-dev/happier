@@ -20,6 +20,8 @@ export type ReviewInputSelectionRequest = Readonly<{
     serverId: string;
     workspace?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
     draft: Readonly<Record<string, unknown>>;
+    /** The Review reads exactly this comparison; there is no Changes choice. */
+    comparisonReview?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['comparisonReview'];
     capturedSubjectLabel?: string | undefined;
     /** Omitting a projection starts the authored Review; projections return input without invoking it. */
     projection?: ReviewInputSelectionProjection;
@@ -42,6 +44,7 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
             intent="review" initialActionInput={initialActionInput} capturedSubjectLabel={props.capturedSubjectLabel}
+            comparisonReview={props.comparisonReview}
             reviewSelectionProjection={props.projection} selectionIsCurrent={props.isCurrent} onLaunchSelection={onResolve}
             onStartAccepted={cancel} onRunStarted={cancel} sheet={sheet} />
     </View>;

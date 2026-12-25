@@ -16400,6 +16400,7 @@ const it: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Corretto in ${sha}`,
         retryReviewer: ({ name }) => `Riprova ${name}`,
         chooseAnotherModel: 'Scegli un altro modello',
+        startAgain: 'Ricomincia',
         retryReviewerUnavailable: 'Questa revisione non può riprovare un solo revisore. Avvia invece un nuovo round con tutti i revisori.',
         retryRoundDescription: 'Solo questo revisore rilegge il codice, in un nuovo round. I risultati degli altri revisori restano invariati.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} con ${runner}`,

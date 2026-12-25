@@ -16393,6 +16393,7 @@ const de: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Behoben in ${sha}`,
         retryReviewer: ({ name }) => `${name} erneut versuchen`,
         chooseAnotherModel: 'Anderes Modell wählen',
+        startAgain: 'Neu starten',
         retryReviewerUnavailable: 'Diese Überprüfung kann keinen einzelnen Prüfer wiederholen. Starte stattdessen eine neue Runde mit allen Prüfern.',
         retryRoundDescription: 'Nur dieser Prüfer liest den Code in einer neuen Runde noch einmal. Die Ergebnisse der anderen Prüfer bleiben bestehen.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} mit ${runner}`,

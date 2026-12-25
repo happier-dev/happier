@@ -16435,6 +16435,7 @@ const ru: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Исправлено в ${sha}`,
         retryReviewer: ({ name }) => `Повторить ${name}`,
         chooseAnotherModel: 'Выбрать другую модель',
+        startAgain: 'Начать снова',
         retryReviewerUnavailable: 'В этой проверке нельзя повторить одного рецензента. Начните новый раунд со всеми рецензентами.',
         retryRoundDescription: 'Только этот рецензент заново читает код в новом раунде. Результаты остальных рецензентов остаются прежними.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} на ${runner}`,

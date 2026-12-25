@@ -110,6 +110,34 @@ it('goes on from the last Run when the latest round never got one', async () => 
 });
 
 it.each([
+  { source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } }, named: '#7' },
+  { source: { kind: 'branch', base: 'main', head: 'start-again-head' }, named: 'start-again-head' },
+] as const)('opens the start form for the same comparison when no round ever got a Run ($source.kind)', async ({ source, named }) => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  const refused: ReviewArtifactV1 = { ...review, rounds: [{ ordinal: 1, state: 'failed', startedAt: 1, finishedAt: 2,
+    reviewerIds: ['step-1-reviewer-1'], runs: [], comparisonCapture: { target: { kind: 'machine', machineId: 'selected-machine' },
+      input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source } } }] };
+  function StartAgain({ record }: Readonly<{ record: ReviewArtifactV1 }>) {
+    const { available, startAgain } = useReviewNewRound({ scope, record, canEdit: true, people });
+    return <ModalProvider><Pressable testID="start-again" disabled={!startAgain || available}
+      onPress={() => { void startAgain?.(); }} /></ModalProvider>;
+  }
+  const screen = await renderScreen(<StartAgain record={refused} />);
+  try {
+    await screen.pressByTestIdAsync('start-again');
+    await vi.waitFor(() => expect(screen.findByTestId('review-execution-run-launch-selection')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(named));
+  } finally { await screen.unmount(); }
+  // A round that did run repeats through New round instead.
+  const ran = await renderScreen(<StartAgain record={{ ...refused, rounds: [{ ...refused.rounds[0]!, runs: review.rounds[0]!.runs }] }} />);
+  try { expect(ran.findHostByTestId('start-again')?.props.disabled).toBe(true); } finally { await ran.unmount(); }
+});
+
+it.each([
   { number: 7, ahead: 1, said: "1 commit isn’t pushed yet, so this round won’t see it." },
   { number: 7, ahead: 0, said: null },
   // An Agent repaired the folder and committed nothing.

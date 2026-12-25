@@ -16425,6 +16425,7 @@ const pl: ReviewWalkthroughTranslations = {
         fixedIn: ({ sha }) => `Poprawiono w ${sha}`,
         retryReviewer: ({ name }) => `Ponów ${name}`,
         chooseAnotherModel: 'Wybierz inny model',
+        startAgain: 'Zacznij ponownie',
         retryReviewerUnavailable: 'Tej recenzji nie da się ponowić dla jednego recenzenta. Zacznij nową rundę ze wszystkimi recenzentami.',
         retryRoundDescription: 'Tylko ten recenzent czyta kod ponownie, w nowej rundzie. Wyniki pozostałych recenzentów pozostają bez zmian.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} na ${runner}`,

@@ -5,10 +5,12 @@ import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
+import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import { resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
 import { reviewRosterOf, type ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
@@ -136,6 +138,23 @@ export function useReviewNewRound(input: Readonly<{
             onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),
             retriedEveryone: previous.reviewerIds.every(id => reviewers.some(reviewer => reviewer.reviewerId === id)) } });
     }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
+    // A Review whose rounds never got a Run has nothing to repeat: it starts again in the start form, which captures
+    // the same comparison anew and says itself when that is no longer possible.
+    const neverRan = previous?.state === 'failed' && !personOnly && !runs ? previous.comparisonCapture : undefined;
+    const comparisonAgain = neverRan ? scmReviewComparisonOfSource(neverRan.input.source) : null;
+    const startAgain = async () => {
+        const lifetime = execution.binding;
+        if (!neverRan || !comparisonAgain || !lifetime) return;
+        const { presentReviewExecutionRunLaunchSelection } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+        if (!lifetime.isCurrent()) return;
+        const { sessionId, cwd } = neverRan.input;
+        const modal = presentReviewExecutionRunLaunchSelection({ sessionId: sessionId ?? null, serverId: lifetime.scope.serverId,
+            ...(sessionId ? {} : { workspace: { machineId: neverRan.target.machineId, cwd } }), draft: {}, isCurrent: lifetime.isCurrent,
+            comparisonReview: { cwd, comparison: comparisonAgain, scopeLabel: resolveFilesComparisonLabel(comparisonAgain, null),
+                defaultWalkthrough: Boolean(sessionId) } });
+        const retirement = lifetime.onRetire(modal.close);
+        void modal.result.finally(() => retirement.dispose());
+    };
     const baselineHead = previous?.state === 'completed' || previous?.state === 'partial' ? previous.reviewedHead : undefined;
     const outcome = activeStart?.outcome;
     const startingRunId = outcome && 'runId' in outcome ? outcome.runId : null;
@@ -149,6 +168,7 @@ export function useReviewNewRound(input: Readonly<{
         startFailure: outcome && 'failedRunId' in outcome && previous
             ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,
         retry: retryAvailable ? retry : null,
+        startAgain: comparisonAgain && execution.ready ? startAgain : null,
         // The dialog where a stopped reviewer gets another Agent or model: its own retry, or a directly started Run's New round.
         changeEngine: retryAvailable ? retry
             : available && native ? () => open() : null, approval: execution.approval };
