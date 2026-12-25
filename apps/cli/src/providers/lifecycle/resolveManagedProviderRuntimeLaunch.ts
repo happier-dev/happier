@@ -18,6 +18,7 @@ import { projectPathFromModuleUrl } from '@/projectPath';
 import {
   resolveCliRuntimeAssetPath,
 } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+import { readNpmInstalledCliBuildId } from '@/packagedRuntime/npmInstalledCliBuild';
 import { isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 export type PackagedRuntimeBinaryExecutableRef = Extract<
   ManagedExecutableRef,
@@ -91,6 +92,11 @@ async function resolveRetainedRunnerRuntimeRoot(
   if (identity.startsWith('version:')) {
     const versionId = identity.slice('version:'.length);
     if (!versionId) return null;
+    const installedRoot = (
+      dependencies.resolveRuntimeRootFromModuleUrl
+      ?? projectPathFromModuleUrl
+    )(dependencies.runtimeModuleUrl ?? import.meta.url);
+    if (readNpmInstalledCliBuildId(installedRoot) === versionId) return installedRoot;
     const releaseChannel = await (
       dependencies.resolveReleaseChannel
       ?? resolveManagedCliReleaseChannel

@@ -5,6 +5,7 @@ import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firs
 
 import type { HappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
 import { buildHappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
+import { readNpmInstalledCliBuildId } from '../../packagedRuntime/npmInstalledCliBuild';
 import { normalizeProcessCommandPathValue } from '../../subprocess/processCommandPathMatch';
 import { isAgentIsolationMemberCliRuntimeRoot, resolveAgentIsolationMemberCliVersionRoot } from '../agentIsolation/memberCliRuntime';
 import type { TrackedSession } from '../types';
@@ -154,7 +155,8 @@ function resolveEntrypointPathIdentity(
     };
   }
 
-  const version = resolveVersion(normalized);
+  const root = resolveRuntimeRoot(normalized);
+  const version = resolveVersion(normalized) ?? (root ? readNpmInstalledCliBuildId(root) : null);
   if (version) {
     return {
       status: 'known',
@@ -164,7 +166,6 @@ function resolveEntrypointPathIdentity(
     };
   }
 
-  const root = resolveRuntimeRoot(normalized);
   if (!root) return unknownIdentity('entrypoint_not_found');
   return {
     status: 'known',

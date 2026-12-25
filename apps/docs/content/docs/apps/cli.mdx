@@ -49,7 +49,7 @@ How you update depends on how you installed the CLI:
 
 - **Installer install**: run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self check` / `self update` (or rerun the matching installer endpoint). Installer installs keep the full CLI payload under `~/.happier/cli/current` and refresh the selected command shim for you.
 - Stable is `~/.happier/cli/current`; preview and dev use `~/.happier/cli-preview/current` and `~/.happier/cli-dev/current`.
-- **npm install**: `npm install -g @happier-dev/cli@latest` for stable. Use the dev installer for current dev builds.
+- **npm install**: `npm install -g @happier-dev/cli@latest` for stable. Use the dev installer for current dev builds. npm replaces the old version, so restart any Session that was running during the update.
 
 For installer-managed installs, the default `happier` command can follow a selected release channel:
 

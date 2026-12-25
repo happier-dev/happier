@@ -13,6 +13,7 @@ import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRin
 import type { BundledPackagedRuntimeCustodyV1 } from '@happier-dev/protocol';
 import { resolveAgentIsolationMemberCliVersionRoot } from '@/daemon/agentIsolation/memberCliRuntime';
 export { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
+import { readNpmInstalledCliBuildId } from './npmInstalledCliBuild';
 import {
   resolveAuthoritativeRuntimeAuthority,
   type AuthoritativePackagedRuntimeProjectRoot,
@@ -157,6 +158,22 @@ export function resolveAuthoritativePackagedRuntimeCustody(
     return Object.freeze({
       root: identity.root,
       packagedRuntime: Object.freeze({ kind: 'cli_version_root', versionRootId: identity.versionRootId }),
+      provenance: authority.provenance,
+    });
+  }
+  // Whoever installs with npm chose that package, so the build it carries is its version.
+  const npmBuildId = readNpmInstalledCliBuildId(authority.runtimeRoot);
+  if (npmBuildId !== null) {
+    if (retainedVersionRootId !== undefined && retainedVersionRootId !== npmBuildId) {
+      throw new FirstPartyVersionRootIdentityError(
+        'FIRST_PARTY_VERSION_ROOT_UNAVAILABLE',
+        authority.runtimeRoot,
+        'Happier was updated with npm while this Session was running. Restart the Session to use the new version.',
+      );
+    }
+    return Object.freeze({
+      root: realpathSync(authority.runtimeRoot),
+      packagedRuntime: Object.freeze({ kind: 'cli_version_root', versionRootId: npmBuildId }),
       provenance: authority.provenance,
     });
   }

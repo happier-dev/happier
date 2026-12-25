@@ -155,6 +155,26 @@ describe('managed Provider packaged runtime launch resolution', () => {
     }
   });
 
+  it('uses the npm install itself while it still carries the retained build', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-npm-runtime-'));
+    const packageRoot = join(root, 'lib', 'node_modules', '@happier-dev', 'cli');
+    try {
+      const installed = await writeRuntimeRoot({ runtimeRoot: packageRoot });
+      const { fingerprint } = JSON.parse(await readFile(installed.manifestPath, 'utf8')) as { fingerprint: string };
+      const resolve = (identity: string) => resolveManagedProviderRuntimeExecutable(MANAGED_RUNTIME_REF, {
+        platform: 'linux',
+        retainedRunnerRuntimeIdentity: identity,
+        runtimeModuleUrl: pathToFileURL(join(packageRoot, 'package-dist', 'managed-runtime.mjs')).href,
+        resolveReleaseChannel: async () => ({ ringId: 'stable' as const }),
+        resolveVersionInstallPath: () => join(root, 'missing'),
+      });
+      await expect(resolve(`version:${fingerprint}`)).resolves.toBe(await realpath(installed.executablePath));
+      await expect(resolve('version:0123456789abcdef')).resolves.toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('resolves and verifies the exact retained snapshot root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-retained-snapshot-'));
     const snapshotRoot = join(root, '.runner-snapshots', 'snapshot-a');

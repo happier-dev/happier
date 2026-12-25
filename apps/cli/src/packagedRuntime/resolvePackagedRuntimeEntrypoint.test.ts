@@ -448,6 +448,31 @@ describe('resolvePackagedRuntimeEntrypoint', () => {
         });
     });
 
+    it('identifies an npm install by the build it carries, and says when npm replaced a running one', () => {
+        const prefix = mkdtempSync(join(tmpdir(), 'happier-npm-install-'));
+        const packageRoot = join(prefix, 'lib', 'node_modules', '@happier-dev', 'cli');
+        const params = {
+            moduleUrl: pathToFileURL(join(packageRoot, 'package-dist', 'chunk.js')).href,
+            currentExecPath: '/usr/local/bin/node',
+            argv: ['/usr/local/bin/node', join(packageRoot, 'package-dist', 'index.mjs')],
+            processEnv: { HAPPIER_HOME_DIR: join(prefix, 'home') },
+        };
+        try {
+            mkdirSync(join(packageRoot, 'package-dist'), { recursive: true });
+            expect(() => resolveAuthoritativePackagedRuntimeCustody(params)).toThrow(FirstPartyVersionRootIdentityError);
+            writeFileSync(join(packageRoot, 'package-dist', '.build-manifest.json'), JSON.stringify({ fingerprint: 'a0f6b624c2d62dcb' }));
+            expect(resolveAuthoritativePackagedRuntimeCustody(params)).toEqual({
+                root: realpathSync(packageRoot),
+                packagedRuntime: { kind: 'cli_version_root', versionRootId: 'a0f6b624c2d62dcb' },
+                provenance: 'packaged-module',
+            });
+            expect(() => resolveAuthoritativePackagedRuntimeCustody({ ...params, retainedVersionRootId: '0123456789abcdef' }))
+                .toThrow(expect.objectContaining({ code: 'FIRST_PARTY_VERSION_ROOT_UNAVAILABLE' }));
+        } finally {
+            rmSync(prefix, { recursive: true, force: true });
+        }
+    });
+
     it('classifies an exact package-dist module as packaged authority', () => {
         expect(resolveAuthoritativePackagedRuntimeProjectRoot({
             moduleUrl: 'file:///runtime/current/package-dist/chunk.js',
