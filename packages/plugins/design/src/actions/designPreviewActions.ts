@@ -1,6 +1,7 @@
 import {
     CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
-    DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, type CloudDesignPreviewDestinationV1,
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, readDesignPreviewPhotoDeliveryV1,
+    type CloudDesignPreviewDestinationV1,
 } from '@happier-dev/plugin-sdk/resources';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -102,7 +103,7 @@ export const designPreviewActions = {
         }, { invokingUi: true }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, { key: 'plugins.design.actions.preview.publish', fallback: 'Publish Design preview' }, publishInput, true, async (input, context) => {
-            const { existingPreviewRef, cloudDestination, cloudShareId, unsplashPhotoDelivery = 'embedded' } = input;
+            const { existingPreviewRef, cloudDestination, cloudShareId } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();
             const { signal } = context;
@@ -140,6 +141,8 @@ export const designPreviewActions = {
             const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
             // The Work version this freezes, so the owner can tell how far the Work has moved on since.
             const sourceVersion = 'artifact' in basis ? basis.artifact.revision.bodyVersion : undefined;
+            const unsplashPhotoDelivery = input.unsplashPhotoDelivery
+                ?? (preview && readDesignPreviewPhotoDeliveryV1(preview.artifact.header)) ?? 'embedded';
             const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };

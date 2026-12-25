@@ -195,7 +195,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     } };
 }
 
-it('freezes the chosen photo delivery on publish and resets to embedded on refresh unless selected again', async () => {
+it('keeps the photo delivery on an untouched refresh and switches to embedded on the same preview', async () => {
     const { kit, created } = await setup({ packaged: true });
     const caller = { accountScope, surface: 'ui' } as const;
     const publish = (input: JsonValue) => kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, caller);
@@ -209,7 +209,10 @@ it('freezes the chosen photo delivery on publish and resets to embedded on refre
     expect(created.size).toBe(1);
     expect(decodeDesignPackageV1(created.get(existingId)!.body as Uint8Array).assets.has(image.assetId)).toBe(true);
 
-    await publish({ existingPreviewRef });
+    await expect(publish({ existingPreviewRef })).resolves.toMatchObject({ ref: existingPreviewRef });
+    expect(created.get(existingId)?.header).toHaveProperty('unsplashPhotoDelivery', 'linked_unsplash');
+
+    await expect(publish({ existingPreviewRef, unsplashPhotoDelivery: 'embedded' })).resolves.toMatchObject({ ref: existingPreviewRef });
     expect(created.get(existingId)?.header).toHaveProperty('unsplashPhotoDelivery', 'embedded');
     expect(created.size).toBe(1);
 });
