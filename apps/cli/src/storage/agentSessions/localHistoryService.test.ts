@@ -68,6 +68,35 @@ describe('Local History native keep', () => {
         }
     });
 
+    it('counts as leaving soon what that filter lists, with nothing kept', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const now = 100 * dayMs;
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
+            async listMetadata() {
+                return [{ remoteSessionId: 'old', updatedAtMs: now - 29 * dayMs }, { remoteSessionId: 'older', updatedAtMs: now - 28 * dayMs },
+                    { remoteSessionId: 'recent', updatedAtMs: now - 2 * dayMs }];
+            },
+            async describe(candidates) {
+                return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, paths: null, mtimeMs: null, sizeBytes: 1, subagentTranscripts: 0 }));
+            },
+            retention: { async read() {
+                return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true };
+            } },
+        };
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory, now: () => now, discover: async () => [source], publishKeptDueAtMs() {},
+        });
+        try {
+            const listed = await service.list({ leavingSoon: true });
+            expect(listed).toMatchObject({ totalCount: 2, rows: [{ kept: false }, { kept: false }] });
+            await expect(service.status({ includeTotals: true })).resolves.toMatchObject({ leavingSoonCount: listed.totalCount });
+        } finally {
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it.each(['census', 'retention', 'description'] as const)('returns healthy sessions and a typed source row when another Agent refuses %s', async refusal => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         let online = false;

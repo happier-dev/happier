@@ -5,6 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { KEEP_OR_LET_GO_CHROME, KeepOrLetGoAllSet, KeepOrLetGoFrame, KeepOrLetGoPreviewLine } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
 import { KeepStack, type KeepStackItem } from '@/components/sessions/keepOrLetGo/KeepStack';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { MachineStorageResult } from '@/sync/domains/machines/storage/machineRpc';
@@ -138,17 +140,11 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         const choice = readNeverRetentionChoice(source?.retention ?? null);
         if (!source || !choice) return null;
         const label = t('machineStorage.localHistory.keepNever');
-        const { label: sourceLabel, source: sourceRef } = source;
-        const { neverDays } = choice;
+        const { source: sourceRef } = source;
 
         async function setNever() {
             setSavingRetention(true);
             try {
-                const controller = lifetime.current ??= new AbortController();
-                const accepted = await Modal.confirm(label, describeNeverRetention(sourceLabel, neverDays), {
-                    confirmText: label, signal: controller.signal,
-                });
-                if (!accepted || controller.signal.aborted) return;
                 const result = await writeChange(() => props.target.setNever(sourceRef), () => true);
                 if (!result.ok) {
                     Modal.alert(t('machineStorage.localHistory.changeFailed'), localHistoryFailureMessage(result));
@@ -162,6 +158,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         }
 
         return <View style={styles.retentionFooter}>
+            <Text style={styles.retentionNote}>{describeNeverRetention(source.label, choice.neverDays)}</Text>
             <TextLinkButton label={label} size="meta" testID="local-history-keep-never" disabled={savingRetention}
                 onPress={() => fireAndForget(setNever(), { tag: 'LocalHistoryKeepSheet.setNever' })} />
         </View>;
@@ -181,9 +178,10 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     );
 }
 
-const styles = StyleSheet.create({
-    retentionFooter: { alignItems: 'flex-end' },
-});
+const styles = StyleSheet.create((theme) => ({
+    retentionFooter: { alignItems: 'flex-end', gap: 4 },
+    retentionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary, textAlign: 'right' },
+}));
 
 function LocalHistoryKeepTail(props: Readonly<{ id: string; read: (id: string) => Promise<string | null> | null }>) {
     const [text, setText] = React.useState<string | null>(null);

@@ -130,4 +130,35 @@ describe('local history inventory', () => {
         expect(walks).toBe(2);
         openAgain();
     });
+
+    it('finds a session by the title and project the page shows, reading each log\'s details once per open view', async () => {
+        const hydrated: string[] = [];
+        const ids = ['first', 'second'];
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+            async listMetadata() { return ids.map(remoteSessionId => ({ remoteSessionId, updatedAtMs: 100 })); },
+            async describe(candidates) {
+                return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, sizeBytes: 1,
+                    subagentTranscripts: 0, paths: [`/fixture/${remoteSessionId}.jsonl`], mtimeMs: 100 }));
+            },
+            async hydrate(candidates) {
+                hydrated.push(...candidates.map(({ remoteSessionId }) => remoteSessionId));
+                return candidates.map(candidate => ({ ...candidate,
+                    title: `Title for ${candidate.remoteSessionId}`, cwd: `/work/${candidate.remoteSessionId}` }));
+            },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
+        const release = inventory.retainView();
+        const [shown] = (await inventory.list({ source: source.key })).rows;
+        hydrated.length = 0;
+        await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
+            rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
+        expect(hydrated.slice(0, ids.length)).toEqual(ids);
+        hydrated.length = 0;
+        await expect(inventory.list({ project: '/work/second' })).resolves.toMatchObject({
+            rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
+        // Only the row the page shows is read afresh.
+        expect(hydrated).toEqual(['second']);
+        release();
+    });
 });

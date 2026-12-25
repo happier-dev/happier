@@ -724,12 +724,14 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const onClose = vi.fn();
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={onClose} />);
-        modal.current!.spies.confirm.mockResolvedValueOnce(true);
+        expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.neverDescription', {
+            label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }) }));
         await sheet.pressByTestIdAsync('local-history-keep-never');
         await vi.waitFor(() => {
             expect(onClose).toHaveBeenCalledOnce();
             expect(screen.findByTestId('local-history-due-review')).toBeNull();
         });
+        expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
         expect(screen.findByTestId('local-history-retention-claude-claudeConfig::work-period.trigger')).not.toBeNull();
     });
 

@@ -95,6 +95,22 @@ export function localHistoryEntryKey({ source, candidate }: InventoryEntry): str
     return keptSessionKey({ ...source.key, remoteSessionId: candidate.remoteSessionId });
 }
 
+/** The kept record, unless the log changed after it was kept. */
+function currentKeep(candidate: IndexedExternalSessionCandidate, record: KeptSession | undefined): KeptSession | undefined {
+    return record && (record.touchedMtimeMs === null
+        ? candidate.updatedAtMs <= record.keptMs : Math.floor(record.touchedMtimeMs) === candidate.updatedAtMs)
+        ? record : undefined;
+}
+
+/** One rule for the "Leaving soon" filter and its count. */
+export function readLeavesSoon(
+    entry: InventoryEntry, record: KeptSession | undefined, readLeavesAt: ReadLeavesAt | undefined, beforeMs: number,
+) {
+    const kept = currentKeep(entry.candidate, record);
+    const dueAt = readLeavesAt?.(entry.candidate.updatedAtMs, kept) ?? null;
+    return { activity: kept?.activityMs ?? entry.candidate.updatedAtMs, dueAt, soon: dueAt !== null && dueAt <= beforeMs };
+}
+
 export function candidateLocator(candidate: IndexedExternalSessionCandidate): CandidateLocator {
     return {
         remoteSessionId: candidate.remoteSessionId,
@@ -142,6 +158,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
 }>) {
     let viewCount = 0;
     let snapshot: { task: Promise<InventorySnapshot>; abort: AbortController; pendingReads: number } | undefined;
+    /** The title and project of a census row, read once when a search needs them; they end with their census. */
+    const searchDetails = new WeakMap<IndexedExternalSessionCandidate, Pick<IndexedExternalSessionCandidate, 'title' | 'cwd'>>();
 
     function invalidate() {
         snapshot?.abort.abort();
@@ -271,6 +289,22 @@ export function createAgentSessionsInventory(deps: Readonly<{
         });
     }
 
+    /** The census names files only. A search also looks in the title and project that the page shows. */
+    async function readSearchDetails(
+        entries: readonly InventoryEntry[], onSourceFailure: (outcome: SourceFailure) => void, signal?: AbortSignal,
+    ): Promise<void> {
+        const unread = entries.filter(({ source, candidate }) => source.hydrate && !searchDetails.has(candidate));
+        await Promise.all([...bySource(unread)].map(async ([source, rows]) => {
+            for (let offset = 0; offset < rows.length; offset += pageLimit) {
+                signal?.throwIfAborted();
+                const candidates = rows.slice(offset, offset + pageLimit).map(row => row.candidate);
+                const outcome = await readLocalHistorySource(source, () => source.hydrate!(candidates, signal), signal);
+                if ('failure' in outcome) return onSourceFailure(outcome);
+                for (const [index, candidate] of candidates.entries()) searchDetails.set(candidate, outcome.value[index] ?? candidate);
+            }
+        }));
+    }
+
     async function findWithin(
         paths: readonly string[], rows: readonly InventoryEntry[],
     ): Promise<readonly AgentSessionInventoryItem[]> {
@@ -354,18 +388,18 @@ export function createAgentSessionsInventory(deps: Readonly<{
             return outcome.value;
         }));
         const now = (deps.now ?? Date.now)();
-        const rows = prepared.flat().flatMap(entry => {
-            const { candidate } = entry;
-            if (input.project && candidate.cwd !== input.project) return [];
-            if (search && ![candidate.remoteSessionId, candidate.cwd, candidate.title, candidate.logFacts?.primaryPath]
-                .some(value => value?.toLowerCase().includes(search))) return [];
-            const record = records.get(localHistoryEntryKey(entry));
-            const activity = record && (record.touchedMtimeMs === null
-                ? candidate.updatedAtMs <= record.keptMs : Math.floor(record.touchedMtimeMs) === candidate.updatedAtMs)
-                ? record.activityMs : null;
-            const dueAt = dates.get(entry.source)?.(candidate.updatedAtMs, activity === null ? undefined : record) ?? null;
-            if (input.leavingSoon && (dueAt === null || dueAt > now + (deps.noticeMs ?? 0))) return [];
-            return [{ entry, activity: activity ?? candidate.updatedAtMs, dueAt }];
+        const matches = ({ candidate }: InventoryEntry) => {
+            const { title = candidate.title, cwd = candidate.cwd } = searchDetails.get(candidate) ?? {};
+            return (!input.project || cwd === input.project)
+                && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
+                    .some(value => value?.toLowerCase().includes(search)));
+        };
+        const inventoried = prepared.flat();
+        if (search || input.project) await readSearchDetails(inventoried.filter(entry => !matches(entry)), noteFailure, signal);
+        const rows = inventoried.filter(matches).flatMap(entry => {
+            const { soon, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
+                dates.get(entry.source), now + (deps.noticeMs ?? 0));
+            return input.leavingSoon && !soon ? [] : [{ entry, ...facts }];
         });
         rows.sort((a, b) => {
             switch (input.sort) {

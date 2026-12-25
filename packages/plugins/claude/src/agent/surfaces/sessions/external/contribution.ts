@@ -687,6 +687,39 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
             } });
         },
 
+        async hydrateCandidates(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const validation = validateSource({ source: request.source, env });
+            if (!validation.ok) return validation;
+            const { legacySource } = validation.value;
+            const unnamed = (candidate: AgentExternalSessionCandidate) => candidate.title === undefined && candidate.cwd === undefined;
+            // A browsed page already names its rows. Only inventory rows, listed without opening a log, are read here.
+            if (!request.candidates.some(unnamed)) return ok({ candidates: request.candidates });
+            try {
+                const root = await inspectClaudeProjectsRoot({
+                    configDir: resolveClaudeConfigDir({ source: legacySource, env }), signal: request.signal,
+                });
+                if ('code' in root) return invocationFailure(request) ?? ok({ candidates: request.candidates });
+                const { readClaudeJsonlSessionTitleWithIndex } = await import('./metadata.js');
+                const candidates = await mapWithConcurrency(request.candidates, CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY, async candidate => {
+                    if (!unnamed(candidate)) return candidate;
+                    const log = await lookupLocalHistoryLog(candidate, legacySource, env, request.signal, { authorizedProjectsRoot: root });
+                    if (!log.ok || !log.value) return candidate;
+                    const names = await readClaudeJsonlSessionTitleWithIndex({
+                        filePath: log.value.filePath, remoteSessionId: candidate.remoteSessionId,
+                    }).catch(() => null);
+                    return { ...candidate, ...(names?.title ? { title: names.title } : {}), ...(names?.cwd ? { cwd: names.cwd } : {}) };
+                }, { signal: request.signal });
+                const result = invocationFailure(request) ?? ok({ candidates });
+                return serializedByteLength(result) <= request.maxSerializedBytes ? result
+                    : createAgentExternalSessionsProducerOverflowFailure('Claude session names exceed the result byte budget.');
+            } catch {
+                return invocationFailure(request) ?? failed('agent_error', 'Claude session names could not be read.', true);
+            }
+        },
+
         async listCandidates(request) {
             const stopped = invocationFailure(request);
             if (stopped) return stopped;

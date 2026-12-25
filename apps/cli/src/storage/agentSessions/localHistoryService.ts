@@ -17,7 +17,7 @@ import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExt
 import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { logger } from '@/ui/logger';
 import {
-    createAgentSessionsInventory, localHistorySourceKey, readLocalHistorySource,
+    createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
     type AgentSessionInventoryItem, type LocalHistorySource,
 } from './inventory';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
@@ -282,10 +282,9 @@ export function createLocalHistoryService(deps: Readonly<{
                 return prior !== undefined ? prior : await readRetention(source, signal);
             }, signal)));
         });
-        const [retentionRows, snapshot, dueRead] = await Promise.all([
+        const [retentionRows, snapshot] = await Promise.all([
             statusRetention,
             input.includeTotals ? inventory.readSnapshot(signal, sources) : [],
-            due,
         ]);
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
         // older included. A longer period removes none, so it has no count.
@@ -315,7 +314,15 @@ export function createLocalHistoryService(deps: Readonly<{
             }
             totals.set(localHistorySourceKey(outcome.source.key), { count: outcome.value.length, sizeBytes });
         }
-        const leavingSoonCount = dueRead?.due.rows.length;
+        let leavingSoonCount: number | undefined;
+        if (input.includeTotals) {
+            const periods = periodsFromRows(retentionRows.flatMap(row => 'value' in row ? [{ source: row.source, retention: row.value }] : []));
+            const records = new Map((await kept.read()).map(record => [keptSessionKey(record), record]));
+            const soonAt = now() + noticeMs;
+            leavingSoonCount = snapshot.flatMap(outcome => 'value' in outcome ? outcome.value : []).filter(entry =>
+                readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
+                    (activity, record) => leavesAt(periods, entry.source.key, activity, record), soonAt).soon).length;
+        }
         return {
             sources: retentionRows.map(outcome => {
                 const { source } = outcome;

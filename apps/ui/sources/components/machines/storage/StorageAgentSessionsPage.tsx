@@ -64,7 +64,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const refresh = () => { refreshInventory(); due.retry(); };
     const onRetentionChanged = (source: LocalHistorySourceStatus['source'], change: Readonly<{ currentDays: number | null; never: boolean }>) => {
         const key = localHistorySourceKey(source);
-        totals.update(value => ({ ...value, sources: value.sources.map(row =>
+        // Another period leaves another number of Sessions; the count returns with the next read.
+        totals.update(value => ({ ...value, leavingSoonCount: undefined, sources: value.sources.map(row =>
             row.retention && localHistorySourceKey(row.source) === key
                 ? { ...row, retention: { ...row.retention, ...change } }
                 : row) }));

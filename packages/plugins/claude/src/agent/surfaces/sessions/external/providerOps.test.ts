@@ -212,6 +212,28 @@ describe('Claude native External Sessions contribution', () => {
         expect((await stat(sibling)).mtimeMs).toBe(siblingStats.mtimeMs);
     });
 
+    it('names an inventoried log by its title and project, and reads no log whose row already has them', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'claude-local-history-names-'));
+        roots.push(configDir);
+        await createTranscript({ configDir, projectId: 'project-a', remoteSessionId: 'same-id', title: 'Fix the login page' });
+        await createTranscript({ configDir, projectId: 'project-b', remoteSessionId: 'same-id', title: 'Another project' });
+        const contribution = createClaudeExternalSessionsContribution({ env: { HOME: configDir } });
+        const request = { ...invocation(), source: { kind: 'claudeConfig', configDir } };
+        const inventory = await contribution.listCandidates({ ...request, maxItems: 10, logFacts: true });
+        if (!inventory.ok || !contribution.hydrateCandidates) throw new Error('Claude cannot name its logs');
+        const candidates = inventory.value.candidates.map(({ logFacts: _logFacts, ...candidate }) => candidate);
+
+        const named = await contribution.hydrateCandidates({ ...request, candidates });
+        expect(named).toMatchObject({ ok: true, value: { candidates: [
+            { remoteSessionId: 'same-id', title: 'Fix the login page', cwd: '/work/project-a' },
+            { remoteSessionId: 'same-id', title: 'Another project', cwd: '/work/project-b' },
+        ] } });
+        if (!named.ok) return;
+        const { opens } = fsBoundary;
+        await expect(contribution.hydrateCandidates({ ...request, candidates: named.value.candidates })).resolves.toEqual(named);
+        expect(fsBoundary.opens).toBe(opens);
+    });
+
     it('resolves the primary native import file only for the linked Claude project', async () => {
         const configDir = await mkdtemp(join(tmpdir(), 'claude-native-import-'));
         roots.push(configDir);
@@ -367,6 +389,7 @@ describe('Claude native External Sessions contribution', () => {
             env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir },
         });
         expect(Object.keys(contribution).sort()).toEqual([
+            'hydrateCandidates',
             'listCandidates',
             'localHistory',
             'materializeTranscriptMedia',
