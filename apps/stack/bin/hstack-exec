@@ -374,15 +374,21 @@ serve() { # checkout-id folder wait size places command...
   fi
   touch -c "$installed.ok"
   lock -s 7
-  # The run's own folder: hard links, and real copies of what a build may write again in place. The sources come
-  # last, so that they win over an installed file of the same name.
+  # The run's own folder. A hard link takes no time and no disk, but a write into it reaches every run that shares the
+  # file. So only tests and type checks, which don't write sources, get links; there too, what a build may write again in
+  # place is a real copy. The sources come last, so that they win over an installed file of the same name.
+  case " $*" in
+    *[\ /]sh\ *|*[\ /]bash\ *) copied=. ;;
+    *test*|*typecheck*|*runTypeScriptCli*) copied='generated|(^|/)package\.json$' ;;
+    *) copied=. ;;
+  esac
   run=$base/runs/$place; discard "$run"
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
   $link "$installed/files" "$run" || exit 1
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
   $link "$sources/src/." "$run/" || exit 1
-  grep -iE 'generated|(^|/)package\.json$' "$sources/names" | tar -C "$sources/src" -cf - -T - | tar -C "$run" -xf -
+  grep -iE "$copied" "$sources/names" | tar -C "$sources/src" -cf - -T - | tar -C "$run" -xf -
   # Deleted files leave their folders behind in both copies. The checkout has none that are empty: Git keeps only files.
   find "$run" -type d -empty -delete
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
@@ -431,19 +437,21 @@ run_there() {
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
-  # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
-  node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
-      auto = targets ?? (target && [target]),
-      own = [process.env.HOME + "/.ssh/config", "/dev/null"].find(require("fs").existsSync);
-    for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || own,
-      t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard link_modules lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
-  if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
   while :; do
+    # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice. Read again at each
+    # try: a worker may be taken off the list while a run waits.
+    node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
+        auto = targets ?? (target && [target]),
+        own = [process.env.HOME + "/.ssh/config", "/dev/null"].find(require("fs").existsSync);
+      for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || own,
+        t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
+    if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
     name=$target
+    rm -f "$own"/probe.*
     if [ -z "$name" ]; then
       while IFS=$'\t' read -r one host ssh_config places path auto; do
         [ "$auto" = true ] || continue

@@ -378,10 +378,16 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   const waiting = spawn(command, ['--worker', '--', 'true'], { cwd: repo, env });
   t.after(() => waiting.kill());
   let said = '';
-  for await (const chunk of waiting.stderr) { said += chunk; if (/taken: .*\n/.test(said)) break; }
+  await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/taken: .*\n/.test(said)) resolve(); }));
   assert.match(said, /full: 17 GB of disk free, needs 20\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
+  // The list is read again at each try: this run goes to a worker that was added while it waited, not to one taken off.
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['added'] },
+    targets: [target('full', join(base, 'taken')), { ...target('added', join(base, 'taken')), places: 2 }] }));
+  writeFileSync(join(base, 'asked'), '');
+  assert.equal(await new Promise(resolve => waiting.once('close', resolve)), 0);
+  assert.deepEqual([...new Set(readFileSync(join(base, 'asked'), 'utf8').trim().split('\n'))], ['added']);
 });
 
 test('the module cache keeps what was read last, also when that was not the first time', { skip }, async t => {
@@ -513,4 +519,22 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.equal(output, 'with the new installation committed\n');
   const places = readdirSync(join(worker, '.happier-stack/run/places')).filter(name => name.endsWith('.sources')).join();
   assert.equal(places, '', 'the sources taken along are gone');
+});
+
+test('a command that writes into a source file changes it for itself only', { skip }, async t => {
+  const { base, run, start, write, worker } = checkout(t);
+  write('a.test.js', `const fs = require('fs'); console.log('started');
+    const wait = setInterval(() => { if (!fs.existsSync('${base}/go')) return; clearInterval(wait); console.log(require('./packages/a')); }, 50);\n`);
+  const reading = start('--target=w', '--', 'node', 'a.test.js');
+  t.after(() => reading.kill());
+  let output = '';
+  await new Promise(resolve => reading.stdout.on('data', chunk => { output += chunk; resolve(); }));
+  const ended = new Promise(resolve => reading.once('close', resolve));
+  const writing = run('--target=w', '--', 'sh', '-c', 'echo "module.exports = 1;" >> packages/a/src/index.js; node -p "require(\'./packages/a\')"');
+  assert.equal(writing.stdout, '1\n', writing.stderr);
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  assert.equal(readFileSync(join(mirrors, readdirSync(mirrors)[0], 'src/packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
+  writeFileSync(join(base, 'go'), '');
+  await ended;
+  assert.equal(output, 'started\ncommitted\n');
 });
