@@ -1625,9 +1625,6 @@ export type ActionDtoShape_05e915785aa3d311 = [
         sourceKind: 'declarative' | 'hostedHtml' | 'walkthrough' | 'widget';
     }
 ][0];
-export type ActionDtoShape_05fc2796270e8a36 = [
-    undefined | ActionDtoShape_2da77b8bde89f3b6
-][0];
 export type ActionDtoShape_0600dd66e353fbb5 = [
     undefined | ActionDtoShape_e5c978ce92523384
 ][0];
@@ -11262,13 +11259,6 @@ export type ActionDtoShape_2da6af4a7d5d424d = [
         state: 'active' | 'joining';
     }
 ][0];
-export type ActionDtoShape_2da77b8bde89f3b6 = [
-    {
-        teamId: string;
-        resourceId: string;
-        poolIncarnation: string;
-    }
-][0];
 export type ActionDtoShape_2db93c20063be87d = [
     {
         layout: ActionDtoShape_f6e546e9ec9c3e9c;
@@ -12962,6 +12952,15 @@ export type ActionDtoShape_33be173a0bce38ec = [
         assetsByPlatform: ActionDtoShape_0d71b710806f4e11;
         args: string[];
         envByPlatform?: Partial<Record<'darwin-arm64' | 'darwin-x64' | 'linux-arm64' | 'linux-x64' | 'win32-arm64' | 'win32-x64', Record<string, string>>> | undefined;
+    }
+][0];
+export type ActionDtoShape_33c195ceae8f9147 = [
+    {
+        teamId: string;
+        resourceId: string;
+        poolIncarnation: string;
+        modelId?: string | undefined;
+        sourceRevision?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_33cb62e670edbf29 = [
@@ -36205,6 +36204,9 @@ export type ActionDtoShape_97890ad1820e1e0f = [
         title: ActionDtoShape_008fc4aa50175919;
         countryCode?: string | undefined;
     }
+][0];
+export type ActionDtoShape_9789f861e30d386a = [
+    undefined | ActionDtoShape_33c195ceae8f9147
 ][0];
 export type ActionDtoShape_978ad609e4741ac1 = [
     {
