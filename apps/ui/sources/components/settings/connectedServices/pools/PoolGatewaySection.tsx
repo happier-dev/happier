@@ -32,7 +32,6 @@ export type PoolGatewaySectionProps = Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1,
   ) => string;
   onOpenGateway?: (choice: PoolGatewayChoice) => void;
-  onOpenGatewayDraft?: (route: string) => void;
 }>;
 
 /**
@@ -40,14 +39,14 @@ export type PoolGatewaySectionProps = Readonly<{
  * this pool's vendor. On, it shows what changes between the pool's own sign-in and the gateway, and
  * leads to the gateway. Replacing another account or pool uses the gateway Action's approval policy.
  *
- * It writes nothing itself; the gateway's slot is the one owner, through `usage.setEnabled`.
+ * It writes nothing itself; the gateway's slot is the one owner, through `usage`.
  */
 export const PoolGatewaySection = React.memo(function PoolGatewaySection(
   props: PoolGatewaySectionProps,
 ) {
   const { theme } = useUnistyles();
   const { usage } = props;
-  const setEnabled = usage.setEnabled;
+  const { createFirstGateway, setEnabled } = usage;
   const write = React.useCallback(
     (connectionId: string, enabled: boolean) => {
       // A refusal is reported by the mutation owner and shown below; the switch reads saved state.
@@ -57,9 +56,8 @@ export const PoolGatewaySection = React.memo(function PoolGatewaySection(
   );
 
   const first = React.useCallback(() => {
-    const route = usage.gatewayDraftRoute();
-    if (route) props.onOpenGatewayDraft?.(route);
-  }, [props.onOpenGatewayDraft, usage.gatewayDraftRoute]);
+    void createFirstGateway().catch(() => undefined);
+  }, [createFirstGateway]);
 
   // A failed write keeps its recovery on screen even when the choice list has gone empty meanwhile.
   if (usage.choices.length === 0 && !usage.firstGateway && !usage.error) return null;

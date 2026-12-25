@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ProviderConnectionPurposeBindingDefaultsV1Schema } from '@happier-dev/protocol/providers/connections/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { QualifiedConnectedAccountPurposeBindingGroupTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 
@@ -48,13 +47,7 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
     if (!contributionKey || !contributionIdentity) {
         return <SurfaceStateCard replacesContent testID="connected-service-gateway-unavailable" kind="unavailable" title={t('common.unavailable')} />;
     }
-    const poolService = parseQualifiedPluginContributionKey(first('poolService'));
-    const purpose = first('purpose');
-    const routeSlots = poolService && purpose ? ProviderConnectionPurposeBindingDefaultsV1Schema.safeParse({
-        [purpose]: { kind: 'group', service: poolService, groupId: first('poolId') },
-    }) : null;
-    const routeTarget = routeSlots?.success && purpose ? routeSlots.data[purpose] : null;
-    const slot = props.slot ?? (routeTarget?.kind === 'group' && purpose ? { purpose, target: routeTarget } : undefined);
+    const { slot } = props;
     return <ProviderConnectionAuthoringScreen
         key={JSON.stringify([contributionKey, slot])}
         contributionKey={contributionKey}

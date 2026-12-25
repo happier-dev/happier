@@ -31,8 +31,7 @@ function render(choices: readonly PoolGatewayChoice[], overrides: Partial<PoolGa
     const setEnabled = vi.fn(async () => true);
     const onOpenGateway = vi.fn();
     const usage: PoolGatewaySectionProps['usage'] = {
-        choices, setEnabled, firstGateway: null, gatewayDraftRoute: () => null,
-        gatewayContributionChoice: { status: 'unavailable', choices: [] }, retry: undefined,
+        choices, setEnabled, firstGateway: null, createFirstGateway: async () => true, retry: undefined,
         reviewCurrentState: async () => undefined,
         refresh: vi.fn(async () => undefined), loading: false, ready: true, error: null, pending: false, pendingApproval: null,
         ...overrides,

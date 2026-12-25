@@ -13,12 +13,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { t } from '@/text';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
-const route = vi.hoisted(() => ({ params: {} as Record<string, string | string[] | undefined> }));
 const modalConfirm = vi.hoisted(() => vi.fn(async () => true));
-installSettingsViewCommonModuleMocks({ storage: 'real', text: async () => vi.importActual('@/text'), router: async () => {
-    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: () => route.params }).module;
-}, modal: async () => {
+installSettingsViewCommonModuleMocks({ storage: 'real', text: async () => vi.importActual('@/text'), modal: async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { confirm: modalConfirm } }).module;
 } });
@@ -32,19 +28,8 @@ const { useProviderSettingsTarget } = await import('@/providers/hooks/targetMach
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const target = { kind: 'group' as const, service, groupId: 'pool-a' };
 
-afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); route.params = {}; });
+afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 beforeEach(() => { modalConfirm.mockReset(); modalConfirm.mockResolvedValue(true); });
-
-async function openGatewayDraft(href: string | null) {
-    expect(href).not.toBeNull();
-    route.params = Object.fromEntries(new URL(href!, 'https://navigation.test').searchParams);
-    const { ConnectedServiceGatewayPage } = await import('../ConnectedServiceGatewayPage');
-    const screen = await renderScreen(<ConnectedServiceGatewayPage />);
-    await vi.waitFor(() => expect(screen.findByTestId('settings-provider-authoring-connect')).toBeTruthy());
-    await vi.waitFor(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.loading).not.toBe(true));
-    expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled, screen.getTextContent()).toBe(false);
-    return screen;
-}
 
 describe('pool gateway Action wiring', () => {
     it('confirms first-gateway creation and slot removal inline through the real Account Action family exactly once', async () => {
@@ -59,22 +44,17 @@ describe('pool gateway Action wiring', () => {
         const resolveTarget = () => null;
         const hook = await renderHook(() => usePoolGatewayChoices({ target, enabled: true, accountServerId: account.serverId, accountAddressAvailable: true, resolveTarget }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().firstGateway).toEqual({ purpose: 'openai-upstream' }));
-        const draft = await openGatewayDraft(hook.getCurrent().gatewayDraftRoute());
-        expect(account.home.artifacts(serverId).list()).toEqual([]);
-        expect(stored.catalog.connections).toEqual([]);
-        expect(stored.writes).toBe(0);
         const createConfirmation = createDeferred<boolean>();
         modalConfirm.mockImplementationOnce(() => createConfirmation.promise);
-        draft.pressByTestId('settings-provider-authoring-connect');
+        let creating: Promise<boolean> | undefined;
+        await act(async () => { creating = hook.getCurrent().createFirstGateway(); });
         await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
         expect(stored.writes).toBe(0);
         expect(account.home.artifacts(serverId).list()).toEqual([]);
-        // The explicit Create owns its confirmation; the retained pool has no second write.
         expect(hook.getCurrent().pendingApproval).toBeNull();
-        await hook.rerender();
+        expect(hook.getCurrent().pending).toBe(true);
         await act(async () => { createConfirmation.resolve(true); });
-        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
-        await draft.unmount();
+        await act(async () => { await expect(creating).resolves.toBe(true); });
         expect(stored.writes).toBe(1);
         expect(stored.catalog.connections).toHaveLength(1);
         const created = stored.catalog.connections[0]!;
@@ -144,7 +124,7 @@ describe('pool gateway Action wiring', () => {
         expect(catalog.connections[0]?.purposeBindingDefaults).toEqual({});
         expect(rpc.state.requests).toEqual([]);
     });
-    it.each([false, true])('P8 gateway capability checklist · Create retains the pool and an independent same-name external source; external=%s', async hasExternal => {
+    it.each([false, true])('the pool switch creates Main gateway with this pool at once, beside an independent same-name external source; external=%s', async hasExternal => {
         const half = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_half', source: { kind: 'contribution',
             contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' }, role: 'named',
             displayName: t('settingsProvidersCollection.gateway.mainGatewayName'), displayNameMode: 'custom',
@@ -170,18 +150,12 @@ describe('pool gateway Action wiring', () => {
         const hook = await renderHook(() => usePoolGatewayChoices({ target, enabled: true, accountServerId: account.serverId, accountAddressAvailable: true, resolveTarget }));
         await vi.waitFor(() => expect(hook.getCurrent().firstGateway).toEqual({ purpose: 'openai-upstream' }));
         expect(hook.getCurrent().choices).toEqual([]);
-        let href: string | null = null;
         const poolPage = await renderScreen(<PoolGatewaySection testID="pool-gateway" usage={hook.getCurrent()}
-            poolTitle="Work pool" serviceLabel="Codex" nativeAgentTitles={[]} onOpenGatewayDraft={value => { href = value; }} />);
+            poolTitle="Work pool" serviceLabel="Codex" nativeAgentTitles={[]} />);
         await act(async () => { poolPage.findByTestId('pool-gateway:first:toggle')!.props.onValueChange(false); });
-        expect(href).toBeNull();
-        await act(async () => { poolPage.findByTestId('pool-gateway:first:toggle')!.props.onValueChange(true); });
-        const draft = await openGatewayDraft(href);
-        expect(catalog.connections).toEqual(hasExternal ? [half] : []);
         expect(revision).toBe(1);
-        await draft.pressByTestIdAsync('settings-provider-authoring-connect');
+        await act(async () => { poolPage.findByTestId('pool-gateway:first:toggle')!.props.onValueChange(true); });
         await vi.waitFor(() => expect(revision).toBe(2));
-        await draft.unmount();
         expect(catalog.connections).toHaveLength(hasExternal ? 2 : 1);
         const created = catalog.connections[hasExternal ? 1 : 0]!;
         if (hasExternal) {

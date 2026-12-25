@@ -161,7 +161,6 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     agentDefaults?: Readonly<{ choices: readonly AgentDefaultChoice[]; setDefault: (agentId: string, makeDefault: boolean) => void | Promise<void>; disabledReason?: string }> | null;
     /** The existing Provider update Action, with each gateway's exact vendor slot and replacement target. */
     gatewayUsage?: ReturnType<typeof usePoolGatewayChoices> | null;
-    onOpenGatewayDraft?: (route: string) => void;
     /** Names the account or pool a gateway draws on today, for the replacement question. */
     presentGatewayTarget?: PoolGatewaySectionProps['presentTarget'];
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
@@ -1187,7 +1186,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                 <PoolGatewaySection
                     testID={`${TEST_ID}:gateway`}
                     usage={props.gatewayUsage}
-                    onOpenGatewayDraft={props.onOpenGatewayDraft}
                     poolTitle={label}
                     serviceLabel={props.serviceLabel}
                     nativeAgentTitles={(props.agentDefaults?.choices ?? []).map((choice) => choice.title)}

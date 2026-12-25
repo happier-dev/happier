@@ -2802,14 +2802,15 @@ Missing machine runtime evidence leaves status unchecked; it does
 not turn the saved gateway into an external Provider.
 
 In 0.3 development, Connected services opens an unsaved gateway draft without a
-machine: the Gateways group offers "Add gateway", and a pool's "Use in other
-agents" entry seeds that pool's vendor slot when no gateway exists. Opening or
-discarding the draft does not write the Account catalog. **Create** submits the
+machine from "Add gateway" in the Gateways group. Opening or discarding the
+draft does not write the Account catalog. A pool's "Use in other agents" switch
+opens no draft: with no gateway yet it creates Main gateway with that pool in
+its vendor slot, through the same Action. **Create** submits the
 existing `create_contribution` Action for the selected admitted contribution,
 including the draft's vendor slots and placement, through the Account catalog
 writer and existing approval policy. No gateway-specific Action or approval owner
 is added. While any saved managed connection's declaration is unknown, neither
-entry offers a new gateway.
+the draft nor the pool switch offers a new gateway.
 
 A saved vendor slot can retain an unavailable account or pool. Its chooser keeps
 that exact selection visible with the unavailable reason; a missing target gets

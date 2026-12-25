@@ -44,7 +44,7 @@ import {
  * `useQualifiedConnectedAccountGroups`.
  */
 export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
-    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenGatewayDraft' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel'>,
+    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel'>,
 ) {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -145,10 +145,6 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
             gatewayUsage={gatewayUsage}
             presentGatewayTarget={presentGatewayTarget}
             onOpenGateway={openGateway}
-            onOpenGatewayDraft={route => {
-                const result = runGuardedNavigation(() => router.push(route as never));
-                if (result !== true) fireAndForget(result, { tag: 'QualifiedPoolDetail.openGatewayDraft' });
-            }}
             onOpenAccount={openAccount}
             onResetLabel={resetLabel}
             onSetLabel={setLabel}

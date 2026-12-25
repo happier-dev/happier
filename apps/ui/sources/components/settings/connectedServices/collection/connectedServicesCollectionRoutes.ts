@@ -2,7 +2,6 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 
 import { resolveSettingsNestedRouteName } from '@/components/settings/navigation/settingsRouteMatching';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import type { QualifiedConnectedAccountPurposeBindingGroupTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 
 export const CONNECTED_SERVICES_COLLECTION_ROUTE = '/settings/connected-services';
 export const CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE = '/settings/connected-services/sign-in';
@@ -28,21 +27,14 @@ export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serve
 }
 const ACCOUNT_ROUTE = `${CONNECTED_SERVICES_COLLECTION_ROUTE}/account`;
 
-/** Both gateway entries stay in this collection; only explicit Create persists a connection. */
+/** A saved gateway, or its unsaved draft: only explicit Create persists a connection. */
 export function buildConnectedServicesGatewayRoute(input:
     | Readonly<{ connectionId: string }>
-    | Readonly<{ contributionKey: string; slot?: Readonly<{ purpose: string; target: QualifiedConnectedAccountPurposeBindingGroupTargetV1 }> }>,
+    | Readonly<{ contributionKey: string }>,
 ): string {
     const query = new URLSearchParams();
     if ('connectionId' in input) query.set('connectionId', input.connectionId);
-    else {
-        query.set('contributionKey', input.contributionKey);
-        if (input.slot) {
-            query.set('poolService', buildQualifiedPluginContributionKey(input.slot.target.service));
-            query.set('poolId', input.slot.target.groupId);
-            query.set('purpose', input.slot.purpose);
-        }
-    }
+    else query.set('contributionKey', input.contributionKey);
     return `/(app)${CONNECTED_SERVICES_GATEWAY_ROUTE}?${query}`;
 }
 
