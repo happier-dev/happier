@@ -1130,12 +1130,13 @@ export function buildSessionServerStartSpawnDraftV1FromAuthoringDraft(
 
 /** What the authored Session chose, without where it runs: a Workflow names its place itself. */
 export function buildWorkflowSelectionFromAuthoringDraft(params: SessionServerStartSpawnDraftFromAuthoringParams): WorkflowStepExecutionSelection {
-    const { permissionMode, connectedServices, ...selection } = resolveSessionAuthoringSpawnInput(params);
+    const { permissionMode, connectedServices, configuration, ...selection } = resolveSessionAuthoringSpawnInput(params);
     const fields = SessionServerStartSpawnDraftV1Schema.shape;
     return buildWorkflowSelectionFromServerStartSpawnDraftV1({
         ...selection,
         permissionMode: fields.permissionMode.parse(permissionMode),
         connectedServices: fields.connectedServices.parse(connectedServices),
+        configuration: fields.configuration.parse(configuration),
     });
 }
 
