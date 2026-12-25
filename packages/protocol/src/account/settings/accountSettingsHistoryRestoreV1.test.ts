@@ -5,6 +5,7 @@ import {
   isRetiredAccountSettingsRootKey,
 } from './accountSettings.js';
 import { applyAccountSettingsHistoryRestoreV1, normalizeTransferredAccountSettingsHistoryV1 } from './accountSettingsHistoryRestoreV1.js';
+import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
 import { AccountSettingsHistorySavedSecretTransferV1Schema } from './accountSettingsApiV2.js';
 import { WebhookNotificationChannelV1Schema } from './notificationChannels.js';
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '../../sessions/replaySeedBudget.js';
@@ -219,6 +220,13 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
       scmCommitMessageGeneratorRunnerV1: { v: 1, permissionMode: 'no_tools',
         modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'default' } },
     } });
+  });
+
+  it.each([undefined, { activeTransferredRoots: ['notificationChannelsV1'], activeTransferredProfileIds: [] }])('restores the notification choices of a version from before the upgrade (%#)', authority => {
+    const released = { notificationsSettingsV1: { v: 1, pushEnabled: false, ready: false, foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true }, notificationChannelsV1: [] };
+    const result = applyAccountSettingsHistoryRestoreV1({ attentionDeliveryPolicyV1: readAccountAttentionDeliveryPolicy({}) }, released, authority);
+    if (result.status === 'invalid') throw new Error(result.reason);
+    expect(readAccountAttentionDeliveryPolicy(result.raw)).toEqual(readAccountAttentionDeliveryPolicy(released));
   });
 
   it('restores the released Machine restriction through the current policy writer', () => {

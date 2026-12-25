@@ -12,6 +12,7 @@ import type { PromptLibraryCatalogKeyV1 } from '../../prompts/library/promptLibr
 import { removeTransferredPromptLibrarySourcesV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { removeTransferredProviderConnectionsSourceV1 } from '../../providers/connections/providerConnectionsCatalogV1.js';
 import { isCompleteLegacyNotificationChannelSourceV1, isCompleteLegacyNotificationChannelV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
+import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 import { extractRetainedMcpServerCatalogPolicyV1 } from '../../mcp/servers/serverCatalogV1.js';
@@ -203,6 +204,10 @@ export function applyAccountSettingsHistoryRestoreV1(
   }
   const historicalSettings = { ...historicalRaw };
   migrateLegacyScmCommitMessageRunner(historicalSettings);
+  // A version from before the upgrade holds its notification choices in the older place, which history never brings back.
+  if (Object.hasOwn(historicalSettings, 'notificationsSettingsV1') && !Object.hasOwn(historicalSettings, 'attentionDeliveryPolicyV1')) {
+    Object.assign(historicalSettings, { attentionDeliveryPolicyV1: readAccountAttentionDeliveryPolicy(historicalSettings) });
+  }
   let historical: Readonly<Record<string, unknown>> = historicalSettings;
   if (authority) {
     // Extract each recorded genuine policy before entity contraction removes
