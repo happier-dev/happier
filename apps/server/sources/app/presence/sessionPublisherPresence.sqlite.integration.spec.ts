@@ -194,6 +194,69 @@ describe("session publisher presence on SQLite", () => {
         expect(await storedReason()).toBeUndefined();
     });
 
+    it.each(['Workflow step', 'ordinary'] as const)("keeps the computer of a guest's %s Session when its process connects again after the access was removed", async origin => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const guest = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 }, select: { id: true, installationId: true } });
+        const grant = { actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: 'account' as const, accountId: guest.id } };
+        const share = async () => expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
+        const homeId = await getOrCreateServerIdentityId();
+        await share();
+        const at = new Date();
+        const run = origin === 'ordinary' ? null : await db.automationRun.create({ data: { accountId: guest.id, originKind: 'direct',
+            causeKind: null, state: 'running', scheduledAt: at, dueAt: at, workflowCustodyState: 'pending',
+            workflowAcceptedSnapshotEnvelope: 'accepted-by-workflow-owner', assignments: { create: { machineId: machine.id,
+                admittedMachineInstallationId: machine.installationId, admittedMachineRole: 'use' } } }, select: { id: true } });
+        const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(), metadata: '{}',
+            ...(run ? { originKind: 'run_step', originRunId: run.id } : {}) }, select: { id: true } });
+        const binding = { accountId: guest.id, machineId: machine.id, sessionId: session.id };
+        await db.accessKey.create({ data: { ...binding, data: 'encrypted' } });
+        const presence = createSessionPublisherPresence();
+        const connect = () => presence.registerPublisher({ socket: {}, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        const placement = async () => (await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { runtimeMachineTarget: true } })).runtimeMachineTarget;
+        const send = (localId: string, targetMachineId?: string) => enqueuePendingMessage({ actorUserId: guest.id, authentication,
+            sessionId: session.id, localId, ciphertext: localId, requestedAction: { v: 1, kind: 'enqueue' },
+            ...(targetMachineId ? { targetMachineId } : {}) });
+        const deliver = async (committedFence: Date) => await materializeNextPendingMessage({ actorUserId: guest.id, sessionId: session.id,
+            publisherAuthority: { ...binding, committedFence }, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+
+        const first = await connect();
+        if (first.status !== 'registered') throw new Error('expected registration');
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+        const again = await connect();
+        expect(again).toMatchObject(run ? { status: 'registered' } : { status: 'rejected', reason: 'unauthorized' });
+        const removed = { placement: await placement(), sent: await send('while-removed'), sentToComputer: await send('while-removed-named', machine.id),
+            delivered: await deliver(again.status === 'registered' ? again.committedFence : first.committedFence) };
+        await share();
+        const back = { sent: await send('shared-again'), delivered: await deliver(again.status === 'registered' ? again.committedFence : first.committedFence) };
+        // The person goes on with it on a computer of their own.
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+        const own = await db.machine.create({ data: { id: randomUUID(), accountId: guest.id, installationId: randomUUID(), metadata: '{}',
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 }, select: { id: true } });
+        const ownBinding = { ...binding, machineId: own.id };
+        await db.accessKey.create({ data: { ...ownBinding, data: 'encrypted' } });
+        const moved = await presence.registerPublisher({ socket: {}, binding: ownBinding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (moved.status !== 'registered') throw new Error('expected registration on the own computer');
+        expect(await send('on-own-computer')).toMatchObject({ ok: true });
+        expect(await placement()).toMatchObject({ machineId: own.id });
+        expect({ removed, back }).toMatchObject({
+            removed: { placement: { homeId, ...binding, installationId: machine.installationId },
+                sent: { ok: false, admissionRejectionCode: 'session_input_machine_binding_unavailable' },
+                sentToComputer: { ok: false, admissionRejectionCode: 'session_input_machine_binding_unavailable' },
+                delivered: { ok: true, didMaterialize: false } },
+            back: { sent: { ok: true }, delivered: { ok: true, didMaterialize: true, message: { localId: 'shared-again' } } },
+        });
+    });
+
     it("settles an idle publisher's reported wake independently of its activity count", async () => {
         const seeded = await seed();
         const presence = createSessionPublisherPresence({ now: () => seeded.fence });

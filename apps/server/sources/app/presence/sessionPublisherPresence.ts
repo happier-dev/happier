@@ -985,7 +985,8 @@ export function createSessionPublisherPresence(options: Readonly<{
         const committedFence = new Date(Math.max((observedAt ?? now()).getTime(), session.lastActiveAt.getTime() + 1));
         const runtimeMachineTarget: SessionRuntimePlacement | undefined = "kind" in binding
             ? homePlacement
-            : await readCurrentSessionInputMachineTargetInTx(tx, binding);
+            // Registration was admitted above. Record where the Session runs; who may write to it is asked at each message.
+            : await readCurrentSessionInputMachineTargetInTx(tx, binding, { admittedWork: true });
         const publisherGeneration = session.publisherGeneration + 1n;
         const updated = await writeSessionRuntimeMachineTargetInTx(tx, {
             id: binding.sessionId,
