@@ -1323,6 +1323,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             const requiresMachineTarget = usesSessionRunner && !usesHomeRunner;
             // The target this transaction admitted under the census lock of its controllers.
             let transactionAdmittedTarget: SessionInputMachineTargetV1 | undefined;
+            let targetIsStarting = false;
             let validatedTargetMachineId: string | null = null;
             // The computer the Session runs on hears it too: its own owner took the access away.
             const discloseWithdrawal = admission.kind === 'machine'
@@ -1467,6 +1468,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     });
                 }
                 transactionAdmittedTarget = admittedTarget;
+                targetIsStarting = startingTarget;
                 validatedTargetMachineId = targetMachineId;
             }
             if (params.driveReach) {
@@ -2189,6 +2191,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             if (replyProgress?.discussion && (!replyProgress.workflow || foreignDiscussionHold)) {
                 await markDiscussionReadersChangedInTx({ tx, discussionId: replyProgress.discussion.discussionId });
             }
+            // The App starts a stopped Session itself only while its computer looks connected. One that is still starting
+            // doesn't yet, so the message of a person who didn't ask to wait asks for the start here.
+            const asksStartingTarget = targetIsStarting && params.resumeWhenAvailable === undefined && params.nextTurnNote === undefined
+                && admission.kind === 'account' && admission.authentication.authority === 'present_user';
             const activationTarget = targetExecutionRunId === null && !foreignDiscussionHold ? await armPendingActivationAuthorizationInTx({
                 tx,
                 sessionId,
@@ -2197,7 +2203,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ...(inputAdmissionReceipt.admittedTarget === undefined
                     || isDeepStrictEqual(inputAdmissionReceipt.admittedTarget, transactionAdmittedTarget)
                     ? { admittedInTransaction: { pending: created, session } } : {}),
-                ...(recovery?.kind === 'resume' ? { resumeWhenAvailable: true }
+                ...(recovery?.kind === 'resume' || asksStartingTarget ? { resumeWhenAvailable: true }
                     : params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
             }) : undefined;
             const { pendingCount, pendingBlockedCount, pendingVersion, recipientCursors, badgeAttentionChanged, meaningfulActivityAt } = await applyPendingSessionStateChange({

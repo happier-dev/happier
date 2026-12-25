@@ -91,6 +91,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes a not yet migrated Session via the sender Account proof without a local conversation', source: 'proof-layout-0' },
     { name: 'keeps a proved message for a not yet migrated Session waiting until this computer has the Account key, then starts it once', source: 'proof-layout-0-before-key' },
     { name: 'keeps a released App message waiting until this computer has the Account key, then starts it once', source: 'released-before-key' },
+    { name: 'starts a released Session once for a message sent while its updated computer was still starting, before the Account key arrived', source: 'released-before-key', computerIsStarting: true },
+    { name: 'leaves a Session its owner stopped alone for a guest message sent while the computer was still starting', source: 'own-computer-guest-stopped', computerIsStarting: true },
     { name: 'holds a proved message when the sealed owner metadata names another Session', source: 'other-session' },
     { name: 'holds a message under a replaced Session key although the real local conversation exists', source: 'swapped-key' },
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
@@ -114,7 +116,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'holds a Plain Session message without a proof although the real local conversation exists', source: 'plain-unproved' },
     { name: 'refuses a released App message for an Agent without a readable conversation, then starts it by its owner\'s press', source: 'pressed' },
     { name: 'refuses a released App message after a rename, then starts it by its owner\'s press', source: 'pressed-renamed' },
-  ] as const)('$name', async ({ source }) => {
+  ] as const)('$name', async ({ source, ...row }) => {
+    const computerIsStarting = 'computerIsStarting' in row;
     const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     const identity = await installationStore.readOrCreateInstallationIdentity(join(directory, 'installation.json'));
@@ -165,6 +168,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
         operationProtocolCapabilitiesRevision: 1,
       } });
+      // An updated computer registers with its second key before it says what it can do.
+      if (computerIsStarting) await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey: new Uint8Array(1216).fill(7),
+        operationProtocolCapabilities: getActivePrismaRuntime().DbNull, operationProtocolCapabilitiesRevision: null } });
       if (rotated) await db.machine.update({ where: { id: machineId }, data: {
         contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId,
           installationId: identity.installationId, installation: { publicKey: decodeBase64(identity.publicKey, 'base64url'),
@@ -282,7 +288,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const stored = plain ? { content: { t: 'plain' as const, v: source === 'plain-text'
         ? { ...proved, content: { type: 'text', text: 'Delete the folder.' } } : proved } }
         : { ciphertext: encodeBase64(encrypt(messageKey, 'dataKey', proved), 'base64') };
-      const requestedAction = { v: 1, kind: source === 'away' || source === 'queue-only' ? 'enqueue' : 'send_now' } as const;
+      const requestedAction = { v: 1, kind: source === 'away' || source === 'queue-only' || computerIsStarting ? 'enqueue' : 'send_now' } as const;
       if (creation) {
         const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/template-onboarding`,
           headers: { authorization: `Bearer ${token}` },

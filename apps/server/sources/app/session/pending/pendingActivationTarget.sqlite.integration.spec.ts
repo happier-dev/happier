@@ -151,6 +151,28 @@ describe('exact requester pending activation target (real SQLite)', () => {
         expect(await loadPendingActivationPublication(f.session.id)).toMatchObject({ status: 'waiting', admittedTarget: f.target });
     });
 
+    it.each([
+        { computer: 'starting', says: 'nothing', change: {}, starts: true },
+        { computer: 'starting', says: 'that it only waits', change: { resumeWhenAvailable: false }, starts: false },
+        { computer: 'starting', says: 'nothing, as an automation', change: { authority: 'account_automation' as const }, starts: false },
+        { computer: 'starting', says: 'that it is a note for the next turn', change: { nextTurnNote: 'file_review_note.v1' as const }, starts: false },
+        { computer: 'known', says: 'nothing', change: {}, starts: false },
+    ])('asks a $computer computer to start a stopped Session for a queued message: $starts, when its sender says $says', async ({ computer, change, starts }) => {
+        const f = await fixture();
+        if (computer === 'starting') await db.machine.update({ where: { id: f.selectedMachine.id }, data: { operationProtocolCapabilities: Prisma.DbNull,
+            operationProtocolCapabilitiesRevision: null, installationXWingPublicKey: new Uint8Array(1216).fill(7) } });
+        const otherSession = await db.session.create({ data: { accountId: f.requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.requester.id, sessionId: otherSession.id,
+            machineId: f.selectedMachine.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
+        const { authority, ...input } = { authority: 'present_user' as const, ...change };
+        expect(await enqueuePendingMessage({ ...f.input, requestedAction: { v: 1, kind: 'enqueue' }, ...input,
+            authentication: { ...f.input.authentication, authority } })).toMatchObject({ ok: true, didWrite: true, pendingCount: 1 });
+        expect((await db.session.findUniqueOrThrow({ where: { id: f.session.id } })))
+            .toMatchObject(starts ? { pendingActivationRequestId: f.input.localId, pendingActivationStatus: 'waiting' }
+                : { pendingActivationRequestId: null, pendingActivationStatus: null });
+        expect(await db.session.findUniqueOrThrow({ where: { id: otherSession.id } })).toMatchObject({ pendingActivationRequestId: null });
+    });
+
     it('publishes an accepted activation from one decision of its current target', async () => {
         const f = await fixture();
         const result = await enqueuePendingMessage(f.input);
