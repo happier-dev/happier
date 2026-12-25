@@ -1077,12 +1077,18 @@ export async function fetchAccountEncryptionMode(
         }
 
         if (!response.ok) {
+            if (response.status === 401) {
+                const refusal = await readHomeAdmissionExplicitRefusal(response);
+                throw attachHomeAdmissionExplicitRefusal(new HappyError('Failed to load encryption setting', false, {
+                    status: response.status, kind: 'server', code: 'unauthorized',
+                }), refusal);
+            }
             const errorBody: unknown = await response.json().catch(() => null);
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
                 throw new HappyError('Failed to load encryption setting', false, {
                     status: response.status,
                     kind: 'server',
-                    code: response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : response.status === 400
+                    code: response.status === 403 ? 'forbidden' : response.status === 400
                         && typeof errorBody === 'object'
                         && errorBody !== null
                         && 'error' in errorBody

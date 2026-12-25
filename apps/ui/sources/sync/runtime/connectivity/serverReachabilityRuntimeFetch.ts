@@ -225,7 +225,10 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         if (hasAuth && response.status === 401) {
             await assertSameHomeAnswers({ serverUrl: params.serverUrl, runtimeOrigin: requestTransportOrigin, ...(signal ? { signal } : {}) });
         }
-        const probe = classifyEndpointResponse(response, hasAuth);
+        const probe = classifyEndpointResponse(response, hasAuth && response.status === 401
+            ? { body: await response.clone().json().catch(() => null) }
+            : undefined);
+        throwIfAborted(signal);
         if (probe) reportServerReachabilityProbeResult(params.serverUrl, probe, probeReportScope ?? undefined, effectiveToken, certificateEndpoint);
         if (!consumeResponse && !ownedCertificate) return response;
         const result = consumeResponse ? await consumeResponse(response) : await bufferResponse(response);

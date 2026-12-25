@@ -167,7 +167,7 @@ describe('failed foreground Home reach episodes', () => {
     });
 
     it('does not treat rejected credentials as a failed reach to the Home', async () => {
-        setRuntimeFetch(async () => new Response(null, { status: 401, headers: new Headers() }));
+        setRuntimeFetch(async () => Response.json({ error: 'invalid_token' }, { status: 401 }));
         const wait = expect(waitForServerReachable({
             serverUrl: 'https://home.example.test',
             token: 'rejected-token',

@@ -51,7 +51,22 @@ describe('probeAuthenticatedServerAuthPingEndpoint', () => {
         expect(result.status).toBe('server_unreachable');
     });
 
-    it('still classifies 401/403 as an auth failure rather than an outage', async () => {
+    it.each([
+        { body: '{"error":"invalid_token"}', status: 'auth_failed' },
+        { body: '{"error":"Invalid token","code":"account-not-found"}', status: 'auth_failed' },
+        { body: '<html>Sign in</html>', status: 'server_unreachable' },
+        { body: '{"error":"access_denied"}', status: 'server_unreachable' },
+        { body: null, status: 'server_unreachable' },
+    ])('classifies a ping 401 with $body as $status', async ({ body, status }) => {
+        setRuntimeFetch(async () => new Response(body, { status: 401 }));
+        const result = await probeAuthenticatedServerAuthPingEndpoint({
+            endpoint: 'https://example.test',
+            token: 'token',
+        });
+        expect(result).toHaveProperty('status', status);
+    });
+
+    it('still classifies 403 as an auth failure', async () => {
         setRuntimeFetch(vi.fn(async () => new Response('nope', { status: 403 })));
 
         const result = await probeAuthenticatedServerAuthPingEndpoint({

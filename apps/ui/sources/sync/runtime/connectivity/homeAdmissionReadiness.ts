@@ -16,7 +16,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { AccountEncryptionMaterialUnavailableError, AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
-import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE, readHomeSignInRejection } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { forgetAccountWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -102,6 +102,9 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
     if (isAuthenticationResponseStatus(status)) {
         const code = body && typeof body === 'object' && 'error' in body && body.error === 'credential_scope_retired'
             ? body.error : status === 401 ? 'unauthorized' : 'forbidden';
+        if (status === 401 && code !== 'credential_scope_retired' && !readHomeSignInRejection(body)) {
+            return { kind: 'offline', code: SERVER_UNREACHABLE_ERROR_CODE, retryable: true };
+        }
         return { kind: 'auth_failed', status, code, retryable: false };
     }
     if (status === CLIENT_UPGRADE_REQUIRED_HTTP_STATUS) {
@@ -145,7 +148,9 @@ export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmission
             : { kind: 'refused', status, code, retryable: false };
     }
     if (error instanceof HappyError && isAuthenticationResponseStatus(error.status)) {
-        return { kind: 'auth_failed', status: error.status, code: error.status === 401 ? 'unauthorized' : 'forbidden', retryable: false };
+        return error.status === 401
+            ? { kind: 'offline', code: SERVER_UNREACHABLE_ERROR_CODE, retryable: true }
+            : { kind: 'auth_failed', status: error.status, code: 'forbidden', retryable: false };
     }
     const code = readServerUnreachableFetchCode(error);
     return code ? { kind: 'offline', code, retryable: true } : null;

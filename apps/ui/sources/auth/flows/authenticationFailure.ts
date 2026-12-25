@@ -46,7 +46,19 @@ export function createKeySignInUnavailableFailure(message: string): HappyError {
 
 /** Whether a failed renewal is the Home's final answer. An outage, a Home error or an unreadable answer is not. */
 export function isSignInRenewalRefusal(error: unknown): boolean {
-    return error instanceof HappyError && (error.status === 401 || error.code === KEY_SIGN_IN_UNAVAILABLE_CODE);
+    return error instanceof HappyError && (error.code === KEY_SIGN_IN_UNAVAILABLE_CODE
+        || error.status === 401 && (error.code === 'invalid_token' || error.code === 'account-not-found' || error.code === 'invalid-signature'));
+}
+
+/** Interpret a Home's bearer refusal, including the wire formats from 0.2 and earlier. */
+export function readHomeSignInRejection(body: unknown): 'invalid_token' | 'account-not-found' | undefined {
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || 'authorizationRefusal' in body) return;
+    const { error, code } = body as { error?: unknown; code?: unknown };
+    if (error === 'invalid_token') return error;
+    if (error === 'account-not-found') return error;
+    if (error !== 'Invalid token') return;
+    if (code === 'account-not-found') return code;
+    if (code === 'invalid-token' || code === undefined) return 'invalid_token';
 }
 
 /** Preserve only public error codes, never server diagnostic text. */
@@ -59,7 +71,10 @@ export function createAuthenticationFailure(
         ? (payload as { error?: unknown }).error
         : undefined;
     const parsed = AuthErrorCodeSchema.safeParse(candidate);
-    let code: string | undefined = parsed.success ? parsed.data : undefined;
+    let code: string | undefined = target === 'ordinary_home' && status === 401 ? readHomeSignInRejection(payload) : undefined;
+    if (!code && parsed.success) code = parsed.data;
+    // The key challenge names a refused proof in words.
+    if (!code && status === 401 && candidate === 'Invalid signature') code = 'invalid-signature';
     if (!code && target === 'account_directory') {
         const directoryError = AccountDirectoryRouteErrorResponseV1Schema.safeParse(payload);
         if (directoryError.success) code = directoryError.data.error;

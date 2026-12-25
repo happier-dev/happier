@@ -8,10 +8,11 @@ import { resolveHomeAdmissionFailureCopy } from '@/components/navigation/connect
 import { t } from '@/text';
 
 import { homeAdmissionCarrierVerdict, readHomeOpenFailure } from './homeAdmissionReadiness';
-import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
+import { SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
 
 describe('cold Home carrier refusal', () => {
     it('keeps the policy owner’s invalid preference as a refusal without Retry', async () => {
@@ -69,10 +70,19 @@ describe('a failed switch to another Home', () => {
 
     it.each([
         { answer: 'has no Account route (an older Home)', status: 404, verdict: { kind: 'update_required', requirement: { component: 'server' }, retryable: false } },
-        { answer: 'refuses the sign-in', status: 401, verdict: { kind: 'auth_failed', code: 'unauthorized', retryable: false } },
+        { answer: 'refuses the sign-in', status: 401, body: { error: 'invalid_token' }, verdict: { kind: 'auth_failed', code: 'unauthorized', retryable: false } },
         { answer: 'is overloaded', status: 503, verdict: { kind: 'transient', retryable: true } },
-    ])('keeps the cause when the Home $answer', async ({ status, verdict }) => {
-        expect(await readFailure(async () => new Response('{}', { status }))).toMatchObject(verdict);
+    ])('keeps the cause when the Home $answer', async ({ status, body, verdict }) => {
+        expect(await readFailure(async () => Response.json(body ?? {}, { status }))).toMatchObject(verdict);
+    });
+
+    it.each([false, true])('shows the Home as unreachable for a gateway 401 (legacy mode route: %s)', async (legacy) => {
+        const request = async () => Response.json({ error: 'access_denied' }, { status: 401 });
+        const verdict = legacy ? readHomeOpenFailure(await fetchAccountEncryptionMode({ token: 'token', secret: 'secret' }, { request })
+            .then(() => { throw new Error('Expected the Account read to fail'); }, (error: unknown) => error))
+            : await readFailure(request);
+        expect(verdict).toEqual({ kind: 'offline', code: SERVER_UNREACHABLE_ERROR_CODE, retryable: true });
+        expect(resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('retry');
     });
 
     it('keeps the device fail-closed refusal of an unverified downgrade as a sign-in-again cause with its own words', () => {

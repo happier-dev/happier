@@ -12,8 +12,10 @@ import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serv
 import {
     ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
     ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+    AccountRefreshCredentialErrorV1Schema,
     AccountRefreshCredentialResponseV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
+import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 const RENEW_BEFORE_EXPIRY_MS = 5 * 60_000;
 
@@ -104,6 +106,9 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     const readResponse = async (response: Response) => {
         if (!response.ok) {
             if (refreshCredential && response.status !== 401) throw new Error('refresh_credential_unavailable');
+            if (refreshCredential && !AccountRefreshCredentialErrorV1Schema.safeParse(await response.json().catch(() => null)).success) {
+                return 'unreachable' as const;
+            }
             return null;
         }
         const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(await response.json().catch(() => null));
@@ -121,7 +126,13 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
             ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
         })(path, init, { includeAuth: false, retry: 'none', timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS }, readResponse);
-    if (!result) return await readRefreshVault(input);
+    if (result === null || result === 'unreachable') {
+        const current = await readRefreshVault(input);
+        if (result === 'unreachable' && current?.token === stored.token && current.refreshCredential === refreshCredential) {
+            throw new ServerReachabilityOfflineError('HTTP 401');
+        }
+        return current;
+    }
     const next = { ...stored, token: result.token, refreshCredential: result.refreshCredential };
     return await persistRenewedCredentials(input, stored, next);
 }

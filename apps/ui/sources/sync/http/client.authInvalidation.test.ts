@@ -64,6 +64,10 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
+function homeRejectsBearer(): Response {
+    return Response.json({ error: 'invalid_token' }, { status: 401 });
+}
+
 function installRejectedBearerBoundary(onRequest?: (init: RequestInit | undefined, path: string) => Promise<Response>) {
     const requests: (RequestInit & { path: string })[] = [];
     setRuntimeFetch(async (input, init) => {
@@ -71,7 +75,10 @@ function installRejectedBearerBoundary(onRequest?: (init: RequestInit | undefine
         if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         requests.push({ ...init, path, headers: new Headers(init?.headers) });
-        return onRequest ? await onRequest(init, path) : new Response(null, { status: 401 });
+        if (onRequest) return await onRequest(init, path);
+        return path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
+            ? Response.json({ error: 'invalid_refresh_credential' }, { status: 401 })
+            : homeRejectsBearer();
     });
     return requests;
 }
@@ -112,6 +119,51 @@ async function restorePreparedSocketHome(credentials: AuthCredentials = { token:
 }
 
 describe('serverFetch auth invalidation', () => {
+    describe.each(['plain', 'encrypted'] as const)('saved %s sign-in', (mode) => {
+        it.each([
+            { source: 'HTML gateway', body: '<html>Sign in</html>', type: 'text/html', refused: false },
+            { source: 'JSON gateway', body: '{"error":"access_denied"}', type: 'application/json', refused: false },
+            { source: 'empty gateway', body: null, type: 'text/plain', refused: false },
+            { source: 'Home effect refusal', body: '{"error":"invalid_token","authorizationRefusal":"effect_family"}', type: 'application/json', refused: false },
+            { source: 'Home authentication fault', body: '{"error":"Authentication failed"}', type: 'application/json', refused: false },
+            { source: 'current Home', body: '{"error":"invalid_token"}', type: 'application/json', refused: true },
+            { source: '0.2 Home', body: '{"error":"Invalid token","code":"invalid-token"}', type: 'application/json', refused: true },
+            { source: 'older Home', body: '{"error":"Invalid token"}', type: 'application/json', refused: true },
+            { source: 'Home with deleted Account', body: '{"error":"Invalid token","code":"account-not-found"}', type: 'application/json', refused: true },
+        ])('uses the $source verdict before retiring a sign-in', async ({ body, type, refused }) => {
+            const credentials = mode === 'plain' ? { token: rejectedToken } : {
+                token: rejectedToken, secret: Buffer.alloc(32, 7).toString('base64url'),
+            };
+            const { serverId, serverUrl } = getActiveServerSnapshot();
+            await TokenStorage.setCredentials(credentials);
+            expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(credentials);
+            installRejectedBearerBoundary(async () => new Response(body, {
+                status: 401, headers: { 'Content-Type': type },
+            }));
+            const { serverFetch } = await import('./client');
+            const response = await serverFetch('/v1/machines');
+            expect(response.status).toBe(401);
+            expect(await response.text()).toBe(body ?? '');
+            const removed = refused && mode === 'plain';
+            expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(removed ? null : credentials);
+            expect(events.map(event => event.kind)).toEqual(removed ? ['credentials_removed'] : []);
+        });
+    });
+
+    it.each([
+        { source: 'gateway', answer: () => new Response('<html>Sign in</html>', { status: 401 }), removed: false },
+        { source: 'Home', answer: () => Response.json({ error: 'invalid_refresh_credential' }, { status: 401 }), removed: true },
+    ])('uses the $source renewal response after the Home rejects an access token', async ({ answer, removed }) => {
+        const credentials = { token: rejectedToken, refreshCredential: 'hpr1.original-sign-in.secret' };
+        await TokenStorage.setCredentials(credentials);
+        installRejectedBearerBoundary(async (_init, path) => path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
+            ? answer()
+            : Response.json({ error: 'invalid_token' }, { status: 401 }));
+        const { serverFetch } = await import('./client');
+        expect((await serverFetch('/v1/machines')).status).toBe(401);
+        expect(await TokenStorage.getCredentials()).toEqual(removed ? null : credentials);
+    });
+
     it('renews an expiring bearer before a non-idempotent write is issued', async () => {
         const signedScope = { currentAccount: true, signInId: 'original-sign-in' };
         const expiring = createAccountTokenForTests('auth-account', {
@@ -128,8 +180,8 @@ describe('serverFetch auth invalidation', () => {
             if (path === '/v1/auth/refresh-credential') {
                 return Response.json({ token: renewed, refreshCredential: 'hpr1.signin.next' });
             }
-            return new Response(null, { status: new Headers(init?.headers).get('authorization')
-                === `Bearer ${renewed}` ? 200 : 401 });
+            return new Headers(init?.headers).get('authorization') === `Bearer ${renewed}`
+                ? new Response(null, { status: 200 }) : homeRejectsBearer();
         });
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/account/settings', { method: 'POST', body: '{}' })).status).toBe(200);
@@ -148,7 +200,8 @@ describe('serverFetch auth invalidation', () => {
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             requests.push(path);
             if (path === '/v1/auth/refresh-credential') return Response.json({ token: renewedToken, refreshCredential: 'hpr1.signin.new-secret' });
-            return new Response(null, { status: new Headers(init?.headers).get('authorization') === `Bearer ${renewedToken}` ? 200 : 401 });
+            return new Headers(init?.headers).get('authorization') === `Bearer ${renewedToken}`
+                ? new Response(null, { status: 200 }) : homeRejectsBearer();
         });
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/machines')).status).toBe(200);
@@ -164,7 +217,7 @@ describe('serverFetch auth invalidation', () => {
             if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/auth/refresh-credential') return new Response(null, { status: 503 });
-            return new Response(null, { status: 401 });
+            return homeRejectsBearer();
         });
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/machines')).status).toBe(401);
@@ -215,7 +268,7 @@ describe('serverFetch auth invalidation', () => {
             }
             const bearer = new Headers(init?.headers).get('authorization');
             return bearer === `Bearer ${replacement.token}`
-                ? Response.json(qualifiedList) : new Response(null, { status: 401 });
+                ? Response.json(qualifiedList) : homeRejectsBearer();
         });
         const { serverFetch } = await import('./client');
         const pending = entry === 'focused'
@@ -311,9 +364,8 @@ describe('serverFetch auth invalidation', () => {
         const { guardAccountEncryptionFirstKeyCredentialMutation } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
         expect(await guardAccountEncryptionFirstKeyCredentialMutation({ serverId, serverUrl }))
             .toMatchObject({ kind: 'finish_encryption_setup', recovery: { pending: markedCustody } });
-        const requests = installRejectedBearerBoundary(async (init) => new Response(null, {
-            status: new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}` ? 200 : 401,
-        }));
+        const requests = installRejectedBearerBoundary(async init => new Headers(init?.headers).get('authorization') === `Bearer ${replacementToken}`
+            ? new Response(null, { status: 200 }) : homeRejectsBearer());
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/machines')).status).toBe(401);
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(currentCredentials);
@@ -364,7 +416,7 @@ describe('serverFetch auth invalidation', () => {
     });
 
     it.each([
-        { title: 'refuses it', reject: () => new Response(null, { status: 401 }), status: 401 },
+        { title: 'refuses it', reject: homeRejectsBearer, status: 401 },
         { title: 'fails', reject: () => new Response(null, { status: 503 }), status: 503 },
         { title: 'cannot be reached', reject: () => { throw new TypeError('Failed to fetch'); }, status: null },
     ])('keeps the recovery key of a released sign-in when its Home $title, without trading the sign-in', async ({ reject, status }) => {
@@ -446,7 +498,7 @@ describe('serverFetch auth invalidation', () => {
         expect(events).toEqual([]);
     });
 
-    it('invalidates stored credentials when the server returns 401 for an authenticated request', async () => {
+    it('invalidates stored credentials when the Home rejects an authenticated request', async () => {
         await TokenStorage.setCredentials({ token: rejectedToken });
         const requests = installRejectedBearerBoundary();
         const { serverFetch } = await import('./client');
@@ -471,9 +523,8 @@ describe('serverFetch auth invalidation', () => {
         const original = createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'same-sign-in' });
         const renewed = original.replace(/\.signature$/, '.signature-renewed');
         await TokenStorage.setCredentials({ token: renewed });
-        const requests = installRejectedBearerBoundary(async init => new Response(null, {
-            status: new Headers(init?.headers).get('authorization') === `Bearer ${renewed}` ? 200 : 401,
-        }));
+        const requests = installRejectedBearerBoundary(async init => new Headers(init?.headers).get('authorization') === `Bearer ${renewed}`
+            ? new Response(null, { status: 200 }) : homeRejectsBearer());
         const { serverFetch } = await import('./client');
         expect((await serverFetch('/v1/account/profile', { method: 'GET', headers: { Authorization: `Bearer ${original}` } }, { includeAuth: false })).status).toBe(200);
         expect(requests).toHaveLength(2);
@@ -498,9 +549,8 @@ describe('serverFetch auth invalidation', () => {
         // The departed sign-in is still visible to one vault read in another browser realm.
         browser.storage.setItem(key, raw);
 
-        const requests = installRejectedBearerBoundary(async init => new Response(null, {
-            status: new Headers(init?.headers).get('authorization') === `Bearer ${renewed}` ? 200 : 401,
-        }));
+        const requests = installRejectedBearerBoundary(async init => new Headers(init?.headers).get('authorization') === `Bearer ${renewed}`
+            ? new Response(null, { status: 200 }) : homeRejectsBearer());
         const { serverFetch } = await import('./client');
         await expect(serverFetch('/v1/account/profile', { headers: { Authorization: `Bearer ${original}` } }, {
             includeAuth: false, retry: 'none',
@@ -577,7 +627,7 @@ describe('serverFetch auth invalidation', () => {
             };
         harness.answer(serverId, `POST ${refreshPath}`, {
             status: refreshStatus,
-            ...(refreshStatus === 200 ? { body: renewed } : {}),
+            body: refreshStatus === 200 ? renewed : { error: 'invalid_refresh_credential' },
             respondAfter: refreshReady.promise,
         });
         // The Home may still accept the old bearer, so an incorrectly issued
@@ -640,7 +690,7 @@ describe('serverFetch auth invalidation', () => {
     it('preserves an empty prepared write 401 after its own rejected credential is retired', async () => {
         const { harness, serverId, serverUrl, apiSocket } = await restorePreparedSocketHome();
         const path = '/v1/account/encryption/migrate';
-        harness.answer(serverId, `POST ${path}`, { status: 401, body: { rejectedBody: 'must not escape retired authority' } });
+        harness.answer(serverId, `POST ${path}`, { status: 401, body: { error: 'invalid_token' } });
 
         const response = await apiSocket.request(path, { method: 'POST', body: '{}' }, { retry: 'none' });
         expect(response.status).toBe(401);

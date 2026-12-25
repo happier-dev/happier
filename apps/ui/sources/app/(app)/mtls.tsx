@@ -50,7 +50,7 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
     if (response.status === 404 && code === 'Not found') return { kind: 'method-off' };
     if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
     if (response.status === 409 && code === 'restore-required') return { kind: code };
-    if (response.status === 503 || classifyEndpointResponse(response, false)?.status === 'retry_later') {
+    if (response.status === 503 || classifyEndpointResponse(response)?.status === 'retry_later') {
         return { kind: 'unavailable', code: 'http_unavailable', serverId };
     }
     const denial = createAuthenticationFailure(response.status, body);

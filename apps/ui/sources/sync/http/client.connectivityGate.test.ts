@@ -113,7 +113,7 @@ describe('serverFetch connectivity supervision', () => {
                 return new Response('ok', { status: 200, headers: new Headers() });
             }
             if (url.endsWith('/v1/auth/ping')) {
-                return new Response(null, { status: 401, headers: new Headers() });
+                return Response.json({ error: 'invalid_token' }, { status: 401 });
             }
             if (url.endsWith('/v1/account/profile')) {
                 return new Response(null, { status: 200, headers: new Headers() });

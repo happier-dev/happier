@@ -96,9 +96,9 @@ describe('serverFetch endpoint supervision', () => {
     });
     it('dispatches a canonically ready actual bearer even when the facade credential was rejected', async () => {
         vi.useFakeTimers();
-        setRuntimeFetch(async (input, init) => new Response(null, {
-            status: String(input).endsWith('/v1/auth/ping') && new Headers(init?.headers).get('Authorization') === `Bearer ${replacementToken}` ? 401 : 200,
-        }));
+        setRuntimeFetch(async (input, init) => String(input).endsWith('/v1/auth/ping')
+            && new Headers(init?.headers).get('Authorization') === `Bearer ${replacementToken}`
+            ? Response.json({ error: 'invalid_token' }, { status: 401 }) : new Response(null, { status: 200 }));
         const { acquireServerReachabilitySupervisor } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
         const { acquireEndpointSupervisor } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
         const actualHome = await acquireServerReachabilitySupervisor({ serverUrl: 'https://api.example.test', token });
@@ -125,7 +125,7 @@ describe('serverFetch endpoint supervision', () => {
         await vi.advanceTimersByTimeAsync(0);
         const secondEndpoint = rebind === 'after' ? await acquireEndpointSupervisor({ ...key, tokenOverride: replacementToken }) : null;
         expect(peekServerReachabilityScope('https://api.example.test', replacementToken)?.generation).toBe(peekServerReachabilityScope('https://api.example.test', token)?.generation);
-        domain.resolve(new Response(null, { status: 401 }));
+        domain.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
         await expect(request).resolves.toHaveProperty('status', 401);
         await vi.advanceTimersByTimeAsync(0);
         const actualPhase = peekServerReachabilityState('https://api.example.test', token)?.phase;

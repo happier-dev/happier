@@ -82,7 +82,7 @@ describe('serverReachabilitySupervisorPool (readiness probe)', () => {
         setRuntimeFetch(vi.fn(async (_input, init) => {
             const authorization = new Headers(init?.headers).get('Authorization');
             if (authorization === 'Bearer rejected-token') {
-                return new Response(null, { status: 401, headers: new Headers() });
+                return Response.json({ error: 'invalid_token' }, { status: 401 });
             }
             return new Response(JSON.stringify({ ok: true }), {
                 status: 200,

@@ -874,6 +874,7 @@ async function requestAtEndpoint<T>(
         }
         let signInReportScope: ReturnType<typeof peekServerReachabilityScope> = null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
+            let probe: ReturnType<typeof classifyEndpointResponse> = null;
             try {
                 // One applied Account keeps its readiness scope across bearer renewal.
                 const tokenForReachability = followsCredentialBinding && context.credentials
@@ -936,8 +937,13 @@ async function requestAtEndpoint<T>(
                     throw error;
                 }
                 if (signsHomeRequest && response.status === 401) await assertSameHomeAnswers(homeAddress);
+                if (usedToken && !isCrossOrigin && response.status === 401) {
+                    probe = classifyEndpointResponse(response, { body: await response.clone().json().catch(() => null) });
+                    throwIfAborted(requestController.signal);
+                } else if (probeReportScope && retryMode !== 'none') {
+                    probe = classifyEndpointResponse(response);
+                }
                 if (probeReportScope && retryMode !== 'none') {
-                    const probe = classifyEndpointResponse(response, Boolean(usedToken));
                     if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding
                         || readCurrentCredentials?.()?.token === usedToken)) {
                         reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability, context.certificateEndpoint);
@@ -972,7 +978,7 @@ async function requestAtEndpoint<T>(
 
             assertRequestContextCurrent(context);
 
-            if (!usedToken || response.status !== 401 || !mayRecoverUsedCredential || isCrossOrigin) {
+            if (!usedToken || probe?.status !== 'auth_failed' || !mayRecoverUsedCredential) {
                 break;
             }
 

@@ -199,7 +199,7 @@ describe('createEndpointReadinessProbe', () => {
 
     it('returns auth_failed when authenticated probe is rejected', async () => {
         runtimeFetchMock
-            .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status: 401 })); // /v1/auth/ping
+            .mockResolvedValueOnce(Response.json({ error: 'invalid_token' }, { status: 401 })); // /v1/auth/ping
 
         const probe = createEndpointReadinessProbe({
             endpoint: 'https://server.example.test',

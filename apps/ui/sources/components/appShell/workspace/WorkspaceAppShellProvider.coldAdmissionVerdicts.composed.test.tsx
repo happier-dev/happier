@@ -8,8 +8,10 @@ import { expectColdHomeLaunch } from './coldHomeLaunchTestHarness';
 
 it.each([
     // A saved Account key keeps this sign-in after a 401: the person is asked to sign in again, not signed out.
-    { title: 'unauthorized', respond: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
+    { title: 'unauthorized', respond: () => Response.json({ error: 'invalid_token' }, { status: 401 }),
         code: 'unauthorized', action: 'restore', keepsSignIn: true },
+    { title: 'access-gateway', respond: () => new Response('<html>Sign in</html>', { status: 401, headers: { 'Content-Type': 'text/html' } }),
+        code: 'server_unreachable', action: 'retry' },
     { title: 'forbidden', respond: () => Response.json({ error: 'forbidden' }, { status: 403 }),
         code: 'forbidden', action: 'restore' },
     { title: 'account-readiness', respond: () => Response.json({ error: 'migration-required',

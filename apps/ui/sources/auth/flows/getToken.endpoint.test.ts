@@ -165,6 +165,8 @@ describe('explicit endpoint authentication foundations', () => {
             refusals: ['Invalid signature', 'Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519', 'ml-dsa-65'] },
         { flow: 'stops a known Account at another refusal', expectedAccountId: 'account-a',
             refusals: ['Invalid signature', 'Invalid token'], suites: ['ml-dsa-65', 'ed25519'] },
+        { flow: 'stops at the 401 of a gateway', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'gateway'], suites: ['ml-dsa-65', 'ed25519'] },
         { flow: 'stops a wrong typed key after two proofs', expectedAccountId: undefined,
             refusals: ['Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519'] },
     ])('$flow', async ({ expectedAccountId, refusals, suites }) => {
@@ -194,7 +196,13 @@ describe('explicit endpoint authentication foundations', () => {
             ...(expectedAccountId ? { expectedAccountId, replacesBearer: 'released-token' } : {}),
         });
         if (refusals.at(-1) === null) await expect(result).resolves.toEqual({ token: 'upgraded-token' });
-        else await expect(result).rejects.toMatchObject({ kind: 'auth', status: 401 });
+        else {
+            const failure: unknown = await result.catch((error: unknown) => error);
+            expect(failure).toMatchObject({ kind: 'auth', status: 401 });
+            // The Home answered for good: a renewal ends here, unlike a gateway's own 401.
+            const { isSignInRenewalRefusal } = await import('./authenticationFailure');
+            expect(isSignInRenewalRefusal(failure)).toBe(refusals.at(-1) !== 'gateway');
+        }
         expect(proofs).toEqual(suites);
     });
 

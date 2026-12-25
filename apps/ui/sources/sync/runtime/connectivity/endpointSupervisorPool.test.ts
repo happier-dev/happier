@@ -146,7 +146,7 @@ describe('endpointSupervisorPool', () => {
         await started.promise;
         try {
             current = 'renewed-bearer';
-            refusal.resolve(new Response(null, { status: 401 }));
+            refusal.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
             await applying;
             expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online');
 
@@ -159,7 +159,7 @@ describe('endpointSupervisorPool', () => {
                 expect(observed).toEqual(['initial', 'renewed', 'renewed', 'initial']);
             } finally { await borrower.release(); }
         } finally {
-            refusal.resolve(new Response(null, { status: 401 }));
+            refusal.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
             await applying;
         }
     });

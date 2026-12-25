@@ -7,6 +7,7 @@ import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
 import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { readHomeSignInRejection } from '@/auth/flows/authenticationFailure';
 
 const authPingProbes = createScopedResolutionSingleFlight<Readonly<{
     result: AuthenticatedServerAuthPingProbeResult;
@@ -115,7 +116,8 @@ async function probeAuthPing(
             headers: new Headers({ Accept: 'application/json', Authorization: `Bearer ${token}` }),
         }, fetchAtIssue);
 
-        if (authResponse.status === 401 || authResponse.status === 403) {
+        if (authResponse.status === 403
+            || authResponse.status === 401 && readHomeSignInRejection(await authResponse.json().catch(() => null))) {
             return {
                 status: 'auth_failed',
                 statusCode: authResponse.status,
