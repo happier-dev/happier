@@ -51,7 +51,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 }));
 
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
-    useEnabledAgentIds: () => ['codex', 'opencode'],
+    useEnabledAgentIds: () => ['codex', 'opencode', 'gemini'],
 }));
 
 vi.mock('@/agents/catalog/catalog', async (importOriginal) => {
@@ -112,8 +112,9 @@ describe('PermissionsSettingsView', () => {
         codex?.props.onChange('global');
         expect(setDefaultPersistenceModeByTargetKey).toHaveBeenCalledWith({});
 
-        // Without a saved choice there is nothing to change for this Agent.
-        expect(choice('settings-permissions-storage-opencode')).toBeNull();
+        expect(segmentDisabled('settings-permissions-storage-opencode:direct')).toBe(false);
+        // This Agent can't start Direct, and without a saved choice there is nothing to change.
+        expect(choice('settings-permissions-storage-gemini')).toBeNull();
     });
 
     it('chooses where prompts appear and when permission changes apply', async () => {
