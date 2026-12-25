@@ -221,6 +221,9 @@ it.each(['plain', 'e2ee'] as const)(
         ['Agent resumes a Run', ...resumeRun, agent],
         ['person starts a Run', 'execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }, person],
+        // As in the app, their own device makes one Run of this, and only that Run is asked of the Session.
+        ['person delegates a task', 'subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
+        ['person asks for a plan', 'subagents.plan.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
       ] as const;
       const stopSession = (computer: typeof ownerComputer) => {
         Object.assign(session, { active: false, rollbackEligibleTurnStarts: [1], pendingActivationAuthorization: undefined, pendingActivationFailureDetails: undefined });
@@ -233,9 +236,14 @@ it.each(['plain', 'e2ee'] as const)(
         const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected })}`;
         expect.soft(waiting.map(readEntry), facts).toEqual([
           expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
-        expect.soft(routed.filter(call => call.method === `${sessionId}:${actionId}`), facts).toEqual([
-          { method: `${sessionId}:${actionId}`, hostUp: true }]);
+        const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
+        expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
       }
+      // Handing off a task keeps who asks: an Agent stays an Agent on this road, and one whose own Session can't be read starts nothing.
+      stopSession('starts');
+      const byAgent = await executor.execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, agent);
+      expect.soft(byAgent).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'caller_agent_unavailable' } });
+      expect.soft(routed).toEqual([]);
       // A short cut of the connection just as the Session starts is not an answer; the wait goes on after it.
       stopSession('startsDuringCut');
       const afterCut = await executor.execute(...resumeRun, person);

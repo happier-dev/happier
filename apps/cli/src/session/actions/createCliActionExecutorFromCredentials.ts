@@ -1,5 +1,6 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
@@ -2805,8 +2806,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // What the running Session serves itself (a goal, a rewind and more) is asked of it. The Home decides each call by that method's own rule.
           const servedWithoutMachine = spec !== null && (spec.id === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
             || spec.id === SESSION_OPEN_ACTION_ID_V1 || isSessionChannelActionV1(spec.id)
-            // The person's own device starts a Review in their Session; only the Runs inside it are asked of that Machine.
-            || spec.id === REVIEW_START_ACTION_ID_V1);
+            // The person's own device starts a Review or hands off a task in their Session; only the Runs inside it are asked of that Machine.
+            || startsRunsFromOwnDeviceV1(spec.id, input));
           if (spec?.executionPlacement !== 'session' || !servedWithoutMachine && (machineAdmission === 'requester_own_work'
             || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot)) return result;
         }

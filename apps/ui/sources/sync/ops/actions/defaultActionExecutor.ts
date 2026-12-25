@@ -136,7 +136,7 @@ import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/ac
 import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
-import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { readCrewRunRowSelectorV1, startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -6929,7 +6929,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const executeAtMachineOrSession = async (actionId: ActionId, input: unknown, machineContext: ActionExecutorContext,
     context: ActionExecutorContext, confirmInFlow = false) => {
     const result = await executeMachineAction(actionId, input, machineContext, confirmInFlow);
-    return isActionRefusedWithoutRequesterSignInV1(result) && (isSessionChannelActionV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1)
+    return isActionRefusedWithoutRequesterSignInV1(result) && (isSessionChannelActionV1(actionId) || startsRunsFromOwnDeviceV1(actionId, input))
       ? await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, context) : context) : result;
   };
 

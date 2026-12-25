@@ -32,6 +32,15 @@ export function readCrewRunRowSelectorV1(actionId: string, input: unknown): stri
   return isCrewRowRunActionV1(actionId) ? readNonEmptyString(readRecord(input).crewRowId) ?? undefined : undefined;
 }
 
+/**
+ * A Review or a request for Runs that the person's own device carries out: only its Runs are asked of the Session. A Crew
+ * row's facts are read on the Machine, so a request that names one stays there.
+ */
+export function startsRunsFromOwnDeviceV1(actionId: string, input: unknown): boolean {
+  const kind = readAgentStartActionV1(actionId)?.kind;
+  return kind === 'review' || kind === 'execution_run' && readCrewRunRowSelectorV1(actionId, input) === undefined;
+}
+
 type AgentMachineReachSpecV1 = NonNullable<ReturnType<typeof findActionSpec>>;
 
 /**
