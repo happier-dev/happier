@@ -15,6 +15,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Modal } from '@/modal';
+import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -84,7 +85,7 @@ function TeamReferenceReview({ references, accept, onClose, setChrome }: ReviewP
 
 async function askForChoices(references: readonly UnreadableTeamReferenceV1[], signal?: AbortSignal) {
     if (signal?.aborted) return null;
-    const { promise, resolve } = Promise.withResolvers<readonly (TeamReferenceChoice | null)[] | null>();
+    const { promise, resolve } = createDeferredOnce<readonly (TeamReferenceChoice | null)[] | null>();
     const cancel = () => resolve(null);
     const id = Modal.show({
         component: TeamReferenceReview, props: { references, accept: resolve },

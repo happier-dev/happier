@@ -6,6 +6,7 @@ import { Item } from '@/components/ui/lists/Item';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
+import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -90,7 +91,7 @@ export async function selectArtifactDestination(input: Readonly<{
 }>): Promise<Selection | { kind: 'cancelled' }> {
     const isCurrent = () => !input.signal?.aborted && input.lifetime.isCurrent() && input.isCurrent();
     if (!isCurrent()) return { kind: 'cancelled' };
-    const { promise, resolve } = Promise.withResolvers<Selection | { kind: 'cancelled' }>();
+    const { promise, resolve } = createDeferredOnce<Selection | { kind: 'cancelled' }>();
     const cancel = () => resolve({ kind: 'cancelled' });
     const id = showDestination({ scope: input.lifetime.scope, purpose: input.purpose, initialOwner: input.initialOwner,
         confirm: async selected => { if (isCurrent()) resolve(selected); else cancel(); return true; },
