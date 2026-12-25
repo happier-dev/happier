@@ -843,7 +843,7 @@ it.each([
   ]);
 });
 
-it('publishes the blocked status before returning accepted custody when Home reports the Machine offline', async () => {
+it('leaves the message waiting for its computer when Home reports the Machine offline', async () => {
   const localId = 'offline-input';
   const deliveryEvents: string[] = [];
   http.post.mockImplementation(async (url: string, body: unknown) => {
@@ -851,8 +851,8 @@ it('publishes the blocked status before returning accepted custody when Home rep
       deliveryEvents.push('queued');
       return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
     }
+    // A blocked message no longer starts its Session when that computer is back.
     if (url.endsWith(`/pending/${localId}/delivery/block`)) {
-      expect(body).toEqual({ reason: 'session_input_target_unavailable' });
       deliveryEvents.push('blocked');
       return { status: 200, data: { ok: true } };
     }
@@ -866,12 +866,12 @@ it('publishes the blocked status before returning accepted custody when Home rep
   expect(await sendSessionMessage({
     credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
     message: 'Keep this exact input', localId, wait: false, timeoutMs: 1000, machineResumeTransport,
-  })).toMatchObject({ admissionResult: { status: 'accepted', localId } });
-  expect(deliveryEvents).toEqual(['queued', 'blocked']);
+  })).toMatchObject({ code: 'machine_offline', admissionResult: { status: 'accepted', localId } });
+  expect(deliveryEvents).toEqual(['queued']);
 });
 
 it.each([
-  { failure: 'offline Machine', code: 'target_unavailable', message: 'Machine offline', start: async () => ({
+  { failure: 'offline Machine', code: 'machine_offline', message: 'The computer of this Session is offline', start: async () => ({
     ok: false, errorCode: 'target_unavailable', error: 'Machine offline', effectAttempted: false,
     details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }) },
   { failure: 'broken connection', code: 'resume_failed', message: 'Machine disconnected',

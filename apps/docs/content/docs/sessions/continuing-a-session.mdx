@@ -127,6 +127,10 @@ park a request for the owning daemon to resume it when available.
 
 ## When the machine is offline
 
+A message you send with `happier session send` to a stopped Session waits in Pending the same way, also when
+the Session runs on a computer somebody shared with you. The command says which computer is offline. A new Run
+or a resume doesn't wait: the command says that nothing was started.
+
 For a **direct** session, the transcript cannot refresh, live following stops,
 and takeover waits until the machine reconnects.
 

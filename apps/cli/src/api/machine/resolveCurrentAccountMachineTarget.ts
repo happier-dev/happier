@@ -8,7 +8,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { AccessibleMachineAccessV1Schema, type AccessibleMachineAccessV1, type MachineAccessRoleV1, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import { DevcontainerChildProjectionV1Schema, type DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { isMachineReachableV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { isMachineReachableV1, isMachineReportedOfflineV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { StoredMachinePublishedMetadataV1Schema, type MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -260,6 +260,15 @@ export async function readCurrentAccountMachinePreparationCleanupHost(params: Re
   const readiness = resolveMachineSpawnReadinessV1({ selectedMachineId: params.machineId, machine, machineReachable: false });
   return { host: machine, unavailable: readiness.status === 'revoked' ? 'machine_revoked'
     : readiness.status === 'replaced' ? 'machine_replaced' : undefined };
+}
+
+/** Which computer of a Session the Home reports offline, in words for a person; null when it isn't known to be. */
+export async function describeOfflineSessionMachine(params: Readonly<{ credentials: StoredCredentials; machineId: string;
+  serverHttpBaseUrl?: string; signal?: AbortSignal }>): Promise<string | null> {
+  const { machineId, ...request } = params;
+  const [machine] = await listCurrentAccountMachines({ ...request, token: params.credentials.token, machineIds: [machineId] }).catch(() => []);
+  return machine && isMachineReportedOfflineV1(machine)
+    ? `${machine.label === machine.id ? 'The computer of this Session' : `"${machine.label}"`} is offline` : null;
 }
 
 /**

@@ -63,6 +63,7 @@ it.each(['plain', 'e2ee'] as const)(
       // What the owner's computer does with a start that waits at the Home, and the Session calls that reach it.
       let ownerComputer: 'away' | 'starts' | 'startsDuringCut' | 'refuses' = 'away';
       let homeCut = false;
+      let machineOff = false, startsWithoutSignIn = true;
       let queued: string[] = [];
       const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
       const routed: Array<{ method: unknown; hostUp: boolean }> = [];
@@ -86,12 +87,13 @@ it.each(['plain', 'e2ee'] as const)(
           signingKeyFingerprint: null, contentKeyFingerprint } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-        if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
+        if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
           storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
           replacedByMachineId: null, managedMachineRef: null, installationId: 'owner-installation',
           installationPublicKey: Buffer.alloc(32, 9).toString('base64'), accessClass: 'full',
           // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
-          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: mode, accessState: 'ready', sessionStart: 'scoped' } } } };
+          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: mode, accessState: 'ready',
+            ...(startsWithoutSignIn ? { sessionStart: 'scoped' } : {}) } } } };
         if (pathname.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
         if (pathname === inputPath) {
           if (!accepted) throw notFound('Message not found');
@@ -114,6 +116,8 @@ it.each(['plain', 'e2ee'] as const)(
         const { pathname } = new URL(String(url), home);
         if (pathname.startsWith('/v1/actions/')) {
           signedActions.push(pathname);
+          if (machineOff) return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: Reflect.get(Object(Reflect.get(Object(body), 'envelope')), 'requestId'),
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
           return { status: 409, data: { ok: false, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable' } };
         }
         if (pathname.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
@@ -192,6 +196,19 @@ it.each(['plain', 'e2ee'] as const)(
         expect.objectContaining({ localId: 'resume-request', resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 }),
       ]);
 
+      // With that computer off the message waits too, whether or not it would start with their sign-in, and its sender hears why.
+      machineOff = true;
+      for (const without of [true, false]) {
+        startsWithoutSignIn = without;
+        waiting.length = 0;
+        const away = await executor.execute('session.message.send', { sessionId, message: 'Later', reply: 'none', localId: 'away-input' }, { surface: 'cli', authority: 'present_user' });
+        expect.soft(away, JSON.stringify({ mode, without, away, signedActions, waiting })).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'away-input',
+          startFailure: { code: 'machine_offline', message: 'The computer of this Session is offline' } } });
+        expect.soft(waiting.map(readEntry)).toEqual([expect.objectContaining({ localId: 'away-input', opened: expect.objectContaining({ role: 'user' }) })]);
+        expect.soft(signedActions.splice(0)).toEqual(without ? [] : ['/v1/actions/session.open/execution-authorization']);
+      }
+      machineOff = false; startsWithoutSignIn = true;
+
       // Work in that Session starts it the same way and goes on once its host is up. The guest's Agent does as its person.
       const person = { surface: 'cli', authority: 'present_user' } as const;
       const agent = { surface: 'agent', authority: 'account_automation', defaultSessionId: ownSessionId,
@@ -263,7 +280,8 @@ it.each(['account', 'terminal'] as const)(
       const metadata = { machineId, path: '/repo', claudeSessionId: 'native-1', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
       const session: Record<string, unknown> = { ...createSessionNotificationContextFixture(sessionId), active: false, encryptionMode: 'plain',
         metadataLayoutVersion: 0, metadata: JSON.stringify(metadata), machineId, dataEncryptionKey: null };
-      let computerOff = false, custodian = 'owner';
+      let computerOff: boolean | 'after the start was signed' = false, custodian = 'owner', mintRefusal: object | undefined;
+      const keptAtHome: unknown[] = [];
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
@@ -289,7 +307,8 @@ it.each(['account', 'terminal'] as const)(
         asked.push(pathname);
         if (pathname === '/v1/actions/session.open/execution-authorization') {
           const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-          if (computerOff) return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
+          if (mintRefusal) return { status: 409, data: { error: 'invalid_request', requestId: envelope.requestId, ...mintRefusal } };
+          if (computerOff && computerOff !== 'after the start was signed') return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
             diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
           return { status: 200, data: { v: 1, token: 'signed-start', binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
             admittedMachineRole: 'use', authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId, installationId, actionId: 'session.open',
@@ -304,6 +323,10 @@ it.each(['account', 'terminal'] as const)(
           return { status: 200, data: { v: 1, actionId: 'session.open', requestId,
             execution: computerOff ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
               details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } : refusal ?? { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
+        }
+        if (pathname === `/v2/sessions/${sessionId}/pending`) {
+          keptAtHome.push(body);
+          return { status: 200, data: { didWrite: true, terminal: false } };
         }
         throw Object.assign(new AxiosError(`POST ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
       });
@@ -364,6 +387,31 @@ it.each(['account', 'terminal'] as const)(
           }
         }
       }
+      // Only a message waits there, the same with this person's own Stop. The Home keeps it once and starts the Session with it
+      // later, and its sender reads why nothing answers yet. The computer can also go off between the signed start and its delivery.
+      for (const [owner, off, stopped] of [['owner', true, {}], ['owner', true, { sessionExplicitStopV1: hold.stop }],
+        ['owner', 'after the start was signed', {}], ['guest', true, {}]] as const) {
+        custodian = owner; computerOff = off;
+        Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
+        asked.length = 0; keptAtHome.length = 0;
+        const sent = await executor.execute('session.message.send', { sessionId, message: 'Later', reply: 'none', localId: 'later' }, person);
+        const facts = JSON.stringify({ owner, off, stopped, sent, asked, keptAtHome });
+        expect.soft(sent, facts).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'later',
+          startFailure: { kind: 'launch_error', code: 'machine_offline', message: '"studio" is offline' } } });
+        expect.soft(keptAtHome, facts).toEqual([expect.objectContaining({ localId: 'later' })]);
+        const [kept] = keptAtHome;
+        expect.soft(Reflect.get(Object(kept), 'resumeWhenAvailable') === true
+          || Reflect.get(Object(Reflect.get(Object(kept), 'requestedAction')), 'kind') === 'send_now', facts).toBe(true);
+        expect.soft(asked.filter(path => path.includes('/delivery/') || path.endsWith('/discard')), facts).toEqual([]);
+        expect.soft(session.active, facts).toBe(false);
+      }
+      // Any other refusal stays one, also while that computer is off: the Home keeps nothing.
+      computerOff = true; custodian = 'owner'; mintRefusal = { code: 'credential_scope_denied' };
+      keptAtHome.length = 0;
+      const refused = await executor.execute('session.message.send', { sessionId, message: 'Later', reply: 'none', localId: 'refused' }, person);
+      expect.soft(refused, JSON.stringify({ refused, keptAtHome })).toMatchObject({ ok: true, result: { status: 'rejected' } });
+      expect.soft(keptAtHome).toEqual([]);
+      mintRefusal = undefined;
       computerOff = false; custodian = 'owner';
       // Their Agent can't lift this person's own Stop there: nothing is asked of the Home or of that computer.
       Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, sessionExplicitStopV1: hold.stop }) });

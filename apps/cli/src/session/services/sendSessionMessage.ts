@@ -1623,6 +1623,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   }
 }
 
+/** The Home answered that the Session's computer is off. Only a message waits for it. */
+function isOfflineRefusal(refusal: Readonly<{ details?: unknown }>): boolean {
+  return MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
+}
+
 /** The own computer a sender's proof names. Without it the message still goes out, unproven, as in the App. */
 async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
   credentials: StoredCredentials; accountId: string; sessionId: string; machineId: unknown; homeId: string | null | undefined; signal?: AbortSignal;
@@ -2133,6 +2138,8 @@ export async function sendSessionMessage(
   let machineAdmissionInvoked = false;
   let resumeOnRequesterMachine: Extract<Awaited<ReturnType<typeof prepareOriginalAccountPendingSessionResume>>, { deliver: unknown }> | null = null;
   let resumeThroughPendingActivation = false;
+  let offlineRequesterMachine = false;
+  let startsWithoutRequesterSignIn = false;
   try {
     if (requiresMachineAdmission || hostOnboarding) {
       const admissionTransport = params.machineAdmissionTransport;
@@ -2302,7 +2309,10 @@ export async function sendSessionMessage(
           resumeThroughPendingActivation = true;
         } else if (resume && !('deliver' in resume) && 'errorCode' in resume && isActionRefusedWithoutRequesterSignInV1(resume)) {
           // That Machine starts their Session for the message itself, without this sign-in.
-          resumeThroughPendingActivation = true;
+          resumeThroughPendingActivation = startsWithoutRequesterSignIn = true;
+        } else if (resume && 'errorCode' in resume && isOfflineRefusal(resume)) {
+          // As in the App, their message waits at the Home until that computer is back.
+          offlineRequesterMachine = true;
         } else if (resume) {
           if (!('deliver' in resume)) return { ok: false, code: 'admission_rejected',
             // Nothing was accepted: the sender hears why the Session can't start.
@@ -2481,11 +2491,26 @@ export async function sendSessionMessage(
     return { ok: true, sessionId, localId, waited: false, admissionResult, receiverDelivery };
   }
 
+  // A computer that is off refused nothing. The Home keeps the message once, and that computer starts the Session when it is back.
+  const describeOfflineMachine = async () => {
+    const machineId = resolveSessionInputTargetMachineId({ decryptedMetadata, rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>> });
+    return machineId ? await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
+      credentials: params.credentials, machineId, ...(params.signal ? { signal: params.signal } : {}) }) : null;
+  };
+  const waitsForOfflineMachine = (message: string): SendSessionMessageResult => ({ ok: false, code: 'machine_offline', message,
+    ...(admissionResult ? { admissionResult } : {}), startFailure: { kind: 'launch_error', code: 'machine_offline', message },
+    ...(receiverDelivery ? { receiverDelivery } : {}) });
+  if (startsWithoutRequesterSignIn) {
+    const offline = await describeOfflineMachine();
+    if (offline) return waitsForOfflineMachine(offline);
+  }
+
   // Pending retains parked guests and Home-owned wakes. A person-Stop hold needs explicit Resume authority.
   if (shouldResumeInactiveSession && !resumeThroughPendingActivation
     && (crossesStopHold || enqueueResult.managedActivationLocalId === undefined)) {
-    const resumeResult: InactiveSessionResumeResult = resumeOnRequesterMachine
-      ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : {
+    const offlineResume = { ok: false, code: 'machine_offline', message: 'Machine offline', effectAttempted: false } as const;
+    const resumeResult: InactiveSessionResumeResult = offlineRequesterMachine ? offlineResume : resumeOnRequesterMachine
+      ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : isOfflineRefusal(result) ? offlineResume : {
         // The Session's Machine refused the start: this settles the accepted message and tells the sender why.
         ok: false, code: result.errorCode, message: result.error, spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
         errorDetail: { kind: 'launch_error', code: result.errorCode, message: result.error },
@@ -2526,6 +2551,11 @@ export async function sendSessionMessage(
         return { ok: true, sessionId, localId, waited: false, ...(admissionResult ? { admissionResult } : {}),
           ...(receiverDelivery ? { receiverDelivery } : {}) };
       }
+      if (!informationDelivery && resumeResult.spawnErrorCode === undefined && resumeResult.effectAttempted !== true) {
+        const offline = await describeOfflineMachine()
+          ?? (resumeResult === offlineResume || isOfflineRefusal(resumeResult) ? 'The computer of this Session is offline' : null);
+        if (offline) return waitsForOfflineMachine(offline);
+      }
       // A settled launch failure closes the Pending delivery using its existing failure reason.
       // Keep holds, a Stop during the start, access refusals and timeouts on their own lifecycle paths.
       const authorityRefused = resumeResult.code === 'authority_unavailable'
@@ -2537,9 +2567,7 @@ export async function sendSessionMessage(
         || resumeResult.runtimeFailureReason === 'rpc_failed' || resumeResult.runtimeFailureReason === 'rpc_method_unavailable';
       const refusedResume = !informationDelivery && spawnRefused && !earlierRunnerUnresolved;
       if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
-      const machineOffline = !crossesStopHold && !params.signal?.aborted && resumeResult.effectAttempted !== true
-        && MachineAvailabilityDiagnosticV1Schema.safeParse(resumeResult.details).data?.reason === 'machine_offline';
-      if (refusedResume || authorityRefused || machineOffline) {
+      if (refusedResume || authorityRefused) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
           ...(refusedResume ? {
