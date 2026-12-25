@@ -34,6 +34,7 @@ import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { projectExecutionRunGetResponse } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -483,6 +484,13 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         expect(workflow).toHaveLength(1);
         expect(received).toEqual([]);
 
+        // A Workflow's Action step starts its Runs without a step sink: the Run itself says what it used.
+        const readRun = (runId: string) => projectExecutionRunGetResponse(bridge.get(runId)!, {}, bridge);
+        const actionChild = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow' });
+        await bridge.waitForTerminal(actionChild.runId);
+        expect(await readRun(actionChild.runId)).toMatchObject({ run: { status: 'succeeded' }, usage: { inputTokens: 8, outputTokens: 4 } });
+        expect(received).toEqual([]);
+
         const direct = await fixture.start(launch);
         await bridge.waitForTerminal(direct.runId);
         expect(bridge.getPublic(direct.runId)).toMatchObject({ status: 'succeeded' });
@@ -494,6 +502,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4, reasoning: null }),
         })]));
         expect(received[0]).not.toHaveProperty('sessionId');
+        expect(await readRun(direct.runId)).not.toHaveProperty('usage');
       },
     });
   });

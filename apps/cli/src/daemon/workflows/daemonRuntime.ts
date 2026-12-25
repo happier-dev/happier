@@ -24,6 +24,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
@@ -84,7 +85,7 @@ import {
 import {
   createWorkflowRunRecoveryReader,
 } from './recovery';
-import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
+import { createWorkflowInvocationRecoveryObserver, withEndedWorkflowRunUsage, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
@@ -685,7 +686,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 // The next step acts on this result with nobody in between.
                 { ...context, accountMadeRunContentOnly: true });
               if (!observed.ok) throw new Error(observed.errorCode);
-              return observed.result;
+              const waited = WorkflowRunWaitResultV1Schema.parse(observed.result);
+              // The wait carries no total.
+              return { ...waited, run: await withEndedWorkflowRunUsage(waited.run, async () => {
+                const read = await actionExecutor.execute('workflow.run.get', { runId: workflow.runId }, { ...context, accountMadeRunContentOnly: true });
+                return read.ok ? read.result : null;
+              }) };
             },
             observeRun: async (run, observation) => {
               if (run.observation) {
@@ -922,8 +928,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             },
           },
           nativeActionWorkflows: {
-            get: async (runId, signal) => {
-              const result = await actionExecutor.execute('workflow.run.get', { runId, includeUsage: false }, { surface: 'cli', authority: 'account_automation',
+            get: async (runId, signal, includeUsage = false) => {
+              const result = await actionExecutor.execute('workflow.run.get', { runId, includeUsage }, { surface: 'cli', authority: 'account_automation',
                 accountMadeRunContentOnly: true, ...(signal ? { signal } : {}) });
               if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
               return result.result;

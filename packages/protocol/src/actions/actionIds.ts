@@ -184,6 +184,10 @@ export function isReviewScmPreparationEffectV1(rootActionId: string, effectActio
     || (rootActionId === REVIEW_START_ACTION_ID_V1 || rootActionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
       && effectActionId === 'scm.status.snapshot';
 }
+/** These steps only open, read or close a Review's record; no Agent runs in them. */
+export function isReviewRecordStepActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 || actionId === 'review.get';
+}
 /** These roots persist Review round records through the existing Artifact writer. */
 export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typeof REVIEW_START_ACTION_ID_V1 | typeof REVIEW_IMPORT_ACTION_ID_V1
   | typeof REVIEW_NEW_ROUND_ACTION_ID_V1 | typeof REVIEW_PREPARE_ROUND_ACTION_ID_V1 | typeof REVIEW_SETTLE_ROUND_ACTION_ID_V1 {

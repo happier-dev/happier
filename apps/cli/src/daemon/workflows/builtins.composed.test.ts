@@ -79,7 +79,7 @@ import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } fro
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunUsageAccumulatorV1, WorkflowRunSummaryV1Schema, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { DiscussionOpenedMessageV1Schema, DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -181,6 +181,7 @@ type Fixtures = {
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
   discussionRead?: NonNullable<ActionExecutorDeps['discussionAction']>;
   reviewerFailureCode?: string;
+  reviewerUsage?: WorkflowUsageV1;
   reviewerProvisioningRefusal?: 'retained' | 'first';
   reviewerStartRefusal?: 'agent_isolation_unavailable';
   detachedReviewerStartFailure?: ActionExecuteFailure;
@@ -597,6 +598,11 @@ function harness(fixtures: Fixtures = {}) {
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     buildActionContext: context,
   });
+  const readRunUsage = (runId: string) => {
+    const usage = createWorkflowRunUsageAccumulatorV1();
+    for (const row of store.list()) if (row.runId === runId) usage.add(row);
+    return usage.read();
+  };
   const coordinator = () => createWorkflowCoordinator({ store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
     resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace, scm: {
@@ -621,8 +627,10 @@ function harness(fixtures: Fixtures = {}) {
           ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
             ? { originSessionId: snapshot.origin.originSessionId } : {}) });
         terminalWorkflows.set(target.runId, run);
+        const usageSummary = readRunUsage(target.runId);
         return { observation: 'terminal', matchedCondition: 'terminal', result: run.finalOutput,
-          run: { ...runSummary(target.runId), state: run.state, ...(run.reason ? { errorCode: run.reason } : {}) } };
+          run: { ...runSummary(target.runId), state: run.state, ...(run.reason ? { errorCode: run.reason } : {}),
+            ...(usageSummary ? { usageSummary } : {}) } };
       },
       observeRun: async (run) => nativeRuns.get(run.runId)?.intent === 'review'
         && (fixtures.reviewerProvisioningRefusal === 'retained'
@@ -636,14 +644,15 @@ function harness(fixtures: Fixtures = {}) {
         ? { kind: 'failed', code: fixtures.reviewerFailureCode }
         : { kind: 'completed', result: nativeRuns.get(run.runId)?.intent === 'plan' ? nativeRuns.get(run.runId)!.value : {}, commentIds: [...(fixtures.panelCommentIds ?? fixtures.comments?.().map((comment) => comment.id) ?? [])],
           reviewedFingerprint: 'panel-fingerprint', materialization: fixtures.reviewPartial
-            ? { kind: 'partial', errorCode: 'review_materialization_partial' } : { kind: 'complete' } },
+            ? { kind: 'partial', errorCode: 'review_materialization_partial' } : { kind: 'complete' },
+          ...(fixtures.reviewerUsage ? { usage: fixtures.reviewerUsage } : {}) },
     },
   });
   let goalInitialized = false;
   return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
-    executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    readRunUsage, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
@@ -710,7 +719,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   it.each([false, true])('retains saved Hunt lineage through real Review execution (composed: %s)', async composed => {
     const reviewIds: string[] = [];
     for (const runId of ['hunt-first-attempt', 'hunt-retry']) {
-      const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
+      const h = harness({ reviewCounts: { total: 0, needsDecision: 0 },
+        reviewerUsage: { inputTokens: 100, outputTokens: 20, costUsd: 0.5 } });
       const snapshot = await accepted(builtin('repository-review'), { cwd: '/repo', instructions: 'Find repository issues.',
         reviewers: [{ kind: 'engine', engineId: engine }, ...(composed ? [{ kind: 'engine', engineId: otherEngine }] : [])],
       }, false, false, { source: { kind: 'saved', definitionId: 'saved-hunt',
@@ -719,6 +729,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(outcome).toMatchObject({ state: 'succeeded' });
       const reviews = h.launches.filter(launch => launch.request.intent === 'review');
       expect(reviews).toHaveLength(composed ? 2 : 1);
+      expect(h.readRunUsage(runId)).toEqual(composed ? { inputTokens: 200, outputTokens: 40, costUsd: 1 }
+        : { inputTokens: 100, outputTokens: 20, costUsd: 0.5 });
       for (const launch of reviews) {
         const intentInput = launch.request.intentInput as Readonly<Record<string, unknown>>;
         const round = ReviewRoundBindingV1Schema.parse(intentInput.reviewRound);

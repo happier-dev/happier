@@ -942,7 +942,7 @@ async function startAdmittedExecutionRunInWorkspace(
       sidechainId,
       sessionId: args.params.sessionId,
       ...(args.params.workerUpdateParentRunId ? { parentRunId: args.params.workerUpdateParentRunId } : {}),
-      ...(args.params.workflowRunId ? { originWorkflowRunId: args.params.workflowRunId } : {}),
+      ...(args.params.workflowRunId ? { originWorkflowRunId: args.params.workflowRunId, workflowUsage: createExactTurnUsageAccumulator() } : {}),
       ...(args.params.workflowOriginSessionId ? { workflowOriginSessionId: args.params.workflowOriginSessionId } : {}),
       ...(args.params.personStarterAccountId ? { personStarterAccountId: args.params.personStarterAccountId } : {}),
       ...(args.params.admittedAccountId !== undefined ? { admittedAccountId: args.params.admittedAccountId } : {}),
@@ -1077,6 +1077,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ...(workflowObservation ? { workflowUsageBound: true as const } : {}),
           observeWorkflowUsage: ({ turnId, observation }) => {
             const current = ctrl;
+            args.runs.get(runId)?.workflowUsage?.observe(observation);
             if (sideQuestion && observation.modelId && observation.source !== 'derived_estimate') {
               const run = args.runs.get(runId);
               const meta = run?.structuredMeta;

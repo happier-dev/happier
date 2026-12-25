@@ -5,6 +5,14 @@ import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
+/** What a Run or Workflow step reported using. A missing member was not reported. */
+export const ExecutionRunUsageV1Schema = lazyZodSchema(() => z.strictObject({
+  inputTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
+  outputTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
+  costUsd: z.optional(z.number().check(z.nonnegative())),
+}));
+export type ExecutionRunUsageV1 = z.infer<typeof ExecutionRunUsageV1Schema>;
+
 /** Display-only proof of supported instruction delivery; Home is the portable identity. */
 export const ExecutionRunPreparedInstructionsForSchema = lazyZodSchema(() => z.strictObject({
   serverId: z.string().check(z.minLength(1)),

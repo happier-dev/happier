@@ -364,6 +364,8 @@ export type ExecutionRunState = Readonly<{
   summary?: string;
   structuredMeta?: ExecutionRunStructuredMeta;
   latestToolResult?: unknown;
+  /** What a Run started by a Workflow has reported using, for that Workflow's step. Never persisted. */
+  workflowUsage?: import('@/usage/exactTurnUsage').ExactTurnUsageAccumulator;
   /** Canonical current/last exact input result retained beyond controller settlement. */
   inputTurns?: Readonly<{
     occurrenceId: string;

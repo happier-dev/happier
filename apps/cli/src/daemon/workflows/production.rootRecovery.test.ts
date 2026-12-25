@@ -221,11 +221,14 @@ describe('Workflow root recovery', () => {
     let snapshot: typeof nativeBase = { ...nativeBase, run: child };
     const terminal = { ...child, state: terminalState, revision: child.revision + 1,
       ...(terminalState === 'failed' ? { errorCode: 'review_failed' } : {}) };
+    const childUsage = { inputTokens: 50, outputTokens: 5 };
     let cancellations = 0;
     const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId,
       actionExecutor: { execute: async () => { throw new Error('Recovery must never invoke the Review again'); } },
       nativeActionWorkflows: {
-        get: async requested => { expect(requested).toBe(childId); return snapshot; },
+        get: async (requested, _signal, includeUsage) => { expect(requested).toBe(childId);
+          if (includeUsage && terminalState === 'cancelled') throw new Error('The total is unavailable');
+          return includeUsage ? { ...snapshot, usage: childUsage } : snapshot; },
         cancel: async (requested, revision) => { expect([requested, revision]).toEqual([childId, child.revision]);
           cancellations++; return {}; },
         wait: async requested => { expect(requested).toBe(childId); snapshot = { ...nativeBase, run: terminal,
@@ -245,8 +248,9 @@ describe('Workflow root recovery', () => {
     if (pending.kind !== 'unresolved' || !pending.waitForCompletion) throw new Error('Missing native child wait');
     await pending.waitForCompletion();
     expect(cancellations).toBe(terminalState === 'cancelled' ? 1 : 0);
-    expect(await observe(request)).toEqual(terminalState === 'succeeded' ? { kind: 'completed', result: { findings: 3 } }
-      : terminalState === 'failed' ? { kind: 'failed', code: 'review_failed' } : { kind: 'cancelled', code: 'cancelled' });
+    expect(await observe(request)).toEqual(terminalState === 'succeeded' ? { kind: 'completed', result: { findings: 3 }, usage: childUsage }
+      : terminalState === 'failed' ? { kind: 'failed', code: 'review_failed', usage: childUsage }
+        : { kind: 'cancelled', code: 'cancelled' });
     if (terminalState === 'succeeded') {
       snapshot = { ...nativeBase, run: { ...terminal, id: 'unrelated-child' } };
       expect(await observe(request)).toMatchObject({ kind: 'unresolved' });

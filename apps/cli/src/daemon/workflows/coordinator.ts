@@ -3193,6 +3193,8 @@ async function executeActionBlock(
     ? { execution: { ...row.execution, output: WorkflowPaidWorkSourceOutputV1Schema.parse({
         paidWorkSourceUsage: [...paidSourceUsage],
       }) } } : {};
+  let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
+  const reportedUsage = () => completed?.usage ? { usage: completed.usage } : {};
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
     refusalBeforeEffect?: WorkflowJsonValue) => {
@@ -3201,7 +3203,7 @@ async function executeActionBlock(
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
       ...(refusalBeforeEffect !== undefined && row!.execution?.kind === 'action'
         ? { execution: { ...row!.execution, output: refusalBeforeEffect } } : {}),
-      ...retainPaidWorkUsage(),
+      ...retainPaidWorkUsage(), ...reportedUsage(),
       ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
       ...(message === undefined ? {} : { reasonMessage: message }) });
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
@@ -3225,7 +3227,6 @@ async function executeActionBlock(
     }
     return await fail('outcome_uncertain', 'outcome_uncertain');
   }
-  let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
   let captureResult: ((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined;
   let targetPrepared = false;
   const readTarget = (input: Record<string, WorkflowJsonValue>) => {
@@ -3727,7 +3728,7 @@ async function executeActionBlock(
   }
   if (completed.kind === 'cancelled') {
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled', reason: completed.errorCode,
-      ...retainPaidWorkUsage(), ...(completed.value === undefined ? {} : { result: completed.value }) });
+      ...retainPaidWorkUsage(), ...reportedUsage(), ...(completed.value === undefined ? {} : { result: completed.value }) });
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     throw new WorkflowLeafFailure('cancelled', completed.errorCode);
   }
@@ -3762,7 +3763,7 @@ async function executeActionBlock(
   const capturedExecution = {
     ...(capturedOutput !== undefined && row.execution?.kind === 'action'
       ? { execution: { ...row.execution, output: capturedOutput } } : {}),
-    ...retainPaidWorkUsage(),
+    ...retainPaidWorkUsage(), ...reportedUsage(),
   };
   const commandOutput = validated.ok && getWorkflowActionOutputKindV1(actionId) === 'command'
     ? WorkflowMachineCommandOutputV1Schema.safeParse(validated.value) : undefined;

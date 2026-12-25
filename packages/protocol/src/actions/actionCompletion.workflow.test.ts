@@ -52,6 +52,25 @@ it('completes an admitted person-only Review without mistaking its empty executa
   ] } });
 });
 
+it.each([
+  { name: 'adds up what every Run reported', second: { inputTokens: 5, outputTokens: 1, costUsd: 0.25 }, usage: { inputTokens: 15, outputTokens: 3, costUsd: 0.75 } },
+  { name: 'leaves out a figure one Run did not report', second: { inputTokens: 5 }, usage: { inputTokens: 15 } },
+  { name: 'says nothing when one Run reported nothing', second: undefined, usage: undefined },
+])('$name', async ({ second, usage }) => {
+  const completion = getActionSpec('subagents.plan.start').completion!;
+  const prepared = prepareActionCompletionV1(completion, { ok: true, result: { intent: 'plan', sessionId: null,
+    results: ['one', 'two'].map(key => ({ key, ok: true, result: { runId: key, callId: key, sidechainId: key } })) } });
+  if (prepared.kind !== 'awaiting') throw new Error('Expected awaited Runs');
+  const settled = await resumeActionCompletionV1({ actionId: 'subagents.plan.start', completion: freezeActionCompletionContractV1(completion),
+    state: prepared.state, resolveDeclaration: () => completion,
+    observeRun: async ({ runId }) => {
+      const reported = runId === 'one' ? { inputTokens: 10, outputTokens: 2, costUsd: 0.5 } : second;
+      return { kind: 'completed', result: { plan: runId }, ...(reported ? { usage: reported } : {}) };
+    } });
+  expect(settled.kind).toBe('completed');
+  expect(settled.usage).toEqual(usage);
+});
+
 it('retains the failed launch beside the exact completed detached Plan after a receipt round-trip', async () => {
   const completion = getActionSpec('subagents.plan.start').completion;
   if (!completion) throw new Error('Expected Plan completion declaration');

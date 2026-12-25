@@ -6,7 +6,7 @@ import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js'
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema } from './runPrimitives.js';
-import { ExecutionRunTransportErrorCodeSchema } from './runPrimitives.js';
+import { ExecutionRunTransportErrorCodeSchema, ExecutionRunUsageV1Schema } from './runPrimitives.js';
 export { ExecutionRunTransportErrorCodeSchema, type ExecutionRunTransportErrorCode } from './runPrimitives.js';
 
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
@@ -497,12 +497,15 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     }, z.core.$loose>>;
     reviewFindings: z.ZodMiniOptional<typeof ReviewFindingsV2Schema>;
     questionOffers: z.ZodMiniOptional<z.ZodMiniArray<typeof ExecutionRunQuestionOfferSchema>>;
+    usage: z.ZodMiniOptional<typeof ExecutionRunUsageV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
   reviewFindings: z.optional(ReviewFindingsV2Schema),
   questionOffers: z.optional(z.array(ExecutionRunQuestionOfferSchema)),
+  /** Reported only for a Run a Workflow started, whose step shows it. */
+  usage: z.optional(ExecutionRunUsageV1Schema),
 }));
 export type ExecutionRunGetResponse = z.infer<typeof ExecutionRunGetResponseSchema>;
 

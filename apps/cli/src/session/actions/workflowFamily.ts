@@ -928,7 +928,7 @@ export function createCliWorkflowFamily(
                 wait: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
               },
               nativeActionWorkflows: {
-                get: async (runId, observationSignal) => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+                get: async (runId, observationSignal, includeUsage = false) => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage },
                   context: { ...args.context, ...(observationSignal ? { signal: observationSignal } : {}) } }),
                 cancel: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
                 wait: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },

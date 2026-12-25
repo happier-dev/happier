@@ -631,7 +631,8 @@ describe('exact Workflow recovery observation', () => {
       nativeActionRuns: { get: async (runId) => { reads++; return { run: {
         runId, callId: 'call', sidechainId: 'side', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status, startedAtMs: 1,
-      }, latestToolResult: { findings: [], reviewedFingerprint: 'fingerprint', commentIds: ['comment'], materialization: { kind: 'complete' } } }; },
+      }, latestToolResult: { findings: [], reviewedFingerprint: 'fingerprint', commentIds: ['comment'], materialization: { kind: 'complete' } },
+        usage: { inputTokens: 7, outputTokens: 2 } }; },
       stop: async () => { throw new Error('Observation-only stop'); },
       wait: async () => { throw new Error('Observation-only wait'); } },
     });
@@ -640,7 +641,7 @@ describe('exact Workflow recovery observation', () => {
       terminalParent: false, cancellationRequested: false, observationOnly: true });
     if (status === 'running') expect(observed).toEqual({ kind: 'unresolved', code: 'execution_run_input_pending' });
     else expect(observed).toMatchObject({ kind: 'completed', result: { reviewedFingerprint: 'fingerprint', commentIds: ['comment'],
-      perEngineOutcome: [{ key: 'codex', runId: 'native-run', outcome: 'completed' }] } });
+      perEngineOutcome: [{ key: 'codex', runId: 'native-run', outcome: 'completed' }] }, usage: { inputTokens: 7, outputTokens: 2 } });
     expect(reads).toBe(1);
   });
   it('never settles an invocation from another native execution run', async () => {

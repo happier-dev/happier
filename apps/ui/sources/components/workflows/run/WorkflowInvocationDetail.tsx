@@ -318,8 +318,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     }, [props.progress?.resultContract]);
     const previousAttemptRecordId = props.progress?.previousAttemptRecordId;
     // Usage reads only when a step reported it: never zero, never a dash, and no "Not reported" row
-    // (FIN-DESIGN-REVIEW H4 supersedes UX-26's explicit-unavailable row). A container frame runs no agent.
-    const usageLabel = props.progress === null || props.progress.blockKind !== 'step'
+    // (FIN-DESIGN-REVIEW H4 supersedes UX-26's explicit-unavailable row). A Review step reports its reviewers' usage.
+    const usageLabel = props.progress === null
         ? null
         // Missing usage is no fact worth a row (FIN-DESIGN-REVIEW H4); a settled step that reported none says nothing.
         : props.progress.usage === undefined

@@ -401,6 +401,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       status: 'running',
       finishedAtMs: undefined,
       error: undefined,
+      // A resumed controller doesn't report usage, so what came before would be shown as the whole.
+      workflowUsage: undefined,
       resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.run.backendTarget), providerSessionId },
       ...(preparedRegistration ? { launch: {
         ...(current.launch ?? {}), connectedServicesRegistration: preparedRegistration,

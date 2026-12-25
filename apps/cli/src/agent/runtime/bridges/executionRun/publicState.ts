@@ -93,12 +93,14 @@ export async function projectExecutionRunGetResponse(
   const includeStructured = request.includeStructured === true;
   const reviewFindings = includeStructured ? await owner.projectReviewFindings(run) : null;
   const structuredMeta = includeStructured ? run.structuredMeta ?? null : null;
+  const usage = run.workflowUsage?.current();
   return {
     run: owner.projectPublicState(run),
     ...(Object.hasOwn(run, 'latestToolResult') && request.includeLatestToolResult !== false
       ? { latestToolResult: run.latestToolResult ?? null } : {}),
     ...(structuredMeta !== null ? { structuredMeta } : {}),
     ...(reviewFindings !== null ? { reviewFindings } : {}),
+    ...(usage ? { usage } : {}),
   };
 }
 

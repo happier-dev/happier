@@ -16,7 +16,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
@@ -33,6 +33,7 @@ import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationEventSourceDisplayLabelV1Schema, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '../automations/automationEventJsonBoundsV1.js';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '../execution/runs/startRequest.js';
+import { ExecutionRunUsageV1Schema } from '../execution/runs/runPrimitives.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
@@ -647,11 +648,7 @@ export type WorkflowInvocationRecoveryV1 = z.infer<typeof WorkflowInvocationReco
  * Exact provider-reported usage attributable to one Workflow leaf invocation.
  * Missing members mean the execution owner did not report that dimension.
  */
-export const WorkflowUsageV1Schema = lazyZodSchema(() => z.strictObject({
-  inputTokens: z.optional(z.number().check(z.int(), z.int(), z.nonnegative())),
-  outputTokens: z.optional(z.number().check(z.int(), z.int(), z.nonnegative())),
-  costUsd: z.optional(z.number().check(z.nonnegative())),
-}));
+export const WorkflowUsageV1Schema = ExecutionRunUsageV1Schema;
 export type WorkflowUsageV1 = z.infer<typeof WorkflowUsageV1Schema>;
 
 export const WorkflowConversationRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -870,35 +867,41 @@ export function createWorkflowRunUsageAccumulatorV1() {
   let outputTokensComplete = true;
   let costUsdComplete = true;
 
+  /** One execution's report; undefined means it reported nothing. */
+  const addReport = (usage: WorkflowUsageV1 | undefined): void => {
+    applicableExecutions += 1;
+    if (usage?.inputTokens === undefined) {
+      inputTokensComplete = false;
+    } else if (Number.isSafeInteger(inputTokens + usage.inputTokens)) {
+      inputTokens += usage.inputTokens;
+    } else {
+      inputTokensComplete = false;
+    }
+    if (usage?.outputTokens === undefined) {
+      outputTokensComplete = false;
+    } else if (Number.isSafeInteger(outputTokens + usage.outputTokens)) {
+      outputTokens += usage.outputTokens;
+    } else {
+      outputTokensComplete = false;
+    }
+    if (usage?.costUsd === undefined) {
+      costUsdComplete = false;
+    } else if (Number.isFinite(costUsd + usage.costUsd)) {
+      costUsd += usage.costUsd;
+    } else {
+      costUsdComplete = false;
+    }
+  };
+
   return {
+    addReport,
     add(progress: Pick<WorkflowProgressEnvelopeV1, 'execution' | 'usage'>): void {
       // Execution correspondence is the private admission fact. Containers,
       // skipped leaves and attempts that never reached admission do not
       // contribute a synthetic zero to any usage dimension.
       if (!progress.execution) return;
-      applicableExecutions += 1;
-
-      if (progress.usage?.inputTokens === undefined) {
-        inputTokensComplete = false;
-      } else if (Number.isSafeInteger(inputTokens + progress.usage.inputTokens)) {
-        inputTokens += progress.usage.inputTokens;
-      } else {
-        inputTokensComplete = false;
-      }
-      if (progress.usage?.outputTokens === undefined) {
-        outputTokensComplete = false;
-      } else if (Number.isSafeInteger(outputTokens + progress.usage.outputTokens)) {
-        outputTokens += progress.usage.outputTokens;
-      } else {
-        outputTokensComplete = false;
-      }
-      if (progress.usage?.costUsd === undefined) {
-        costUsdComplete = false;
-      } else if (Number.isFinite(costUsd + progress.usage.costUsd)) {
-        costUsd += progress.usage.costUsd;
-      } else {
-        costUsdComplete = false;
-      }
+      if (!progress.usage && progress.execution.kind === 'action' && isReviewRecordStepActionIdV1(progress.execution.actionId)) return;
+      addReport(progress.usage);
     },
     read(): WorkflowUsageV1 | undefined {
       if (applicableExecutions === 0) return undefined;

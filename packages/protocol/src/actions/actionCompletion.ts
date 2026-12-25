@@ -11,6 +11,7 @@ import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import type { ExecutionRunGetResponse } from '../execution/runs/responseSchemas.js';
+import type { ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
 import { ExecutionRunStartRunCreationSchema, type ExecutionRunStartRunCreation } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunOutputObservationSchema, type ExecutionRunOutputObservation } from '../reviews/reviewNarration.js';
 import { ScmDiffSummaryGenerateOutputSchema, type ScmDiffSummaryReviewRun } from '../scm/diffSummary.js';
@@ -42,12 +43,15 @@ export type ExecutionRunTerminalObservation = (
   | Readonly<{ kind: 'cancelled'; code?: string; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string }>) & Readonly<{ questionSummary?: ReviewReviewerOutcomeV1['questionSummary'] }>;
 /** A settled run carries its own start and finish from the run record, in epoch ms. */
-export type ExecutionRunTerminalObservationWithTiming = ExecutionRunTerminalObservation & Readonly<{ startedAt?: number; finishedAt?: number }>;
+export type ExecutionRunTerminalObservationWithTiming = ExecutionRunTerminalObservation & Readonly<{ startedAt?: number; finishedAt?: number;
+  /** What the Run reported using; absent when it reported nothing. */
+  usage?: ExecutionRunUsageV1 }>;
 type NativeRunSnapshot = Readonly<{
   run: Pick<ExecutionRunGetResponse['run'], 'status' | 'error'> & Partial<Pick<ExecutionRunGetResponse['run'], 'startedAtMs' | 'finishedAtMs'>>;
   reviewFindings?: ExecutionRunGetResponse['reviewFindings'];
   latestToolResult?: unknown;
   structuredMeta?: ExecutionRunGetResponse['structuredMeta'];
+  usage?: ExecutionRunGetResponse['usage'];
 }>;
 
 /** Adapts a validated native terminal snapshot, not a polling Action or raw findings. */
@@ -57,7 +61,8 @@ export function readActionCompletionRunObservationV1(native: NativeRunSnapshot,
   if (settled.kind === 'outcome_uncertain') return settled;
   const questionSummary = projectReviewQuestionSummaryV1(native.reviewFindings ?? native.structuredMeta?.payload ?? native.latestToolResult);
   return { ...settled, ...(questionSummary ? { questionSummary } : {}), ...(native.run.startedAtMs === undefined ? {} : { startedAt: native.run.startedAtMs }),
-    ...(native.run.finishedAtMs === undefined ? {} : { finishedAt: native.run.finishedAtMs }) };
+    ...(native.run.finishedAtMs === undefined ? {} : { finishedAt: native.run.finishedAtMs }),
+    ...(native.usage ? { usage: native.usage } : {}) };
 }
 
 function readNativeRunTerminalObservation(native: NativeRunSnapshot, observation?: ExecutionRunOutputObservation): ExecutionRunTerminalObservation {
@@ -301,7 +306,7 @@ export function prepareActionCompletionV1(
   }
 }
 
-export async function resumeActionCompletionV1(params: Readonly<{
+type ResumeActionCompletionParams = Readonly<{
   actionId: string;
   completion: unknown;
   state: unknown;
@@ -310,7 +315,26 @@ export async function resumeActionCompletionV1(params: Readonly<{
   observeRun?: (run: ActionCompletionRun) => Promise<ExecutionRunTerminalObservationWithTiming>;
   observeOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow) => Promise<unknown>;
-}>): Promise<ActionCompletionResult> {
+}>;
+
+/** A settled Action, with what the Runs it waited for reported using together. */
+export async function resumeActionCompletionV1(
+  params: ResumeActionCompletionParams,
+): Promise<ActionCompletionResult & Readonly<{ usage?: ExecutionRunUsageV1 }>> {
+  const reports: Array<ExecutionRunUsageV1 | undefined> = [];
+  const completion = await settleActionCompletion(params, usage => { reports.push(usage); });
+  if (completion.kind === 'outcome_uncertain' || !reports.some(report => report)) return completion;
+  const { createWorkflowRunUsageAccumulatorV1 } = await import('../workflows/workflowProgressV1.js');
+  const total = createWorkflowRunUsageAccumulatorV1();
+  for (const report of reports) total.addReport(report);
+  const usage = total.read();
+  return usage ? { ...completion, usage } : completion;
+}
+
+async function settleActionCompletion(
+  params: ResumeActionCompletionParams,
+  reportUsage: (usage: ExecutionRunUsageV1 | undefined) => void,
+): Promise<ActionCompletionResult> {
   const uncertain = { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain' } as const;
   const contract = createStoredReadSchema(ActionCompletionContractV1Schema).safeParse(params.completion);
   const state = createStoredReadSchema(ActionCompletionStateV1Schema).safeParse(params.state);
@@ -329,6 +353,7 @@ export async function resumeActionCompletionV1(params: Readonly<{
         if (workflow.run.id !== target.runId || workflow.observation !== 'terminal' || !isTerminalAutomationRunStateV3(workflow.run.state)) {
           throw new Error('workflow_terminal_observation_unavailable');
         }
+        reportUsage(workflow.run.usageSummary);
         return { ...target, workflow };
       }));
       const failed = observed.find(({ workflow }) => workflow.run.state !== 'succeeded' && workflow.run.state !== 'cancelled' && workflow.run.state !== 'skipped');
@@ -402,6 +427,7 @@ export async function resumeActionCompletionV1(params: Readonly<{
   const runs: Array<ActionCompletionRun & { outcome: ExecutionRunTerminalObservationWithTiming }> = [];
   for (const result of observed) {
     if (result.status === 'rejected' || result.value.outcome.kind === 'outcome_uncertain') return uncertain;
+    reportUsage(result.value.outcome.usage);
     runs.push(result.value);
   }
   let terminal: unknown;

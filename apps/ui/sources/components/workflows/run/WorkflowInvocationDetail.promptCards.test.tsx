@@ -388,6 +388,14 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(unanswered.getTextContent()).toContain('Does #1482 fix the crash?');
         expect(unanswered.findByTestId('workflow-run-invocation-unanswered')).not.toBeNull();
     });
+    it('shows what a Review step used', async () => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'review',
+            usage: { inputTokens: 100, outputTokens: 20, costUsd: 0.5 } };
+        const screen = await renderDetail({ progress, lifecycle: 'completed' });
+        expect(screen.findByTestId('workflow-run-invocation-usage')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('0.50');
+    });
     it('puts a structured result\'s Copy in the Result region\'s header, never as a row inside the value (FIN-DESIGN-ACCEPT-2 F6)', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'structured',
