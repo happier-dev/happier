@@ -780,6 +780,11 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       if (restoredDevelopmentSource) {
         expect(dynamicResources).toContainEqual(expect.objectContaining({ pluginId: developmentPluginId }));
       }
+      // The choices of an input are read with the person's draft (`resource.read` with a query).
+      // Without one there is nothing a plugin's own page could bind to.
+      const answersChosenInput = ({ pluginId, definition }: typeof dynamicResources[number]) =>
+        (registry.contributes.inputTypes ?? []).some(type => type.pluginId === pluginId
+          && type.definition.options?.resource === definition.id);
       for (const resource of dynamicResources) {
         const pluginId = resource.pluginId!;
         if (restoredDevelopmentSource && pluginId === developmentPluginId) {
@@ -805,7 +810,8 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
         const occurrenceId = registry.readPluginOccurrenceId?.(pluginId);
         expect(occurrenceId, pluginId).toBeTruthy();
         expect(registry.getPluginUiResourceCapability?.(pluginId), pluginId)
-          .toEqual({ readable: true, dynamic: true });
+          .toEqual({ readable: true, dynamic: dynamicResources.some(candidate =>
+            candidate.pluginId === pluginId && !answersChosenInput(candidate)) });
       }
       if (restoredDevelopmentSource && !waivedInstall) {
         const store = createCliApprovalsArtifactStore({ credentials, serverId: 'review-home' });
@@ -2450,6 +2456,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     // supplies only the active-registry members that candidate preparation reads.
     const activeRegistry = Object.freeze({
       activatedPluginIds: new Set(['acme.removed.database']),
+      contributes: Object.freeze({}),
       quiesceDaemonDatabases,
       readPreparedDaemonDatabaseContracts,
     }) as unknown as ResolvedExecutablePluginRuntimeRegistry;
