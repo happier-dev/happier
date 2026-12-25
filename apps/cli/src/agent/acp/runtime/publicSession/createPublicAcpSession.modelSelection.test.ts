@@ -186,7 +186,11 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     models: publications.services.models, modes: publications.services.modes,
   };
   const agent = PluginAgentContributionV2Schema.parse(plugin.manifest.contributes.agents?.find(entry => entry.id === agentId));
-  const services = createUnavailablePluginServices();
+  const unavailableServices = createUnavailablePluginServices();
+  // An Account that chose nothing for the Agent.
+  const services = { ...unavailableServices, settings: { forScope: () => ({
+    ...unavailableServices.settings.forScope({ kind: 'account' }), get: async () => null,
+  }) } };
   // Native-key purposes coexist now; this credential boundary selects one
   // account, rather than reporting the same account for every declared purpose.
   const selectedPurpose = museAccount ? 'muse' : agentId === 'copilot' ? COPILOT_OPENAI_CODEX_PURPOSE_ID : OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID;

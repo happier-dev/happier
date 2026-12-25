@@ -159,7 +159,8 @@ describe('native session modes publication', () => {
       }
       const data = path === '/api/session' ? { id: 'native-modes' }
         : path === '/api/session/native-modes' ? { id: 'native-modes', agent: nativeMode }
-          : path === '/api/agent' ? agents : [];
+          : path === '/api/agent' ? agents
+            : path === '/api/plugin' ? [{ id: 'models-dev' }] : [];
       return { ok, status: ok ? 200 : 503, statusText: ok ? 'OK' : 'Service Unavailable', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify({ data })).body };
     } });
     const assembly = await createOpenCodeServerRuntimeAssembly({
