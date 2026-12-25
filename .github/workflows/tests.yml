@@ -2868,12 +2868,17 @@ jobs:
           HAPPIER_E2E_DB_PROVIDER: sqlite
         run: yarn test:e2e:core:slow
 
+      # The whole suite leaves more separate files than the upload action can hold in memory.
+      - name: Pack e2e artifacts (on failure)
+        if: failure()
+        run: tar -czf "$RUNNER_TEMP/core-e2e-slow.tar.gz" -C .project/logs e2e
+
       - name: Upload e2e artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite
-          path: .project/logs/e2e
+          path: ${{ runner.temp }}/core-e2e-slow.tar.gz
 
   trusted_ref_guard:
     name: Trusted workflow ref guard
