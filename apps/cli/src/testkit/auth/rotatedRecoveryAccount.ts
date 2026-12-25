@@ -15,6 +15,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { MachineContentRootUpgradeOperationV1Schema, type MachineContentRootUpgradeSlotV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
@@ -128,6 +129,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     /** `concurrent`: another writer's transition commits first; this one gets the conflict. */
     transition: 'commit' as 'commit' | 'concurrent',
     transitionPosts: 0,
+    /** Each Machine's confirmation that it holds the Account's current key; pairing it again asks for a new one. */
+    machineConfirmations: new Map<string, MachineContentRootUpgradeSlotV1>(),
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     sessions: new Map<string, Record<string, unknown>>(),
@@ -248,12 +251,24 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
       contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
     state.machines.set(body.id, row);
-    if (body.rePairSignIn) state.onRePaired?.();
+    if (body.rePairSignIn) {
+      state.machineConfirmations.delete(body.id);
+      state.onRePaired?.();
+    }
     return { machine: row, ...(body.rePairSignIn ? { machineSignInRePair: true } : {}) };
   });
   app.get('/v1/machines/:machineId', async (request, reply) => {
     const row = state.machines.get((request.params as { machineId: string }).machineId);
     return row ? { machine: row } : reply.code(404).send({ error: 'not_found' });
+  });
+  app.get('/v1/machines/:machineId/content-root-upgrade', async request => ({ enrollment: currentness().signedXWingRecipient,
+    slot: state.machineConfirmations.get((request.params as { machineId: string }).machineId) ?? null }));
+  app.post('/v1/machines/:machineId/content-root-upgrade', async (request, reply) => {
+    const operation = MachineContentRootUpgradeOperationV1Schema.parse(request.body);
+    if (operation.op !== 'acknowledge' || !('ack' in operation)) return reply.code(409).send({});
+    state.machineConfirmations.set((request.params as { machineId: string }).machineId, { phase: 'ready', request: operation.request,
+      acknowledgement: operation.ack, installationSignature: operation.installationSignature });
+    return { phase: 'ready' };
   });
   app.get('/v1/machines/:machineId/content-key/transition', async (request, reply) => {
     const row = state.machines.get((request.params as { machineId: string }).machineId);
@@ -265,6 +280,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     state.transitionPosts += 1;
     const stored = state.machines.get(machineId);
     if (!stored) return reply.code(404).send({ error: 'not_found' });
+    // After a replacement the Home moves a key only for a Machine that confirmed the current Account key.
+    if (state.phase === 'replaced' && !state.machineConfirmations.has(machineId)) {
+      return { kind: 'refused', code: 'encryption_material_unavailable' };
+    }
     // The other writer's commit keeps the Machine's key and bumps its versions.
     const row = state.transition === 'concurrent'
       ? { ...stored, metadataVersion: Number(stored.metadataVersion) + 1, daemonStateVersion: Number(stored.daemonStateVersion) + 1 } : stored;

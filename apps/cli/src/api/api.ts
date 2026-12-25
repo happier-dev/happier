@@ -1971,14 +1971,26 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       const registered = await ApiClient.decodePublishedMachineForAuthority(opts.machineId, MachinePublishedRowV1Schema.parse(raw),
         accountMode, registrationCredentials, undefined, undefined, history);
-      // A Machine key only the recovery history opens moves to the current recipient through the owner's transition.
+      // At its start the daemon moves a Machine key only the recovery history opens to the current recipient. The Home
+      // accepts the move once this computer confirmed the current Account key under this sign-in, so that goes first.
       // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.
-      if (registered.encryptionMode !== 'e2ee' || !registered.historical) return registered;
-      const onKeyProposed = ownAccountId && opts.publishInstallationKeySelfBinding
-        ? (key: Uint8Array) => proposeInstalledMachineKey({ activeServerDir: registrationServerDir,
-          accountId: ownAccountId, machineId: opts.machineId, key })
-        : undefined;
-      return await this.prepareMachineContentKey(opts.machineId, { history, onKeyProposed }).catch((error: unknown) => {
+      if (registered.encryptionMode !== 'e2ee' || !registered.historical
+        || !ownAccountId || !opts.publishInstallationKeySelfBinding) return registered;
+      const moveKeyToCurrentRecipient = async (): Promise<Machine> => {
+        const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
+          import('@/daemon/identity/currentMachineInstallation'),
+          import('@/daemon/identity/upgradeMachineContentRoot'),
+        ]);
+        const installation = await readCurrentMachineInstallation();
+        const confirmedHomeId = await this.readRegistrationHomeId(registrationServerId, registrationServerUrl, registrationCredentials.token);
+        if (installation?.machineId !== opts.machineId || !confirmedHomeId || !await upgradeOwnMachineContentRoot({
+          installation, homeId: confirmedHomeId, serverId: registrationServerId, serverHttpBaseUrl: registrationServerUrl,
+          credentials: registrationCredentials, signal: new AbortController().signal,
+        })) throw new AccountEncryptionMaterialUnavailableError();
+        return await this.prepareMachineContentKey(opts.machineId, { history, onKeyProposed: key => proposeInstalledMachineKey({
+          activeServerDir: registrationServerDir, accountId: ownAccountId, machineId: opts.machineId, key }) });
+      };
+      return await moveKeyToCurrentRecipient().catch((error: unknown) => {
         logger.warnLocalFile('[API] Machine content key still needs the recovery history', {
           code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
         return registered;

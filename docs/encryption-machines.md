@@ -1654,6 +1654,11 @@ different Account. The RPC refusal gives the existing recovery action for missin
 material or incomplete setup. Restarting Happier on the computer allows one more
 replacement.
 
+After a recovery-key replacement, a Machine key made earlier opens only with the Account's
+recovery history. When the computer is paired again, the daemon's first registration confirms
+the current Account key to the Home and then moves the Machine key to the current recipient
+through the same transition. The pairing command leaves the key where it is.
+
 A Restricted Machine enrolled by a trusted Machine makes its own key and records it
 before it registers. The daemon compares the row with that record at every start and
 reload. It holds no Account key, so it can't replace a different key: remote calls stay

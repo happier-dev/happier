@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
@@ -8,7 +8,9 @@ import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountSco
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { sealTerminalProvisioningV3Response } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } from "@happier-dev/protocol";
 import { buildMachineContentRootUpgradePathV1, computeMachineContentRootRequestIdV1,
     createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
@@ -21,6 +23,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { accessKeysRoutes } from "@/app/api/routes/accessKeys/accessKeysRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { registerTerminalAuthRequestRoutes } from "@/app/api/routes/auth/registerTerminalAuthRequestRoutes";
+import { resolveTerminalAuthRequestPolicyFromEnv } from "@/app/api/routes/auth/terminalAuthRequestPolicy";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
 import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
@@ -35,15 +39,22 @@ import { openSessionDataEncryptionKey } from "../../../../../cli/src/api/client/
 import { runWithServerHttpBaseUrl } from "../../../../../cli/src/api/client/serverHttpBaseUrl";
 import { encodeBase64, encrypt } from "../../../../../cli/src/api/encryption";
 import { ensureExternalSessionLink } from "../../../../../cli/src/api/session/external/linking/ensureExternalSessionLink";
+import { recordInstalledMachineKey } from "../../../../../cli/src/api/machine/installedMachineKey";
+import { prepareTerminalEnrollmentCredential } from "../../../../../cli/src/auth/persistTerminalEnrollmentCredential";
+import { configuration, reloadConfiguration } from "../../../../../cli/src/configuration";
 import { readOrCreateInstallationIdentity } from "../../../../../cli/src/daemon/identity/store";
+import { initialMachineMetadata } from "../../../../../cli/src/daemon/machine/metadata";
+import { withConfiguredDaemonTestHome } from "../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit";
 import { updateMachineRegistration } from "../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore";
-import type { StoredCredentials } from "../../../../../cli/src/persistence";
+import { readStoredCredentialsForServerId, type StoredCredentials } from "../../../../../cli/src/persistence";
+import { addServerProfile } from "../../../../../cli/src/server/serverProfiles";
 import { createReplayForkSession } from "../../../../../cli/src/session/actions/lifecycle/fork/createReplayForkSession";
 import { buildReplaySeededSpawnRecipe } from "../../../../../cli/src/session/replay/buildReplaySeededSpawnRecipe";
 import { continueSessionWithReplay } from "../../../../../cli/src/session/replay/continueWithReplay";
 import { createSpawnedSession } from "../../../../../cli/src/session/services/createSpawnedSession";
 import { readSessionMetadataViews } from "../../../../../cli/src/session/transport/encryption/sessionEncryptionContext";
 import { fetchSessionByIdCompat, getOrCreateSessionByTag } from "../../../../../cli/src/session/transport/http/sessionsHttp";
+import { registerMachineWithAuthenticatedHomeRuntime } from "../../../../../cli/src/ui/auth";
 
 const CODEX_TARGET = { kind: "backend", backendId: "codex", sourceKind: "built_in" } as const;
 const CODEX_SOURCE = { kind: "codexHome", home: "user" } as const;
@@ -492,6 +503,82 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                     envelope: decodeBase64(envelope, "base64"), contentRoot: root, purpose: "session",
                 }) !== null).toBe(true);
                 expect(await db.session.count({ where: { accountId } })).toBe(1);
+            });
+        }, { authentication: "real" });
+    });
+
+    it("opens its Machine again after the recovery key was replaced and the computer paired again", async () => {
+        const requests: string[] = [];
+        await withAuthenticatedTestApp(app => {
+            app.addHook("onRequest", async request => { requests.push(`${request.method} ${request.url}`); });
+            featuresRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
+            registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy: resolveTerminalAuthRequestPolicyFromEnv(process.env),
+                isTerminalAuthExpired: () => false });
+        }, async app => {
+            const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+            await withConfiguredDaemonTestHome({ prefix: "happier-paired-again-" }, async () => {
+                await addServerProfile({ name: "paired again", serverUrl, webappUrl: serverUrl, use: true });
+                reloadConfiguration();
+                const seed = ++accountSeed;
+                const homeId = await getOrCreateServerIdentityId();
+                const recoveryLocator = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed)).publicKey;
+                const installation = await readOrCreateInstallationIdentity();
+                const machineId = randomUUID();
+                // The key this computer made for its Machine before the recovery key was replaced.
+                const machineKey = new Uint8Array(randomBytes(32));
+                const { accountId, rotatedRoot } = await createRotatedE2eeAccount({ seed, beforeRotation: async (ownerId, _retained, predecessorRecipient) => {
+                    await db.machine.create({ data: { id: machineId, accountId: ownerId, installationId: installation.installationId,
+                        installationPublicKey: Buffer.from(installation.publicKey, "base64url"),
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(predecessorRecipient.publicKey),
+                        metadata: encodeBase64(encrypt(machineKey, "dataKey", initialMachineMetadata)),
+                        dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "machine", dataKey: machineKey,
+                            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(seed)), randomBytes })) } });
+                } });
+                await updateMachineRegistration(current => ({ ...current, machineId, accountId }));
+                await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId, machineId, key: machineKey });
+
+                // A device holding the current recovery key approves this computer again.
+                const approverToken = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user", signIn: "new" });
+                const post = async (url: string, payload: object, token?: string) => {
+                    const response = await app.inject({ method: "POST", url, payload, ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response;
+                };
+                const terminal = tweetnacl.box.keyPair();
+                const publicKey = encodeBase64(terminal.publicKey);
+                const claim = randomBytes(32);
+                await post("/v1/auth/request", { publicKey, supportsV2: true, claimSecretHash: createHash("sha256").update(claim).digest("base64url") });
+                await post("/v1/auth/response", { publicKey, responseKind: "rotatedContent", response: encodeBase64(sealTerminalProvisioningV3Response({
+                    terminalEphemeralPublicKey: terminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)), createdAtMs: 1, expiresAtMs: 100, randomBytes,
+                }, { type: "rotatedContent", contentRoot: rotatedRoot, recoveryLocator })) }, approverToken);
+                const { token } = (await post("/v1/auth/request/claim", { publicKey, claimSecret: claim.toString("base64url") })).json<{ token: string }>();
+                const paired = await prepareTerminalEnrollmentCredential({ token, runtimeOrigin: serverUrl, httpHomeIdentityId: homeId,
+                    opened: { type: "rotatedContent", authenticated: true, contentRoot: rotatedRoot, recoveryLocator } });
+                expect(await registerMachineWithAuthenticatedHomeRuntime({ credentials: await paired.persist(), runtimeOrigin: serverUrl, approvedPairing: true }))
+                    .toEqual({ machineId });
+
+                /** One daemon start, then its own read of the Machine, which every publication and answer needs. */
+                const startDaemonAndReadMachine = async () => {
+                    const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
+                    if (!credentials) throw new Error("Expected the saved sign-in");
+                    const api = await ApiClient.create(credentials);
+                    requests.length = 0;
+                    const machine = await api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata, publishInstallationKeySelfBinding: true });
+                    const keyRequests = requests.filter(request => /content-(key|root)|recovery\/history/.test(request)).length;
+                    const client = await api.machineSyncClient(machine, undefined, { resolveCurrentServerIdentityId: () => homeId });
+                    try {
+                        await client.confirmOwnContentRoot();
+                        const host = await api.getMachine(machineId).then(row => row?.metadata?.host, (error: Error) => error.message);
+                        return { host, keyRequests };
+                    } finally {
+                        await client.shutdown();
+                    }
+                };
+                // The first start opens it, without a restart; a later start has nothing to move and asks for nothing more.
+                expect.soft(await startDaemonAndReadMachine()).toMatchObject({ host: initialMachineMetadata.host });
+                expect.soft(await startDaemonAndReadMachine()).toEqual({ host: initialMachineMetadata.host, keyRequests: 0 });
             });
         }, { authentication: "real" });
     });

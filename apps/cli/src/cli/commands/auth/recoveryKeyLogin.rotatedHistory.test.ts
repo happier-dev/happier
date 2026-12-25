@@ -112,7 +112,7 @@ async function recoveryHome() {
     const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
     const machineId = (await readMachineRegistration(serverId)).machineId!;
     const api = await ApiClient.create(credentials);
-    const registered = await ensureMachineRegistered({ api, machineId, metadata: initialMachineMetadata });
+    const registered = await ensureMachineRegistered({ api, machineId, metadata: initialMachineMetadata, publishInstallationKeySelfBinding: true });
     return { api, credentials, machineId, machine: registered.machine, registered: { machineId: registered.machineId, rotated: registered.didRotateMachineId,
       host: registered.machine.metadata?.host } };
   };
@@ -493,7 +493,9 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       // The sign-in's own read, then one for the Machine only the original root opens.
       expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 2 });
 
-      // The sign-in moved that Machine's key to the current recipient, so a later start needs no history.
+      // The daemon's first start moves that Machine's key to the current recipient, so a later start needs no history.
+      expect(await f.countReads(() => f.registerSavedMachine(dir)))
+        .toMatchObject({ value: { registered: started.registered }, historyReads: 1 });
       expect(await f.countReads(() => f.registerSavedMachine(dir)))
         .toMatchObject({ value: { registered: started.registered }, historyReads: 0 });
       expect([...f.home.state.machines.keys()]).toEqual([started.machineId]);
@@ -504,6 +506,9 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
     await withTempDir('rotated-kept-app-approval-', async dir => {
       const f = await recoveryHome();
       const { machineId, before } = await f.keptMachineApprovedAgainFromApp(dir);
+      // Pairing leaves the key where it is: this computer has not confirmed the current Account key yet.
+      expect(f.home.state.transitionPosts).toBe(0);
+      await f.registerSavedMachine(dir);
       expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).not.toBe(before);
       expect(await f.machineKeyTag(machineId)).not.toBe(0);
       expect(await f.openSavedMachine(dir, machineId)).toMatchObject({ value: { host: expect.any(String) }, historyReads: 0 });
@@ -520,6 +525,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const f = await recoveryHome();
       Object.assign(f.home.state, served);
       const { machineId, before } = await f.keptMachineApprovedAgainFromApp(dir);
+      await f.registerSavedMachine(dir);
       // No seal to anyone else; with the conflict, the other writer's row stands.
       expect(f.home.state.transitionPosts).toBe(transitionPosts);
       expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).toBe(before);
