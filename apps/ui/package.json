@@ -343,7 +343,7 @@
     "katex": "^0.16.22",
     "libsodium-wrappers": "^0.8.2",
     "libsodium-wrappers-sumo": "^0.7.16",
-    "livekit-client": "^2.21.0",
+    "livekit-client": "^2.26.3",
     "mermaid": "^11.12.1",
     "monaco-editor": "0.58.0",
     "pdfjs-dist": "6.5.438",
