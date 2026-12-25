@@ -832,7 +832,9 @@ it.each(['workers', 'pages'] as const)('keeps the %s resource and Account rows i
       controllerMachineId: machineId, repositoryBranch: 'master' };
     const screen = await renderScreen(<ModalProvider><DeploymentPlatformTargetEditor
       name="Site" environment={draftEnvironment} ownerAccountId={accountId}
-      lifetime={context.accountLifetime} actions={createDeploymentActions(context.accountLifetime, projectSourceId)}
+      // Cloudflare can read the repository: Git access is checked before a new project is offered (0c386f0d1a0).
+      lifetime={context.accountLifetime} actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId),
+        inspectPlatformTarget: async () => ({ ok: true, value: {} }) }}
       initialTargetKey={`${manifest.id}/${target}`} presentation="card" onClose={() => {}} onApproval={() => {}} onPrepared={prepared} /></ModalProvider>);
     const chooser = () => screen.root.findByType(ConnectedAccountPurposeTargetChooser);
     const expectSetupRows = () => {
@@ -882,7 +884,7 @@ it.each(['workers', 'pages'] as const)('keeps the %s resource and Account rows i
     await waitForHomeGovernance(() => {
       expect(screen.root.findAllByType(ActionInputFields)
         .some(node => node.props.fields.some((field: { path: string }) => field.path === 'productionBranch'))).toBe(false);
-      expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create', providerCreate: expect.objectContaining({
+      expect(prepared.mock.lastCall?.[0]).toEqual(expect.objectContaining({ kind: 'create', providerCreate: expect.objectContaining({
         productionBranch: 'master', resourceName: 'rye-orders-2',
       }) }));
     });
