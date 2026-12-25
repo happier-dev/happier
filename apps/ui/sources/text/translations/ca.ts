@@ -18287,7 +18287,7 @@ settingsSession: {
           stop: "Atura",
           deleteHistory: "Elimina l’historial",
           deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Vols eliminar l’historial de ${agent} a ${machine}?`,
-          deleteKeeps: "L’ús de les sessions de Happier no es veu afectat.",
+          deleteKeeps: "L’ús de les sessions de Happier no es veu afectat. Els dies dels quals l’agent ja ha eliminat els fitxers no es poden tornar a llegir.",
           deleted: ({ count }: { count: string | number }) => `${plural({ count: Number(count), singular: 'S’ha eliminat', plural: 'S’han eliminat' })} ${count} ${plural({ count: Number(count), singular: 'registre comptat', plural: 'registres comptats' })}`,
           changeFolder: "Canvia la carpeta",
           useDefaultFolder: "Utilitza la carpeta per defecte",

@@ -20555,7 +20555,7 @@ settingsSession: {
             deleteRefused: ({ source, count }: { source: string; count: number }) => `${source} の収集を停止し、保留中の ${count} 件のレコードを消去しました。履歴の削除は完了しませんでした。`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `${source} の収集を停止し、保留中の ${count} 件のレコードを消去しました。履歴の削除は確認できていません。`,
             deleteTitle: ({ machine, agent }: { machine: string | number; agent: string | number }) => `${machine} の ${agent} の履歴を削除しますか？`,
-            deleteKeeps: "Happier セッションの使用量には影響しません。",
+            deleteKeeps: "Happier セッションの使用量には影響しません。エージェントがすでにファイルを削除した日の分は、再度読み取れません。",
             deleted: ({ count }: { count: string | number }) => `集計済みの ${count} 件を削除しました`,
             changeFolder: "フォルダーを変更",
             useDefaultFolder: "既定のフォルダーを使う",

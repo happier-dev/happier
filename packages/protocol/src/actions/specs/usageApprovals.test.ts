@@ -21,7 +21,7 @@ function describeRequest(actionId: string, actionArgs: unknown, status: 'open' |
 }
 const machine = { title: 'Machine', value: 'machine-1', reference: { kind: 'machine', id: 'machine-1' } };
 const collection = { title: 'Collection', value: 'Stops until you allow it again' };
-const keeps = { title: 'Keeps', value: "Usage from Happier sessions isn't affected." };
+const keeps = { title: 'Keeps', value: "Usage from Happier sessions isn't affected. Days whose files the Agent has already removed can't be read again." };
 const named = { title: 'Source', value: 'source-1', reference: { kind: 'usageSource', id: 'source-1', machineId: 'machine-1' } };
 const session = { title: 'Session', reference: { kind: 'session', id: 'session-1' } };
 

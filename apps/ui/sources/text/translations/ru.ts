@@ -20214,7 +20214,7 @@ settingsSession: {
             deleteRefused: ({ source, count }: { source: string; count: number }) => `Сбор данных для ${source} остановлен, очищено ожидающих записей: ${count}. Удаление истории не завершено.`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Сбор данных для ${source} остановлен, очищено ожидающих записей: ${count}. Удаление истории не подтверждено.`,
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Удалить историю ${agent} на ${machine}?`,
-            deleteKeeps: "Использование сессий Happier не затрагивается.",
+            deleteKeeps: "Использование сессий Happier не затрагивается. Дни, файлы которых агент уже удалил, прочитать снова нельзя.",
             deleted: ({ count }: { count: string | number }) => `Удалено учтённых записей: ${count}`,
             changeFolder: "Изменить папку",
             useDefaultFolder: "Использовать папку по умолчанию",

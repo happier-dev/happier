@@ -20266,7 +20266,7 @@ settingsSession: {
             stop: "Detener",
             deleteHistory: "Eliminar historial",
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `¿Eliminar el historial de ${agent} en ${machine}?`,
-            deleteKeeps: "El uso de las sesiones de Happier no se ve afectado.",
+            deleteKeeps: "El uso de las sesiones de Happier no se ve afectado. Los días cuyos archivos el agente ya ha eliminado no se pueden volver a leer.",
             deleted: ({ count }: { count: string | number }) => `Se ${plural({ count: Number(count), singular: 'eliminó', plural: 'eliminaron' })} ${count} ${plural({ count: Number(count), singular: 'registro contado', plural: 'registros contados' })}`,
             changeFolder: "Cambiar carpeta",
             useDefaultFolder: "Usar carpeta predeterminada",

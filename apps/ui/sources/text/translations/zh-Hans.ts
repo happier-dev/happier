@@ -19919,7 +19919,7 @@ settingsSession: {
             stop: "停止",
             deleteHistory: "删除历史",
             deleteTitle: ({ machine, agent }: { machine: string | number; agent: string | number }) => `删除 ${machine} 上 ${agent} 的历史？`,
-            deleteKeeps: "Happier 会话的用量不受影响。",
+            deleteKeeps: "Happier 会话的用量不受影响。Agent 已删除文件的那些日期无法再次读取。",
             deleted: ({ count }: { count: string | number }) => `已删除 ${count} 条已计入记录`,
             changeFolder: "更改文件夹",
             useDefaultFolder: "使用默认文件夹",

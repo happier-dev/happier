@@ -19172,7 +19172,7 @@ settingsSession: {
       deleteRefused: ({ source, count }: { source: string; count: number }) => `Zatrzymano zbieranie dla ${source} i wyczyszczono ${count} ${plural({ count, one: 'oczekujący zapis', few: 'oczekujące zapisy', many: 'oczekujących zapisów' })}. Usuwanie historii nie zostało ukończone.`,
       deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Zatrzymano zbieranie dla ${source} i wyczyszczono ${count} ${plural({ count, one: 'oczekujący zapis', few: 'oczekujące zapisy', many: 'oczekujących zapisów' })}. Nie potwierdzono usunięcia historii.`,
       deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Usunąć historię ${agent} z ${machine}?`,
-      deleteKeeps: "Użycie sesji Happier pozostaje bez zmian.",
+      deleteKeeps: "Użycie sesji Happier pozostaje bez zmian. Dni, których pliki agent już usunął, nie da się odczytać ponownie.",
       deleted: ({ count }: { count: string | number }) => `Usunięte policzone zapisy: ${count}`,
       changeFolder: "Zmień folder",
       useDefaultFolder: "Użyj domyślnego folderu",

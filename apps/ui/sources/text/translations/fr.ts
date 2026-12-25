@@ -20150,7 +20150,7 @@ settingsSession: {
             deleteRefused: ({ source, count }: { source: string; count: number }) => `Collecte arrêtée pour ${source} et ${count} ${plural({ count, singular: 'enregistrement en attente effacé', plural: 'enregistrements en attente effacés' })}. La suppression de l’historique n’a pas abouti.`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Collecte arrêtée pour ${source} et ${count} ${plural({ count, singular: 'enregistrement en attente effacé', plural: 'enregistrements en attente effacés' })}. La suppression de l’historique n’est pas confirmée.`,
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Supprimer l'historique ${agent} de ${machine} ?`,
-            deleteKeeps: "L'utilisation des sessions Happier n'est pas affectée.",
+            deleteKeeps: "L'utilisation des sessions Happier n'est pas affectée. Les jours dont l'agent a déjà supprimé les fichiers ne peuvent pas être relus.",
             deleted: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'enregistrement compté supprimé', plural: 'enregistrements comptés supprimés' })}`,
             changeFolder: "Changer de dossier",
             useDefaultFolder: "Utiliser le dossier par défaut",

@@ -20645,7 +20645,7 @@ settingsSession: {
             deleteRefused: ({ source, count }: { source: string; count: number }) => `Raccolta interrotta per ${source}: ${count} ${plural({ count, singular: 'record in sospeso cancellato', plural: 'record in sospeso cancellati' })}. L’eliminazione della cronologia non è stata completata.`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Raccolta interrotta per ${source}: ${count} ${plural({ count, singular: 'record in sospeso cancellato', plural: 'record in sospeso cancellati' })}. L’eliminazione della cronologia non è confermata.`,
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Eliminare la cronologia di ${agent} su ${machine}?`,
-            deleteKeeps: "L'utilizzo delle sessioni Happier non cambia.",
+            deleteKeeps: "L'utilizzo delle sessioni Happier non cambia. I giorni di cui l'agente ha già eliminato i file non si possono rileggere.",
             deleted: ({ count }: { count: string | number }) => `${plural({ count: Number(count), singular: 'Eliminato', plural: 'Eliminati' })} ${count} ${plural({ count: Number(count), singular: 'record conteggiato', plural: 'record conteggiati' })}`,
             changeFolder: "Cambia cartella",
             useDefaultFolder: "Usa cartella predefinita",

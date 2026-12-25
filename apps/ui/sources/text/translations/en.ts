@@ -22666,7 +22666,7 @@ const enUsage = {
       deleteRefused: ({ source, count }: { source: string; count: number }) => `Collection stopped for ${source} and cleared ${count} pending ${plural({ count, singular: 'record', plural: 'records' })}. History deletion did not complete.`,
       deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Collection stopped for ${source} and cleared ${count} pending ${plural({ count, singular: 'record', plural: 'records' })}. History deletion is unconfirmed.`,
       deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Delete ${agent} history from ${machine}?`,
-      deleteKeeps: "Usage from Happier sessions isn't affected.",
+      deleteKeeps: "Usage from Happier sessions isn't affected. Days whose files the Agent has already removed can't be read again.",
       deleted: ({ count }: { count: string | number }) => `Deleted ${count} ${plural({ count: Number(count), singular: 'counted record', plural: 'counted records' })}`,
       changeFolder: "Change folder",
       useDefaultFolder: "Use default folder",

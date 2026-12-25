@@ -20371,7 +20371,7 @@ settingsSession: {
             deleteRefused: ({ source, count }: { source: string; count: number }) => `A coleta de ${source} foi interrompida e ${count} ${plural({ count, singular: 'registro pendente foi limpo', plural: 'registros pendentes foram limpos' })}. A exclusão do histórico não foi concluída.`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `A coleta de ${source} foi interrompida e ${count} ${plural({ count, singular: 'registro pendente foi limpo', plural: 'registros pendentes foram limpos' })}. A exclusão do histórico não foi confirmada.`,
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Excluir o histórico de ${agent} em ${machine}?`,
-            deleteKeeps: "O uso das sessões do Happier não é afetado.",
+            deleteKeeps: "O uso das sessões do Happier não é afetado. Os dias cujos arquivos o agente já excluiu não podem ser lidos de novo.",
             deleted: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'registro contado excluído', plural: 'registros contados excluídos' })}`,
             changeFolder: "Alterar pasta",
             useDefaultFolder: "Usar pasta padrão",

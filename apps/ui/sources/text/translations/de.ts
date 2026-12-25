@@ -20434,7 +20434,7 @@ settingsSession: {
             deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `${agent}-Verlauf von ${machine} löschen?`,
             deleteRefused: ({ source, count }: { source: string; count: number }) => `Zählung für ${source} angehalten und ${count} ausstehende ${plural({ count, singular: 'Eintrag', plural: 'Einträge' })} verworfen. Das Löschen des Verlaufs wurde nicht abgeschlossen.`,
             deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Zählung für ${source} angehalten und ${count} ausstehende ${plural({ count, singular: 'Eintrag', plural: 'Einträge' })} verworfen. Das Löschen des Verlaufs ist nicht bestätigt.`,
-            deleteKeeps: "Nutzung aus Happier-Sessions bleibt unberührt.",
+            deleteKeeps: "Nutzung aus Happier-Sessions bleibt unberührt. Tage, deren Dateien der Agent schon gelöscht hat, lassen sich nicht erneut lesen.",
             deleted: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'gezählter Eintrag', plural: 'gezählte Einträge' })} gelöscht`,
             changeFolder: "Ordner ändern",
             useDefaultFolder: "Standardordner verwenden",

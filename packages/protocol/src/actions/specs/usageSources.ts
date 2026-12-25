@@ -46,7 +46,7 @@ const deletionReview = sourceReview([
     ['dates', 'Only usage from these dates', 'approvals.usageReview.deletesDates']),
   { path: 'fromAtMs', title: 'From', widget: 'number' },
   { path: 'untilAtMs', title: 'Until', widget: 'number' },
-  reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected.", 'usage.board.sources.deleteKeeps']),
+  reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected. Days whose files the Agent has already removed can't be read again.", 'usage.board.sources.deleteKeeps']),
   reviewLine('collection', 'Collection', ['stops', 'Stops until you allow it again', 'approvals.usageReview.collectionStops']),
 ], { inputSchema: deletionReviewSchema, projectInput: projectDeletionReview });
 
