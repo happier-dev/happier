@@ -100,7 +100,6 @@ export type NewSessionScreenModel =
             machineName: string | null;
             /** The chosen Machine answered as offline (not merely unknown): the outcome line says the draft waits. */
             offline?: boolean;
-            machineMissing?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['machineMissing'];
             startRefusal?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['startRefusal'];
             managedPresence?: import('@/utils/sessions/machinePresenceLine').MachineManagedPresence | null;
             /** Proposed stored Machine policy choice; receiver authorization and readiness remain unresolved. */

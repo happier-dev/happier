@@ -5969,7 +5969,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             } : undefined,
             serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false && !selectedMachineStartsOnSend,
-            machineMissing: selectedMachineMissing,
             startRefusal: selectedMachineStartRefusal,
             managedPresence: selectedMachineManagedPresence,
             override: isolationOverride, progress: managedMachineCreationProgress,
