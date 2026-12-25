@@ -17,6 +17,7 @@ export const plugin = definePlugin({
   id: pluginId, version: '0.0.0', displayName: { key: 'bundledPlugins.deploymentRailway.name', fallback: 'Railway databases' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
   hostAccess: { required: [
     { id: networkAccess, capability: 'network', reason: 'Read Railway database services and apply approved changes.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: RAILWAY_ORIGIN }], methods: ['POST'] } },
@@ -27,7 +28,8 @@ export const plugin = definePlugin({
   actions: { ...forEngines(engine => Object.entries(engineActions(engine))),
     [workflowActionId]: workflowAction, [deleteActionId]: deleteAction, [observeRemovalActionId]: observeRemovalAction,
     [teardownPreviewActionId]: teardownPreviewAction },
-  resources: forEngines<NonNullable<DefinePluginInput['resources']>[string]>(engine => {
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    ...forEngines<NonNullable<DefinePluginInput['resources']>[string]>(engine => {
     const ids = actionIds(engine);
     const common = { source: 'dynamic', kind: 'config', scope: 'global', execution, contentType: 'application/json' } as const;
     const list: PluginDynamicResourceRuntime = {
@@ -50,7 +52,7 @@ export const plugin = definePlugin({
         })) }],
       [resourceId(ids.list), { ...common, scope: 'surface' as const, runtime: list }],
     ];
-  }),
+  }) },
   inputTypes: forEngines<NonNullable<DefinePluginInput['inputTypes']>[string]>(engine =>
     (['workspace', 'project', 'environment', 'service'] as const).map(kind => [`${engine}-${kind}`, {
       title: `Railway ${kind}`, semantic: `railway-data-${engine}-${kind}`, valueSchema: text,

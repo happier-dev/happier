@@ -1,11 +1,13 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierCollectionListMark, HappierSelectionTileMarkSizeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
-import { ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { usePluginPageIcon } from '@/components/plugins/shared/usePluginPageIcon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeaderMarkIcon, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
-import { useBundledPluginBrandPresentation, useInstalledPluginBrandPresentation, type InstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
+import { useBundledPluginBrandPresentationResolution, useInstalledPluginBrandPresentation, type InstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -20,7 +22,7 @@ type PluginMarkProps = Readonly<{
     iconAgentId?: string | null;
     /** `glyph`: drawn at a navigation or tree row's glyph size, bare beside the row's other glyphs. */
     size?: 'row' | 'page' | 'glyph';
-    /** A page's own glyph, as its rail entry and tab draw it: said in its header when the plugin has no artwork. */
+    /** The glyph of the page this header names; without it, the plugin's own page says it. */
     pageIcon?: IconName;
     dimmed?: boolean;
     testID?: string;
@@ -79,16 +81,20 @@ function ResolvedPluginMark(props: PluginMarkProps) {
 const ROW_MARK_PX = 26;
 
 function PluginIdentityMark(props: PluginMarkProps) {
-    const bundledBrand = useBundledPluginBrandPresentation(props.installedPackage ? null : props.pluginId, props.title, props.iconAgentId);
-    const brand = props.brand ?? bundledBrand;
+    const bundled = useBundledPluginBrandPresentationResolution(props.installedPackage ? null : props.pluginId, props.title, props.iconAgentId);
+    const brand = props.brand ?? bundled.presentation;
+    const { theme } = useUnistyles();
     const page = props.size === 'page';
     // A row-sized mark in a tile's title-sized slot draws at the slot, bare, on the card's text edge.
     const tileSlotPx = React.useContext(HappierSelectionTileMarkSizeContext);
     const inTileSlot = (props.size ?? 'row') === 'row' && tileSlotPx !== null;
-    if (page && !brand && props.pageIcon) return <PageHeaderMarkIcon name={props.pageIcon} testID={props.testID} />;
-    const mark = <HappierBrandMark
+    const ownIcon = usePluginPageIcon(props.pluginId ?? props.installedPackage?.id, brand, bundled.resolving);
+    const icon = page && props.pageIcon && (!brand || ownIcon) ? props.pageIcon : ownIcon;
+    if (page && icon) return <PageHeaderMarkIcon name={icon} testID={props.testID} />;
+    const pixelSize = page ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : props.size === 'glyph' ? ICON_SIZE.sm : inTileSlot ? tileSlotPx : ROW_MARK_PX;
+    const mark = icon ? <Icon name={icon} size={pixelSize} color={theme.colors.text.primary} testID={props.testID} /> : <HappierBrandMark
         brand={brand ?? { displayName: props.title }}
-        pixelSize={page ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : props.size === 'glyph' ? ICON_SIZE.sm : inTileSlot ? tileSlotPx : ROW_MARK_PX}
+        pixelSize={pixelSize}
         externallyLabelled testID={props.testID}
     />;
     if (props.size === 'glyph' || inTileSlot) return props.dimmed && inTileSlot ? <HappierCollectionListMark dimmed>{mark}</HappierCollectionListMark> : mark;

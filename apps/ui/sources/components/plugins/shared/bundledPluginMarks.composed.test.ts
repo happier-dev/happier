@@ -9,7 +9,23 @@ import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { lightTheme } from '@/theme';
 
-it('every bundled first-party plugin declares a mark that resolves to packaged bytes or its declared Agent artwork', async () => {
+/**
+ * These draw the letter of their name: brands whose artwork we don't have yet, and features of ours without a page, tab
+ * or widget that names an icon. A new plugin brings a mark or an icon instead of a line here.
+ */
+const LETTER_MARKS = [
+  // Brands
+  'happier.deploy.neon', 'happier.klipy', 'happier.language.typescript', 'happier.machine.superserve',
+  'happier.review.clawpatch', 'happier.review.roborev', 'happier.secret-source.infisical',
+  'happier.secret-source.onepassword', 'happier.secret-source.vault', 'happier.seo.dataforseo',
+  // Ours
+  'happier.analytics-views', 'happier.app-context', 'happier.backup.destinations', 'happier.bot.templates',
+  'happier.deployment.templates', 'happier.devcontainer', 'happier.document-previews', 'happier.language.markdown',
+  'happier.language.web', 'happier.machine.recipes', 'happier.machine.services', 'happier.machine.ssh',
+  'happier.outbound-notify',
+];
+
+it('every bundled first-party plugin has a packaged mark, its Agent artwork or the icon of its own page', async () => {
   const missing: string[] = [];
   for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {
     const ingestion = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(
@@ -35,7 +51,8 @@ it('every bundled first-party plugin declares a mark that resolves to packaged b
       continue;
     }
     const agentId = resolveBundledAgentIdFromPluginId(manifest.id);
-    if (!agentId || !hasAgentIconMark(agentId, lightTheme)) missing.push(manifest.id);
+    const hasOwnIcon = manifest.contributes.ui?.views?.some(view => 'icon' in view && !!view.icon) ?? false;
+    if (!hasOwnIcon && (!agentId || !hasAgentIconMark(agentId, lightTheme))) missing.push(manifest.id);
   }
-  expect(missing, `Missing plugin marks: ${missing.join(', ')}`).toEqual([]);
+  expect(missing.sort()).toEqual([...LETTER_MARKS].sort());
 });

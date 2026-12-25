@@ -175,13 +175,16 @@ export function resolvePluginSurfaceDestinationLabel(
     }) ?? placement.descriptorId;
 }
 
+/** The icon a placement declares; null when it names none, where `resolvePluginSurfaceDestinationIcon` draws the general one. */
+export function readPluginSurfaceDestinationIconToken(placement: PluginUiPhysicalSurfacePlacementProjection): string | null {
+    return readPluginSurfaceString(placement.display.iconToken) ?? readPluginSurfaceString(placement.display.icon);
+}
+
 export function resolvePluginSurfaceDestinationIcon(
     placement: PluginUiPhysicalSurfacePlacementProjection,
     direction?: PluginUiIconDirection,
 ): IconName {
-    const token = readPluginSurfaceString(placement.display.iconToken)
-        ?? readPluginSurfaceString(placement.display.icon);
-    return resolvePluginUiIconName(token, direction);
+    return resolvePluginUiIconName(readPluginSurfaceDestinationIconToken(placement), direction);
 }
 
 /** Resolve one static badge without ever rendering an unresolved projection key. */
