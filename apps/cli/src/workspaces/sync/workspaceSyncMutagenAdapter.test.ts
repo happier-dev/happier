@@ -541,6 +541,27 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     ]);
   });
 
+  it('ends the session of an engine too old to be read and says that it needs an update', async () => {
+    // Such an engine answers every command, but its endpoints lack the problem counts.
+    const { state: _alpha, ...alpha } = genericSessionFor('copy-1').alpha;
+    const { state: _beta, ...beta } = genericSessionFor('copy-1').beta;
+    const connected = { connected: true, scanned: true };
+    const kept = new Map<string, unknown>();
+    const adapter = createWorkspaceSyncMutagenAdapter({
+      send: async (command) => {
+        if (command.t === 'list') return listPage([...kept.values()]);
+        if (command.t === 'terminate') { kept.delete(command.sessionIdentifier); return null; }
+        const created = genericSessionFor('copy-1', { alpha: { ...alpha, ...connected }, beta: { ...beta, ...connected } });
+        kept.set(created.identifier, created);
+        return created;
+      },
+      createRequestId: () => 'request-1',
+      resolveWorkspaceRef: async (id) => ({ machineId: 'm1', rootPath: `/${id}` }),
+    });
+    await expect(adapter.copyOnce(copyOnceOperation)).rejects.toMatchObject({ code: 'workspace_sync_update_required' });
+    expect(kept.size).toBe(0);
+  });
+
   it('treats an exact copy_once session with a completed cycle as the recovered result', async () => {
     const commands: Array<{ t: string; sessionIdentifier?: string }> = [];
     const completed = genericSessionFor('copy-1', {

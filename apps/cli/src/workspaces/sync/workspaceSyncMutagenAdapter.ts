@@ -366,6 +366,26 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       cursor = nextCursor;
     }
   }
+  /**
+   * An engine too old to be read cannot be asked for its sessions either. End what it just created by the
+   * identifier in its answer: nothing could find that session again, and its folder would stay claimed.
+   */
+  private async createSession(definition: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1, signal?: AbortSignal): Promise<unknown> {
+    const created = await this.options.send({
+      t: 'create', requestId: this.requestId(), session: sessionDefinition(definition),
+    }, signal, 'relationshipId' in definition ? definition.relationshipId : definition.operationId);
+    try {
+      session(created);
+      return created;
+    } catch (error) {
+      const sessionIdentifier = record(created, 'session').identifier;
+      if (typeof sessionIdentifier === 'string') {
+        // The unreadable answer stays the reason, whether or not the session could be ended.
+        await this.options.send({ t: 'terminate', requestId: this.requestId(), sessionIdentifier }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
   private async findClaimedSession(identity: string, signal?: AbortSignal): Promise<GenericSessionCandidate | undefined> {
     const candidates = (await this.listAllSessions(signal))
       .filter(({ generic }) => generic.name === identity
@@ -563,11 +583,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         }
       }
       if (!relationship.enabled) return await this.projectMissingPausedRelationship(relationship);
-      return await this.reconcileRelationshipState(await this.options.send({
-        t: 'create',
-        requestId: this.requestId(),
-        session: sessionDefinition(relationship),
-      }, signal, relationship.relationshipId), relationship, signal);
+      return await this.reconcileRelationshipState(await this.createSession(relationship, signal), relationship, signal);
     } catch (error) {
       if (previous) this.definitions.set(relationship.relationshipId, previous);
       else this.definitions.delete(relationship.relationshipId);
@@ -658,9 +674,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         }
       } else {
         cleanupRequired = true;
-        await this.project(await this.options.send({
-          t: 'create', requestId: this.requestId(), session: sessionDefinition(operation),
-        }, signal, operation.operationId), operation, 'none');
+        await this.project(await this.createSession(operation, signal), operation, 'none');
       }
       const sessionIdentifier = this.requireSessionIdentifier(operation.operationId);
       await this.project(await this.options.send({
