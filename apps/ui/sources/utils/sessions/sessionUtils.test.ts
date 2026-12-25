@@ -2580,7 +2580,7 @@ describe('reachable target session display helpers', () => {
         });
 
         expect(getSessionName(session)).toBe('Shared title');
-        expect(getSessionSubtitle(session)).toBe('status.unknown');
+        expect(getSessionSubtitle(session)).toBe('');
         expect(getSessionAvatarId(session)).toBe('layout-v1-owner-view-missing');
     });
 

@@ -795,8 +795,9 @@ export function getSessionSubtitleOnItsMachine(session: SessionDisplayNameSource
     return readSessionDirectoryKind(readDisplayOwnerMetadata(session)) === 'managed' ? null : getSessionSubtitle(session, serverId);
 }
 
+/** Empty when this person can't see where the session runs (it was shared with them): that is no status. */
 export function getSessionSubtitle(session: SessionDisplayNameSource, serverId?: string | null): string {
-    return readSessionPlace(session, serverId) ?? t('status.unknown');
+    return readSessionPlace(session, serverId) ?? '';
 }
 
 /** Where a session runs: its folder, or its Machine when it has none. Null while neither is known yet. */

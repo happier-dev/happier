@@ -156,7 +156,7 @@ describe('buildSessionListReachabilitySummary', () => {
         }))).toBe('/private-b');
         expect.soft(getSessionSubtitle(createSessionFixture({
             ...sessionB, metadataLayoutVersion: 1, ownerMetadataView: null,
-        }))).toBe(t('status.unknown'));
+        }))).toBe('');
         const groupedRows = buildSessionListViewData({ [sessionB.id]: rowB }, { [machineB.id]: machineB }, {
             layoutV1: 'projects',
             serverScope: { serverId: homeB.id }, sessionTargetState: storage.getState(),
