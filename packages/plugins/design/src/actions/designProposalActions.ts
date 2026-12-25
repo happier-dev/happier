@@ -33,8 +33,9 @@ function applyCanvasEdit(proposal: Pick<CanvasEditCandidateArgs[0], 'target' | '
     const { target } = proposal;
     const frame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
     if (!frame || frame.frameRevision !== target.frameRevision || !Object.hasOwn(frame.layerTree.nodes, target.nodeId)
-        || (target.viewportId !== undefined && frame.viewportId !== target.viewportId)
-        || (target.modeId !== undefined && frame.modeId !== target.modeId)) {
+        // A frame without a viewport or mode of its own shows in each; the target then says where it was looked at.
+        || (target.viewportId !== undefined && frame.viewportId !== undefined && frame.viewportId !== target.viewportId)
+        || (target.modeId !== undefined && frame.modeId !== undefined && frame.modeId !== target.modeId)) {
         conflict(target.baseRevision, artifact.revision, frame?.frameRevision);
     }
     const operations = DesignLayerEditV1Schema.array().safeParse(proposal.operations);

@@ -339,6 +339,18 @@ it('refuses a proposal that cannot be applied, with the reason, before anyone ha
     } finally { await f.dispose(); }
 });
 
+it('takes a proposal that names the viewport and mode it was looked at in, when the frame follows them all', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        await f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision, viewportId: 'bp-1440', modeId: 'default' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }], localId: 'proposal-at-desktop',
+        });
+        expect(f.proposals).toHaveLength(1);
+    } finally { await f.dispose(); }
+});
+
 it('writes the proposal even when its transcript title is unavailable', async () => {
     const f = await createDesignMixFixture({ team: true });
     try {
