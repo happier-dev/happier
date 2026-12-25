@@ -148,6 +148,7 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.upload', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true, uiConfirmation: 'direct' }, approval: {result: 'required'},
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Upload file',
     approvalPresentation: { summary: describeUploadApprovalSummary },
     description: 'Upload actual bytes from the prepared source into the admitted workspace root.',
@@ -167,6 +168,7 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.download', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true, uiConfirmation: 'direct' }, approval: {result: 'required'},
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Download file',
     description: 'Download actual bytes into the admitted destination and acknowledge successful destination close.',
     approvalResultCustody: 'live_only',
@@ -185,6 +187,7 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.transfer.cancel', executionPlacement: 'machine', agentMachineReach: 'outside', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'optional',flow: 'deferred'},
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Cancel file transfer',
     description: 'Cancel only the transfer owned by the admitted requester and workspace root.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, placements: [],
