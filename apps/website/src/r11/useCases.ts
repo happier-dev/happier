@@ -33,6 +33,9 @@ export type UseCaseShot =
           mcrop?: [number, number, number, number];
           /** 1 for a 1x export, so the crop never renders past its pixels (default 2). */
           density?: number;
+          /** On phones, frames from the app's phone layout (324 px wide at 3x, `height` in px) instead of this capture: one, or
+           *  two parts of the same screen. */
+          phone?: ReadonlyArray<{ id: string; height: number }>;
       }
     | {
           /** An HTML recreation from `useCaseDemos/` (no capture shows the feature yet). It draws with the classes of the
@@ -543,7 +546,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'teams/new-members-admin',
                     size: [2880, 2680],
                     crop: [930, 50, 1700, 1690],
-                    mcrop: [950, 60, 1100, 1040],
+                    phone: [{ id: 'team-first-day/phone-new-members', height: 280 }],
                     alt: 'What new members get in Acme: a dev box with Docker, Node and Postgres, Claude Code on Acme’s Anthropic key, Codex, and three repositories turned on.',
                 },
             },
@@ -557,7 +560,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'team-first-day/team-crew',
                     size: [2880, 1960],
                     crop: [1330, 100, 1530, 1030],
-                    mcrop: [1330, 100, 1080, 1030],
+                    phone: [{ id: 'team-first-day/phone-crew', height: 490 }],
                     alt: 'The Release crew, owned by Acme: an orchestrator that leads a planner, a builder, a reviewer and a writer, with two subagents.',
                 },
             },
@@ -571,7 +574,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'team-first-day/project-defaults',
                     size: [2880, 2258],
                     crop: [860, 240, 1760, 1450],
-                    mcrop: [880, 250, 1160, 1160],
+                    phone: [{ id: 'team-first-day/phone-defaults', height: 492 }],
                     alt: 'Session defaults for acme/web, for the Acme team: start as Web review, use subagents from Web, and three crews listed first.',
                 },
             },
@@ -598,7 +601,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'team-first-day/first-task',
                     size: [2880, 1880],
                     crop: [440, 280, 1380, 935],
-                    mcrop: [440, 285, 1380, 560],
+                    phone: [{ id: 'team-first-day/phone-first-task', height: 284 }],
                     alt: 'The setup is done: a first task about a flaky cart test ready to send, and three repositories to start in.',
                 },
             },
@@ -612,7 +615,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'team-first-day/two-checkouts',
                     size: [2880, 1800],
                     crop: [900, 300, 1690, 1140],
-                    mcrop: [900, 380, 1000, 860],
+                    phone: [{ id: 'team-first-day/phone-ports', height: 336 }, { id: 'team-first-day/phone-other-checkouts', height: 190 }],
                     alt: 'Dev servers for fix-cart-badge: web, api and postgres on their own ports, while main and checkout-v2 keep running beside it.',
                 },
             },

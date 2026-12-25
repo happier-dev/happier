@@ -26,7 +26,12 @@ export function picOf(s: UseCaseShot, mcrop = s.mcrop) {
     if (s.kind === 'demo') return { html: demoHTML(s.id), ar: s.ar, w: s.w, alt: s.alt };
     if (s.kind === 'real') return { real: s.id, size: s.size, density: s.density, crop: s.crop, mcrop, alt: s.alt };
     const src = s.kind === 'lab' ? { lab: s.id } : { r11: s.id };
-    return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt };
+    const frames = (s.phone ?? []).map(({ id, height }) => {
+        const all = [0, 0, 972, height * 3];
+        return { r11: id, size: [972, height * 3], crop: all, mcrop: all, density: 3, alt: s.alt };
+    });
+    const narrow = frames.length > 1 ? { pair: frames } : frames[0];
+    return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt, ...(narrow && { narrow }) };
 }
 
 /** #steps: the use case as a how-to, one ordered list of steps on the shared spotlight renderer (editorialRenderer

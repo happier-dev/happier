@@ -104,9 +104,11 @@ function mountHero(stage) {
 }
 
 /* ── Captures ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
-const shot = (id, crop, alt, mcrop) => ({ r11: `managed-sign-in/${id}`, size: [2880, 1800], crop, mcrop, alt });
+/** `phone` = [its frame from the lab's phone layout, that frame's height], shown on phones at reading size. */
+const onPhone = ([id, h], alt) => ({ narrow: { r11: `managed-sign-in/phone-${id}`, size: [972, h * 3], crop: [0, 0, 972, h * 3], mcrop: [0, 0, 972, h * 3], density: 3, alt } });
+const shot = (id, crop, alt, phone) => ({ r11: `managed-sign-in/${id}`, size: [2880, 1800], crop, alt, ...onPhone(phone, alt) });
 const phone = (id, h, alt) => ({ r11: `managed-sign-in/${id}`, size: [780, 1688], crop: [0, 176, 780, h], alt });
-const provider = (id, crop, alt, mcrop) => ({ r11: `teams/${id}`, size: [2880, 1880], crop, mcrop, alt });
+const provider = (id, crop, alt, phone) => ({ r11: `teams/${id}`, size: [2880, 1880], crop, alt, ...onPhone(phone, alt) });
 const sheet = (title, sub, body) => A.sheet(title, sub, body);
 
 const GITHUB = sheet('GitHub', 'Team sign-in · Northstar Studio', `
@@ -187,7 +189,7 @@ export default {
           text: 'Add the connection, then run Test sign-in with your own account. It shows what your provider sent and which of your rules matched, and creates nothing.',
           points: ['Let in only the email domains and groups you name.', 'Change a setting and Happier asks for a new test first.'],
           marks: [{ mark: 'okta', label: 'Okta' }, { mark: 'azure', label: 'Entra ID' }, { mark: 'auth0', label: 'Auth0' }, { mark: 'keycloak', label: 'Keycloak' }],
-          pic: provider('auth-oidc', [1250, 720, 1360, 960], 'A Team’s sign-in connections: Okta from the Home, which refreshes group membership at each sign-in, and WorkOS.', [1330, 850, 900, 560]),
+          pic: provider('auth-oidc', [1250, 720, 1360, 960], 'A Team’s sign-in connections: Okta from the Home, which refreshes group membership at each sign-in, and WorkOS.', ['connections', 306]),
         },
         {
           id: 'workos',
@@ -197,7 +199,7 @@ export default {
           text: 'Send them a one-time link. They connect your provider there, you test the sign-in, and it’s ready for one Team or the whole Home.',
           points: ['Works with SAML through WorkOS.', 'Turn it off for a while without setting it up again.'],
           marks: [{ mark: 'workos', label: 'WorkOS' }],
-          pic: provider('auth-workos', [1250, 150, 1360, 900], 'Acme Okta through WorkOS: connected with SAML, tested two hours ago and required for Team work.', [1290, 170, 1000, 760]),
+          pic: provider('auth-workos', [1250, 150, 1360, 900], 'Acme Okta through WorkOS: connected with SAML, tested two hours ago and required for Team work.', ['workos', 326]),
         },
         {
           id: 'github',
@@ -216,7 +218,7 @@ export default {
           title: 'The work device is the sign-in',
           text: 'Someone opens Happier on a laptop or phone you set up and is already signed in. There’s nothing to type.',
           points: ['It tries once, then shows every other way in.', 'Someone who signs out stays signed out until they come back.'],
-          pic: shot('console', [1060, 90, 1460, 1480], 'Certificate sign-in, on: what the gateway sends, how people are recognised, sign in automatically, and a test that recognised Maya Chen.', [1080, 480, 1420, 1070]),
+          pic: shot('console', [1060, 90, 1460, 1480], 'Certificate sign-in, on: what the gateway sends, how people are recognised, sign in automatically, and a test that recognised Maya Chen.', ['console', 476]),
         },
       ],
     },
@@ -246,28 +248,28 @@ export default {
           icon: 'server',
           title: 'Tell Happier what checks the certificates',
           text: 'Your gateway checks each certificate and Happier trusts only that gateway. Pick what it sends and copy the matching settings for nginx.',
-          pic: shot('setup-gateway', [880, 130, 1120, 1356], 'Get your gateway ready: four things to check, then what the gateway sends, with the nginx settings to copy.', [880, 130, 1120, 1000]),
+          pic: shot('setup-gateway', [880, 130, 1120, 1356], 'Get your gateway ready: four things to check, then what the gateway sends, with the nginx settings to copy.', ['gateway', 326]),
         },
         {
           station: 'People',
           icon: 'person',
           title: 'Choose how people are recognised',
           text: 'By email, sign-in name or directory ID. Each choice says what could go wrong with it, such as an address that’s later given to someone else.',
-          pic: shot('setup-who', [880, 130, 1120, 1356], 'How should Happier recognise people? Email is chosen, with its risk and the allowed domain under it.', [880, 130, 1120, 1000]),
+          pic: shot('setup-who', [880, 130, 1120, 1356], 'How should Happier recognise people? Email is chosen, with its risk and the allowed domain under it.', ['who', 322]),
         },
         {
           station: 'Test',
           icon: 'flask',
           title: 'Test it with your own certificate',
           text: 'Happier tells you who it would sign in, or what’s missing and how to fix it. The test changes nothing.',
-          pic: shot('setup-test', [880, 130, 1120, 984], 'Saved. Now try it: the settings you chose, and Harbor recognises you, you’d be signed in as Maya Chen.'),
+          pic: shot('setup-test', [880, 130, 1120, 984], 'Saved. Now try it: the settings you chose, and Harbor recognises you, you’d be signed in as Maya Chen.', ['test', 328]),
         },
         {
           station: 'Turn on',
           icon: 'check',
           title: 'Turn it on when you’re ready',
           text: 'It joins your other ways to sign in, in one list. Keep one of them on, so a problem at the gateway never keeps you out.',
-          pic: shot('turn-on', [1060, 80, 1460, 1290], 'Policies: email and password, Harbor SSO and Certificate, each with a switch, and who can create an account.', [1080, 100, 1420, 900]),
+          pic: shot('turn-on', [1060, 80, 1460, 1290], 'Policies: email and password, Harbor SSO and Certificate, each with a switch, and who can create an account.', ['turn-on', 254]),
           link: { href: 'https://docs.happier.dev/self-hosting/auth-mtls', label: 'Read the setup guide' },
         },
       ],
@@ -290,7 +292,7 @@ export default {
             '<span><b>Nothing is saved</b> until that list is empty.</span>',
           ],
           fact: 'You can’t turn off a sign-in that is somebody’s only way in.',
-          pic: shot('impact', [880, 126, 1120, 1232], 'Recognise people by UPN? 41 people move automatically. Jonas Weber and Ola Berg are blocked, each with a reason, and Priya Nair has to sign in again.', [880, 126, 1120, 1232]),
+          pic: shot('impact', [880, 126, 1120, 1232], 'Recognise people by UPN? 41 people move automatically. Jonas Weber and Ola Berg are blocked, each with a reason, and Priya Nair has to sign in again.', ['impact', 470]),
         },
       ],
     },
@@ -361,7 +363,7 @@ export default {
             '<span><b>Where you issue certificates</b>, withdraw it so it can’t sign in again.</span>',
             '<span><b>In Machines</b>, remove it if sessions ran there.</span>',
           ],
-          pic: shot('lost', [880, 126, 1120, 700], 'If you lose a device: sign it out, ask IT to revoke its certificate, and remove it from Machines.'),
+          pic: shot('lost', [880, 126, 1120, 700], 'If you lose a device: sign it out, ask IT to revoke its certificate, and remove it from Machines.', ['lost', 318]),
         },
         {
           id: 'new-device',
