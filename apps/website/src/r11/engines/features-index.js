@@ -32,6 +32,7 @@ const PAGES = {
   artifacts:           { palette: 'glacier', sky: 'calm', brief: 'R12 Artifacts', related: ['boards', 'files', 'teams'] },
   channels:            { palette: 'lagoon', sky: 'dawn', brief: `${A} § Channels`, related: ['discussions', 'bots', 'workflows'] },
   teams:               { palette: 'indigo', sky: 'warm', brief: `${A} § Teams and sharing`, related: ['secrets', 'machines', 'discussions'] },
+  'managed-sign-in':   { palette: 'indigo', sky: 'calm', brief: 'Certificate sign-in and managed onboarding (.project/plans/2026-12-17-certificate-sign-in-and-managed-onboarding.md)', related: ['teams', 'self-hosting', 'secrets'] },
   voice:               { palette: 'lagoon', sky: 'dawn', brief: `${A} § Voice`, related: ['voice-control', 'discussions', 'bots'] },
   'voice-control':     { palette: 'lagoon', sky: 'dawn', brief: 'Voice visual assistance and control (.project/plans/2026-12-16-voice-visual-assistance-and-control)', related: ['voice', 'computer-use', 'mobile'] },
   'computer-use':      { palette: 'lagoon', sky: 'dawn', brief: `${D} § 1 (+ § 6 Screen capture)`, related: ['desktop', 'browser', 'terminal'] },

@@ -33,6 +33,7 @@ import extensibilityData from './data/extensibility.js';
 import filesData from './data/files.js';
 import issuesData from './data/issues.js';
 import machinesData from './data/machines.js';
+import managedSignInData from './data/managed-sign-in.js';
 import mobileData from './data/mobile.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
@@ -218,6 +219,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',
         data: teamsData,
+    },
+    {
+        slug: 'managed-sign-in',
+        title: 'Company sign-in — SSO, certificates, devices | Happier',
+        description:
+            'Sign your company in to Happier with Okta, Entra ID, SAML or a certificate on each device. Test it first, see who a change affects, and keep a way back in.',
+        ogTitle: 'The right people, on the right devices, with a way back in',
+        ogDescription:
+            'Company accounts and device certificates, managed laptops and phones, a test before you turn it on, and a clear step for anyone whose certificate expired.',
+        data: managedSignInData,
     },
     {
         slug: 'voice',

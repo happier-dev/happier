@@ -662,7 +662,11 @@ export function R11SecurityPage() {
                                         <a href={localeHref('/enterprise')} style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
                                             Enterprise
                                         </a>{' '}
-                                        for SSO, mTLS, retention, and storage policy controls.
+                                        for retention and storage policy controls. Who gets in, and from which devices, is part of{' '}
+                                        <a href="/features/managed-sign-in" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
+                                            Company sign-in
+                                        </a>
+                                        .
                                     </p>
                                 </div>
                             </details>
@@ -678,6 +682,9 @@ export function R11SecurityPage() {
                             </a>
                             <a className="ed-quiet" href="/features/self-hosting">
                                 Self-hosting →
+                            </a>
+                            <a className="ed-quiet" href="/features/managed-sign-in">
+                                Company sign-in →
                             </a>
                             <a className="ed-quiet" href="/features/secrets">
                                 Credentials &amp; secrets →

@@ -1,10 +1,9 @@
 // Round 11 · Self-Hosting & Home. Plain-language copy (founder review 2026-11-28): short scannable lines, no internal env
 // names or release tags in marketing copy. Honesty kept: Personal Home data is unencrypted at rest so local search works,
-// Home ownership governs and never decrypts, prebuilt images carry SQLite + Postgres (MySQL builds from source), directory
-// sync is Team-scoped through WorkOS or a GitHub organization, and certificates carry identity only.
+// Home ownership governs and never decrypts, prebuilt images carry SQLite + Postgres (MySQL builds from source).
+// Who signs in, and how, belongs to /features/managed-sign-in.
 
 // Newly exported WebP assets in r11/media/self-hosting/
-import { reserveHTML } from '../engines/reserve.js';
 import { sheet as auiSheet, group as auiGroup, row as auiRow, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 
 // 1x exports of a 1440 window: density 1, cropped to the pane the text is about.
@@ -25,373 +24,6 @@ const esc = (s) =>
     .replace(/"/g, '&quot;');
 const dotIcon = (name, size) =>
   `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
-const reducedMotion = () =>
-  typeof window !== 'undefined' &&
-  window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-/* ── 2. Company sign-in: live identity flow (#enterprise-identity) ──────────────────────────────────────────────────────
-   IdP → Home governance → encryption boundary → the person's devices. The visitor picks a provider and an event and
-   watches it travel; nothing ever crosses the boundary. Facts follow docs/self-hosting/auth-enterprise-identity:
-   identity is not membership, groups never make admins, directory sync is a Team source (WorkOS or a GitHub
-   organization), offboarding removes that source's access without deleting the Account, certificates carry identity only. */
-const IDP_PROVIDERS = [
-  {
-    id: 'okta',
-    name: 'Okta',
-    how: 'Signs in with OpenID Connect',
-    sync: 'WorkOS Directory Sync',
-    leave: 'Deactivated in Okta',
-    via: 'Okta',
-    groups: 'Okta groups',
-    removeIn: 'in Okta',
-  },
-  {
-    id: 'entra',
-    name: 'Entra ID',
-    how: 'Signs in with OpenID Connect',
-    sync: 'WorkOS Directory Sync',
-    leave: 'Disabled in Entra ID',
-    via: 'Entra ID',
-    groups: 'Entra ID groups',
-    removeIn: 'in Entra ID',
-  },
-  {
-    id: 'github',
-    name: 'GitHub',
-    how: 'GitHub sign-in or a GitHub App',
-    sync: 'your GitHub organization',
-    leave: 'Removed from the GitHub org',
-    via: 'GitHub',
-    groups: 'Your GitHub org’s members',
-    removeIn: 'from your GitHub org',
-  },
-  {
-    id: 'workos',
-    name: 'WorkOS',
-    how: 'Company SSO through WorkOS',
-    sync: 'WorkOS Directory Sync',
-    leave: 'Removed from your directory',
-    via: 'WorkOS',
-    groups: 'Directory groups',
-    removeIn: 'from your directory',
-  },
-  {
-    id: 'mtls',
-    name: 'mTLS',
-    how: 'Client certificates, checked by your proxy',
-    sync: null,
-    leave: 'Certificate revoked',
-    via: 'a client certificate',
-    who: 'A client certificate',
-  },
-];
-
-const IDP_EVENTS = [
-  { id: 'signin', label: 'User signs in' },
-  { id: 'group', label: 'Group synced' },
-  { id: 'offboard', label: 'User offboarded' },
-];
-
-const IDP_ROWS = [
-  { id: 'people', icon: 'team', label: 'People' },
-  { id: 'teams', icon: 'apps', label: 'Teams & groups' },
-  { id: 'roles', icon: 'key', label: 'Roles' },
-  { id: 'audit', icon: 'clock', label: 'Audit log' },
-];
-
-const KEYS_HELD = 'Admins never receive them';
-
-function idpScene(p, ev) {
-  if (ev === 'signin') {
-    return {
-      card: ['maya@acme.dev', `Signed in with ${p.via}`],
-      wire: 'Verified identity',
-      flow: true,
-      rows: {
-        people: 'Maya Chen · signed in',
-        teams: 'Platform team',
-        roles: 'Member · set in Happier',
-        audit: `Sign-in via ${p.via}`,
-      },
-      hits: ['people', 'audit'],
-      keys: 'Sign-in proves who Maya is. It never carries her keys.',
-      story: `${p.who || p.via} vouches for Maya, and your Home lets her in. Her keys stay on her laptop and phone.`,
-    };
-  }
-  if (ev === 'group') {
-    if (!p.sync) {
-      return {
-        card: ['No groups', 'A certificate carries identity only'],
-        wire: 'Nothing to sync',
-        flow: false,
-        rows: {
-          people: 'Maya Chen',
-          teams: 'Managed in Happier',
-          roles: 'Member · set in Happier',
-          audit: 'No directory changes',
-        },
-        hits: ['teams'],
-        keys: 'Nothing moved, so nothing could leak.',
-        story:
-          'Certificates prove identity only, so you manage Teams and groups right in Happier.',
-      };
-    }
-    return {
-      card: ['Platform', `12 people · via ${p.sync}`],
-      wire: 'People & groups',
-      flow: true,
-      rows: {
-        people: '12 people synced',
-        teams: 'Platform team · 12 members',
-        roles: 'Unchanged · groups never make admins',
-        audit: `Platform synced from ${p.name}`,
-      },
-      hits: ['people', 'teams', 'audit'],
-      keys: 'Group changes move memberships, never keys.',
-      story: `${p.groups} map onto your Happier Team. Roles stay yours to assign.`,
-    };
-  }
-  if (!p.sync) {
-    return {
-      card: ['maya@acme.dev', p.leave],
-      wire: 'Sign-in refused',
-      flow: true,
-      rows: {
-        people: 'Maya Chen · can’t sign in',
-        teams: 'Remove her in People',
-        roles: 'Unchanged',
-        audit: 'Sign-in refused · certificate',
-      },
-      hits: ['people', 'audit'],
-      keys: 'Admins still can’t read her sessions.',
-      story:
-        'Revoke the certificate and her next sign-in is refused. Sign her out everywhere from People.',
-    };
-  }
-  return {
-    card: ['maya@acme.dev', p.leave],
-    wire: 'Access removed',
-    flow: true,
-    rows: {
-      people: 'Maya Chen · removed from Team',
-      teams: 'Platform team · 11 members',
-      roles: 'Team access revoked',
-      audit: `Maya removed via ${p.name}`,
-    },
-    hits: ['people', 'teams', 'roles', 'audit'],
-    keys: 'Her account isn’t deleted, and admins still can’t read her sessions.',
-    story: `Remove Maya ${p.removeIn} and the next sync takes away her Team access. Her encrypted work stays unreadable to admins.`,
-  };
-}
-
-const segHTML = (name, label, items, cls) =>
-  `<div class="idf__seg ${cls}" role="radiogroup" aria-label="${esc(label)}">${items
-    .map(
-      (it, i) =>
-        `<button type="button" role="radio" data-${name}="${esc(it.id)}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(it.name || it.label)}</button>`,
-    )
-    .join('')}</div>`;
-
-/* Every provider × event scene; each changing slot reserves its longest text (engines/reserve.js), so playing events
-   never resizes the flow or the story line. */
-const IDP_SCENES = IDP_PROVIDERS.flatMap((p) => IDP_EVENTS.map((e) => ({ p, s: idpScene(p, e.id) })));
-const idfAll = (f, tag) => reserveHTML(IDP_SCENES.map(f).map(esc), tag);
-const identityFlowHTML = () => {
-  const p = IDP_PROVIDERS[0];
-  const s = idpScene(p, IDP_EVENTS[0].id);
-  return `<div class="idf" data-idf>
-  <div class="idf__ctl">
-    <div class="idf__ctl-g"><span class="idf__ctl-l" aria-hidden="true">Provider</span>${segHTML('idp', 'Identity provider', IDP_PROVIDERS, 'idf__seg--idp')}</div>
-    <div class="idf__ctl-g"><span class="idf__ctl-l" aria-hidden="true">Play an event</span>${segHTML('ev', 'Event to play', IDP_EVENTS, 'idf__seg--ev')}</div>
-  </div>
-  <div class="ed-plate idf__plate" data-palette="moss" data-disc="0.5,0.18,1.1">
-    <canvas class="art" aria-hidden="true"></canvas>
-    <div class="idf__flow">
-      <div class="idf__node idf__node--idp">
-        <p class="idf__kicker">${dotIcon('key', 16)}<span>Identity provider</span></p>
-        <h3 class="idf__name" data-idf-name>${esc(p.name)}</h3>
-        <p class="idf__sub ed-reserve"><span data-idf-how>${esc(p.how)}</span>${idfAll((x) => x.p.how)}</p>
-        <div class="idf__card" data-idf-card><div class="ed-reserve"><b data-idf-card-t>${esc(s.card[0])}</b>${idfAll((x) => x.s.card[0], 'b')}</div><div class="ed-reserve"><span data-idf-card-s>${esc(s.card[1])}</span>${idfAll((x) => x.s.card[1])}</div></div>
-      </div>
-
-      <div class="idf__wire" data-idf-wire${s.flow ? '' : ' data-off'} aria-hidden="true">
-        <span class="idf__wire-l ed-reserve"><span data-idf-wire-l>${esc(s.wire)}</span>${idfAll((x) => x.s.wire)}</span>
-        <span class="idf__track"><i class="idf__packet"></i></span>
-      </div>
-
-      <div class="idf__node idf__node--home">
-        <p class="idf__kicker">${dotIcon('server', 16)}<span>Your Home</span></p>
-        <h3 class="idf__name">Governance</h3>
-        <p class="idf__sub">Managed in the app, never by the provider</p>
-        <ul class="idf__rows">${IDP_ROWS.map((r) => `<li class="idf__row" data-row="${r.id}">${dotIcon(r.icon, 16)}<span class="idf__row-k">${esc(r.label)}</span><span class="idf__row-v ed-reserve"><span data-row-v>${esc(s.rows[r.id])}</span>${idfAll((x) => x.s.rows[r.id])}</span></li>`).join('')}</ul>
-      </div>
-
-      <div class="idf__wall" aria-hidden="true">
-        <span class="idf__wall-line"></span>
-        <span class="idf__lock" data-idf-lock>${dotIcon('lock', 18)}</span>
-        <span class="idf__wall-l">Encryption boundary<br><b>Nothing crosses</b></span>
-      </div>
-
-      <div class="idf__node idf__node--dev">
-        <p class="idf__kicker">${dotIcon('devices', 16)}<span>Maya’s devices</span></p>
-        <h3 class="idf__name">Her E2EE keys</h3>
-        <p class="idf__sub">${esc(KEYS_HELD)}</p>
-        <div class="idf__safe"><span class="idf__safe-dot" aria-hidden="true"></span><span>Stay on-device</span></div>
-        <p class="idf__keys ed-reserve"><span data-idf-keys>${esc(s.keys)}</span>${idfAll((x) => x.s.keys)}</p>
-      </div>
-    </div>
-    <p class="idf__story ed-reserve"><span data-idf-story aria-live="off">${esc(s.story)}</span>${idfAll((x) => x.s.story)}</p>
-  </div>
-</div>`;
-};
-
-function mountIdentityFlow(sec) {
-  const root = sec.querySelector('[data-idf]');
-  if (!root) return;
-  const q = (sel) => root.querySelector(sel);
-  const idpBtns = [...root.querySelectorAll('[data-idp]')];
-  const evBtns = [...root.querySelectorAll('[data-ev]')];
-  const rows = [...root.querySelectorAll('[data-row]')];
-  const wire = q('[data-idf-wire]');
-  const lock = q('[data-idf-lock]');
-  const calm = reducedMotion();
-  let pi = 0;
-  let ei = 0;
-  let auto = !calm;
-  let visible = false;
-  let tick = 0;
-  let hitTimer = 0;
-
-  const restart = (el, attr) => {
-    el.removeAttribute(attr);
-    void el.offsetWidth; // restart the CSS animation
-    el.setAttribute(attr, '');
-  };
-  const restartMany = (els, attr) => {
-    if (!els.length) return;
-    els.forEach((el) => el.removeAttribute(attr));
-    void els[0].offsetWidth; // single forced reflow for the whole batch
-    els.forEach((el) => el.setAttribute(attr, ''));
-  };
-
-  const render = (animate) => {
-    const p = IDP_PROVIDERS[pi];
-    const s = idpScene(p, IDP_EVENTS[ei].id);
-    q('[data-idf-name]').textContent = p.name;
-    q('[data-idf-how]').textContent = p.how;
-    q('[data-idf-card-t]').textContent = s.card[0];
-    q('[data-idf-card-s]').textContent = s.card[1];
-    q('[data-idf-wire-l]').textContent = s.wire;
-    q('[data-idf-keys]').textContent = s.keys;
-    q('[data-idf-story]').textContent = s.story;
-    wire.toggleAttribute('data-off', !s.flow);
-    rows.forEach((r) => {
-      r.querySelector('[data-row-v]').textContent = s.rows[r.dataset.row];
-      r.removeAttribute('data-hit');
-    });
-    clearTimeout(hitTimer);
-    const light = () => {
-      const hitRows = rows.filter((r) => s.hits.includes(r.dataset.row));
-      if (calm) hitRows.forEach((r) => r.setAttribute('data-hit', ''));
-      else restartMany(hitRows, 'data-hit');
-    };
-    if (!animate || calm) {
-      light();
-      return;
-    }
-    const card = q('[data-idf-card]');
-    card.removeAttribute('data-pop');
-    if (s.flow) wire.removeAttribute('data-run');
-    void card.offsetWidth;
-    card.setAttribute('data-pop', '');
-    if (s.flow) wire.setAttribute('data-run', '');
-    hitTimer = setTimeout(
-      () => {
-        if (document.hidden) return;
-        light();
-        restart(lock, 'data-held');
-      },
-      s.flow ? 900 : 250,
-    );
-  };
-
-  // The visitor takes over: autoplay stops and the story line starts announcing changes.
-  const takeOver = () => {
-    auto = false;
-    clearInterval(tick);
-    q('[data-idf-story]').setAttribute('aria-live', 'polite');
-  };
-  root.addEventListener('focusin', takeOver);
-
-  const select = (btns, idx) =>
-    btns.forEach((b, k) => {
-      b.setAttribute('aria-checked', String(k === idx));
-      b.tabIndex = k === idx ? 0 : -1;
-    });
-
-  const wireGroup = (btns, set) =>
-    btns.forEach((b, i) => {
-      b.addEventListener('click', () => {
-        takeOver();
-        set(i);
-      });
-      b.addEventListener('keydown', (e) => {
-        const map = {
-          ArrowRight: i + 1,
-          ArrowDown: i + 1,
-          ArrowLeft: i - 1,
-          ArrowUp: i - 1,
-          Home: 0,
-          End: btns.length - 1,
-        };
-        if (map[e.key] === undefined) return;
-        e.preventDefault();
-        takeOver();
-        const n = (map[e.key] + btns.length) % btns.length;
-        set(n);
-        btns[n].focus({ preventScroll: true });
-      });
-    });
-
-  wireGroup(idpBtns, (i) => {
-    pi = i;
-    select(idpBtns, pi);
-    render(true);
-  });
-  wireGroup(evBtns, (i) => {
-    ei = i;
-    select(evBtns, ei);
-    render(true);
-  });
-
-  const step = () => {
-    if (!auto || !visible || document.hidden) return;
-    ei = (ei + 1) % IDP_EVENTS.length;
-    select(evBtns, ei);
-    render(true);
-  };
-  const syncAuto = (withRender) => {
-    clearInterval(tick);
-    tick = 0;
-    if (visible && auto && !document.hidden) {
-      if (withRender) render(true);
-      tick = setInterval(() => (auto && !document.hidden ? step() : clearInterval(tick)), 4200);
-    } else {
-      clearTimeout(hitTimer);
-      hitTimer = 0;
-    }
-  };
-  const io = new IntersectionObserver(
-    ([e]) => {
-      visible = e.isIntersecting;
-      syncAuto(true);
-    },
-    { threshold: 0.35 },
-  );
-  io.observe(root);
-  document.addEventListener('visibilitychange', () => syncAuto(false));
-  render(false);
-}
 
 /* ── 3. Interactive Self-Host Topology Selector (#topology-sim) ─────────────────────────────────────────────────────── */
 const TOPOLOGIES = [
@@ -666,9 +298,9 @@ export default {
         },
         {
           icon: 'key',
-          href: '#enterprise-identity',
+          href: '/features/managed-sign-in',
           title: 'Company sign-in',
-          text: 'Okta, Entra ID, GitHub, WorkOS, or client certificates.',
+          text: 'Your identity provider, or a certificate on each work device.',
         },
         {
           icon: 'database',
@@ -758,17 +390,6 @@ export default {
 
     {
       type: 'custom',
-      id: 'enterprise-identity',
-      eyebrow: 'Company sign-in',
-      title:
-        'Your identity provider signs people in. Their keys never leave their devices.',
-      lede: 'Pick a provider, then play an event and watch where it goes.',
-      html: identityFlowHTML(),
-      mount: mountIdentityFlow,
-    },
-
-    {
-      type: 'custom',
       id: 'topology-sim',
       eyebrow: 'Pick your setup',
       title: 'Start on one container. Scale to a cluster.',
@@ -825,7 +446,7 @@ export default {
           label: 'Sign-in providers',
           icon: 'key',
           title: 'Add a sign-in provider, test it, then turn it on',
-          text: 'Connect your identity provider in the app and run Test sign-in to see exactly which rules matched. No redeploy needed.',
+          text: 'Connect your identity provider in the app, with no redeploy. <a href="/features/managed-sign-in">See company sign-in</a>, with certificates and managed devices.',
           marks: [
             { mark: 'okta', label: 'Okta' },
             { mark: 'azure', label: 'Entra ID' },
@@ -913,6 +534,7 @@ export default {
           icon: 'lock',
           title: 'Company certificates',
           text: 'Trust your own certificate authority; private links stay out of logs.',
+          href: '/features/managed-sign-in#certificates',
         },
         {
           icon: 'terminal',
@@ -1056,7 +678,7 @@ export default {
         ],
         [
           'Which sign-in providers work?',
-          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint. Homes that require client certificates support managed identity or private CA enrollment, connection testing, renewal and device recovery—even over another supported transport. With client certificates, people choose Sign in with certificate and use the one installed on their device; if the browser presents none, or one the Home doesn’t accept, the sign-in screen says which.',
+          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0 or Keycloak, plus GitHub, WorkOS for SAML, and certificates your gateway checks. <a href="/features/managed-sign-in">See how company sign-in works</a>.',
         ],
         [
           'How does it scale across servers?',
@@ -1064,7 +686,7 @@ export default {
         ],
         [
           'Can I lock company laptops to our Home?',
-          'Yes. Install <code>policy.json</code> on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to pin your Home, block personal Homes, turn off features, and set defaults.',
+          'Yes. Install <code>policy.json</code> on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to pin your Home, block personal Homes, turn off features, and set defaults. <a href="/features/managed-sign-in#devices">Work phones can follow it too</a>.',
         ],
         [
           'What license is the server under?',

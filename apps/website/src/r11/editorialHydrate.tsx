@@ -38,6 +38,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     files: () => import('./data/files.js'),
     issues: () => import('./data/issues.js'),
     machines: () => import('./data/machines.js'),
+    'managed-sign-in': () => import('./data/managed-sign-in.js'),
     mobile: () => import('./data/mobile.js'),
     monitoring: () => import('./data/monitoring.js'),
     telemetry: () => import('./data/telemetry.js'),

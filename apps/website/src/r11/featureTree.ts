@@ -101,6 +101,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
     ] },
     { id: 'share', verb: 'Share', hue: 'lime', say: 'People, Bots and agents in the same room.', items: [
         { page: 'teams', name: 'Teams', icon: 'person', line: 'Share a session, a computer or a key, and take it back when you like.' },
+        { page: 'managed-sign-in', line: 'Let people in with their work account or a certificate on the device you gave them.' },
         { page: 'discussions', lead: true, line: 'One room for people, Bots and agents, encrypted end to end.' },
         { page: 'boards', name: 'Boards', icon: 'plan', line: 'Tasks, widgets and live status on one page.' },
         { page: 'agents', at: 'launch-profiles', name: 'Presets', icon: 'sliders', line: 'Set up a way of working once and let the whole team start from it.' },

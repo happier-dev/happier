@@ -128,6 +128,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'artifacts', href: '/features/artifacts', icon: 'bookmark', label: 'Artifacts', hint: 'Versioned docs, comments & sharing' },
             { slug: 'channels', href: '/features/channels', icon: 'channels', label: 'Channels', hint: 'Slack, Discord, Telegram & more' },
             { slug: 'teams', href: '/features/teams', icon: 'team', label: 'Teams and sharing', hint: 'Share sessions, machines & keys' },
+            { slug: 'managed-sign-in', href: '/features/managed-sign-in', icon: 'shield', label: 'Company sign-in', hint: 'SSO, certificates & work devices' },
             { slug: 'profiles', href: '/features/profiles', icon: 'team', label: 'Public profiles', hint: 'Activity cards & README badges' },
         ],
     },

@@ -2741,8 +2741,8 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: 'Configure company sign-in through OIDC or WorkOS',
                 detail: 'Connect your identity provider to your Home, test the sign-in, and require it for Team work. Members sign in with the credentials they already use at work.',
-                featureSlug: '/features/teams',
-                featureLabel: 'Teams',
+                featureSlug: '/features/managed-sign-in',
+                featureLabel: 'Company sign-in',
                 shot: {
                     kind: 'media',
                     id: 'teams/auth-workos',
@@ -2867,8 +2867,14 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/teams',
                 label: 'Teams',
-                why: 'Company sign-in, directory groups, roles, and sharing defaults for each Team.',
+                why: 'Directory groups, roles, and sharing defaults for each Team.',
                 icon: 'team',
+            },
+            {
+                slug: '/features/managed-sign-in',
+                label: 'Company sign-in',
+                why: 'Your identity provider, device certificates, and work laptops and phones.',
+                icon: 'shield',
             },
             {
                 slug: '/enterprise',
@@ -2888,7 +2894,7 @@ export const USE_CASES: UseCaseRecord[] = [
         faq: [
             {
                 q: 'Which identity providers work?',
-                a: 'Any provider that speaks OIDC, plus WorkOS for SAML and directory sync. Happier connects to them from your Home.',
+                a: 'Any provider that speaks OIDC, plus WorkOS for SAML and directory sync. Certificates on work devices can sign people in too.',
             },
             {
                 q: 'Do new members see every old session?',

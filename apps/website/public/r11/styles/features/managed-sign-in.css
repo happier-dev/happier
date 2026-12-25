@@ -1,0 +1,48 @@
+/* Company sign-in only: the hero's four doors, on the shared .aui sheet. Every day keeps the figure's size (engines/reserve.js). */
+.ed--managed-sign-in .ed-hero__stage { display: grid; justify-items: center; width: 100%; }
+.ms { width: min(100%, 1040px); text-align: left; }
+.ms-days { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-bottom: 1px solid var(--aui-hair); }
+.ms-days button { position: relative; min-height: 52px; padding: 0 4px; border: 0; font: 500 14px/1.3 var(--sans); color: var(--fg-3); background: none; cursor: pointer; transition: color .2s ease-out; }
+.ms-days button::after { content: ""; position: absolute; right: 24%; bottom: -1px; left: 24%; height: 2px; border-radius: 2px; background: var(--fg); opacity: 0; transition: opacity .2s ease-out; }
+.ms-days button:hover, .ms-days button[aria-pressed="true"] { color: var(--fg); }
+.ms-days button[aria-pressed="true"]::after { opacity: 1; }
+.ms-days i { font-style: normal; }
+.ms-days button:focus-visible { outline: 2px solid var(--fg); outline-offset: -4px; border-radius: 10px; }
+.aui .ms-who { display: flex; align-items: center; gap: 10px; padding: 20px 26px 0; font-size: 14.5px; color: var(--fg-3); }
+.ms-who b { font-weight: 600; color: var(--fg); }
+.ms-av { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 50%; font-size: 11px; font-weight: 600; color: var(--fg); background: var(--aui-fill-2); }
+
+.ms-doors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 22px 26px 6px !important; }
+.ms-door { --tone: var(--fg-3); position: relative; display: grid; align-content: start; justify-items: start; min-width: 0; padding-right: 18px; }
+.ms-door[data-tone="open"] { --tone: var(--live); }
+.ms-door[data-tone="yours"] { --tone: var(--attention); }
+/* One line runs through all four doors; each door's node sits on it. */
+.ms-door::before { content: ""; position: absolute; top: 13px; right: 0; left: 0; height: 1px; background: color-mix(in srgb, var(--fg) 18%, transparent); }
+.ms-door:last-child::before { right: auto; width: 13px; }
+.ms-node { position: relative; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; color: var(--tone); background: color-mix(in srgb, var(--tone) 16%, var(--bg-1)); transition: color .25s ease-out, background-color .25s ease-out; }
+.ms-door canvas { width: 40px; height: 40px; margin: 24px 0 14px; }
+.ms-door > b { font-size: 16.5px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; color: var(--fg); }
+.ms-door > small { margin-top: 3px; font-size: 13px; line-height: 1.4; color: var(--fg-3); }
+.aui .ms-door > p { width: 100%; margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--aui-hair); font-size: 14.5px; line-height: 1.4; color: var(--fg); text-wrap: pretty; }
+.aui .ms-end { margin: 18px 26px 24px; font-size: 14.5px; line-height: 1.45; color: var(--fg-2); }
+
+@media (max-width: 720px) {
+  .ed--managed-sign-in { --hero-band: 336px; }
+  .ms-days { display: flex; justify-content: space-between; padding: 0 12px; }
+  .ms-days button { min-height: 44px; padding: 0; font-size: 12px; letter-spacing: -.02em; white-space: nowrap; }
+  .ms-days button::after { right: 4px; left: 4px; }
+  .ms-days i { display: none; }
+  .ms-who { display: none !important; }
+  .ms-doors { grid-template-columns: minmax(0, 1fr); padding: 10px 14px 0 !important; }
+  .ms-door { grid-template-columns: 27px minmax(0, 1fr); column-gap: 12px; align-items: start; min-height: 51px; padding: 0; }
+  .ms-door canvas, .ms-door > small { display: none; }
+  .ms-door::before, .ms-door:last-child::before { top: 0; right: auto; bottom: 0; left: 13px; width: 1px; height: auto; }
+  .ms-door:last-child::before { bottom: auto; height: 13px; }
+  .ms-node { grid-row: 1 / 3; margin-top: 2px; }
+  .ms-door > b { font-size: 14.5px; }
+  .aui .ms-door > p { margin: 0; padding: 0 0 8px; border: 0; font-size: 13.5px; line-height: 1.35; color: var(--fg-2); }
+  .aui .ms-end { margin: 2px 14px 12px; padding-top: 9px; border-top: 1px solid var(--aui-hair); font-size: 13.5px; line-height: 1.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-days button, .ms-days button::after, .ms-node { transition: none; }
+}
