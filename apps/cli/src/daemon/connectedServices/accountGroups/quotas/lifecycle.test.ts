@@ -223,6 +223,23 @@ describe('evaluateConnectedServiceAuthGroupQuotaLifecycle', () => {
     expect(next.edge.phase).toBe('blocked');
   });
 
+  it('does not announce another account\'s later reset while an account still reads used up just after its own', () => {
+    const resetAtMs = 1_000_000;
+    const laterResetAtMs = resetAtMs + 4_800_000;
+    const group = createGroup();
+    const evaluate = (nowMs: number, primaryLeft: number, previousState: ConnectedServiceAuthGroupQuotaLifecycleState) =>
+      evaluateConnectedServiceAuthGroupQuotaLifecycle({ mode: 'live_account_usage_change', group, changedProfileId: 'primary',
+        changedGroupGeneration: group.generation, previousState, activeSessionIds: ['session-1'], nowMs,
+        snapshotsByProfileId: snapshotMap(
+          createUsageSnapshot({ profileId: 'primary', nowMs, remainingPct: primaryLeft, resetAtMs }),
+          createUsageSnapshot({ profileId: 'backup', nowMs, remainingPct: 0, resetAtMs: laterResetAtMs })) });
+    const blocked = evaluate(resetAtMs - 60_000, 0, { status: 'unblocked' });
+    expect(blocked.edge).toMatchObject({ phase: 'blocked', resetAtMs });
+    const late = evaluate(resetAtMs + 900, 0, blocked.nextState);
+    expect(late).toEqual({ edge: { phase: 'no_edge' }, nextState: blocked.nextState });
+    expect(evaluate(resetAtMs + 31_000, 95, late.nextState).edge).toMatchObject({ phase: 'recovered' });
+  });
+
   it('does not infer blocked or recovered edges from partial group evidence', () => {
     const nowMs = 1_000_000;
     const group = createGroup();
