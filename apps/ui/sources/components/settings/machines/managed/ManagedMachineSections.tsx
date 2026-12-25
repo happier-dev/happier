@@ -75,7 +75,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineNotFound, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -698,8 +698,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             }
         }
     };
-    const resourceConfirmedAbsent = isManagedMachineResourceAbsent(machine);
-    const resourceGone = resourceConfirmedAbsent || machine.observation?.storage === 'lost';
+    // Not found with the current connection is no end: it may run on in another account.
+    const resourceConfirmedAbsent = isManagedMachineResourceAbsent(machine) && !isManagedMachineNotFound(machine);
+    const resourceGone = isManagedMachineResourceAbsent(machine) || machine.observation?.storage === 'lost';
     const canRebuild = canMutate && bound && machine.creationState === 'active' && !resourceGone
         && requiredController !== null && controllerPresence?.online === true && supportedIntents.includes('rebuild');
     const reviewRebuild = () => fireAndForget((async () => {

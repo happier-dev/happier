@@ -50,6 +50,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'storageUnknown' }>
   /** `deletedAt`: when a Delete the person asked for was seen to have ended it. `deletable`: its access to the Home hasn't ended yet. */
   | Readonly<{ kind: 'absent'; deletedAt?: number; deletable?: true }>
+  /** Its provider doesn't find it with the connection as it is now. Another account's key says that of a computer that still runs. */
+  | Readonly<{ kind: 'notFound'; provider?: string }>
   | Readonly<{ kind: 'expired' }>
   | Readonly<{ kind: 'volumeLost' }>
   | Readonly<{ kind: 'nativeExpiry'; provider: string; at: number }>
@@ -280,6 +282,9 @@ export function describeManagedLifecycleState(
         : t('files.pane.page.deletedAt', { time: formatAsOfTime(state.deletedAt) }) },
       // Archive keeps a cloud computer signed in, so until its Delete that is the one action that ends it, last.
       state.deletable ? ['createAnother', 'deleteNow'] : ['remove', 'createAnother']), word: t('managedPower.ended') };
+    case 'notFound':
+      return { ...present('warning', { cause: t('managedMachines.creation.absentUnderCurrentKey', { provider: state.provider, then: 'delete' }) },
+        ['checkNow', 'remove', 'openProvider']), word: t('managedMachines.creation.notFoundShort') };
     case 'expired':
       return { ...present('neutral', { detail: t('managedPower.expired') }, [
         'remove', 'createAnother',
@@ -346,7 +351,7 @@ export function describeManagedLifecycleState(
     case 'cleanupUnknown':
       return { ...present(
         'warning',
-        state.keyUnavailable ? { cause: state.keyUnavailable } : state.keyMayHaveChanged ? { cause: t('managedMachines.creation.absentUnderCurrentKey') } : {
+        state.keyUnavailable ? { cause: state.keyUnavailable } : state.keyMayHaveChanged ? { cause: t('managedMachines.creation.absentUnderCurrentKey', { then: 'archive' }) } : {
           cause: t('managedMachines.cleanup.unknownCause'),
           detail: t('managedMachines.cleanup.unknownDetail'),
         },

@@ -223,6 +223,7 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
     }
     if (!hasManagedOwner || !lifecycle) return null;
     // Native removal settles the resource even while a retained heartbeat describes its former daemon.
+    if (lifecycle.kind === 'notFound') return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.creation.notFoundShort'), 'blocked');
     if (isManagedMachineResourceAbsent(managed)) {
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }

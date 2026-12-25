@@ -15,7 +15,7 @@ import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncompl
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
-import { readManagedProvisionerDescriptor } from './managedProvisionerKind';
+import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
@@ -56,7 +56,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'machine_registration_unconfirmed') return t('managedMachines.creation.registrationUnconfirmed');
     if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homeFilesMissing');
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
-    if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
+    if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey', {});
     if (error.code === 'resource_absent') return t('managedPower.resourceAbsent');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
     if (error.code === 'daemon_not_running') return t('machineDetailPage.recovery.daemonDown');
@@ -176,7 +176,7 @@ const UNENDED_REASONS = new Set(['credential_unavailable', 'connected_service_cr
 /** A machine the Home could not turn off or delete may still cost money, and says what ends that. Undefined for a passing fault. */
 function describeUnendedManagedMachine(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'launch'>>, code: string | undefined, provider: string | undefined): string | undefined {
     if (code === undefined || !UNENDED_REASONS.has(code)) return undefined;
-    if (code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
+    if (code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey', { provider });
     return machine.launch && provider ? t('managedMachines.creation.unendedNamed', { name: machine.launch.name, provider,
         reconnect: code === 'credential_unavailable' || code === 'connected_service_credential_reconnect_required' })
         : describeManagedAcquisitionRefusal(code) ?? t('managedMachines.creation.computerKeyUnavailable');
@@ -203,11 +203,22 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
             ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
+function managedBilling(machine: ManagedMachineReadSnapshotV1) {
+    return machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
+}
+
+/**
+ * Its provider answered that it doesn't have it, and nothing confirmed its end. With another account's key it says so of
+ * a computer that still runs and costs money, so this is no end. On the person's own computer there is no other account.
+ */
+export function isManagedMachineNotFound(machine: ManagedMachineReadSnapshotV1): boolean {
+    return machine.allocation !== 'confirmed-absent' && isManagedMachineResourceAbsent(machine) && managedBilling(machine)?.location !== 'local';
+}
+
 /** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
 export function isManagedCloudComputer(machine: ManagedMachineReadSnapshotV1): boolean {
     if (readManagedMachineIncludedHours(machine)) return true;
-    const billing = machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
-    return billing?.location === 'cloud';
+    return managedBilling(machine)?.location === 'cloud';
 }
 
 /**
@@ -270,6 +281,10 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
             }
         }
         return { kind: 'observationUnavailable' };
+    }
+    if (isManagedMachineNotFound(machine)) {
+        const provider = context.provider ?? (machine.launch ? describeManagedProvisionerKind(machine.launch.provider)?.provider : undefined);
+        return { kind: 'notFound', ...(provider ? { provider } : {}) };
     }
     if (isManagedMachineResourceAbsent(machine)) return { kind: 'absent' };
     if (machine.observation?.storage === 'lost') return { kind: 'volumeLost' };
@@ -395,7 +410,7 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     const lifecycle = managedCreationState(machine, { ...context, operation });
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
         || machine.allocation !== 'bound' || machine.cleanup
-        || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'volumeLost'
+        || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'notFound' || lifecycle.kind === 'volumeLost'
         || lifecycle.kind === 'credentialRefused') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)

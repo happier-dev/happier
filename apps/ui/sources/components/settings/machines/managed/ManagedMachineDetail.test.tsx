@@ -1203,7 +1203,7 @@ describe('managed Machine detail', () => {
         await screen.unmount();
     });
     it.each([
-        ['ended', true], ['ended and archived', true], ['on this computer', false], ['already deleted', false], ['left by its managing computer', false],
+        ['ended', true], ['not found with the current connection', true], ['ended and archived', true], ['on this computer', false], ['already deleted', false], ['left by its managing computer', false],
     ] as const)('offers Delete in place of Archive on an ended cloud computer only where Delete still has something to end (%s)', async (scenario, deletes) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ended-delete.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_ended_delete');
@@ -1211,8 +1211,10 @@ describe('managed Machine detail', () => {
         const provider = { pluginId: 'custom.provisioner', localId: 'native' };
         const controller = { machineId: 'controller', installationId: 'installation' };
         const launch = { provider, schemaVersion: 1, name: 'Ended computer', choices: {} };
+        const notFound = scenario === 'not found with the current connection';
         const machine: ManagedMachineFullV1 = { id: 'ended-delete', homeId: 'srv_managed_ended_delete', custodianAccountId: 'owner',
-            launch, controller, allocation: 'confirmed-absent', creationState: 'active', enrolledMachineId: 'ended-guest',
+            launch, controller, ...(notFound ? { allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } } }
+                : { allocation: 'confirmed-absent' }), creationState: 'active', enrolledMachineId: 'ended-guest',
             desired: scenario === 'already deleted' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 4,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             ...(scenario === 'ended and archived' ? { archivedAt: 10 } : {}), observation: { observedAt: 5, availability: 'absent' },
@@ -1243,6 +1245,14 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={executeAction} />);
         await flushHookEffects({ cycles: 30 });
         const press = (testID: string) => screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];
+        if (notFound) {
+            // It may run on in another account: no page says it ended, and its Delete is the ordinary one.
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.absentUnderCurrentKey', { then: 'delete' }).replace('The provider', '').trim());
+            expect(screen.findByTestId('managed-machine.ended-record')).toBeNull();
+            expect(press('managed-machine.delete')).toBeDefined();
+            await screen.unmount();
+            return;
+        }
         const archives = ['managed-machine.progress:remove', 'managed-machine.remove'].some(testID => press(testID));
         expect({ deletes: Boolean(press('managed-machine.progress:deleteNow')), archives }).toEqual({ deletes, archives: !deletes });
         if (deletes) {

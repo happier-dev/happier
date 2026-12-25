@@ -152,7 +152,7 @@ describe('managed creation presentation', () => {
 
   it('says that the key may have changed when a Delete could not confirm the machine, and offers the way out', () => {
     const refused = { ...machine, desired: 'delete' as const, cleanup: { disposition: 'unavailable' as const, reason: 'resource_absent_under_current_key' } };
-    expect(describeManagedCreation(refused)).toMatchObject({ cause: t('managedMachines.creation.absentUnderCurrentKey'),
+    expect(describeManagedCreation(refused)).toMatchObject({ cause: t('managedMachines.creation.absentUnderCurrentKey', { then: 'archive' }),
       actions: expect.arrayContaining(['remove', 'openProvider']) });
   });
 
@@ -324,6 +324,19 @@ describe('managed creation presentation', () => {
     expect(describeManagedCreation(absent).line).toBe(t(resourceKnown ? 'managedPower.resourceAbsent' : 'managedMachines.inspect.notCreated'));
     expect(describeManagedCreation(absent).actions).not.toContain('checkNow');
     expect(canRetryManagedInstallation(absent)).toBe(false);
+  });
+  it('says of a machine its provider does not find only that, since a changed key looks the same', () => {
+    const notFound: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', launch: { ...machine.launch!, provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } },
+      observation: { observedAt: 2, availability: 'absent' } };
+    expect(describeManagedCreation(notFound)).toMatchObject({ tone: 'warning', cause: t('managedMachines.creation.absentUnderCurrentKey', { provider: 'E2B', then: 'delete' }) });
+    // It is still the person's to look after: not in the Archive, and not called gone in the Machines list either.
+    expect(isManagedMachineListArchived(notFound)).toBe(false);
+    expect(resolveManagedMachineWorkStatus({ online: false, managedMachine: notFound, machineId: 'guest' })?.word).toBe(t('managedMachines.creation.notFoundShort'));
+    expect(canRetryManagedInstallation(notFound)).toBe(false);
+    // On the person's own computer there is no other account it could run in.
+    const local = { ...notFound, reviewedFacts: { launch: notFound.launch!, controller: machine.controller!, optionStatus: 'current' as const, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
+      prerequisites: [], retentionCapabilities: { supportedIntents: ['delete' as const] }, retention: machine.retention, wakeOnAcceptedMessage: false } };
+    expect(managedCreationState(local)).toEqual({ kind: 'absent' });
   });
   it('says that a computer the Home made was deleted, and when, although its private identity is gone', () => {
     const deleted: ManagedMachineV1 = { ...machine, allocation: 'confirmed-absent', resource: undefined, enrolledMachineId: 'guest',
