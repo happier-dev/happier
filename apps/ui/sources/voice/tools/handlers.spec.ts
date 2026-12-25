@@ -83,6 +83,7 @@ const sessionDetailReplies = new Map<string, ReturnType<typeof createSessionFixt
 const sessionDetailReads: string[] = [];
 const messagePages = new Map<string, ReturnType<typeof SessionMessagesPageV1Schema.parse>>();
 const messageReads: string[] = [];
+const unreadableMessages = new Set<string>();
 
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
   input: unknown, actionRequestId: string) {
@@ -862,6 +863,7 @@ describe('voice tool handlers', () => {
     sessionDetailReads.length = 0;
     messagePages.clear();
     messageReads.length = 0;
+    unreadableMessages.clear();
     useVoiceTargetStore.getState().setPrimaryActionSessionAddress(null);
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
     const existingHttp = account.request.getMockImplementation();
@@ -970,6 +972,7 @@ describe('voice tool handlers', () => {
       if (messages && (init?.method ?? 'GET') === 'GET') {
         const id = decodeURIComponent(messages[1]);
         messageReads.push(id);
+        if (unreadableMessages.has(id)) return Response.json({ error: 'unavailable' }, { status: 503 });
         return Response.json(messagePages.get(id) ?? SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false }));
       }
       const session = /^\/v2\/sessions\/([^/]+)$/.exec(pathname);
@@ -2786,6 +2789,23 @@ describe('voice tool handlers', () => {
     });
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
     expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true }]]);
+  });
+
+  it('says that the Session cannot be read instead of waiting for its transcript', async () => {
+    onTestFinished(() => unreadableMessages.clear());
+    state.sessions.s1.agentState.requests = {};
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute('s1', { forceRefresh: true, hydrateMessages: false });
+    storage.setState({ sessionMessages: {} });
+    unreadableMessages.add('s1');
+
+    const { createVoiceToolHandlers } = await import('./handlers');
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+    const answer = await tools.answerUserActionRequest({ answers: [{ question: 'Continue?', values: ['Yes'] }] });
+
+    expect(messageReads).toContain('s1');
+    expect(JSON.parse(answer)).toMatchObject({ ok: false, errorCode: 'session_unavailable', sessionId: 's1' });
+    expect(daemonRpc).not.toHaveBeenCalled();
   });
 
   it('answers the pending question under the saved waiver without granting present-user authority', async () => {

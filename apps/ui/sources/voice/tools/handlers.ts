@@ -365,6 +365,7 @@ export function createVoiceToolHandlers(
       return { ok: true, sessionId: resolvedSessionId, requestId: selected.requestId };
     }
 
+    let notFound: Exclude<typeof selected, { ok: true }> = selected;
     if (selected.errorCode === 'no_permission_request') {
       const ensureVisible = (sync as any).ensureSessionVisibleForMessageRoute;
       const refreshSessionMessages = (sync as any).refreshSessionMessages;
@@ -373,7 +374,10 @@ export function createVoiceToolHandlers(
           ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {})
           : undefined,
         typeof refreshSessionMessages === 'function'
-          ? Promise.resolve(refreshSessionMessages(resolvedSessionId)).catch(() => {})
+          // The person waits for this answer; an unreadable transcript keeps retrying behind it.
+          ? Promise.resolve(refreshSessionMessages(resolvedSessionId, { settleOnFirstAttempt: true })).catch(() => {
+              notFound = { ok: false, errorCode: 'session_unavailable' };
+            })
           : undefined,
       ]);
       const refreshedSessions = (storage.getState() as any)?.sessions ?? {};
@@ -388,12 +392,12 @@ export function createVoiceToolHandlers(
     }
 
     if (opts?.explicitSessionIdProvided === true || selected.errorCode !== 'no_permission_request') {
-      return selected;
+      return notFound;
     }
 
     const matches = listMatchingPendingRequestsAcrossSessions(kind, explicitRequestId);
     if (matches.length === 0) {
-      return selected;
+      return notFound;
     }
 
     return {
