@@ -3306,6 +3306,27 @@ describe('SessionView (direct sessions)', () => {
     }));
   });
 
+  it.each([
+    { where: 'its own folder on its own computer', machineId: 'machine-1', suggested: '/repo/project' },
+    { where: 'the home folder on another computer', machineId: 'machine-2', suggested: '/home/machine' },
+    { where: 'the home folder when nobody knows the computer', machineId: undefined, suggested: '/home/machine' },
+  ])('suggests a conversation linked in 0.2 $where', async ({ machineId, suggested }) => {
+    const metadata = { ...storageState.sessions.s1!.metadata! as Record<string, any>, path: '/repo/project', machineId };
+    // Released 0.2 links record the folder, never the home folder.
+    delete metadata.homeDir;
+    storageState.sessions.s1 = { ...storageState.sessions.s1!, metadata } as any;
+    storageState.machines['machine-1'] = createMachineFixture({
+      id: 'machine-1', metadata: { ...createMachineFixture().metadata!, homeDir: '/home/machine' },
+    });
+    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: null });
+    await renderSessionView();
+    await act(async () => { await sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl?.onRequestTakeoverPreflight?.(); });
+
+    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
+      target: expect.objectContaining({ machineId: 'machine-1', machineHomeDir: '/home/machine', initialDirectory: suggested }),
+    }));
+  });
+
   it('starts takeover on the selected fixed-machine path, never the remote source path', async () => {
     const remoteProviderDirectory = '/remote/provider/workspace';
     const localMachineHomeDirectory = '/local/linked-machine-home';
@@ -3315,7 +3336,7 @@ describe('SessionView (direct sessions)', () => {
       targetDirectory: selectedLocalDirectory,
     });
     (storageState.sessions.s1 as any).metadata.path = remoteProviderDirectory;
-    (storageState.sessions.s1 as any).metadata.homeDir = localMachineHomeDirectory;
+    (storageState.sessions.s1 as any).metadata.machineId = 'machine-remote';
     storageState.machines['machine-1'] = createMachineFixture({
       metadata: { ...createMachineFixture().metadata!, homeDir: localMachineHomeDirectory },
     });

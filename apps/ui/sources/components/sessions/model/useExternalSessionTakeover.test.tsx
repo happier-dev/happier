@@ -71,7 +71,7 @@ async function renderHarness(
         accountLifetime,
         hasWriteAccess: true,
         externalSessionRuntime: { takeoverRequired: true, ...runtime },
-        targetMachineHomeDir: TARGET_HOME_DIRECTORY,
+        directorySuggestion: { directory: TARGET_HOME_DIRECTORY, machineHomeDir: TARGET_HOME_DIRECTORY, isConversationDirectory: false },
         targetMachinePlatform: 'darwin',
       }),
     {

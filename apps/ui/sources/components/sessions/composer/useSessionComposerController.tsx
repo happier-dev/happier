@@ -314,6 +314,7 @@ import { formatAttachmentSelectionSummary, readSessionAttachmentDescriptorsV1 } 
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { useSessionResumeRequestListener } from "@/components/sessions/model/sessionResumeRequests";
 import { useExternalSessionTakeover } from "@/components/sessions/model/useExternalSessionTakeover";
+import { suggestExternalSessionTakeoverDirectory } from "@/components/sessions/external/takeover/suggestExternalSessionTakeoverDirectory";
 import { useExternalSessionRuntime } from "@/components/sessions/model/useExternalSessionRuntime";
 import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
 import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
@@ -5088,9 +5089,6 @@ export function useSessionComposerController({
     const machineName = !sessionMachineRecord && retainedSessionHost
         ? keepHyphenatedNameTogether(retainedSessionHost) : getMachineSentenceName(sessionMachineRecord);
 
-    const targetMachineHomeDir = typeof ownerMetadata?.homeDir === 'string'
-        ? ownerMetadata.homeDir
-        : null;
     const targetMachinePlatform = typeof ownerMetadata?.platform === 'string'
         ? ownerMetadata.platform
         : null;
@@ -5098,13 +5096,16 @@ export function useSessionComposerController({
         ? sessionDisplayTitle(session, sessionRouteServerId) : null;
     const takeoverSourceAgentLabel = externalSessionIdentityPresentation.agentLabel;
     const takeoverSourceCheckout = typeof ownerMetadata?.path === 'string' ? ownerMetadata.path : null;
-    // Only a run of ours records where the Agent keeps the conversation, so its folder is the Session's own on
-    // this Machine. A conversation begun elsewhere may name a remote folder: there the home directory seeds the picker.
-    const takeoverOwnRunDirectory = React.useMemo(() => (
+    const takeoverMachineId = externalSessionRuntime.externalSessionLink?.machineId ?? '';
+    const takeoverMachineRecord = useServerScopedMachine(sessionRouteServerId, takeoverMachineId);
+    const takeoverDirectorySuggestion = React.useMemo(() => suggestExternalSessionTakeoverDirectory({
+        metadata: ownerMetadata, targetMachineId: takeoverMachineId, targetMachine: takeoverMachineRecord,
+    }), [ownerMetadata, takeoverMachineId, takeoverMachineRecord]);
+    // Only a run of ours records where the Agent keeps the conversation.
+    const takeoverIsOwnRun = React.useMemo(() => Boolean(
         externalSessionRuntime.externalSessionLink && ownerMetadata
-            && deriveLinkFromHostedMetadata(ownerMetadata, { requireExactSource: true })
-            ? takeoverSourceCheckout : null
-    ), [externalSessionRuntime.externalSessionLink, ownerMetadata, takeoverSourceCheckout]);
+            && deriveLinkFromHostedMetadata(ownerMetadata, { requireExactSource: true }),
+    ), [externalSessionRuntime.externalSessionLink, ownerMetadata]);
     const takeoverSourceIdentity = React.useMemo(() => ({
         sessionTitle: takeoverSourceSessionTitle,
         agentLabel: takeoverSourceAgentLabel,
@@ -5117,8 +5118,8 @@ export function useSessionComposerController({
         hasWriteAccess,
         externalSessionRuntime,
         sourceIdentity: takeoverSourceIdentity,
-        targetMachineHomeDir,
-        ownRunDirectory: takeoverOwnRunDirectory,
+        directorySuggestion: takeoverDirectorySuggestion,
+        isOwnRun: takeoverIsOwnRun,
         targetMachinePlatform,
     });
     const externalControlFooter = useSessionViewExternalControlFooter({

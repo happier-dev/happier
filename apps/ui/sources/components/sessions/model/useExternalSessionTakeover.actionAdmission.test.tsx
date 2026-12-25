@@ -68,13 +68,15 @@ function installLinkedSession() {
 function mount(options: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime;
     refreshNow?: () => Promise<typeof status>;
-    ownRunDirectory?: string;
+    isOwnRun?: boolean;
+    conversationDirectory?: string;
 }> = {}) {
     const refreshNow = options.refreshNow ?? (async () => status);
     const runtime = { externalSessionLink: link, takeoverRequired: true, status, refreshNow, sessionServerId: serverId };
     return renderHook(() => useExternalSessionTakeover({ sessionId, hasWriteAccess: true,
-        externalSessionRuntime: runtime, accountLifetime: options.accountLifetime, targetMachineHomeDir: '/home/user',
-        ownRunDirectory: options.ownRunDirectory }));
+        externalSessionRuntime: runtime, accountLifetime: options.accountLifetime, isOwnRun: options.isOwnRun,
+        directorySuggestion: { directory: options.conversationDirectory ?? '/home/user', machineHomeDir: '/home/user',
+            isConversationDirectory: options.conversationDirectory !== undefined } }));
 }
 
 async function confirmTakeover(
@@ -269,23 +271,24 @@ it('says why a started takeover could not go on, once', async () => {
 });
 
 it.each([
-    { offered: 'one way for a run of ours', ownRunDirectory: targetDirectory, direct: false, importOnly: false, asks: false },
-    { offered: 'one way for a conversation begun elsewhere', ownRunDirectory: undefined, direct: false, importOnly: false, asks: true },
-    { offered: 'two ways', ownRunDirectory: targetDirectory, direct: true, importOnly: false, asks: true },
-    { offered: 'the import alone as well', ownRunDirectory: targetDirectory, direct: false, importOnly: true, asks: true },
-])('opens the sheet only when it has something to ask: $offered', async ({ ownRunDirectory, direct, importOnly, asks }) => {
+    { offered: 'one way for a run of ours', isOwnRun: true, conversationDirectory: targetDirectory, direct: false, importOnly: false, asks: false },
+    { offered: 'one way for a run of ours from another computer', isOwnRun: true, conversationDirectory: undefined, direct: false, importOnly: false, asks: true },
+    { offered: 'one way for a conversation begun elsewhere', isOwnRun: false, conversationDirectory: targetDirectory, direct: false, importOnly: false, asks: true },
+    { offered: 'two ways', isOwnRun: true, conversationDirectory: targetDirectory, direct: true, importOnly: false, asks: true },
+    { offered: 'the import alone as well', isOwnRun: true, conversationDirectory: targetDirectory, direct: false, importOnly: true, asks: true },
+])('opens the sheet only when it has something to ask: $offered', async ({ isOwnRun, conversationDirectory, direct, importOnly, asks }) => {
     modal.spies.show.mockImplementation(config => {
         config.onRequestClose?.();
         return 'takeover-dialog';
     });
-    const hook = await mount({ ownRunDirectory, refreshNow: async () => ({ ...status, canTakeOverDirect: direct }) });
+    const hook = await mount({ isOwnRun, conversationDirectory, refreshNow: async () => ({ ...status, canTakeOverDirect: direct }) });
     try {
         let accepted: boolean | undefined;
         await act(async () => {
             accepted = await hook.getCurrent().requestTakeoverPreflight(importOnly ? { importOnly: async () => undefined } : undefined);
         });
         expect(modal.spies.show.mock.calls.map(([config]) => config.props?.target))
-            .toMatchObject(asks ? [{ initialDirectory: ownRunDirectory ?? '/home/user' }] : []);
+            .toMatchObject(asks ? [{ initialDirectory: conversationDirectory ?? '/home/user' }] : []);
         expect(accepted).toBe(!asks);
         expect(startRequests().map(({ params }) => ExternalSessionTakeoverStartInputV1Schema.parse(params).request))
             .toMatchObject(asks ? [] : [{ targetStorageMode: 'persisted', targetDirectory }]);

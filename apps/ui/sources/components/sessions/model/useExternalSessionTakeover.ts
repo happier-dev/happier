@@ -22,6 +22,7 @@ import {
     createExternalSessionTranscriptLiveSourceKeyFromLink,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import type { ExternalSessionTakeoverDirectorySuggestion } from '@/components/sessions/external/takeover/suggestExternalSessionTakeoverDirectory';
 import { resolveExternalSessionTakeoverTargetDirectory } from '@/components/sessions/external/takeover/resolveExternalSessionTakeoverTargetDirectory';
 
 type DirectTakeoverMode = 'direct' | 'persisted';
@@ -37,9 +38,9 @@ type UseExternalSessionTakeoverParams = Readonly<{
     externalSessionRuntime:
         Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'takeoverRequired' | 'sessionServerId' | 'status' | 'refreshNow'>;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
-    targetMachineHomeDir?: string | null;
-    /** The folder on this Machine when the conversation is a run of ours. One begun elsewhere may name a remote folder. */
-    ownRunDirectory?: string | null;
+    directorySuggestion: ExternalSessionTakeoverDirectorySuggestion;
+    /** The conversation is a run of ours, not one begun in another program. */
+    isOwnRun?: boolean;
     targetMachinePlatform?: string | null;
 }>;
 
@@ -84,16 +85,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     const takeoverDialogTarget = React.useMemo(() => {
         const link = params.externalSessionRuntime.externalSessionLink;
         if (!link) return null;
-        const machineHomeDir = params.targetMachineHomeDir?.trim()
-            ? params.targetMachineHomeDir
-            : '';
         return {
             machineId: link.machineId,
-            machineHomeDir,
-            initialDirectory:
-                params.ownRunDirectory?.trim()
-                    ? params.ownRunDirectory
-                    : machineHomeDir,
+            machineHomeDir: params.directorySuggestion.machineHomeDir,
+            initialDirectory: params.directorySuggestion.directory,
             ...(params.targetMachinePlatform
                 ? { machinePlatform: params.targetMachinePlatform }
                 : {}),
@@ -104,8 +99,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     }, [
         params.externalSessionRuntime.externalSessionLink,
         params.externalSessionRuntime.sessionServerId,
-        params.ownRunDirectory,
-        params.targetMachineHomeDir,
+        params.directorySuggestion.directory,
+        params.directorySuggestion.machineHomeDir,
         params.targetMachinePlatform,
     ]);
 
@@ -179,7 +174,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         const normalizedTargetDirectory = resolveExternalSessionTakeoverTargetDirectory(
             targetDirectory,
-            params.targetMachineHomeDir,
+            params.directorySuggestion.machineHomeDir,
         );
         if (!normalizedTargetDirectory) {
             return false;
@@ -270,7 +265,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 setTakeoverInFlight(null);
             }
         }
-    }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.targetMachineHomeDir, takeoverScopeKey]);
+    }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.directorySuggestion.machineHomeDir, takeoverScopeKey]);
 
     const ensureReadyForSend = React.useCallback(async (): Promise<boolean> => {
         const requestGeneration = preflightGenerationRef.current;
@@ -422,8 +417,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 }
                 // One way to go on with a run of ours in its own folder leaves nothing to ask.
                 if (canTakeOverDirect !== canTakeOverPersist && !options?.importOnly && !offersNativeImport
-                    && params.ownRunDirectory?.trim()) {
-                    return requestConfirmedTakeover(canTakeOverDirect ? 'direct' : 'persisted', params.ownRunDirectory);
+                    && params.isOwnRun && params.directorySuggestion.isConversationDirectory) {
+                    return requestConfirmedTakeover(canTakeOverDirect ? 'direct' : 'persisted', params.directorySuggestion.directory);
                 }
                 const directUnavailableReason = canTakeOverDirect || !offersNativeImport ? undefined
                     : statusUnavailableReason ?? (latestStatus?.runnerActive
@@ -471,7 +466,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [params.ownRunDirectory, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.isOwnRun, params.directorySuggestion, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,
