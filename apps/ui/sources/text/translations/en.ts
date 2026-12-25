@@ -10568,6 +10568,7 @@ const enSession = {
         'Happier will check again when the provider is expected to accept requests.',
       readyTitle: 'Usage limit reset',
       readyBody: 'You can resume this session now.',
+      noWaitBody: 'You can resume this session after the limit resets.',
       ownerBody: 'The session owner can switch the account, or resume this session after the limit resets.',
       ownerReadyBody: 'The session owner can resume this session now.',
       accountReached: ({ account }: { account: string }) => `${account} reached its usage limit`,

@@ -9622,6 +9622,7 @@ export const zhHans: TranslationStructure = {
         waitingBody: "当预计提供商可接受请求时，Happier 会再次检查。",
         readyTitle: "使用限制已重置",
         readyBody: "你现在可以恢复此会话。",
+        noWaitBody: "限制重置后，你可以恢复此会话。",
         ownerBody: "会话所有者可以切换账户，或在限制重置后恢复此会话。",
         ownerReadyBody: "会话所有者现在可以恢复此会话。",
         accountReached: ({ account }: { account: string }) => `${account} 已达到使用上限`,

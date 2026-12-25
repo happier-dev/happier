@@ -104,6 +104,7 @@ export type SessionUsageLimitRecoveryTranslationKey =
     | 'session.usageLimitRecovery.banner.waitingBody'
     | 'session.usageLimitRecovery.banner.readyTitle'
     | 'session.usageLimitRecovery.banner.readyBody'
+    | 'session.usageLimitRecovery.banner.noWaitBody'
     | 'session.usageLimitRecovery.banner.ownerBody'
     | 'session.usageLimitRecovery.banner.ownerReadyBody'
     | 'session.usageLimitRecovery.banner.resetCreditSummary'
@@ -475,7 +476,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
-        : params.translate(mayAct ? 'session.usageLimitRecovery.banner.body'
+        : params.translate(params.keepsNoWait ? 'session.usageLimitRecovery.banner.noWaitBody'
+            : mayAct ? 'session.usageLimitRecovery.banner.body'
             : 'session.usageLimitRecovery.banner.ownerBody'));
     const actionLabel = params.translate(actionLabelKeyForMode(mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');

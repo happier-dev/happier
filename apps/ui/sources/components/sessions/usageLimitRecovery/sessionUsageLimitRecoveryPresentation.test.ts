@@ -135,10 +135,13 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             const there = { keepsNoWait: true, checkNowSupported: false, canConsumeResetCredit: false, recoveryState: null };
             const presentation = present(there);
             expect(buttons(presentation)).toEqual([null]);
-            expect(presentation?.banner.body).toBe('session.usageLimitRecovery.banner.ownerBody');
+            // They are the owner: the text neither speaks of somebody else nor promises a wait.
+            expect(presentation?.banner.body).toBe('session.usageLimitRecovery.banner.noWaitBody');
             expect(buttons(present({ ...there, hasInterruptedWorkToResume: true, nowMs: usageLimitIssue.usageLimit.resetAtMs + 1 }))).toEqual(['resume_now']);
             // Another account is chosen on the person's own device.
-            expect(buttons(present({ ...there, lastRuntimeIssue: switchAccountUsageLimitIssue }))).toEqual(['switch_account_now']);
+            const switching = present({ ...there, lastRuntimeIssue: switchAccountUsageLimitIssue });
+            expect(buttons(switching)).toEqual(['switch_account_now']);
+            expect(switching?.banner.body).toBe('session.usageLimitRecovery.banner.noWaitBody');
         });
 
         it('never offers to start a wait or to change the account', () => {
