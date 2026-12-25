@@ -88,7 +88,6 @@ export function projectBugReportSubmitInput(input: unknown) {
       acceptedPrivacyNotice: parsed.data.draft.acceptedPrivacyNotice,
     },
     ...(parsed.data.pastedCliDoctorSnapshotJson ? { pastedCliDoctorSnapshotJson: '[supplied privately]' } : {}),
-    ...(parsed.data.preparedDiagnostics ? { preparedDiagnostics: '[supplied privately]' } : {}),
     destination: parsed.data.destination,
   };
 }
@@ -124,7 +123,7 @@ function createBugReportActionSpecs() {
     // Approval can replay only that retained input through the same owner.
     approvalInputCustody: 'live_only',
     projectObservationInput: projectBugReportSubmitInput,
-    approvalPresentation: { summary: () => 'Submit this report and selected diagnostic attachments to the reviewed destination. Ask-first follows your approval policy. Crash reporting and replay retain their separate preference.' },
+    approvalPresentation: { summary: () => 'Sends this report to Happier. Its text is public; the diagnostics go privately to the maintainers.' },
     inputHints: { description: 'Send the report and the diagnostics you selected for it.', fields: [
       { path: 'draft.title', title: 'Report title', widget: 'text', required: true },
       { path: 'draft.summary', title: 'Summary', widget: 'text', required: true },
@@ -132,7 +131,7 @@ function createBugReportActionSpecs() {
       { path: 'draft.diagnosticsKinds', title: 'Diagnostics', widget: 'multiselect', options: BUG_REPORT_DIAGNOSTIC_KIND_OPTIONS },
       { path: 'draft.acceptedPrivacyNotice', title: 'Privacy notice acknowledged', widget: 'text', required: true },
       { path: 'pastedCliDoctorSnapshotJson', title: 'Pasted diagnostics', widget: 'secret' },
-      { path: 'destination', title: 'Exact report destination', widget: 'json', required: true },
+      { path: 'destination', title: 'Goes to', widget: 'json', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
   {

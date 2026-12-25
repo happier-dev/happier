@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
-import { BugReportSubmitInputSchema, type BugReportSubmitInput } from './specs/bugReport.js';
+import { BugReportSubmitInputSchema, projectBugReportSubmitInput, type BugReportSubmitInput } from './specs/bugReport.js';
 import { getActionSpec } from './actionSpecs.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
@@ -101,6 +101,8 @@ describe('bug report Submit Action admission', () => {
     // The person left the transcript out: the list of kinds the service accepts is not what is sent.
     expect(kinds({ ...input, draft: accepted, preparedDiagnostics: { environment: draft.environment,
       artifacts: [artifact('ui-mobile'), artifact('ui-mobile'), artifact('daemon')] } })).toMatchObject({ value: 'App activity, Daemon logs' });
+    expect(JSON.stringify(projectBugReportSubmitInput({ ...input, draft: accepted, preparedDiagnostics: {
+      environment: draft.environment, artifacts: [artifact('daemon')] } }))).not.toContain('private');
     expect(kinds({ ...input, draft: { ...accepted, includeDiagnostics: false } })).toBeUndefined();
   });
 
