@@ -2091,15 +2091,17 @@ export class ApiClient {
     if (!matchesServer()) return undefined;
     const credential = this.credential;
     if (readAccountE2eeCustody(credential) !== 'active' || credential.requesterSessionCredentialScope) return undefined;
+    const warnUnpublished = (missing: string, code: string) => logger.warnLocalFile(
+      `[API] Machine installation key binding could not be published: ${missing} unavailable`, { code, phase: 'machine_registration' });
     const contentRoot = resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot;
     const accountId = readAccountIdFromToken(credential.token);
+    if (!accountId || !contentRoot) warnUnpublished('Account key', 'machine_installation_key_binding_account_key_unavailable');
     if (!accountId || !contentRoot || !matchesServer()) return undefined;
     const homeId = await this.readRegistrationHomeId(input.serverId, input.serverUrl, credential.token);
+    if (!homeId) warnUnpublished('Home identity', 'machine_installation_key_binding_home_identity_unavailable');
     if (!homeId || !matchesServer()) return undefined;
     const profile = await fetchAccountProfile({ token: credential.token, projection: 'self' }).catch(() => {
-      logger.warnLocalFile('[API] Machine installation key binding could not be published: Account profile unavailable', {
-        code: 'machine_installation_key_binding_profile_unavailable', phase: 'machine_registration',
-      });
+      warnUnpublished('Account profile', 'machine_installation_key_binding_profile_unavailable');
       return null;
     });
     if (profile?.id !== accountId || !matchesServer()) return undefined;
