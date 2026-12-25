@@ -95,6 +95,8 @@ export type TriageReviewPublicationFormV1 = Readonly<{
   onPublished: (published: TriageReviewPublishedV1) => void;
   /** Checked comments without a line on this change: published all the same, in the summary or on the whole pull request. */
   unplaced: readonly ReviewCommentProposalWithBodyV1[];
+  /** Checked answers to an earlier comment, which the service posts in that comment's thread. */
+  answers: readonly ReviewCommentProposalWithBodyV1[];
   /** The one checked comment on its own, when the service can post it that way. */
   singleComment: JsonValue | null;
 }>;
@@ -105,7 +107,7 @@ export type TriageReviewPublicationFormV1 = Readonly<{
  * verdict. Checking the plan never runs per summary keystroke, and nothing is read or built while the step is closed.
  */
 export function useTriageReviewPublicationFormV1({
-  input, proposals: read, open, onOpenChange, verdictRequired, linesOnly = false, buildInput, buildSingleComment,
+  input, proposals: read, open, onOpenChange, verdictRequired, linesOnly = false, answersInThread = false, buildInput, buildSingleComment,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: ReviewCommentProposalReadV1;
@@ -114,6 +116,8 @@ export function useTriageReviewPublicationFormV1({
   verdictRequired: boolean;
   /** The service places comments on single lines only, never on a range or a whole file. */
   linesOnly?: boolean;
+  /** The service posts an answer to an earlier comment in that comment's thread. */
+  answersInThread?: boolean;
   buildInput: TriageReviewPublicationInputBuilderV1;
   /** For the services that can also post one checked comment without a review; a module function too. */
   buildSingleComment?: TriageReviewPublicationInputBuilderV1;
@@ -207,14 +211,16 @@ export function useTriageReviewPublicationFormV1({
     const content = contentWith(verdict === 'none' ? null : { kind: verdict, body: 'summary' });
     return content !== null && buildInput(input, content) !== null;
   }, [buildInput, input, nothingChosen, open, revision, selected, verdict]);
-  const unplaced = React.useMemo(() => !planAccepted || revision === undefined ? [] : selected.filter((proposal) =>
+  const answers = React.useMemo(() => planAccepted && answersInThread ? selected.filter((proposal) => proposal.parentCommentId !== undefined) : [],
+    [answersInThread, planAccepted, selected]);
+  const unplaced = React.useMemo(() => !planAccepted || revision === undefined ? [] : selected.filter((proposal) => !answers.includes(proposal) &&
     readTriageReviewPublicationPlacementV1(proposal, { baseRevision: revision.baseSha, headRevision: revision.headSha }, linesOnly).kind === 'none'),
-  [linesOnly, planAccepted, revision, selected]);
+  [answers, linesOnly, planAccepted, revision, selected]);
   const singleComment = React.useMemo(() => {
     // On its own, a comment is posted on its line or not at all.
-    const content = open && selected.length === 1 && unplaced.length === 0 ? contentWith(null) : null;
+    const content = open && selected.length === 1 && unplaced.length === 0 && answers.length === 0 ? contentWith(null) : null;
     return content === null ? null : buildSingleComment?.(input, content) ?? null;
-  }, [buildSingleComment, input, open, revision, selected, unplaced]);
+  }, [answers, buildSingleComment, input, open, revision, selected, unplaced]);
   const publish = reviewPublicationPublish(text, { entryCount: selected.length });
   const blocked: ReviewPublicationBlockedCause | null = reviewBlocked
     ?? (read.status === 'loading' ? 'proposalsLoading'
@@ -254,6 +260,7 @@ export function useTriageReviewPublicationFormV1({
       if (complete) onOpenChange(false, report);
     },
     unplaced,
+    answers,
     singleComment,
   };
 }
@@ -293,6 +300,7 @@ export function TriageReviewPublicationStep({
     );
   }
   const blocked = form.blocked ?? serviceBlocked;
+  const offLine = [...form.unplaced, ...form.answers];
   const unplacedTitles = form.unplaced.map(reviewPublicationFindingTitle).join(', ');
   return (
     <Stack gap="medium">
@@ -311,15 +319,18 @@ export function TriageReviewPublicationStep({
           {form.unplaced.length === 0 ? null : <Status tone="muted" label={form.verdict === 'none'
             ? text(`${KEY}.unplaced.pullRequest`, 'No line on this change, posted as a comment on the whole pull request: {comments}', { comments: unplacedTitles })
             : text(`${KEY}.unplaced.summary`, 'No line on this change, posted in the review summary: {comments}', { comments: unplacedTitles })} />}
+          {form.answers.length === 0 ? null : <Status tone="muted" label={text(`${KEY}.answers`,
+            'Posted in the finding’s thread on GitHub, or in the review summary if it has none: {comments}',
+            { comments: form.answers.map(reviewPublicationFindingTitle).join(', ') })} />}
           {notices}
         </>}
         proposals={proposals}
         selectedIds={form.selectedIds}
-        unplacedIds={form.unplaced.map(proposal => proposal.id)}
+        unplacedIds={offLine.map(proposal => proposal.id)}
         onSelectedIdsChange={form.draft.setSelectedIds}
         walkthrough={form.walkthrough}
         preview={form.preview}
-        inlineCommentCount={form.selected.length - form.unplaced.length}
+        inlineCommentCount={form.selected.length - offLine.length}
         result={action.outcome}
         // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
         actions={<>

@@ -249,6 +249,8 @@ export function reviewCommentPublicationTargetMatchesV1(
 
 export const ReviewCommentPublicationEntryV1Schema = lazyZodSchema(() => z.strictObject({
   happierCommentId: z.string().check(z.minLength(1)),
+  /** The comment this one answers: it goes into that one's thread when the service holds one. */
+  replyToCommentId: z.optional(z.string().check(z.minLength(1))),
   expectedServerRevision: z.number().check(z.int(), z.positive()),
   anchor: ReviewCommentAnchorV1Schema,
   snapshot: ReviewCommentSnapshotV1Schema,
@@ -290,6 +292,7 @@ export function buildReviewCommentPublicationPartsV1(proposal: Readonly<
 
 export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
   Pick<ReviewCommentV1, 'id' | 'serverRevision' | 'anchor' | 'bodyVersion' | 'finding'>
+  & Partial<Pick<ReviewCommentV1, 'threadId' | 'parentCommentId'>>
   & { snapshot: ReviewCommentSnapshotV1; body: string }
 >): ReviewCommentPublicationEntryV1 {
   const { finding } = proposal;
@@ -302,6 +305,7 @@ export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
   ].filter(Boolean).join('\n\n');
   return {
     happierCommentId: proposal.id,
+    ...(proposal.parentCommentId ? { replyToCommentId: proposal.threadId ?? proposal.parentCommentId } : {}),
     expectedServerRevision: proposal.serverRevision,
     anchor: proposal.anchor,
     snapshot: proposal.snapshot,
@@ -555,6 +559,8 @@ export function preflightReviewCommentPublicationRoutingV1(
 export const ReviewCommentPublicationCorrelationV1Schema = lazyZodSchema(() => z.strictObject({
   happierCommentId: z.string().check(z.minLength(1)),
   publicationCorrelationId: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+  /** What marks the answered comment on this target. Derived beside the plan; the Home never sends or sees it. */
+  replyToCorrelationId: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/))),
 }));
 export type ReviewCommentPublicationCorrelationV1 = z.infer<typeof ReviewCommentPublicationCorrelationV1Schema>;
 

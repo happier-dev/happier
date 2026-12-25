@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "Vorgeschlagene Review-Kommentare werden gelesen…",
   "plugins.triage.publication.proposals.failed": "Vorgeschlagene Review-Kommentare sind nicht verfügbar",
   "plugins.triage.publication.proposals.empty": "Mit diesem Eintrag ist noch kein vorgeschlagener Review-Kommentar verknüpft.",
+  "plugins.triage.publication.answers": "Steht im Thread des Befunds auf GitHub, sonst in der Review-Zusammenfassung: {comments}",
   "plugins.triage.publication.unplaced.summary": "Keine Zeile in dieser Änderung, steht in der Review-Zusammenfassung: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Keine Zeile in dieser Änderung, wird als Kommentar zum ganzen Pull Request veröffentlicht: {comments}",
   "plugins.triage.publication.reload": "Lade diesen Eintrag neu, bevor du entscheidest, ob du es erneut versuchst.",

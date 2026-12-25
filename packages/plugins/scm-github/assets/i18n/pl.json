@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "Odczytywanie proponowanych komentarzy przeglądu…",
   "plugins.triage.publication.proposals.failed": "Proponowane komentarze przeglądu są niedostępne",
   "plugins.triage.publication.proposals.empty": "Do tego wpisu nie ma jeszcze żadnego proponowanego komentarza przeglądu.",
+  "plugins.triage.publication.answers": "Trafi do wątku tej uwagi na GitHubie, a jeśli go nie ma, do podsumowania przeglądu: {comments}",
   "plugins.triage.publication.unplaced.summary": "Brak wiersza w tej zmianie, trafi do podsumowania przeglądu: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Brak wiersza w tej zmianie, trafi jako komentarz do całego pull requesta: {comments}",
   "plugins.triage.publication.reload": "Odśwież ten wpis, zanim zdecydujesz, czy ponowić próbę.",

@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "Lettura dei commenti di revisione proposti…",
   "plugins.triage.publication.proposals.failed": "I commenti di revisione proposti non sono disponibili",
   "plugins.triage.publication.proposals.empty": "Nessun commento di revisione proposto è ancora collegato a questa voce.",
+  "plugins.triage.publication.answers": "Pubblicato nel thread del rilievo su GitHub, o nel riepilogo della revisione se non c’è: {comments}",
   "plugins.triage.publication.unplaced.summary": "Nessuna riga in questa modifica, pubblicato nel riepilogo della revisione: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Nessuna riga in questa modifica, pubblicato come commento sull’intera pull request: {comments}",
   "plugins.triage.publication.reload": "Ricarica questa voce prima di decidere se riprovare.",

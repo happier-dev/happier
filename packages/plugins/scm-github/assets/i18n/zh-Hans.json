@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "正在读取建议的评审评论…",
   "plugins.triage.publication.proposals.failed": "建议的评审评论不可用",
   "plugins.triage.publication.proposals.empty": "此条目尚未关联任何建议的评审评论。",
+  "plugins.triage.publication.answers": "将发布在该问题的 GitHub 讨论串中；如果没有讨论串，则发布在审查摘要中：{comments}",
   "plugins.triage.publication.unplaced.summary": "不在此更改的任何行上，将发布在审查摘要中：{comments}",
   "plugins.triage.publication.unplaced.pullRequest": "不在此更改的任何行上，将作为对整个拉取请求的评论发布：{comments}",
   "plugins.triage.publication.reload": "在决定是否重试之前，请重新加载此条目。",

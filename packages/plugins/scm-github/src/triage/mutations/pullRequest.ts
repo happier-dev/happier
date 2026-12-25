@@ -2,6 +2,7 @@ import type { TriagePreparedMergeMessageV1, TriagePullRequestStatusV1, TriageSou
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
   ReviewCommentClaimPublicationDispatchResponseV1,
+  ReviewCommentPublicationEntryResultV1,
   ReviewCommentPublicationEntryV1,
   ReviewCommentPublicationPlanV1,
   ReviewCommentPublicationResultV1,
@@ -360,8 +361,30 @@ async function proveGithubPublicationAnchors(
   return { unplaced };
 }
 
+/** The review comment each answer goes under: the one this Account published for the comment it answers. */
+async function readGithubPublicationThreads(
+  input: Readonly<{ localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1 }>,
+  answers: readonly Readonly<{ index: number; marker: string }>[],
+  dependencies: GithubMutationDependenciesV1,
+): Promise<Readonly<{ threads: ReadonlyMap<number, string>; failure?: undefined }> | Readonly<{ failure: TriageSourceFailureV1 }>> {
+  const threads = new Map<number, string>();
+  if (answers.length === 0) return { threads };
+  const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
+    route: input.route, number: input.localRef.entryId,
+    repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+  }, dependencies);
+  if (failure !== null) return { failure: toTriageFailure(failure) };
+  const match = indexReviewCommentPublicationMarkersV1(comments, row => row.providerId);
+  for (const { index, marker } of answers) {
+    const answered = match(marker);
+    if (answered.kind === 'unique') threads.set(index, answered.externalRef);
+  }
+  return { threads };
+}
+
 /**
- * Publishes one frozen canonical review plan through one provider request.
+ * Publishes one frozen canonical review plan through one provider request, then
+ * each answer to an earlier comment into that comment's own thread.
  *
  * The ordinary mutation owner supplies the whole lifecycle: current account
  * materialization happens above this function, and this leaf rereads the exact
@@ -489,10 +512,16 @@ export async function publishGithubPullRequestReview(
   // Prior-round entries already have a provider thread. Only fresh dispatch
   // needs a line address valid on the captured head of this Review; a comment
   // without one goes into the summary with its file and line.
-  const anchorProof = await proveGithubPublicationAnchors(input, input.publicationPlan.entries.flatMap((entry, index) =>
-    claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index)
-      ? [{ entry, index }]
-      : []), dependencies);
+  // An answer to a comment that is already there needs no line either.
+  const placing = input.publicationPlan.entries.flatMap((entry, index) =>
+    claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) ? [{ entry, index }] : []);
+  const found = await readGithubPublicationThreads(input, placing.flatMap(({ index }) => {
+    const answered = claim.entries[index]!.replyToCorrelationId;
+    return answered === undefined ? [] : [{ index, marker: formatReviewCommentPublicationMarkerV1('entry', answered) }];
+  }), dependencies);
+  const threads: ReadonlyMap<number, string> = found.failure === undefined ? found.threads : new Map();
+  const anchorProof = found.failure !== undefined ? found
+    : await proveGithubPublicationAnchors(input, placing.filter(({ index }) => !threads.has(index)), dependencies);
   if (anchorProof.failure !== undefined) {
     const { failure } = anchorProof;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
@@ -520,7 +549,7 @@ export async function publishGithubPullRequestReview(
       input.publicationPlan.entries[index]!, input.publicationPlan.headRevision));
   }
   const projectedComments = input.publicationPlan.entries.map((entry, index) => (
-    verdictSummaryEntryIndexes.has(index) || claim.instructions.entries[index] !== 'dispatch'
+    verdictSummaryEntryIndexes.has(index) || threads.has(index) || claim.instructions.entries[index] !== 'dispatch'
       ? undefined
       : githubReviewComment(entry, orderedCorrelations[index] as string)
   ));
@@ -529,6 +558,10 @@ export async function publishGithubPullRequestReview(
   const comments = projectedComments.filter(
     (comment): comment is Readonly<Record<string, unknown>> => comment !== null && comment !== undefined,
   );
+
+  /** What is known of each answer without reading it back; one that was sent is read. */
+  const answerOutcomes = new Map<number, ReviewCommentPublicationEntryResultV1['outcome']>(
+    [...threads.keys()].map((index) => [index, { kind: 'skippedPriorFailure' }]));
 
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
@@ -553,7 +586,7 @@ export async function publishGithubPullRequestReview(
         number: input.localRef.entryId,
         repositoryId,
       }, dependencies),
-      (canUseResponseShortcut ? comments.length === 0 : entryMarkers.length === 0)
+      (canUseResponseShortcut ? comments.length === 0 && threads.size === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewCommentRecords({
         route: input.route,
@@ -596,7 +629,7 @@ export async function publishGithubPullRequestReview(
             happierCommentId: entry.happierCommentId,
             publicationCorrelationId: correlation.publicationCorrelationId,
             outcome: externalRef === undefined
-              ? Object.freeze(instruction === 'dispatch' ? unconfirmedDispatch : { kind: 'uncertain' as const })
+              ? Object.freeze(instruction === 'dispatch' ? answerOutcomes.get(index) ?? unconfirmedDispatch : { kind: 'uncertain' as const })
               : Object.freeze({ kind: 'published' as const, externalRef }),
           });
         }),
@@ -651,7 +684,9 @@ export async function publishGithubPullRequestReview(
     return await reconcile();
   }
 
-  const written = await send(dependencies, {
+  // Only answers are left to send: a second review around them would say nothing new.
+  const written = claim.instructions.verdict !== 'dispatch' && comments.length === 0 && dispatchSummaryIndexes.length === 0
+    ? null : await send(dependencies, {
     url: `${pullRequestUrl(input.route, input.localRef.entryId)}/reviews`,
     method: 'POST',
     body: {
@@ -672,7 +707,7 @@ export async function publishGithubPullRequestReview(
         // the settled verdict's marker, so both intake and reconciliation keep
         // their existing canonical publication identities.
         ...(claim.instructions.verdict === 'dispatch' ? [] : input.publicationPlan.entries.flatMap((entry, index) => (
-          claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index)
+          claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) && !threads.has(index)
             ? [formatReviewCommentPublicationMarkerV1('entry', correlationByCommentId.get(entry.happierCommentId)!)]
             : []
         ))),
@@ -680,15 +715,34 @@ export async function publishGithubPullRequestReview(
       comments,
     },
   });
-  if (!written.ok) {
+  if (written !== null && !written.ok) {
     return await reconcile(written.failure);
   }
-  const responseFailure = !isGithubSuccessStatus(written.response.status)
+  const responseFailure = written !== null && !isGithubSuccessStatus(written.response.status)
     ? toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()))
     : undefined;
-  const responseReview = responseFailure === undefined
+  if (responseFailure !== undefined) return await reconcile(responseFailure);
+  const responseReview = written !== null
     ? publicationRestResponseRecord(written.response, verdictMarker) : undefined;
-  return await reconcile(responseFailure, responseReview);
+  let answerFailure: TriageSourceFailureV1 | undefined;
+  for (const [index, commentId] of threads) {
+    const entry = input.publicationPlan.entries[index]!;
+    const answer = await send(dependencies, {
+      url: `${pullRequestUrl(input.route, input.localRef.entryId)}/comments/${encodeURIComponent(commentId)}/replies`,
+      method: 'POST',
+      body: { body: `${entry.body}\n\n${entryMarkers[index]!.marker}` },
+    });
+    const failure = !answer.ok ? answer.failure
+      : isGithubSuccessStatus(answer.response.status) ? undefined
+        : toTriageFailure(classifyGithubResponseFailure(answer.response, dependencies.now()));
+    if (failure !== undefined && answer.ok && !isGithubWriteResponseAmbiguous(answer.response)) {
+      answerOutcomes.set(index, { kind: 'failed', code: failure.code });
+    } else {
+      answerOutcomes.set(index, { kind: 'uncertain' });
+    }
+    answerFailure ??= failure;
+  }
+  return await reconcile(answerFailure, responseReview);
 }
 
 /**

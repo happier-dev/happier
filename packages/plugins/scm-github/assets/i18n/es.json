@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "Leyendo los comentarios de revisión propuestos…",
   "plugins.triage.publication.proposals.failed": "Los comentarios de revisión propuestos no están disponibles",
   "plugins.triage.publication.proposals.empty": "Aún no hay ningún comentario de revisión propuesto vinculado a esta entrada.",
+  "plugins.triage.publication.answers": "Se publica en el hilo del hallazgo en GitHub o, si no tiene, en el resumen de la revisión: {comments}",
   "plugins.triage.publication.unplaced.summary": "Sin línea en este cambio, se publica en el resumen de la revisión: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Sin línea en este cambio, se publica como comentario en toda la pull request: {comments}",
   "plugins.triage.publication.reload": "Recarga esta entrada antes de decidir si lo intentas de nuevo.",

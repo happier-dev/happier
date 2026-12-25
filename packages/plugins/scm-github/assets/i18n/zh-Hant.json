@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "正在讀取建議的審查留言…",
   "plugins.triage.publication.proposals.failed": "建議的審查留言無法使用",
   "plugins.triage.publication.proposals.empty": "此項目尚未連結任何建議的審查留言。",
+  "plugins.triage.publication.answers": "將發布在該問題的 GitHub 討論串中；如果沒有討論串，則發布在審查摘要中：{comments}",
   "plugins.triage.publication.unplaced.summary": "不在此變更的任何行上，將發布在審查摘要中：{comments}",
   "plugins.triage.publication.unplaced.pullRequest": "不在此變更的任何行上，將作為對整個拉取請求的留言發布：{comments}",
   "plugins.triage.publication.reload": "在決定是否重試之前，請重新載入此項目。",

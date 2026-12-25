@@ -1167,6 +1167,8 @@ function transportFor(input: Readonly<{
   /** Answers, in order, the review-publication baseline and confirming reads. */
   reviewPublicationReads?: readonly unknown[][];
   reviewCommentPublicationReads?: readonly unknown[][];
+  /** Answers a reply under one review comment. */
+  commentReply?: StubHttpResponse | Error;
   threadPublicationReads?: readonly unknown[][];
   changedFiles?: readonly unknown[];
   comparison?: Readonly<{ path: string; body: unknown }>;
@@ -1227,6 +1229,7 @@ function transportFor(input: Readonly<{
         entries: entries.map((entry, index) => ({
           happierCommentId: (entry as Readonly<Record<string, unknown>>).happierCommentId,
           publicationCorrelationId: String.fromCharCode(66 + index).repeat(43),
+          ...((entry as Readonly<Record<string, unknown>>).replyToCommentId === undefined ? {} : { replyToCorrelationId: 'R'.repeat(43) }),
         })),
         verdict: plan.verdict === null
           ? null
@@ -1391,6 +1394,10 @@ function transportFor(input: Readonly<{
       }
       if (request.method === 'POST' && path === `${PULL_REQUEST_PATH}/comments`) {
         return writeAnswer(json({ id: 992 }, 201));
+      }
+      if (request.method === 'POST' && path === `${PULL_REQUEST_PATH}/comments/700/replies`) {
+        if (input.commentReply instanceof Error) throw input.commentReply;
+        return input.commentReply ?? json({ id: 701 }, 201);
       }
       return undefined;
     },
@@ -2217,6 +2224,68 @@ describe('GitHub pull-request review publication', () => {
     });
     expect(stub.requests).toHaveLength(0);
     expect(stub.claimedPlans).toHaveLength(0);
+  });
+
+  describe('a finding found again in a later round', () => {
+    const marker = (id: string) => `<!-- happier-review-comment:v1:${id.repeat(43)} -->`;
+    const foundAgain = Object.freeze({ ...publicationEntry, happierCommentId: 'review-comment-2',
+      replyToCommentId: REVIEW_COMMENT_ID, body: 'Found again in round 2.' });
+    const plan = publicationPlan({ entries: [publicationEntry, foundAgain], verdict: { kind: 'comment', body: 'Round 2.' } });
+    const thread = { id: 700, body: `Published in round 1.\n\n${marker('R')}` };
+    const publish = async (stub: ReturnType<typeof transportFor>) => {
+      const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
+        await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan: plan }), stub.context));
+      if (result.kind !== 'settled') throw new Error(`expected settled, got ${result.kind}`);
+      return result;
+    };
+    const sent = (stub: ReturnType<typeof transportFor>) => writes(stub).map(request =>
+      [new URL(request.url).pathname, readRecordedJsonBody(request)] as const);
+
+    it('is answered in the thread it already has, and a new finding gets its own', async () => {
+      const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread],
+        [thread, commentRecord(`New\n\n${marker('B')}`, 992), commentRecord(`Again\n\n${marker('C')}`, 701)]] });
+      const result = await publish(stub);
+
+      const [review, reply] = sent(stub);
+      expect(review![0]).toBe(REVIEWS_PATH);
+      expect(review![1]).toMatchObject({ comments: [{ line: 12 }] });
+      expect((review![1] as { body: string }).body).not.toContain('Found again');
+      expect(reply).toEqual([`${PULL_REQUEST_PATH}/comments/700/replies`, { body: `Found again in round 2.\n\n${marker('C')}` }]);
+      expect(writes(stub)).toHaveLength(2);
+      expect(result.publication.entries.map(entry => entry.outcome)).toEqual([
+        { kind: 'published', externalRef: '992' }, { kind: 'published', externalRef: '701' }]);
+    });
+
+    it('stays in the review when its finding has no thread', async () => {
+      const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[]] });
+      await publish(stub);
+      expect(sent(stub)).toHaveLength(1);
+      expect(sent(stub)[0]![1]).toMatchObject({ comments: [{}, { body: `Found again in round 2.\n\n${marker('C')}` }] });
+    });
+
+    it('says that only the answer failed, and a retry sends only the answer', async () => {
+      const settled = [thread, commentRecord(`New\n\n${marker('B')}`, 992)];
+      const refused = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread], settled],
+        commentReply: json({ message: 'Validation Failed' }, 422) });
+      const first = await publish(refused);
+      expect(first.publication.entries.map(entry => entry.outcome.kind)).toEqual(['published', 'failed']);
+      expect(first.failure).toBeDefined();
+
+      const retry = transportFor({ reads: [pullRequestBody()],
+        claimInstructions: { entries: ['confirmed', 'dispatch'], verdict: 'confirmed' },
+        priorPublicationResult: { ...first.publication, verdict: { publicationCorrelationId: VERDICT_CORRELATION_ID,
+          outcome: { kind: 'published', externalRef: '991' } } },
+        reviewCommentPublicationReads: [settled, [...settled, commentRecord(`Again\n\n${marker('C')}`, 701)]] });
+      expect((await publish(retry)).publication.entries.map(entry => entry.outcome.kind)).toEqual(['published', 'published']);
+      expect(sent(retry).map(([path]) => path)).toEqual([`${PULL_REQUEST_PATH}/comments/700/replies`]);
+    });
+
+    it('does not send the answer when the review was refused', async () => {
+      const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread]],
+        write: json({ message: 'Validation Failed' }, 422) });
+      expect((await publish(stub)).publication.entries[1]!.outcome).toEqual({ kind: 'skippedPriorFailure' });
+      expect(writes(stub)).toHaveLength(1);
+    });
   });
 
   it('retries only the released suffix and never resubmits a confirmed review entry', async () => {

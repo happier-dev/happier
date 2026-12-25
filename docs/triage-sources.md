@@ -2007,6 +2007,13 @@ commits and that they need a round first; any other refusal before sending does
 neither. After a complete success the step closes with its result beside the
 publish entry.
 
+A comment that answers an earlier one (a finding found again in a later round)
+carries `replyToCommentId`. The Protocol transport derives the answered comment's
+marker beside the plan and never sends it to the Home. GitHub sends the answer
+as a reply into the thread that holds that marker, after the review itself, and
+falls back to the summary when there is no such thread. It resolves and reopens
+no thread. GitLab, Azure DevOps and Bitbucket still post it in the summary.
+
 Each finding shows the comment it posts, from the Protocol owner that builds the
 posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last
 answer, the reason Publish waits, Cancel and Publish) stands at the foot of the

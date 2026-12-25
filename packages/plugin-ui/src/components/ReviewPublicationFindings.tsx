@@ -36,9 +36,9 @@ function locationLabel(proposal: ReviewCommentProposalWithBodyV1): string | null
   return line ? `${name}:${line}` : name;
 }
 
-/** A proposed finding's one-line name: its finding's title, or the first line of its comment. */
+/** A proposed finding's one-line name: its finding's title, or the first line of its comment without its bold marks. */
 export function reviewPublicationFindingTitle(proposal: ReviewCommentProposalWithBodyV1): string {
-  return proposal.finding?.title ?? proposal.body.split('\n', 1)[0] ?? proposal.body;
+  return proposal.finding?.title ?? proposal.body.split('\n', 1)[0]!.replace(/^\*\*(.+)\*\*$/u, '$1');
 }
 
 /** The comment stands on its row's title edge, so the checkbox column stays a column. */

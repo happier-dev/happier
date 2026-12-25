@@ -391,6 +391,20 @@ describe('review comment publication transport', () => {
     }).priorResult).toEqual(result);
   });
 
+  it('tells an answer which comment on the target it belongs under, without naming it to the Home', () => {
+    const context = e2eeContext('account-1', legacyMaterial);
+    const first = publicationPlan();
+    const [finding, other] = first.entries;
+    const round = { ...publicationPlan({ headRevision: 'CANARY-head-revision-2' }),
+      entries: [{ ...other!, happierCommentId: 'comment-answer', replyToCommentId: finding!.happierCommentId }] };
+    const request = buildClaimRequest(round, context);
+
+    expect(JSON.stringify(request)).not.toContain('replyTo');
+    expect(openReviewCommentPublicationTransportResponseV1({ plan: round, context, response: reconcileResponse(request, null) }).entries)
+      .toEqual([{ happierCommentId: 'comment-answer', publicationCorrelationId: request.entries[0]!.publicationCorrelationId,
+        replyToCorrelationId: buildClaimRequest(first, context).entries[0]!.publicationCorrelationId }]);
+  });
+
   it('rejects a response whose transport binding does not match the host plan', () => {
     const plan = publicationPlan();
     const context = e2eeContext('account-1', legacyMaterial);

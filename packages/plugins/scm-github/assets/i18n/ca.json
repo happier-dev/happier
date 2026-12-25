@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "S’estan llegint els comentaris de revisió proposats…",
   "plugins.triage.publication.proposals.failed": "Els comentaris de revisió proposats no estan disponibles",
   "plugins.triage.publication.proposals.empty": "Encara no hi ha cap comentari de revisió proposat vinculat a aquesta entrada.",
+  "plugins.triage.publication.answers": "Es publica al fil de la troballa a GitHub o, si no en té, al resum de la revisió: {comments}",
   "plugins.triage.publication.unplaced.summary": "Sense línia en aquest canvi, es publica al resum de la revisió: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Sense línia en aquest canvi, es publica com a comentari a tota la pull request: {comments}",
   "plugins.triage.publication.reload": "Torna a carregar aquesta entrada abans de decidir si ho tries de nou.",

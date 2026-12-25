@@ -195,7 +195,12 @@ export function openReviewCommentPublicationTransportResponseV1(params: Readonly
     entries: result.entries.map((entry) => ({ ...entry, outcome: open(entry.publicationCorrelationId, entry.outcome) })),
     verdict: 'kind' in result.verdict ? result.verdict : { ...result.verdict, outcome: open(result.verdict.publicationCorrelationId, result.verdict.outcome) },
   };
-  const claim = validateReviewCommentPublicationClaimAgainstPlanV1(plan, { ...response, priorResult });
+  const entries = response.entries.map((entry, index) => {
+    const replyTo = plan.entries[index]?.replyToCommentId;
+    return replyTo === undefined ? entry : { ...entry, replyToCorrelationId: deriveReviewCommentPublicationIdentityV1({
+      ...params.context, purpose: 'entry', components: [expected.targetKey, replyTo] }) };
+  });
+  const claim = validateReviewCommentPublicationClaimAgainstPlanV1(plan, { ...response, entries, priorResult });
   if (claim.priorResult) validateReviewCommentPublicationResultAgainstPlanV1(plan, claim, claim.priorResult);
   return claim;
 }

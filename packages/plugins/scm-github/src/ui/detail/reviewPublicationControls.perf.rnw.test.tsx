@@ -257,4 +257,29 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     await vi.waitFor(() => expect(document.body.textContent).toContain('A checked finding is no longer open for publishing.'));
     expect(document.body.textContent).not.toContain('commit can be verified');
   });
+
+  it('says before publishing which comment goes into its finding\u2019s thread', async () => {
+    const [finding, later] = PROPOSALS.proposals;
+    const answer = { ...later!, body: '**Still there in round 2**\n\nThe same line is reached.', parentCommentId: 'review-comment-0', threadId: 'review-comment-0' };
+    await act(async () => {
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'gh-answers-1', mountNonce: 'gh-answers-nonce-1' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => (
+          <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request"><Tabs.Item value="reviews" title="Reviews"><PullRequestReviewPublicationWrite
+            input={{ ...INPUT, admittedReview: undefined, linkedSessions: [] } as unknown as TriageDetailSurfaceInputV1}
+            publicationProposals={{ status: 'ready', proposals: [finding!, answer] }}
+            capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
+            open
+            onOpenChange={() => {}}
+          /></Tabs.Item></Tabs>
+        )),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { actionControl: createPluginUiActionControlTestHost(async () => ({ ok: true, result: null })).handler },
+      });
+    });
+    await expect(page!.getByText('Posted in the finding\u2019s thread on GitHub, or in the review summary if it has none: Still there in round 2')).resolves.toBeDefined();
+    await expect(page!.getByText('1 inline comment')).resolves.toBeDefined();
+  });
 });

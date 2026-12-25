@@ -1210,6 +1210,7 @@
   "plugins.triage.publication.proposals.loading": "Чтение предложенных комментариев ревью…",
   "plugins.triage.publication.proposals.failed": "Предложенные комментарии ревью недоступны",
   "plugins.triage.publication.proposals.empty": "К этой записи ещё не привязано ни одного предложенного комментария ревью.",
+  "plugins.triage.publication.answers": "Публикуется в ветке этого замечания на GitHub, а если её нет, в сводке ревью: {comments}",
   "plugins.triage.publication.unplaced.summary": "Нет строки в этом изменении, публикуется в сводке ревью: {comments}",
   "plugins.triage.publication.unplaced.pullRequest": "Нет строки в этом изменении, публикуется как комментарий ко всему пул-реквесту: {comments}",
   "plugins.triage.publication.reload": "Обновите эту запись, прежде чем решать, повторять ли попытку.",
