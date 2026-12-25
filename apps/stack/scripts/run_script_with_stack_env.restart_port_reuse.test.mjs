@@ -180,6 +180,28 @@ test('a stopped or rebooted stack reuses its controller socket through real fore
   }
 });
 
+test('a foreground start ends when its script ended while the start was being recorded', { timeout: 30_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-early-exit-' });
+  const stackName = 'early-exit';
+  const storageDir = fixture.path('stacks');
+  const baseDir = join(storageDir, stackName);
+  const statePath = join(baseDir, 'stack.runtime.json');
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_STACK_REPO_DIR: fixture.root });
+  for (const directory of [join(baseDir, 'cli'), fixture.path('scripts'),
+    ...['cli', 'server', 'ui'].map(app => fixture.path('apps', app))]) await mkdir(directory, { recursive: true });
+  await writeFile(fixture.path('package.json'), '{"private":true}');
+  for (const app of ['cli', 'server', 'ui']) await writeFile(fixture.path('apps', app, 'package.json'), '{}');
+  await writeFile(join(baseDir, 'env'), [`HAPPIER_STACK_REPO_DIR=${fixture.root}`, `HAPPIER_STACK_CLI_HOME_DIR=${join(baseDir, 'cli')}`,
+    'HAPPIER_STACK_RUNTIME_MODE=source', 'HAPPIER_STACK_SERVER_COMPONENT=happier-server-light',
+    'HAPPIER_STACK_DAEMON=0', 'HAPPIER_STACK_STOP_AUTO_SWEEP=0'].join('\n'));
+  // Writing this much state takes longer than the script lives.
+  await writeFile(statePath, JSON.stringify({ version: 1, stackName, ownerPid: null, processes: {},
+    portAllocations: {}, padding: Array.from({ length: 1_000_000 }, (_, index) => `entry ${index}`) }));
+  await writeFile(fixture.path('scripts', 'dev.mjs'), 'process.exit(3);');
+  await assert.rejects(stackEnvRunner.runStackScriptWithStackEnv({ rootDir: fixture.root, stackName, scriptPath: 'dev.mjs',
+    args: ['--no-daemon', '--no-ui', '--no-browser', '--no-dev-targets'] }), /exited \(code=3/);
+});
+
 test('controller fallback keeps retained full-server auxiliary ports reserved', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-controller-auxiliary-' });
   const stackName = 'controller-auxiliary';

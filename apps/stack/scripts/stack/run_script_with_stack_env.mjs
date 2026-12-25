@@ -161,6 +161,13 @@ function shouldAwaitRequestedDaemonForBackgroundStart({
   return daemonStartGate({ env, cliHomeDir, serverUrl: internalServerUrl }).ok;
 }
 
+// The child may have ended while its start was being recorded. Its 'exit' event is gone then.
+function onChildEnd(child, onExit, onError) {
+  if (child.exitCode != null || child.signalCode != null) return onExit(child.exitCode, child.signalCode);
+  child.once('exit', onExit);
+  child.once('error', onError);
+}
+
 async function waitForCanonicalServerReadiness(baseUrl, options = {}) {
   try {
     return await waitForServerReady(baseUrl, options);
@@ -1586,11 +1593,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           try {
             let exited = null;
             const exitPromise = new Promise((resolvePromise) => {
-              child.once('exit', (code, sig) => {
+              onChildEnd(child, (code, sig) => {
                 exited = { kind: 'exit', code: code ?? 0, sig: sig ?? null };
                 resolvePromise(exited);
-              });
-              child.once('error', (err) => {
+              }, (err) => {
                 exited = { kind: 'error', error: err instanceof Error ? err.message : String(err) };
                 resolvePromise(exited);
               });
@@ -1674,12 +1680,11 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         let exit = { code: null, sig: null, ok: false };
         try {
           await new Promise((resolvePromise, rejectPromise) => {
-            child.on('error', rejectPromise);
-            child.on('exit', (code, sig) => {
+            onChildEnd(child, (code, sig) => {
               exit = { code: code ?? null, sig: sig ?? null, ok: code === 0 };
               if (code === 0) return resolvePromise();
               return rejectPromise(new Error(`stack ${scriptPath} exited (code=${code ?? 'null'}, sig=${sig ?? 'null'})`));
-            });
+            }, rejectPromise);
           });
         } finally {
           const cur = await readStackRuntimeStateFile(runtimeStatePath);
@@ -1773,11 +1778,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         try {
           let exited = null;
           const exitPromise = new Promise((resolvePromise) => {
-            child.once('exit', (code, sig) => {
+            onChildEnd(child, (code, sig) => {
               exited = { kind: 'exit', code: code ?? 0, sig: sig ?? null };
               resolvePromise(exited);
-            });
-            child.once('error', (err) => {
+            }, (err) => {
               exited = { kind: 'error', error: err instanceof Error ? err.message : String(err) };
               resolvePromise(exited);
             });
@@ -1871,9 +1875,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         if (preparedRestartRunner) {
           await preparedRestartRunner.activate(env);
           await new Promise((resolve, reject) => {
-            preparedRestartRunner.child.once('error', reject);
-            preparedRestartRunner.child.once('exit', (code, signal) => code === 0 ? resolve()
-              : reject(new Error(`stack ${scriptPath} exited (code=${code}, sig=${signal})`)));
+            onChildEnd(preparedRestartRunner.child, (code, signal) => code === 0 ? resolve()
+              : reject(new Error(`stack ${scriptPath} exited (code=${code}, sig=${signal})`)), reject);
           });
           await preparedRestartRunner.completeRestart();
         } else {
