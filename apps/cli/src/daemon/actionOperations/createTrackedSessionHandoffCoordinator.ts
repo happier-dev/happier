@@ -45,6 +45,7 @@ import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
 import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspaceContext';
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
+import { moveExternalSessionLink } from '@/session/handoff/moveExternalSessionLink';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
@@ -533,6 +534,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
 
     let spawnResult: unknown;
     let spawnNonce: string | null = null;
+    let movedLink: Pick<Parameters<typeof moveExternalSessionLink>[0], 'target' | 'movedAtMs'> | undefined;
     const root = hostInput.context?.externalActionExecutionAuthorization;
     let admittedContinuation: Readonly<{
       handoffId: string;
@@ -738,6 +740,11 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           prepared: prepared as PreparedHandoffTarget,
           ...(stateTransfer ? { stateTransfer } : {}),
         });
+        if (source.sessionStorageMode === 'direct' && prepared.remoteSessionId && prepared.directSource) {
+          movedLink = { movedAtMs: Date.now(), target: { machineId: targetMachineId,
+            remoteSessionId: prepared.remoteSessionId, source: prepared.directSource,
+            ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
+        }
         spawnResult = await rpc(
           targetMachineId,
           RPC_METHODS.SPAWN_HAPPY_SESSION,
@@ -764,9 +771,17 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           : await waitForTargetCustody({ ...custodyInput, callMachine: async input => await rpc(input.machineId,
               input.method, input.request, input.signal, { timeoutMs: input.timeoutMs,
                 reattachOnReconnect: input.reattachOnReconnect }) });
-        return settled.type === 'success' && settled.sessionId === expectedSessionId
-          ? { ok: true }
-          : projectTargetResumeRefusal(settled, 'session_handoff_target_unconfirmed');
+        if (settled.type !== 'success' || settled.sessionId !== expectedSessionId) {
+          return projectTargetResumeRefusal(settled, 'session_handoff_target_unconfirmed');
+        }
+        if (movedLink) {
+          try {
+            await moveExternalSessionLink({ credentials, sessionId: expectedSessionId, ...movedLink });
+          } catch (error) {
+            return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.link') };
+          }
+        }
+        return { ok: true };
       },
       commitTarget: async ({ machineId, ...request }, signal) => await rpc(
         machineId,
