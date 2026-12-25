@@ -3317,7 +3317,7 @@ describe('managed native intent through the accepted Action', () => {
             expect(stored).toMatchObject({ status: 'open', actionId: 'machines.managed.power.set', approval: { flow: 'blocking' },
                 actionArgs: { intent: 'start', expectedRevision: machine.intentRevision },
                 executionOriginV1: { authority: 'account_automation', requestId: deriveManagedStartApprovalRequestIdV1({
-                    homeId: machine.homeId, managedId: machine.id, intent: 'start', when: 'now', expectedRevision: machine.intentRevision,
+                    homeId: machine.homeId, managedId: machine.id, expectedRevision: machine.intentRevision,
                 }), caller: { kind: 'host' } } });
             if (!stored) throw new Error('Missing canonical native Ask request');
             if (disposition === 'cancel') lifetime.abort(new Error('original finite caller ended'));

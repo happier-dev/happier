@@ -129,8 +129,6 @@ describe('executeManagedMachinePolicyAction', () => {
         requestId: deriveManagedStartApprovalRequestIdV1({
           homeId: machine.homeId,
           managedId: machine.id,
-          intent: 'start',
-          when: 'now',
           expectedRevision: 1,
         }),
       },
