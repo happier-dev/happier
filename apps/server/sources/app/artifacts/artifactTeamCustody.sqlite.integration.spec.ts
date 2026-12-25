@@ -6,6 +6,8 @@ import { TeamErrorV1Schema } from '@happier-dev/protocol/teams';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx } from '@/app/plugins/data/accountDataErase';
+import { replaceAccountForProviderResetInTx } from '@/app/home/governance/accountReplacement';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { db } from '@/storage/db';
@@ -13,6 +15,7 @@ import { inTx } from '@/storage/inTx';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { removeArtifactAccessGrantInTx } from './artifactAccessService';
+import { readTeamArtifactCustodyLossInTx, withdrawAccountTeamArtifactRecipientsInTx } from './artifactTeamCustody';
 import { createArtifact } from './artifactWriteService';
 
 describe('last managing keyholder of encrypted Team items', () => {
@@ -81,6 +84,51 @@ describe('last managing keyholder of encrypted Team items', () => {
         // Nothing is deleted, not even when a manager stops sharing it later: the item waits for its keyholder.
         const access = { actorAccountId: team.owner.id, artifactId: team.artifactId, authentication: createPresentUserSessionAccessAuthentication() };
         expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...access, principal: { kind: 'account', accountId: randomUUID() } }))).toMatchObject({ ok: true });
+        expect(await db.artifactKeyEnvelope.count({ where: { artifactId: team.artifactId, recipientAccountId: team.admin.id } })).toBe(1);
+    });
+
+    /** The keyholder owns the Team; the other person is gone, or suspended. */
+    async function keyholderAloneInTeam(input: Readonly<{ archived?: true; suspendedOther?: true }> = {}) {
+        const team = await soleKeyholderTeam();
+        const other = { teamId: team.teamId, accountId: team.owner.id };
+        await db.teamMembership.update({ where: { id: team.membershipId }, data: { role: 'owner' } });
+        if (input.suspendedOther) await db.teamMembership.updateMany({ where: other, data: { status: 'suspended' } });
+        else await db.teamMembership.deleteMany({ where: other });
+        if (input.archived) await db.team.update({ where: { id: team.teamId }, data: { archivedAt: new Date() } });
+        return team;
+    }
+
+    it.each([
+        ['alone in the Team', {}], ['alone in an archived Team', { archived: true }], ['with only a suspended member', { suspendedOther: true }],
+    ] as const)('deletes the Account of a keyholder %s: nobody is left to hand the items to', async (_case, others) => {
+        const team = await keyholderAloneInTeam(others);
+        expect(await inTx(tx => readAccountErasureBlockingPreconditionInTx(tx, team.admin.id))).toMatchObject({ status: 'ok' });
+        expect(await deleteAccountForErasure({ accountId: team.admin.id })).toMatchObject({ status: 'deleted' });
+        expect(await db.account.findUnique({ where: { id: team.admin.id } })).toBeNull();
+    });
+
+    it.each([['active', null], ['archived', new Date()]] as const)(
+        'keeps the Account of the last keyholder while somebody else is in the %s Team', async (_case, archivedAt) => {
+        const team = await soleKeyholderTeam();
+        await db.team.update({ where: { id: team.teamId }, data: { archivedAt } });
+        // A guest counts: they would lose the Team's items as well.
+        await db.teamMembership.updateMany({ where: { teamId: team.teamId, accountId: team.owner.id }, data: { role: 'guest' } });
+        await db.teamMembership.create({ data: { teamId: team.teamId, accountId: (await createEnrolledE2eeFixtureAccount()).id, role: 'owner', status: 'suspended' } });
+        expect(await deleteAccountForErasure({ accountId: team.admin.id })).toMatchObject({ status: 'failed',
+            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
+        expect(await team.readMembership()).toEqual({ role: 'admin', status: 'active' });
+    });
+
+    it('still refuses a step that takes the keys from a person who stays, also when they are alone', async () => {
+        const team = await keyholderAloneInTeam();
+        // Changing the recovery key and turning encryption off withdraw the person's own keys.
+        await expect(inTx(tx => withdrawAccountTeamArtifactRecipientsInTx(tx, team.admin.id))).rejects.toMatchObject({
+            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
+        // A sign-in reset goes on under a new Account that has no key.
+        expect(await inTx(tx => replaceAccountForProviderResetInTx(tx, { oldAccountId: team.admin.id, desiredUsername: null, retireReplacedAccountInTx: async () => {},
+            replacement: { accountId: randomUUID(), publicKey: randomUUID() } }))).toEqual({ status: 'rejected', code: 'artifact_key_handoff_required' });
+        // Disabling can be undone, so its warning names the items too.
+        expect(await inTx(tx => readTeamArtifactCustodyLossInTx(tx, { accountId: team.admin.id, fence: 'read' }))).toMatchObject([{ artifactId: team.artifactId }]);
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: team.artifactId, recipientAccountId: team.admin.id } })).toBe(1);
     });
 });

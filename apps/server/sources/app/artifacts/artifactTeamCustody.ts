@@ -14,7 +14,8 @@ type AccountCustodyTransition = Readonly<{
     accountId: string;
 } & (
     | { teamId: string; nextRole?: TeamRole }
-    | { fence: 'read' | 'account-mutation' }
+    /** `accountEnds`: the Account is deleted for good. After any other step its person stays, or can come back. */
+    | { fence: 'read' | 'account-mutation'; accountEnds?: true }
 )>;
 
 type CustodyTransition = AccountCustodyTransition | Readonly<{ teamId: string; directorySourceId: string }>;
@@ -74,8 +75,11 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
         teamManagers.set(membership.account.id, membership.account);
         managers.set(membership.teamId, teamManagers);
     }
-    const affectedTeams = teamIds.filter(teamId =>
-        [...departingByTeam.get(teamId)!].some(accountId => managers.get(teamId)?.has(accountId)));
+    // Once the Account of a Team's only active person ends, nobody is left to hand its items to.
+    const teamsWithOthers = 'accountEnds' in input && input.accountEnds
+        ? new Set(memberships.flatMap(({ teamId, account }) => account.id === input.accountId ? [] : [teamId])) : new Set(teamIds);
+    const affectedTeams = teamIds.filter(teamId => teamsWithOthers.has(teamId)
+        && [...departingByTeam.get(teamId)!].some(accountId => managers.get(teamId)?.has(accountId)));
     if (affectedTeams.length === 0) return [];
 
     const current = await readCurrentAccountResourceRecipientsInTx(tx, [

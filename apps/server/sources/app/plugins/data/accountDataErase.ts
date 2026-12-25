@@ -847,7 +847,7 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         accountId, includeSoleOwnerTeams: true,
     });
     if (teamOwnership.status === "rejected") return { status: "rejected" as const, code: teamOwnership.code };
-    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence });
+    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence, accountEnds: true });
     if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true,

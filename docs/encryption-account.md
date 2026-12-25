@@ -400,6 +400,9 @@ erasure, Account replacement, and an Account key or mode change are refused with
 `artifact_key_handoff_required` in that case. The person first opens the item
 while another manager is in the Team, so that manager receives a key, or deletes
 the item, and then tries again. The refusal names the affected items.
+Erasing an Account does not wait for a Team that has no other active person: nobody
+is left to receive a key. That Team's items stay stored; only somebody who already has
+their own key can still open them (a suspended member who is restored, a direct share).
 Suspending an Account from Home administration and removing a directory source
 are not refused. The App, the CLI and an agent's approval request first show the
 items that will have no managing keyholder (`readTeamArtifactCustodyReview`).
