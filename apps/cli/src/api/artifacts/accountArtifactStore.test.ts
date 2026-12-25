@@ -3849,11 +3849,15 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       for (const saved of f.saves) expect(saved).not.toHaveProperty('provenanceDataEncryptionKey');
     });
 
-    it.each(['computer', 'API token'] as const)('opens a shared Project Setup, and the others still get their key (%s)', async signIn => {
-      const f = await sharedWithBob(signIn, { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title: 'Setup', sealedFor: { artifactId: 'item', ownerAccountId: 'ada' } });
+    // Bob passes the key on in a Team's Project. In Ada's own Project her device does, from her record of whom she shared it with.
+    it.each([
+      ['computer', "a Team's Project", { kind: 'team', teamId: 'team' }, ['carol']], ['API token', "a Team's Project", { kind: 'team', teamId: 'team' }, ['carol']],
+      ['computer', "Ada's Project", undefined, []], ['API token', "Ada's Project", undefined, []],
+    ] as const)('opens a shared Project Setup, and passes its key on where Bob may (%s, %s)', async (signIn, _project, owner, delivered) => {
+      const f = await sharedWithBob(signIn, { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title: 'Setup', sealedFor: { artifactId: 'item', ownerAccountId: 'ada' },
+        projectSource: { id: 'project', ...(owner ? { owner } : {}) } });
       await expect(f.store.read('item', { authorizationHeaders: f.authorizationHeaders })).resolves.toMatchObject({ body: 'first' });
-      expect(f.delivered.flat()).toContain('carol');
-      expect(f.delivered.flat()).not.toContain('bob');
+      expect(f.delivered.flat()).toEqual(delivered);
     });
 
     it.each([['ada', true], ['bob', false], [undefined, true]] as const)('makes private details only for the owner the item names itself (%s)', async (ownerAccountId, saves) => {
