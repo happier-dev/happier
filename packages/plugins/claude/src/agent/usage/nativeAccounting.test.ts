@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -63,6 +63,28 @@ it('reads Claude assistant accounting through its existing live codec without tr
     observation: { provider: 'claude', tokens: { total: 20, input: 10, output: 5, cacheRead: 3, cacheWrite: 2 } } }] } });
   expect(JSON.stringify(result)).not.toContain('PRIVATE_TRANSCRIPT');
   expect(JSON.stringify(result)).not.toContain(configDir);
+});
+it('goes on in each conversation when Claude only touches a log, and reads a rewritten one again', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
+  const dir = join(configDir, 'projects', 'project'); await mkdir(dir, { recursive: true });
+  const reply = (sessionId: string, id: string) => JSON.stringify({ type: 'assistant', sessionId, uuid: `record-${id}`, cwd: '/project',
+    timestamp: '2026-01-01T00:00:00.000Z', message: { id, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n';
+  const log = (sessionId: string) => join(dir, `${sessionId}.jsonl`);
+  const contribution = createClaudeExternalSessionsContribution({ env: { CLAUDE_CONFIG_DIR: configDir } });
+  const read = async (cursor?: string) => {
+    const result = await contribution.readAccounting?.({ source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, ...(cursor ? { cursor } : {}) });
+    if (!result?.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { cursor: result.value.nextCursor, ids: result.value.observations.map(row => row.inferenceId), isComplete: result.value.coverage.complete };
+  };
+  for (const id of ['quiet', 'rewritten', 'touched']) await writeFile(log(id), reply(id, `${id}-1`) + reply(id, `${id}-2`));
+  const first = await read();
+  expect(first).toMatchObject({ ids: ['quiet-1', 'quiet-2', 'rewritten-1', 'rewritten-2', 'touched-1', 'touched-2'], isComplete: true });
+  await utimes(log('touched'), new Date(2_000_000_000_000), new Date(2_000_000_000_000));
+  const touched = await read(first.cursor);
+  expect(touched).toMatchObject({ ids: [], isComplete: true });
+  await appendFile(log('touched'), reply('touched', 'touched-3'));
+  await writeFile(log('rewritten'), reply('rewritten', 'rewritten-1'));
+  expect(await read(touched.cursor)).toMatchObject({ ids: ['rewritten-1', 'touched-3'], isComplete: false });
 });
 it('leaves out the replies a forked conversation copied from the one it came from', async () => {
   const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);

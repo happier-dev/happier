@@ -11712,8 +11712,11 @@ pending for the writer to finish.
 
 Accounting frontiers advance only past applied records. A projector exception
 returns `read_failed` without publishing a new cursor, so retrying the previous
-cursor can apply that record. Malformed or unsupported content retains explicit
-incomplete coverage. An explicit `maxSerializedBytes` bounds the complete
+cursor can apply that record. A log that was shortened, rewritten or replaced is
+read again from its beginning on its own: the other logs keep their place, and
+coverage becomes incomplete because what that log held before can be gone.
+Malformed or unsupported content retains explicit incomplete coverage.
+An explicit `maxSerializedBytes` bounds the complete
 serialized result, including the cursor. When omitted, the SDK JSONL reader
 uses the shared 512 KiB page budget for observations alone. It sets
 `coverage.reason` to `'reading'` while more records remain.

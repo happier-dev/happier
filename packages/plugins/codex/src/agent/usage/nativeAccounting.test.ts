@@ -1,6 +1,6 @@
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { createWriteStream } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
@@ -49,7 +49,7 @@ it('discovers and accounts a compressed-only rollout once, then replays a replac
     discoveredFileCount: 1, watchFileChanges: { files: [file] },
   } } });
   await expect(contribution.readAccounting?.({ ...request, cursor: first.value.nextCursor, changedFiles: [file] }))
-    .resolves.toEqual({ ok: true, value: { outcome: 'source_replaced' } });
+    .resolves.toMatchObject({ ok: true, value: { outcome: 'advanced', observations: first.value.observations, coverage: { complete: false, reason: 'native_source_history_unavailable' } } });
   await expect(contribution.readAccounting?.({ ...request, cursor: fresh.value.nextCursor, changedFiles: [`${file}.zst`] }))
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
 });
@@ -105,8 +105,11 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
   expect(writes.mock.results.map(result => result.value.bytesWritten)).toEqual([Buffer.byteLength(records)]);
   await writeFile(`${file}.zst`, zstdCompressSync(records.replace('"input_tokens":120', '"input_tokens":121')));
-  await expect(contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] }))
-    .resolves.toMatchObject({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+  const rewritten = await contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] });
+  if (!rewritten?.ok || rewritten.value.outcome !== 'advanced') throw new Error('Missing rewritten archive');
+  expect(rewritten.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+  expect(rewritten.value.observations.slice(0, -1)).toEqual(original.value.observations.slice(0, -1));
+  expect(rewritten.value.observations.at(-1)?.observation.tokens?.input).toBe(121);
 });
 
 it('collects every compressed accounting file while keeping only the last scratch view', async () => {
@@ -199,9 +202,7 @@ it('retains separate legacy records when a rewritten source reuses a native Sess
   expect(metadata).toMatchObject({ ok: true, value: { accountingSource: { accountingSources: ['codex-native-accounting'] } } });
   expect(initial.value.observations[0].observation.source).toBe('codex-native-accounting');
   await writeFile(file, snapshot(10, '2026-01-01T00:00:03.000Z'));
-  expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
-    .toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
-  const replaced = await contribution.readAccounting?.(request);
+  const replaced = await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor });
   if (!replaced?.ok || replaced.value.outcome !== 'advanced') throw new Error('Source replay failed');
   expect(initial.value.observations[0]?.observation.tokens?.total).toBe(102);
   expect(replaced.value.observations[0]?.observation.tokens?.total).toBe(12);
@@ -386,4 +387,27 @@ it('drains a bounded legacy backfill while preserving its final partial coverage
   expect(last.value.coverage).toEqual(all.value.coverage);
   expect([...first.value.observations, ...last.value.observations]).toEqual(all.value.observations);
   expect(last.value.nextCursor).toBe(all.value.nextCursor);
+});
+it.each(['', '.zst'])('goes on in each log while others are touched or rewritten (rollout.jsonl%s)', async extension => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
+  const dir = join(homePath, 'archived_sessions'); await mkdir(dir);
+  const write = (name: string, totals: readonly number[]) => {
+    const records = [{ type: 'session_meta', payload: { id: name }, timestamp: '2026-01-01T00:00:00.000Z' },
+      ...totals.map((input, index) => ({ type: 'event_msg', timestamp: `2026-01-01T00:00:0${index + 1}.000Z`,
+        payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, output_tokens: 0 } } } }))]
+      .map(record => JSON.stringify(record) + '\n').join('');
+    return writeFile(join(dir, `rollout-${name}.jsonl${extension}`), extension ? zstdCompressSync(records) : records);
+  };
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const read = async (cursor?: string) => {
+    const result = await contribution.readAccounting?.({ ...accountingRequest(homePath), ...(cursor ? { cursor } : {}) });
+    if (!result?.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { cursor: result.value.nextCursor, rows: result.value.observations.map(row => `${row.nativeSessionId}:${row.observation.tokens?.input}`) };
+  };
+  await write('quiet', [10, 20]); await write('rewritten', [30, 40]); await write('touched', [50, 60]);
+  const first = await read();
+  expect(first.rows).toEqual(['quiet:10', 'quiet:20', 'rewritten:30', 'rewritten:40', 'touched:50', 'touched:60']);
+  await utimes(join(dir, `rollout-touched.jsonl${extension}`), new Date(2_000_000_000_000), new Date(2_000_000_000_000));
+  await write('rewritten', [31, 41]);
+  expect((await read(first.cursor)).rows).toEqual(['rewritten:31', 'rewritten:41']);
 });

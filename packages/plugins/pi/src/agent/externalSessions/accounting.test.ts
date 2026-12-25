@@ -127,15 +127,16 @@ describe('Pi source accounting through the external-session contribution', () =>
         accounting: { inputIncludesCache: false, outputIncludesReasoning: true },
         observation: expect.objectContaining({ tokens: expect.objectContaining({ total: 14 }) }) }]) } });
   });
-  it('rejects a same-size native rewrite rather than accepting the stale frontier', async () => {
+  it('reads a same-size native rewrite again rather than accepting the stale frontier', async () => {
     const { file, contribution, request } = await setup();
     const initial = await contribution.readAccounting?.(request);
     if (!initial?.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
     await writeFile(file, line({ type: 'session', version: 3, id: 'session-two', cwd: '/native/pi-project', timestamp: '2026-01-01T00:00:00.000Z' })
-      + line(message('paid-b', null, 10)) + line(message('off-branch-paid', null, 20)));
+      + line(message('paid-b', null, 10)) + line(message('off-branch-next', null, 20)));
     await utimes(file, new Date(2_000_000_000_000), new Date(2_000_000_000_000));
     expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
-      .toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
+        { nativeSessionId: 'session-two', inferenceId: 'paid-b' }, { nativeSessionId: 'session-two', inferenceId: 'off-branch-next' }] } });
   });
   it('counts copied fork entries under their exact parent identity and omits unwitnessed copies', async () => {
     const { file, contribution, request } = await setup();
@@ -184,8 +185,12 @@ describe('Pi source accounting through the external-session contribution', () =>
     expect(initial).toMatchObject({ ok: true, value: { outcome: 'advanced' } });
     if (!initial?.ok || initial.value.outcome !== 'advanced') return;
     await writeFile(file, '');
-    expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor })).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
-    await rename(file, `${file}.old`); await writeFile(file, line(message('new-file', null, 40)));
-    expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor })).toEqual({ ok: true, value: { outcome: 'source_replaced' } });
+    expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: false } } });
+    await rename(file, `${file}.old`);
+    await writeFile(file, line({ type: 'session', version: 3, id: 'session-two', cwd: '/native/pi-project', timestamp: '2026-01-01T00:00:00.000Z' })
+      + line(message('new-file', null, 40)));
+    expect(await contribution.readAccounting?.({ ...request, cursor: initial.value.nextCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'new-file' }], coverage: { complete: false } } });
   });
 });

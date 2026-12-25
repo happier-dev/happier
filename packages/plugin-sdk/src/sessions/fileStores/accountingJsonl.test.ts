@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -174,6 +174,60 @@ it('lists a long history once for all its pages and once more at its end, missin
   expect(ids.length).toBe(4 * 1500 + 3);
 });
 
+it('reaches the end of a long history when logs it has read are touched, shortened, rewritten or replaced meanwhile', async () => {
+  const { root, file, read } = await setup();
+  const many = (name: string, count: number) => Array.from({ length: count }, (_, index) => line(`${name}-${index}`, 1)).join('');
+  const log = (name: string) => join(root, `${name}.jsonl`);
+  // In the order of their names, so that the first five are read when the long ones follow.
+  for (const name of ['1-touched', '2-shortened', '3-rewritten', '4-replaced', '5-restless']) await writeFile(log(name), many(name, 3));
+  for (const name of ['a', 'b', 'c', 'd']) await writeFile(log(name), many(name, 1500));
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await read(cursor);
+    if (!page.ok || page.value.outcome !== 'advanced') throw new Error(`Page ${pages}: ${JSON.stringify(page)}`);
+    ids.push(...page.value.observations.map(({ inferenceId }) => inferenceId!));
+    cursor = page.value.nextCursor;
+    pages++;
+    if (page.value.coverage.reason !== 'reading') {
+      expect(page.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+      break;
+    }
+    if (pages > 20) throw new Error('The read does not end');
+    if (pages === 1) {
+      expect(ids).toContain('5-restless-2');
+      await writeFile(log('2-shortened'), line('2-shortened-0', 1));
+      await writeFile(log('3-rewritten'), many('3-rewrote', 3));
+      await writeFile(log('replacement'), many('4-other', 2));
+      await rename(log('replacement'), log('4-replaced'));
+    }
+    // These two change at every page.
+    await utimes(log('1-touched'), new Date(), new Date(2_000_000_000_000 + pages * 1000));
+    await writeFile(log('5-restless'), many(`5-restless-${pages}`, pages % 2 + 1));
+  }
+  const unchanged = ids.filter(id => /^(1-touched|[a-d])-/.test(id));
+  expect(unchanged.length).toBe(4 * 1500 + 3);
+  expect(new Set(unchanged).size).toBe(unchanged.length);
+  expect(ids.filter(id => id.startsWith('2-shortened')).sort()).toEqual(['2-shortened-0', '2-shortened-0', '2-shortened-1', '2-shortened-2']);
+  expect(ids).toEqual(expect.arrayContaining(['3-rewrote-0', '3-rewrote-1', '3-rewrote-2', '4-other-0', '4-other-1', `5-restless-${pages - 1}-0`]));
+  // The next change is read alone.
+  await appendFile(file, line('appended', 1));
+  expect(await read(cursor)).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'appended' }] } });
+});
+
+it.each(['a full look at the source', 'its own change'])('keeps its place in a log that only got a new time, seen by %s', async seenBy => {
+  const { file, read } = await setup();
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  const hint = seenBy === 'its own change' ? [file] : undefined;
+  await utimes(file, new Date(2_000_000_000_000), new Date(2_000_000_000_000));
+  const touched = await read(initial.value.nextCursor, hint);
+  expect(touched).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: { complete: true } } });
+  if (!touched.ok || touched.value.outcome !== 'advanced') return;
+  expect(await read(touched.value.nextCursor, hint)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
 it('pages around an oversized observation once while retaining the explicit whole-result limit', async () => {
   const { file, read } = await setup();
   const oversized = 'x'.repeat(524_288);
@@ -215,7 +269,7 @@ it('retries a transient projection failure without acknowledging or losing an ap
   expect(retry.value.observations).toHaveLength(1);
   expect(await read(retry.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
 });
-it('rejects a larger same-inode rewrite before treating its suffix as appended accounting', async () => {
+it('reads a larger same-inode rewrite from its beginning instead of treating its suffix as appended accounting', async () => {
   const { file, read } = await setup();
   const initial = await read();
   if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
@@ -225,9 +279,7 @@ it('rejects a larger same-inode rewrite before treating its suffix as appended a
   const after = await stat(file);
   expect(after.ino).toBe(before.ino);
   expect(after.size).toBeGreaterThan(before.size);
-  expect(await read(initial.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
-  const replay = await read();
-  expect(replay).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [
+  expect(await read(initial.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false, reason: 'native_source_history_unavailable' }, observations: [
     { inferenceId: 'rewritten-first', observation: { tokens: { total: 20 } } },
     { inferenceId: 'rewritten-second', observation: { tokens: { total: 30 } } },
   ] } });
@@ -279,7 +331,7 @@ it.each(['append', 'create'] as const)('stats only the witnessed JSONL %s after 
   const full = await read(initial.value.nextCursor);
   expect(actual).toEqual(full);
   expect(actual).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'live' }] } });
-  expect(hintedStats).toBe(2);
+  expect(hintedStats).toBe(1);
   expect(canonicalizationReads).toBe(kind === 'create' ? 2 : 0);
 
   if (!actual.ok || actual.value.outcome !== 'advanced') throw new Error('Named change was not captured');
@@ -421,13 +473,16 @@ it('avoids per-line envelope serialization across non-usage records and multi-ch
   // Serialization count scales with emitted observations + constant envelope overhead, not total JSONL lines (211).
   expect(stringifyCalls).toBeLessThan(60);
 
-  // Verify the deferred last-record witness still accepts appends and rejects same-inode rewrites.
+  // Verify the deferred last-record witness still accepts appends and notices same-inode rewrites.
   await appendFile(file, `${JSON.stringify({ kind: 'usage', id: 'u-10', total: 20 })}\n`);
   const appended = await readFile(first.value.nextCursor, 1024 * 1024);
   expect(appended).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'u-10' }] } });
   if (!appended.ok || appended.value.outcome !== 'advanced') throw new Error('Expected appended observation');
   await writeFile(file, `${lines.join('\n')}\n${JSON.stringify({ kind: 'usage', id: 'rewritten', total: 99 })}\n${JSON.stringify({ kind: 'usage', id: 'extra', total: 1 })}\n`);
-  expect(await readFile(appended.value.nextCursor, 1024 * 1024)).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+  const rewritten = await readFile(appended.value.nextCursor, 1024 * 1024);
+  if (!rewritten.ok || rewritten.value.outcome !== 'advanced') throw new Error('Expected the rewritten log');
+  expect(rewritten.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+  expect(rewritten.value.observations.map(row => row.inferenceId)).toEqual([...Array.from({ length: 10 }, (_, i) => `u-${i}`), 'rewritten', 'extra']);
 });
 
 it('pages an exact file hint within the retained partial coverage envelope', async () => {

@@ -393,35 +393,28 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         throw error;
       });
       if (!info) continue;
-      const prior = cursor.files[key];
+      const known = cursor.files[key];
       const format = path === logical ? undefined : fileFormat;
-      const archivedPlain = prior && !prior.view && format?.retainsPlainFrontierInReadView === true;
-      if (prior && !archivedPlain && (prior.identity !== identity(info) || Boolean(prior.view) !== Boolean(format))) {
-        return ok({ outcome: 'source_replaced' });
-      }
-      if (prior?.view) {
-        // Archived files are immutable. Compare physical metadata before making
-        // a read view, and resume only if the previous page stopped early.
-        if (info.size !== prior.view.physicalSize || info.mtimeMs !== prior.mtime) return ok({ outcome: 'gap_or_cursor_expired' });
-        if (prior.size === prior.view.decodedSize) continue;
-      } else if (prior && !archivedPlain && (info.size < prior.size || (info.size === prior.size && info.mtimeMs !== prior.mtime))) {
-        return ok({ outcome: 'gap_or_cursor_expired' });
-      } else if (prior && !archivedPlain && info.size === prior.size && info.mtimeMs === prior.mtime) {
-        continue;
-      }
+      const archivedPlain = known && !known.view && format?.retainsPlainFrontierInReadView === true;
+      const isSameFile = known && (archivedPlain || known.identity === identity(info) && Boolean(known.view) === Boolean(format));
+      // An archive that the previous page left early is read on.
+      if (isSameFile && !archivedPlain && info.mtimeMs === known.mtime && info.size === (known.view?.physicalSize ?? known.size)
+        && (!known.view || known.size === known.view.decodedSize)) continue;
       const readFile = async (readPath: string): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> | undefined> => {
         const size = format ? (await stat(readPath)).size : info.size;
-        if (format) {
-          const after = await stat(path);
-          if (identity(after) !== identity(info)) return ok({ outcome: 'source_replaced' });
-          if (after.size !== info.size || after.mtimeMs !== info.mtimeMs) return ok({ outcome: 'gap_or_cursor_expired' });
-          if (archivedPlain && size < prior.size) return ok({ outcome: 'gap_or_cursor_expired' });
-        }
         // Only metadata changes require a content read. The exact retained final
-        // record distinguishes append from a larger truncate/rewrite between scans.
-        if (prior && prior.offset > 0 && (!prior.lastRecord
-          || !await matchesRecordWitness(readPath, prior.lastRecord, params.invocation.signal))) {
-          return ok({ outcome: 'gap_or_cursor_expired' });
+        // record distinguishes append, or a new time alone, from a truncate/rewrite between scans.
+        const goesOn = isSameFile && size >= known.size && (known.offset === 0 || known.lastRecord !== undefined
+          && await matchesRecordWitness(readPath, known.lastRecord, params.invocation.signal));
+        const prior = goesOn ? known : undefined;
+        if (known && !prior) {
+          // This log was shortened, rewritten or replaced: it alone is read again. What it held before can be gone.
+          cursor.incomplete = true;
+          cursor.incompleteReason = 'native_source_history_unavailable';
+          if (budget !== undefined) {
+            cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
+            advancedEnvelopeBytes = measureAdvancedEnvelope();
+          }
         }
         changed = true;
         const frontier: Frontier = { identity: identity(info), size, mtime: info.mtimeMs, offset: prior?.offset ?? 0, state: { ...prior?.state },
@@ -430,11 +423,11 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         let frontierBytes = 0;
         if (budget !== undefined) {
           frontierBytes = jsonBytes(frontier);
-          if (!prior) fileBytes += jsonBytes(key) + 1 + (fileBytes === 0 ? 0 : 1);
-          fileBytes += frontierBytes - (prior ? jsonBytes(prior) : 0);
+          if (!known) fileBytes += jsonBytes(key) + 1 + (fileBytes === 0 ? 0 : 1);
+          fileBytes += frontierBytes - (known ? jsonBytes(known) : 0);
         }
         cursor.files[key] = frontier;
-        if (budget !== undefined && prior && prior.offset < prior.size) retainedPartialTails -= 1;
+        if (budget !== undefined && known && known.offset < known.size) retainedPartialTails -= 1;
         if (frontier.offset === size) return;
         let pendingLastLine: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined;
         const pause = (lastLine: typeof pendingLastLine) => {
@@ -511,11 +504,6 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           if (frontier.offset < frontier.size) retainedPartialTails += 1;
           const finalFrontierBytes = jsonBytes(frontier);
           fileBytes += finalFrontierBytes - frontierBytes;
-        }
-        if (!format) {
-          const after = await stat(path);
-          if (identity(after) !== frontier.identity) return ok({ outcome: 'source_replaced' });
-          if (after.size < frontier.offset) return ok({ outcome: 'gap_or_cursor_expired' });
         }
       };
       const page = format ? await format.withReadView(path, params.invocation, readFile) : await readFile(path);
