@@ -150,7 +150,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);
     });
 
-    it('offers a proposal made elsewhere while the Work is open, and the next one in the same thread', async () => {
+    it.each([['an editor', {}], ['a reader', { readOnly: true }]])('offers %s a proposal made elsewhere while the Work is open, and the next one in the same thread', async (_who, access) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');
         document.body.append(element);
@@ -175,7 +175,7 @@ describe('hosted Design editor mounted observation', () => {
         let changed!: () => void;
         await act(async () => { detach = mountDesignEditor({
             element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
-            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true, ...access,
             onStatus: vi.fn(),
             watchDiscussions: async (artifactId, listener) => {
                 expect(artifactId).toBe(ref.artifactId);
@@ -199,7 +199,7 @@ describe('hosted Design editor mounted observation', () => {
         listed = [{ ...receipt.discussion, firstMessage: decided }];
         await act(async () => { detach = mountDesignEditor({
             element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
-            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true, ...access,
             onStatus: vi.fn(),
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
             async executeAction(id) {

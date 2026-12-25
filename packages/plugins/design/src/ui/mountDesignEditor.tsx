@@ -3552,7 +3552,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       void pending.then(() => { if (behind()) void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {}); });
     }, { signal: observationSignal }).catch(() => undefined);
   }
-  if (artifact && !input.frozenPreview && !input.readOnly && input.watchDiscussions) {
+  if (artifact && !input.frozenPreview && input.watchDiscussions) {
     void input.watchDiscussions(artifact.ref.artifactId, () => { void readChangedDiscussions(); }, { signal: observationSignal })
       .catch(() => undefined);
   }
