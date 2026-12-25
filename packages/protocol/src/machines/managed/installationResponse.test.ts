@@ -147,6 +147,11 @@ describe('a requester daemon answering the guest sign-in of the acquire it admit
       row(),
     ],
     [
+      'another Home',
+      answer({ homeId: 'other-home' }),
+      row(),
+    ],
+    [
       'another row',
       answer({ managedId: 'other-row' }),
       row({ id: 'other-row' }),
