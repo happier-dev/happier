@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, createUsageWidgetPresets, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, createUsageWidgetPresets, WidgetAreaPresetV1Schema, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -130,10 +130,11 @@ it('reads each audience once when Overview mounts before the saved-view inventor
     const inventoryReady = createDeferred<void>();
     beforeInventoryRead = () => inventoryReady.promise;
     const seeded = presets.slice(0, 2).map(preset => {
-        const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: preset.id } };
-        const layout = { v: 1 as const, surface, name: preset.name, items: preset.items };
+        const { id, name, items } = WidgetAreaPresetV1Schema.parse(preset);
+        const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: id } };
+        const layout = { v: 1 as const, surface, name, items };
         const row = createPlainArtifactHttpFixture({ id: buildWidgetSurfaceArtifactIdV1(surface), isDecrypted: true,
-            rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), header: { title: preset.name }, title: preset.name,
+            rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), header: { title: name }, title: name,
             body: JSON.stringify(layout), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a');
         artifacts.replaceStoredRow(row);
         return { row, layout };

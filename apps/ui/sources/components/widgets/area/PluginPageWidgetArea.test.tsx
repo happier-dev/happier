@@ -23,7 +23,7 @@ import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoard
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import type { WidgetSetup, WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
+import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
 import { t } from '@/text';
 
@@ -755,7 +755,7 @@ describe('a plugin page widget area', () => {
         });
         if (screen.findByTestId('prs.pinned.addPopover.close')) await act(async () => { screen.pressByTestId('prs.pinned.addPopover.close'); });
         await runAction(screen, 'pin', 'editInputs');
-        const setup: WidgetSetup = screen.root.findByType(WidgetSetupStep).props.setup;
+        const setup = screen.root.findByType(WidgetSetupStep).props.setup;
         let result: WidgetSetupSubmitResult | undefined;
         await act(async () => { result = await setup.submit({ bindings: { repository: { kind: 'value', value: 'edited' } } }); });
         expect(result).toEqual(kind === 'approvalPending' ? { ok: true, approvalPending: true } : { ok: false, message: accessRefused });

@@ -5,7 +5,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 import {
   composeWidgetGroupContextV1, createWidgetActionInputResolverV1, createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1,
-  resolveWidgetBindingsV1, type WidgetInputBindingsV1, type WidgetLayoutGroupV1,
+  resolveWidgetBindingsV1, type WidgetInputBindingsV1, type WidgetLayoutGroupV1, type WidgetSizeDeclarationV1,
 } from '@happier-dev/protocol/widgets';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -24,9 +24,12 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 afterEach(() => standardCleanup());
 
+const sizeDeclaration: WidgetSizeDeclarationV1 = { sizes: ['medium'], defaultSize: 'medium' };
+
 it('saves one group override while required child inputs keep following the page', async () => {
   const candidate: WidgetCandidate = { key: 'summary', title: 'Summary', pluginName: 'Summary', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition: { kind: 'builtin', id: 'fixture' },
+    sizeDeclaration,
     inputs: { fields: [
       { path: 'filter', title: 'Filter', widget: 'text' },
       { path: 'basis', title: 'Basis', widget: 'text', contextMode: 'follow' },
@@ -65,6 +68,7 @@ it('saves only the edited Period through either entry point and updates each fol
   const candidate: WidgetCandidate = {
     key: 'summary', title: 'Summary', pluginName: 'Summary', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition,
+    sizeDeclaration,
     inputs: { fields: [
       { path: 'period', title: 'Period', widget: 'text', contextMode: 'follow' },
       { path: 'costBasis', title: 'Cost basis', widget: 'text', contextMode: 'follow' },
@@ -81,6 +85,7 @@ it('saves only the edited Period through either entry point and updates each fol
     } } })),
   };
   const surfaceContext = { period: ['Last seven days'], costBasis: ['reported'] };
+  const validateValue = (): { status: 'valid' } => ({ status: 'valid' });
   const executor = createActionExecutor({
     widgetAccountScope: () => ({ serverId: surface.serverId, accountId: surface.accountId }),
     widgetSurfaceActions: { pluginArea: createWidgetAreaActionPortV1(() => store) },
@@ -88,7 +93,8 @@ it('saves only the edited Period through either entry point and updates each fol
       readDescriptor: async () => candidate,
       readContext: async () => surfaceContext,
       readViewerValues: async () => ({ values: {} }),
-      validateValue: async () => ({ status: 'valid' }),
+      validateValue: async () => validateValue(),
+      resolveOptions: async () => [],
     }),
   });
   await store.apply({ kind: 'group_add', group });
@@ -102,7 +108,9 @@ it('saves only the edited Period through either entry point and updates each fol
   };
   const childInputs = (item: WidgetLayoutGroupV1) => {
     const context = composeWidgetGroupContextV1({ providedContext: surfaceContext, groupBindings: item.context });
-    return item.children.map(({ instance }) => resolveWidgetBindingsV1({ instance, fields: candidate.inputs!.fields, context }));
+    return item.children.map(({ instance }) => resolveWidgetBindingsV1({
+      instance, fields: candidate.inputs!.fields, context, viewerValues: {}, validateValue,
+    }));
   };
   const ready = (period: string) => ({ status: 'ready', input: { period, costBasis: 'reported' } });
   expect(childInputs(group)).toEqual([ready('Last seven days'), ready('Last seven days')]);
@@ -141,6 +149,7 @@ it('shows inherited values as placeholders without setting group overrides', asy
   const candidate: WidgetCandidate = {
     key: 'summary', title: 'Summary', pluginName: 'Summary', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition,
+    sizeDeclaration,
     inputs: { fields: [
       { path: 'project', title: 'Project', widget: 'text', contextMode: 'follow' },
       { path: 'period', title: 'Period', widget: 'text', contextMode: 'follow' },
@@ -217,6 +226,7 @@ describe('group inherited readings', () => {
   const candidate: WidgetCandidate = {
     key: 'summary', title: 'Summary', pluginName: 'Usage', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition,
+    sizeDeclaration,
     inputs: { fields: [
       { path: 'period', title: 'Period', widget: 'text', contextMode: 'follow' },
       { path: 'calendar', title: 'Calendar', widget: 'text', contextMode: 'follow' },
@@ -426,12 +436,13 @@ describe('group inherited readings', () => {
 it('names the child whose effective inputs reject the group edit', async () => {
   const summary = { kind: 'builtin', id: 'summary' } as const;
   const daily = { kind: 'builtin', id: 'daily' } as const;
-  const candidate: WidgetCandidate = {
+  const candidate = {
     key: 'summary', title: 'Summary', pluginName: 'Usage', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition: summary,
+    sizeDeclaration,
     inputs: { fields: [{ path: 'period', title: 'Period', widget: 'text', contextMode: 'follow' }] },
     inputSchema: { type: 'object', properties: { period: { type: 'string' } } },
-  };
+  } satisfies WidgetCandidate;
   // The save port reports the actual child that refused the group write.
   const write = vi.fn(async (bindings: WidgetInputBindingsV1) => {
     if (bindings.period?.kind === 'value' && bindings.period.value === 'Yesterday') {
@@ -479,7 +490,7 @@ it('names the child whose effective inputs reject the group edit', async () => {
 it.each(['pending', 'refused', 'applied'] as const)('keeps the typed %s acknowledgement and the entered draft until an applied edit', async kind => {
   const candidate: WidgetCandidate = { key: 'checks', title: 'Checks', pluginName: 'Checks', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition: { kind: 'builtin', id: 'fixture' },
-    sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [{ path: 'filter', title: 'Filter', widget: 'text' }] } };
+    sizeDeclaration, inputs: { fields: [{ path: 'filter', title: 'Filter', widget: 'text' }] } };
   const setInputs = vi.fn(async (): Promise<WidgetSetupSubmitResult> => kind === 'refused' ? { ok: false, message: 'Refused' }
     : { ok: true, ...(kind === 'pending' ? { approvalPending: true as const } : {}) });
   const hook = await renderHook(() => useWidgetGroupInputsEditor({
