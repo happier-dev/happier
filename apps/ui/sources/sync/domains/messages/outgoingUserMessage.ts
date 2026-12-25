@@ -128,6 +128,20 @@ function buildHostAdmissionMeta(origin: SessionMessageHostAdmissionOrigin | unde
     };
 }
 
+/**
+ * `modelSelectionV1: null` in the App's own overrides names no model: the computer already holds a newer choice than
+ * this copy of the Session. It is a note for the App and never leaves with the message.
+ */
+function saysComputerHoldsModel(meta: object | null | undefined): boolean {
+    return (meta as Record<string, unknown> | null | undefined)?.[SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY] === null;
+}
+
+export function withoutComputerHeldModelNote(meta: Record<string, unknown>): Record<string, unknown> {
+    if (!saysComputerHoldsModel(meta)) return meta;
+    const { [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: _note, ...rest } = meta;
+    return rest;
+}
+
 export function buildOutgoingUserTextRecord(params: Readonly<{
     text: string;
     displayText?: string;
@@ -153,16 +167,17 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     const modelContext = resolveOutgoingModelContext(params.session, params.agentId);
     // A model chosen for this message comes before the one the Session has saved.
     const chosenModel = readSessionMessageModelSelectionV1(params.metaOverrides);
+    const computerHoldsModel = saysComputerHoldsModel(params.metaOverrides);
     const structuredModelSelection = params.inheritSessionExecutionOptions ? null : constrainOutgoingModelSelection(
-        chosenModel.status === 'valid' ? chosenModel.selection : modelContext.selection,
+        chosenModel.status === 'valid' ? chosenModel.selection : computerHoldsModel ? null : modelContext.selection,
         params.allowedModels,
         modelContext.agentTargetKey,
     );
-    const callerMeta = stripOutgoingUserMessageProtectedMeta(params.metaOverrides);
+    const callerMeta = withoutComputerHeldModelNote(stripOutgoingUserMessageProtectedMeta(params.metaOverrides));
     const mergedMeta = buildSendMessageMeta({
         sentFrom: params.sentFrom ?? resolveSentFrom(),
         permissionMode: params.permissionMode || 'default',
-        model: resolveOutgoingUserMessageModel({
+        model: computerHoldsModel && !structuredModelSelection ? undefined : resolveOutgoingUserMessageModel({
             agentId: modelContext.agentId,
             modelMode: params.modelMode,
             structuredModelSelection,

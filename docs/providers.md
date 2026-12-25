@@ -1598,6 +1598,9 @@ that is away applies it when it returns. With no answer and no message sent, the
 composer takes the pick back and says that the model was not changed. Another
 source, "Automatic" and one exact connected account have no message form: Send then
 waits for the answer to that pick, so the earlier model never answers in its place.
+Until the App's copy of the Session shows the pick, a message names the picked model,
+or none when the pick has no form in a message. It never names the copy's older model,
+because a message's model is saved to the Session.
 Meanwhile it stands in the conversation as sent, and the composer is free for the next text.
 Without a yes, or when the computer or Home is known to be away, it returns to the
 composer, which says that the model was not changed.

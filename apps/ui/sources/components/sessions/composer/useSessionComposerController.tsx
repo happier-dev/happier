@@ -371,7 +371,7 @@ import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/s
 import { readSessionProviderBindingMetadataV1 } from "@happier-dev/protocol/providers/sessions/bindingMetadataV1";
 import { SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
 import { sameStrictJsonValue, StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
-import { withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
+import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
 import { useProviderBindingStatus } from "@/providers/hooks/useProviderBindingStatus";
 import { presentSessionProviderBinding } from "@/providers/session/presentation";
@@ -8262,20 +8262,29 @@ export function useSessionComposerController({
                             return;
                         }
 
-                        // A model choice its computer has not answered yet. The message carries it, unless the choice
-                        // changes the source or has no form in a message ("Automatic", one exact account).
-                        const unansweredModelRef = visibleLocalModelTransitionActionRequired?.unanswered
+                        // A model choice that this page's copy of the Session doesn't show yet. A message that named the
+                        // copy's model would switch the Session back to it.
+                        const newerModelChoice = visibleLocalModelTransitionActionRequired?.status === 'armed'
                             && (outboundDestination.kind === 'sessionAgent' || outboundDestination.kind === 'armedRouteContinuation')
-                            ? visibleLocalModelTransitionActionRequired.requestedSelection : null;
-                        const carriedModelRef = unansweredModelRef === null || outboundDestination.kind !== 'sessionAgent'
-                            || isTeamCredentialProviderModelPickerValue(unansweredModelRef) || 'source' in unansweredModelRef
-                            || (unansweredModelRef.providerConnectionId === null && unansweredModelRef.modelId === 'default')
-                            ? null : unansweredModelRef;
-                        const withUnansweredModelChoice = (meta: Record<string, unknown> | null | undefined) => {
-                            if (!carriedModelRef) return meta;
-                            if (modelChoiceRef.current) modelChoiceRef.current.carried = true;
-                            return mergeMessageMetaOverrides(meta,
-                                withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref: carriedModelRef }));
+                            && (visibleLocalModelTransitionActionRequired.unanswered
+                                || durableModelSelectionIntentUpdatedAt <= visibleLocalModelTransitionActionRequired.intentBaselineUpdatedAt)
+                            ? visibleLocalModelTransitionActionRequired : null;
+                        const unansweredModelRef = newerModelChoice?.unanswered ? newerModelChoice.requestedSelection : null;
+                        // "Automatic" and one exact account have no form in a message.
+                        const messageModelRef = newerModelChoice === null
+                            || isTeamCredentialProviderModelPickerValue(newerModelChoice.requestedSelection)
+                            || 'source' in newerModelChoice.requestedSelection
+                            || (newerModelChoice.requestedSelection.providerConnectionId === null
+                                && newerModelChoice.requestedSelection.modelId === 'default')
+                            ? null : newerModelChoice.requestedSelection;
+                        // Before its computer answers, the message brings the choice itself, unless it changes the source.
+                        const carriedModelRef = unansweredModelRef && outboundDestination.kind === 'sessionAgent' ? messageModelRef : null;
+                        const withNewerModelChoice = (meta: Record<string, unknown> | null | undefined) => {
+                            if (!newerModelChoice) return meta;
+                            if (carriedModelRef && modelChoiceRef.current) modelChoiceRef.current.carried = true;
+                            return mergeMessageMetaOverrides(meta, messageModelRef
+                                ? withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref: messageModelRef })
+                                : { [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: null });
                         };
 
                         // Native permission feedback carries the guidance text. Send payloads that also
@@ -8936,7 +8945,7 @@ export function useSessionComposerController({
                                     // settlement owner derives sidechain provenance from it.
                                     const outboundMetaOverrides = mergeMessageMetaOverrides(
                                         outbound.metaOverrides,
-                                        withUnansweredModelChoice(admissionStructuredInputMetaOverrides),
+                                        withNewerModelChoice(admissionStructuredInputMetaOverrides),
                                     );
                                     const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outboundMetaOverrides, uploaded);
                                     if (outboundMetaOverridesWithBrowserContext === null) {
@@ -9198,7 +9207,7 @@ export function useSessionComposerController({
                                 }
                                 outbound.metaOverrides = mergeMessageMetaOverrides(
                                     outbound.metaOverrides,
-                                    withUnansweredModelChoice(admissionStructuredInputMetaOverrides),
+                                    withNewerModelChoice(admissionStructuredInputMetaOverrides),
                                 );
 
                                 const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outbound.metaOverrides);

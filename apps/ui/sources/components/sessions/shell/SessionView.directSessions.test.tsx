@@ -6656,6 +6656,13 @@ describe('SessionView (direct sessions)', () => {
         await settleDirectSessionView();
         return chosenWithoutAnswer;
       }
+      // The page's copy of the Session still names the old model here, and a message that names it would switch back.
+      const expectNotTheOldModel = () => {
+        if (ref.modelId === 'default') {
+          expect(sentMeta()).not.toHaveProperty('modelSelectionV1');
+          expect(sentMeta()).not.toHaveProperty('model');
+        } else expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 1, ref } });
+      };
       const staysUnsent = (screen: Awaited<ReturnType<typeof renderSessionView>>) => {
         expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
         expect(readComposerText(findAgentInput(screen))).toBe('only for the new model');
@@ -6669,6 +6676,15 @@ describe('SessionView (direct sessions)', () => {
         await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
         await waitForHomeGovernance(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1));
         expect(readComposerText(findAgentInput(screen))).toBe('');
+        expectNotTheOldModel();
+      });
+
+      it('sends to the new model before the page has heard that the Session saved it', async () => {
+        featureEnabledState.providers = true;
+        const { screen, answer } = await chooseWithoutAnswer(ref);
+        await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
+        await send(screen, 'right after the answer');
+        expectNotTheOldModel();
       });
 
       it('sends what stood there at Send, once, and keeps what is typed while it waits', async () => {

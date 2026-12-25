@@ -4,7 +4,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
+import { buildOutgoingUserTextRecord, withoutComputerHeldModelNote } from '@/sync/domains/messages/outgoingUserMessage';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { HappyError } from '@/utils/errors/errors';
 import { projectServerScopedSessionSendMessageResult, SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
@@ -31,9 +31,9 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
         homeResume?: HomeResumeIntent) => {
         if (!args.authoredInput || !('message' in args.authoredInput)) throw new HappyError('Invalid message input', false, { code: 'invalid_parameters' });
         const sent = readSendReceipt(completeActionResult(await delivery({ ...args, sessionId, message: text,
-            displayText, messageMeta: { ...args.messageMeta, ...messageMeta }, requestedAction, localId: localId ?? args.localId,
+            displayText, messageMeta: withoutComputerHeldModelNote({ ...args.messageMeta, ...messageMeta }), requestedAction, localId: localId ?? args.localId,
             authoredInput: { ...args.authoredInput, sessionId, message: text,
-                messageMeta: { ...args.authoredInput.messageMeta, ...messageMeta }, requestedAction,
+                messageMeta: withoutComputerHeldModelNote({ ...args.authoredInput.messageMeta, ...messageMeta }), requestedAction,
                 ...(localId ? { localId } : {}) },
         }, homeResume)));
         if (sent.status === 'outcomeUnknown') {

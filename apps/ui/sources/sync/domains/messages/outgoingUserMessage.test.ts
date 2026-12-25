@@ -87,12 +87,16 @@ describe('outgoing user message projection', () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const saved = { agentTargetKey, providerConnectionId: null, modelId: 'saved-model' };
         const chosen = { v: 1 as const, updatedAt: 30, ref: { agentTargetKey, providerConnectionId: null, modelId: 'chosen-model' } };
-        const send = (allowedModels: (typeof saved)[] | null) => buildOutgoingUserTextRecord({ text: 'hello', agentId: 'codex',
-            permissionMode: 'default', settings: {}, allowedModels, metaOverrides: { modelSelectionV1: chosen },
+        const send = (allowedModels: (typeof saved)[] | null, modelSelectionV1: typeof chosen | null = chosen) => buildOutgoingUserTextRecord({ text: 'hello', agentId: 'codex',
+            permissionMode: 'default', settings: {}, allowedModels, metaOverrides: { modelSelectionV1 },
             session: { metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'codex' } }, ownerMetadataView: null,
                 composerOptionsInput: { modelSelectionIntentV1: { v: 1, updatedAt: 20, selection: saved } } } }).meta;
         expect(send(null)).toMatchObject({ model: 'chosen-model', modelSelectionV1: chosen });
         expect(send([saved])).toMatchObject({ model: 'saved-model', modelSelectionV1: { ref: saved } });
+        // The computer holds a newer choice than this copy of the Session: the message names no model at all.
+        expect(send(null, null)).not.toHaveProperty('model');
+        expect(send(null, null)).not.toHaveProperty('modelSelectionV1');
+        expect(send([saved], null)).toMatchObject({ model: 'saved-model', modelSelectionV1: { ref: saved } });
     });
     afterEach(() => {
         storage.setState(initialStorageState, true);
