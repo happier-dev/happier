@@ -6,7 +6,7 @@ import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machine
 
 import { presentAccountErasureWarning } from '@/components/settings/account/presentAccountErasureWarning';
 import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
-import { accountErasureReviewLead, reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
+import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -293,7 +293,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     const resources = review.data.resources;
                     let reviewed: readonly ManagedResourceDispositionV1[] | null = null;
                     const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
-                        reviewed = await reviewManagedResourceRemoval(resources, undefined, { lead: accountErasureReviewLead() });
+                        reviewed = await reviewManagedResourceRemoval(resources, undefined, { accountErasure: true });
                         return reviewed !== null;
                     });
                     if (!current || !reviewed) return null;

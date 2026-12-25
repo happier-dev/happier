@@ -18,6 +18,22 @@ const canceledHetzner = ManagedResourceDependencyV1Schema.parse({
 });
 if (!('provider' in canceledHetzner)) throw new Error('Expected the provider resource dependency fixture');
 
+const boundHetzner = {
+  managedId: 'bound-hetzner',
+  homeId: canceledHetzner.homeId,
+  custodianAccountId: canceledHetzner.custodianAccountId,
+  intentRevision: 2,
+  provider: canceledHetzner.provider,
+  allocation: 'bound',
+  resource: { contributionRef: canceledHetzner.provider, schemaVersion: 1, value: { serverId: '1001' } },
+} as const;
+const notFoundHetzner = ManagedResourceDependencyV1Schema.parse({
+  ...boundHetzner,
+  observation: { availability: 'absent', observedAt: 2 },
+  cleanup: { disposition: 'unavailable', reason: 'native_effect_unknown' },
+});
+const accountErasure = { accountErasure: true, confirmationRequired: true };
+
 function recordingModal(answer: boolean) {
   const calls: Array<{
     title: string;
@@ -40,6 +56,45 @@ function recordingModal(answer: boolean) {
 }
 
 describe('reviewManagedResourceRemoval', () => {
+  it.each([
+    { title: 'connection removal', options: undefined },
+    { title: 'account erasure', options: accountErasure },
+  ])('keeps a bound computer the provider cannot find in $title without a charges warning', async ({ options }) => {
+    const name = t('managedMachines.detail.kindFact', { provider: 'Hetzner', kind: 'VM' });
+    const line = `${name} · ${t('managedMachines.creation.absentUnderCurrentKey', { provider: 'Hetzner' })}`;
+    const { modal, calls } = recordingModal(true);
+    const dispositions = await reviewManagedResourceRemoval([notFoundHetzner], modal, options);
+    expect(calls[0]?.paragraphs).toEqual([
+      ...(options ? [t('managedCleanup.eraseReview')] : []),
+      line,
+      'serverId: 1001',
+    ]);
+    expect(dispositions).toMatchObject([{ managedId: boundHetzner.managedId, expectedAllocation: 'bound' }]);
+  });
+
+  it('keeps the usual charges warning and row wording for present and uncertain computers in a mixed review', async () => {
+    const name = t('managedMachines.detail.kindFact', { provider: 'Hetzner', kind: 'VM' });
+    const present = ManagedResourceDependencyV1Schema.parse({
+      ...boundHetzner, managedId: 'present', observation: { availability: 'present', observedAt: 2 },
+    });
+    const unavailable = ManagedResourceDependencyV1Schema.parse({
+      ...boundHetzner, managedId: 'unavailable', observation: { availability: 'unavailable', observedAt: 2 },
+    });
+    const mayExist = ManagedResourceDependencyV1Schema.parse({
+      ...canceledHetzner, managedId: 'may-exist', cleanup: undefined,
+    });
+    const { modal, calls } = recordingModal(true);
+    await reviewManagedResourceRemoval([notFoundHetzner, present, unavailable, mayExist], modal, accountErasure);
+    expect(calls[0]?.paragraphs).toEqual(expect.arrayContaining([
+      t('managedCleanup.eraseReview'),
+      t('managedCleanup.pendingDetail'),
+      `${name} · ${t('managedMachines.creation.absentUnderCurrentKey', { provider: 'Hetzner' })}`,
+      name,
+      `${name} · ${t('managedMachines.creation.observationUnavailableCause')}`,
+      `${t('managedMachines.creation.unknownCause', { name })} ${t('managedCleanup.checkAtProvider')}`,
+    ]));
+  });
+
   it('describes confirmed absence without a bound resource as nothing created', () => {
     const resource: ManagedResourceDependencyV1 = { managedId: 'rejected-create', homeId: 'home', custodianAccountId: 'owner',
       intentRevision: 1, provider: { pluginId: 'happier.machine.boat', localId: 'boat' }, allocation: 'confirmed-absent' };

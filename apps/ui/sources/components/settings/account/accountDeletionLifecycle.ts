@@ -4,7 +4,7 @@ import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AccountErasureManagedResourcesReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
-import { accountErasureReviewLead, reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
+import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
 import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
@@ -56,7 +56,7 @@ export async function completeAccountDeletion(params: Readonly<{
     };
     const reviewManagedResources = (resources: readonly ManagedResourceDependencyV1[]) => {
         const confirmationRequired = params.confirmManagedResourceRemoval !== false;
-        const review = () => reviewManagedResourceRemoval(resources, undefined, { confirmationRequired, lead: accountErasureReviewLead() });
+        const review = () => reviewManagedResourceRemoval(resources, undefined, { confirmationRequired, accountErasure: true });
         return confirmationRequired && params.askPerson ? params.askPerson(review) : review();
     };
     const attempt = async (deleteRemotely: boolean): Promise<AccountDeletionLifecycleResult> => {

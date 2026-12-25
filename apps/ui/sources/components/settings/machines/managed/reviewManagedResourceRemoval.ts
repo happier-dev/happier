@@ -39,9 +39,10 @@ function managedResourceFacts(resource: ManagedResourceDependencyV1): string[] {
 }
 
 /** The review's recovery facts in the lifecycle vocabulary the machine's own page uses; null when nothing more is known. */
-function managedResourceState(resource: ManagedResourceDependencyV1, name: string): ManagedLifecycleState | null {
+function managedResourceState(resource: ManagedResourceDependencyV1, name: string, provider?: string): ManagedLifecycleState | null {
     if (resource.allocation === 'confirmed-absent') return isManagedOpaquePresetResourceDependencyV1(resource)
         ? { kind: 'absent' } : managedConfirmedAbsenceState(resource);
+    if (resource.allocation === 'bound' && resource.observation?.availability === 'absent') return { kind: 'notFound', provider };
     if (resource.cleanup) return resource.cleanup.disposition !== 'pending' ? { kind: 'cleanupUnknown' }
         : { kind: resource.cleanup.reason === 'creation_canceled' ? 'creationCanceledCleanup' : 'deleting' };
     if (resource.allocation === 'may-exist') return { kind: 'mayExist', name };
@@ -57,27 +58,36 @@ function presetComputerName(resource: ManagedResourceDependencyV1, accountId: st
     return owner ? `${name ?? t('common.machine')} · ${owner}` : name;
 }
 
+function managedRemovalResourcePresentation(resource: ManagedResourceDependencyV1, accountId?: string): { text: string; notFound: boolean } {
+    const provider = managedResourceProvider(resource);
+    const name = provider?.name ?? presetComputerName(resource, accountId) ?? t('common.machine');
+    const state = managedResourceState(resource, name, provider?.provider);
+    if (state?.kind === 'notFound') {
+        return { text: `${name} · ${t('managedMachines.creation.absentUnderCurrentKey', { provider: state.provider })}`, notFound: true };
+    }
+    // A may-exist line already names the resource; it is not said twice.
+    if (state?.kind === 'mayExist') {
+        return { text: `${describeManagedLifecycleState(state).cause} ${t('managedCleanup.checkAtProvider')}`, notFound: false };
+    }
+    const presentation = state ? describeManagedLifecycleState(state) : null;
+    return { text: presentation ? `${name} · ${presentation.cause ?? presentation.line}` : name, notFound: false };
+}
+
 /** One line per resource: its name, then where it stands. `accountId` is the reviewing person's own Account. */
 export function describeManagedRemovalResource(resource: ManagedResourceDependencyV1, accountId?: string): string {
-    const name = managedResourceProvider(resource)?.name ?? presetComputerName(resource, accountId) ?? t('common.machine');
-    const state = managedResourceState(resource, name);
-    // A may-exist line already names the resource; it is not said twice.
-    if (state?.kind === 'mayExist') return `${describeManagedLifecycleState(state).cause} ${t('managedCleanup.checkAtProvider')}`;
-    // The review's lead already says provider charges may continue: a state's cause is enough here.
-    const presentation = state ? describeManagedLifecycleState(state) : null;
-    return presentation ? `${name} · ${presentation.cause ?? presentation.line}` : name;
+    return managedRemovalResourcePresentation(resource, accountId).text;
 }
 
 /** The lead when a whole Account is erased, by its person or by a Home administrator. */
-export function accountErasureReviewLead(): readonly string[] {
-    return [t('managedCleanup.eraseReview'), t('managedCleanup.pendingDetail')];
+function accountErasureReviewLead(showCharges: boolean): readonly string[] {
+    return showCharges ? [t('managedCleanup.eraseReview'), t('managedCleanup.pendingDetail')] : [t('managedCleanup.eraseReview')];
 }
 
 /** Native owners supply non-secret recovery facts and validate these exact expectations on retry. */
 export async function reviewManagedResourceRemoval(
     resources: readonly ManagedResourceDependencyV1[],
     modal: Pick<IModal, 'confirm'> = Modal,
-    options?: Readonly<{ confirmationRequired?: boolean; lead?: readonly string[]; accountId?: string }>,
+    options?: Readonly<{ confirmationRequired?: boolean; accountErasure?: boolean; accountId?: string }>,
 ): Promise<ManagedResourceDispositionV1[] | null> {
     const dispositions = resources.map((resource): ManagedResourceDispositionV1 => {
         const lifecycle = {
@@ -93,21 +103,26 @@ export async function reviewManagedResourceRemoval(
             ...(resource.recovery ? { expectedRecovery: resource.recovery } : {}),
         };
     });
-    const confirmed = options?.confirmationRequired === false || await modal.confirm(
+    if (options?.confirmationRequired === false) return dispositions;
+    const rows = resources.map(resource => {
+        const { text, notFound } = managedRemovalResourcePresentation(resource, options?.accountId);
+        const facts = managedResourceFacts(resource);
+        const consoleUrl = isManagedOpaquePresetResourceDependencyV1(resource) ? undefined : resource.recovery?.consoleUrl;
+        const link = consoleUrl ? { label: managedLifecycleActionLabel('openProvider', managedResourceProvider(resource)?.provider),
+            onPress: () => fireAndForget(openExternalUrl(consoleUrl), { tag: 'reviewManagedResourceRemoval.openConsole' }) } : undefined;
+        // The resource's line, then what tells it apart; its console link closes its own facts.
+        const lines = [text, ...(facts.length > 0 ? [facts.join('\n')] : [])];
+        return { notFound, paragraphs: lines.map((text, index) => ({ text, ...(link && index === lines.length - 1 ? { link } : {}) })) };
+    });
+    const showCharges = rows.length === 0 || rows.some(row => !row.notFound);
+    const lead = options?.accountErasure ? accountErasureReviewLead(showCharges) : showCharges ? [t('managedCleanup.removalReview')] : [];
+    const confirmed = await modal.confirm(
         t('managedCleanup.reviewTitle'),
         undefined,
         {
             messageParagraphs: [
-                ...(options?.lead ?? [t('managedCleanup.removalReview')]).map(text => ({ text })),
-                ...resources.flatMap(resource => {
-                    const facts = managedResourceFacts(resource);
-                    const consoleUrl = isManagedOpaquePresetResourceDependencyV1(resource) ? undefined : resource.recovery?.consoleUrl;
-                    const link = consoleUrl ? { label: managedLifecycleActionLabel('openProvider', managedResourceProvider(resource)?.provider),
-                        onPress: () => fireAndForget(openExternalUrl(consoleUrl), { tag: 'reviewManagedResourceRemoval.openConsole' }) } : undefined;
-                    // The resource's line, then what tells it apart; its console link closes its own facts.
-                    const lines = [describeManagedRemovalResource(resource, options?.accountId), ...(facts.length > 0 ? [facts.join('\n')] : [])];
-                    return lines.map((text, index) => ({ text, ...(link && index === lines.length - 1 ? { link } : {}) }));
-                }),
+                ...lead.map(text => ({ text })),
+                ...rows.flatMap(row => row.paragraphs),
             ],
             confirmText: t('managedCleanup.acceptManual'),
             cancelText: t('common.cancel'),
