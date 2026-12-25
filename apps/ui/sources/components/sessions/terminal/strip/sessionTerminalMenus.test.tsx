@@ -18,7 +18,7 @@ describe('terminal script menu', () => {
         expect(items.findIndex((item) => item.id === 'allScripts')).toBeGreaterThan(items.findIndex((item) => item.id === 'script:dev'));
         expect(items.find((item) => item.id === 'allScripts')?.disabled).not.toBe(true);
     });
-    it('names the folder of a script only when another script has the same name', () => {
+    it('names the folder of a script that is not in the own folder or shares its name', () => {
         const items = buildSessionTerminalNewMenuItems({
             folder: 'repo', machineName: null, agent: null, running: [], machines: [],
             scripts: [
@@ -30,7 +30,12 @@ describe('terminal script menu', () => {
         const subtitleOf = (id: string) => items.find((item) => item.id === `script:${id}`)?.subtitle;
         expect(subtitleOf('root-dev')).toContain('repo');
         expect(subtitleOf('web-dev')).toContain('apps/web');
-        expect(subtitleOf('web-lint')).not.toContain('apps/web');
+        expect(subtitleOf('web-lint')).toContain('apps/web');
+        // The own folder's script is running, so it is no longer offered. The other one still says where it runs.
+        const [other, own] = [{ id: 'web-dev', title: 'dev', command: 'npm run dev', folder: 'apps/web' }, { id: 'root-lint', title: 'lint', command: 'npm run lint', folder: 'repo' }];
+        const left = buildSessionTerminalNewMenuItems({ folder: 'repo', machineName: null, agent: null, running: [], machines: [], scripts: [other, own] }, () => null, () => null);
+        expect(left.find((item) => item.id === 'script:web-dev')?.subtitle).toContain('apps/web');
+        expect(left.find((item) => item.id === 'script:root-lint')?.subtitle).not.toContain('repo');
     });
     it('points Hide terminals where the pane goes, as the strip\'s own Hide does', () => {
         const glyphOf = (hideToward?: 'bottom' | 'end') => buildSessionTerminalPaneMenuItems({ showList: false, canJump: false, canOpenSettings: false,
