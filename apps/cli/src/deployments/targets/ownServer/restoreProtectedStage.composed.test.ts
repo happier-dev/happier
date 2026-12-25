@@ -43,9 +43,15 @@ describe('restore through the canonical native admission owner', () => {
                 return completed();
             }
             if (request.kind === 'integrity') return completed();
-            if (request.kind === 'service' && request.stdin !== undefined) return completed();
+            if (request.kind !== 'service') throw new Error('Unexpected native request');
+            if (request.stdin !== undefined) return completed();
             if (request.argv[0] === 'createdb') { names.add('restore_stage'); return completed(); }
             const sql = request.argv.at(-1) ?? '';
+            if (sql.startsWith('SELECT pg_catalog.json_build_object(')) {
+                return completed(JSON.stringify({ version: 160000, rights: [], roles: [], settings: [] }));
+            }
+            if (sql.startsWith('COMMENT ON DATABASE ')) return completed();
+            if (sql.startsWith('SELECT COALESCE(pg_catalog.json_agg(')) return completed('[]');
             if (sql.startsWith('SELECT current_user =')) return completed('t');
             if (sql.includes("extname = 'amcheck'")) return completed('f');
             if (sql.startsWith('SELECT')) return completed(JSON.stringify([...names]));
