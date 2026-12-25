@@ -1159,7 +1159,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const runMachineName = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineName);
     const runMachineHomeDir = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineHomeDir);
     const runMachineManaged = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', canManageMachine) === true;
-    const loadProblem = nameMissingAgentProblem(readProblem, { name: runMachineName ?? null, canManage: runMachineManaged });
+    // Home answers with the reason it stored for a Run that ended before anything was sealed: reading it again changes nothing.
+    const isStoredOutcome = readProblem !== null && summary !== null && cachedRow?.metadata === null
+        && isTerminalWorkflowRunState(summary.state) && summary.errorCode === readProblem.code;
+    const loadProblem = nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
+        ? { ...readProblem, repair: 'none' as const, repairLabel: null } : readProblem,
+    { name: runMachineName ?? null, canManage: runMachineManaged });
     const runMachineConfirmedUnmanaged = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineConfirmedUnmanaged);
     const runMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId,
         activelyViewed ? runMachineId : null, accountLifetime);

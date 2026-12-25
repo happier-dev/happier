@@ -2075,6 +2075,29 @@ describe('WorkflowRunScreen', () => {
         expect(screen.getTextContent()).toContain('machineAgents.blockNotInstalled');
     });
 
+    it.each([
+        ['the reason Home stored for a Run that ended before it started', null, false],
+        ['the same refusal of a Run whose content exists', { kind: 'unavailable', reason: 'content_unavailable' }, true],
+    ] as const)('shows why, and offers Retry only when it can help: %s', async (_case, metadata, retry) => {
+        const automationId = '66666666-6666-4666-8666-666666666666';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',
+            errorCode: 'target_unavailable', origin: { kind: 'automation', automationId } });
+        const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain',
+            correspondence: { automationId, runId: run.id }, detail: 'The computer could not be checked.',
+            failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+                diagnostic: { reason: 'machine_check_failed' } } }));
+        await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable',
+            rawDetails: { error: 'target_unavailable', preExecutionFailure: { automationId, envelope } } }),
+        wrap: element => {
+            detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {},
+                ...(metadata === null ? { runIdsWithoutContent: [run.id] } : {}) });
+            getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, metadata)]);
+            return element;
+        } });
+        await vi.waitFor(() => expect(readContentProps()?.errorLabel).toBe('workflows.problem.preExecution.machineCheckFailed'));
+        expect(readContentProps()?.onReload !== undefined).toBe(retry);
+    });
+
     it('keeps Back in the phone header when the Run no longer exists, even with no history to go back to', async () => {
         Object.assign(platformViewport, { width: 390, height: 844 });
         const screen = await renderRunScreen({
