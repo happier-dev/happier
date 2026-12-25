@@ -206,6 +206,8 @@ export type PendingQueueMaterializedMessage = {
     requestedAction: ReturnType<typeof normalizePendingRequestedActionV1>;
     providerAction: PendingProviderAction | null;
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null;
+    /** Home's own fact: this message was refused, and a person sent it again. */
+    sentAgainAfterRefusal?: true;
     deliveryState?: PendingMaterializationDeliveryState | null;
     deliveryStateMalformed?: boolean;
 };
@@ -725,6 +727,7 @@ function parseMaterializedMessage(value: unknown): PendingQueueMaterializedMessa
         inputAdmissionReceipt: parsedInputAdmissionReceipt.success
             ? parsedInputAdmissionReceipt.data
             : null,
+        ...(record.sentAgainAfterRefusal === true ? { sentAgainAfterRefusal: true as const } : {}),
         deliveryState: deliveryState.deliveryState,
         ...(deliveryState.malformed ? { deliveryStateMalformed: true } : {}),
     };

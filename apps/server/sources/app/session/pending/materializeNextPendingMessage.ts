@@ -45,6 +45,7 @@ import {
     readPendingSteerCustody,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
+    wasRefusedInputSentAgain,
     type PendingClaimForegroundState,
     type PendingProviderAction,
 } from "@/app/session/pending/selectPendingProviderInvocation";
@@ -122,7 +123,7 @@ type MaterializeNextPendingMessageOutcome =
         ok: true;
         didMaterialize: true;
         didWriteMessage: boolean;
-        message: { id: string | null; seq: number | null; localId: string; messageRole: SessionMessageRole | null; content: PrismaJson.SessionMessageContent; requestedAction: import("@happier-dev/protocol").PendingRequestedActionV1; providerAction: PendingProviderAction; inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null; createdAt: Date; updatedAt: Date };
+        message: { id: string | null; seq: number | null; localId: string; messageRole: SessionMessageRole | null; content: PrismaJson.SessionMessageContent; requestedAction: import("@happier-dev/protocol").PendingRequestedActionV1; providerAction: PendingProviderAction; inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null; sentAgainAfterRefusal?: true; createdAt: Date; updatedAt: Date };
         recipientCursorsMessage: RecipientCursor[];
         recipientCursorsPending: RecipientCursor[];
         pendingCount: number;
@@ -424,6 +425,7 @@ async function resolvePendingProviderRejoinInTx(params: {
             requestedAction: normalizePendingRequestedActionV1(row.requestedAction, 'stored'),
             providerAction: row.providerAction,
             inputAdmissionReceipt: readPendingInputAdmissionReceipt(row.inputAdmissionReceipt),
+            ...(wasRefusedInputSentAgain(row.requestedAction) ? { sentAgainAfterRefusal: true as const } : {}),
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
         },
@@ -1004,6 +1006,7 @@ async function materializePendingTargetInTx(
                         requestedAction,
                         providerAction,
                         inputAdmissionReceipt: readPendingInputAdmissionReceipt(nextPending.inputAdmissionReceipt),
+                        ...(wasRefusedInputSentAgain(nextPending.requestedAction) ? { sentAgainAfterRefusal: true as const } : {}),
                         createdAt: nextPending.createdAt,
                         updatedAt: nextPending.updatedAt,
                     },

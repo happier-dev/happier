@@ -65,6 +65,7 @@ import {
     updatePendingMessage as updatePendingMessageWithAuthentication,
     updatePendingRequestedAction as updatePendingRequestedActionWithAuthentication,
 } from "./pendingMessageService";
+import { serializePendingMaterializedMessage } from "./serializePendingMaterializedMessage";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
@@ -5210,6 +5211,32 @@ describe("pendingMessageService (shared sessions)", () => {
             deliveryState: null,
             deliveryBlockedReason: null,
         });
+    });
+
+    it.each([
+        { name: "a person sends a refused message again", refused: true, person: true, marked: true },
+        { name: "something else sends a refused message again", refused: true, person: false, marked: false },
+        { name: "a person sends a waiting message now", refused: false, person: true, marked: false },
+    ])("tells the computer whether $name", async ({ refused, person, marked }) => {
+        const owner = await createAccount("pending-sent-again");
+        const session = await createSession(owner.id);
+        const localId = `pending-sent-again-${randomUUID()}`;
+        const input = { actorUserId: owner.id, sessionId: session.id, localId };
+        await enqueuePendingMessage({ ...input, ciphertext: "unchanged" });
+        if (refused) await blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance" });
+        const press = (kind: "send_now" | "steer_now", byPerson: boolean) => updatePendingRequestedActionWithAuthentication({ ...input,
+            requestedAction: { v: 1, kind }, authentication: { ...authentication, ...(byPerson ? { verifiedPresentAccountCredential: true } : {}) } });
+        expect(await press("steer_now", person)).toMatchObject({ ok: true, requestedAction: { v: 1, kind: "steer_now" } });
+        // A second press before the computer takes it changes nothing about that.
+        expect(await press("send_now", person)).toMatchObject({ ok: true, requestedAction: { v: 1, kind: "send_now" } });
+        expect(await listPendingMessages(input)).toMatchObject({ pending: [{ requestedAction: { v: 1, kind: "send_now" } }] });
+        const claimed = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
+        if (!claimed.ok || !claimed.didMaterialize) throw new Error("Expected the message to be claimed");
+        expect(claimed.message).toMatchObject({ localId, content: { t: "encrypted", c: "unchanged" }, requestedAction: { v: 1, kind: "send_now" } });
+        expect(serializePendingMaterializedMessage(claimed.message).sentAgainAfterRefusal).toBe(marked ? true : undefined);
+        // Once the Agent takes it, it stands in the conversation like any other message.
+        expect(await resolveAcceptedPendingDelivery(input)).toMatchObject({ ok: true, didResolve: true });
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
     it("repairs an orphaned provider claim when the user explicitly retries the row", async () => {

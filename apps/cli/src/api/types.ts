@@ -559,6 +559,8 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   callerInputConstraints: mini.optional(CallerInputConstraintsV1Schema),
   /** Host transport overwrites authored values before parsing this delivery envelope. */
   actionRequestAttributionV1: mini.optional(ActionRequestAttributionV1Schema),
+  /** Home's own fact on a claimed message, set by the transport: refused before, and a person sent it again. */
+  sentAgainAfterRefusal: z.optional(z.literal(true)),
   role: z.literal('user'),
   content: z.looseObject({
     type: z.literal('text'),

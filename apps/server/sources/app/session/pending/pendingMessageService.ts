@@ -24,7 +24,7 @@ import { pendingPublicationResult, type PendingPublicationFields } from "./pendi
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { isUnavailablePendingProviderPredecessor } from './selectPendingProviderInvocation';
+import { isRefusedPendingInput, isUnavailablePendingProviderPredecessor, wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
@@ -363,9 +363,10 @@ function pendingRequestedActionReplacementData(
     requestedAction: PendingRequestedActionV1,
     updatedAt: Date,
     preserveRequestEqualityEvidence = false,
+    sentAgainAfterRefusal = false,
 ) {
     return {
-        requestedAction,
+        requestedAction: sentAgainAfterRefusal ? { ...requestedAction, sentAgainAfterRefusal: true } : requestedAction,
         ...(preserveRequestEqualityEvidence ? {} : { requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull }),
         providerAction: null,
         deliveryState: null,
@@ -3734,6 +3735,10 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
+                        // Only a person's own press counts, not one an Agent, a token or a computer makes.
+                        targetExecutionRunId === null && params.authentication.verifiedPresentAccountCredential === true
+                            && !askedWithLimitedAccess
+                            && (isRefusedPendingInput(existing) || canReplaceQueued && wasRefusedInputSentAgain(existing.requestedAction)),
                     ),
                 },
             })).count;

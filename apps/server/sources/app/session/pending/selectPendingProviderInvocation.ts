@@ -25,6 +25,18 @@ export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: st
         && row.providerAction === null;
 }
 
+/** Refused before the Agent took it: the mode, the Agent's setup or its Account didn't allow this message. */
+export function isRefusedPendingInput(row: Readonly<{ deliveryState: string | null; deliveryBlockedReason: string | null }>): boolean {
+    return row.deliveryState === 'blocked'
+        && (row.deliveryBlockedReason === 'provider_rejected_before_acceptance' || row.deliveryBlockedReason === 'runtime_config_blocked');
+}
+
+/** Stored beside the requested action: a person sent this refused message again, so it goes with the Session's current permission mode. */
+export function wasRefusedInputSentAgain(storedRequestedAction: unknown): boolean {
+    return typeof storedRequestedAction === 'object' && storedRequestedAction !== null
+        && 'sentAgainAfterRefusal' in storedRequestedAction && storedRequestedAction.sentAgainAfterRefusal === true;
+}
+
 /** The host refused this input for a Run before its Agent saw it: the refusal is final and stays visible. */
 function isRunInputRefusedBeforeDispatch(row: Readonly<{
     deliveryState: string | null; deliveryBlockedReason: string | null; deliveryFailure: unknown;

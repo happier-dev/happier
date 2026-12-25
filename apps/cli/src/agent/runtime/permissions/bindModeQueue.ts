@@ -40,7 +40,7 @@ import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewA
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
 import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
-import { resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
+import { readModeForRefusedInputSentAgain, resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
   PermissionModeQueuedPrompt,
   PermissionModeQueuedPromptMode,
@@ -274,8 +274,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         reason,
       });
     };
-    const storedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
+    const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
       receipt.success ? receipt.data : undefined);
+    const resendMode = readModeForRefusedInputSentAgain(message, receipt.success ? receipt.data : undefined, opts.getCurrentPermissionMode());
+    const storedAuthority = admittedAuthority && resendMode
+      ? { ...admittedAuthority, admittedPermissionCeiling: resendMode } : admittedAuthority;
     // Work this turn starts goes on under this ceiling, so it holds the sender's highest mode too.
     const senderCeiling = storedAuthority
       && resolveSenderPermissionMode(storedAuthority.admittedPermissionCeiling, receipt.success ? receipt.data : undefined);
@@ -283,7 +286,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ? narrowWorkAuthority(storedAuthority, senderCeiling) : storedAuthority;
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
-      messagePermissionModeRaw: message.meta?.permissionMode,
+      messagePermissionModeRaw: resendMode ?? message.meta?.permissionMode,
       callerInputConstraints: message.callerInputConstraints,
       ...(receipt.success ? { inputAdmissionReceipt: receipt.data } : {}),
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),

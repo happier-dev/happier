@@ -11,7 +11,7 @@ import {
     type SessionTranscriptWriteRejectionCode,
 } from "@/app/session/sessionTranscriptWrite";
 import type { Tx } from "@/storage/inTx";
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { readStoredSessionMessageDeliveryResolutionV1, type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -130,7 +130,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(params.requestEqualityEvidenceV1);
     const pendingRequestedAction = params.pendingRequestedAction === undefined
         ? undefined
-        : PendingRequestedActionV1Schema.safeParse(params.pendingRequestedAction);
+        : PendingRequestedActionV1StoredSchema.safeParse(params.pendingRequestedAction);
     if (
         inputAdmissionReceipt !== undefined && !inputAdmissionReceipt.success
         || requestEqualityEvidenceV1 !== undefined && !requestEqualityEvidenceV1.success

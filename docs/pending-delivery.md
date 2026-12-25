@@ -1231,6 +1231,13 @@ Send now/Steer now controls. The shared `session.pending.action.set` Action can
 also rearm that same original; it clears the previous provider action and block.
 Resuming the Session alone does none of these things.
 
+A person who sends a refused message again wants it in the mode the Session has now, also when the message
+named its own. Home notes that beside the row's requested action (`wasRefusedInputSentAgain`) and hands the
+computer `sentAgainAfterRefusal` with the claimed message; the sealed text and files don't change. The computer
+reads the mode in `readModeForRefusedInputSentAgain`. The message stays its writer's: a guest's runs in no more
+than the guest may use, whoever presses. A message that only waited keeps its mode, and so does one an Agent,
+a Workflow or a plugin wrote, or one that an Agent, a limited token or a computer sends again.
+
 Once admission has settled, the transcript holds the same bytes under the same
 `localId`, so the Home blocks a changed version of that row at its next claim.
 The App's Edit therefore withdraws such a row and puts its text, references and

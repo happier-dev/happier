@@ -535,6 +535,44 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       .toMatchObject({ permissionMode: 'yolo', causalPermissionAuthority: { admittedPermissionCeiling: 'yolo' } });
   });
 
+  it.each([
+    { name: "the owner's message in the mode chosen since", writer: 'owner', written: 'read-only', current: 'yolo', expected: 'yolo' },
+    { name: "the owner's message in a stricter mode chosen since", writer: 'owner', written: 'yolo', current: 'read-only', expected: 'read-only' },
+    { name: "a guest's message in no more than the guest may use", writer: 'sharedEditor', written: 'read-only', current: 'yolo', expected: 'safe-yolo' },
+    { name: "a limited guest's message in its own mode when the Session's is out of reach", writer: 'sharedEditor', granted: ['default'],
+      written: 'default', current: 'safe-yolo', expected: 'default' },
+    { name: "an Agent's message in its own mode", writer: 'owner', fromSession: true, written: 'read-only', current: 'yolo', expected: 'read-only' },
+    { name: 'a message that only waited in its own mode', writer: 'owner', waited: true, written: 'read-only', current: 'yolo', expected: 'read-only' },
+  ] as const)('sends $name when a person sends it again', async (row) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    const harness = createSessionHarness();
+    const rejected = vi.fn();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => row.current, setCurrentPermissionMode: () => {},
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: rejected } });
+    const callerInputConstraints = row.writer === 'owner' ? undefined
+      : { models: null, permissionModes: 'granted' in row ? [...row.granted] : [...NON_BYPASSING_SESSION_PERMISSION_MODES] };
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse('fromSession' in row ? { v: 1, issuer: 'authenticatedMachine' }
+      : { v: 1, issuer: 'authenticatedAccount', actorAccountId: row.writer, sessionRelationship: row.writer,
+        ...(callerInputConstraints ? { callerInputConstraints } : {}) });
+    const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+    const attachment = { id: 'report', name: 'report.txt', path: '.happier/uploads/messages/again/report.txt', sizeBytes: 42 };
+    // Admitted while the Session still ran in the mode the message names.
+    const meta = withSessionInputAuthorityV1({ permissionMode: row.written,
+      happier: { kind: 'attachments.v1', payload: { attachments: [attachment] } } }, settleSessionInputRequestV1({
+      request: 'fromSession' in row ? { ...request, producer: 'sessionAction' as const,
+        sourceSession: { sourceSessionId: 'helper', sourceTurnId: 'helper-turn', via: 'action' } } : request,
+      currentSessionPermissionCeiling: row.written, inputAdmissionReceipt }));
+    harness.emit({ role: 'user', content: { type: 'text', text: 'Look at this' }, localId: 'again', meta, inputAdmissionReceipt,
+      ...(callerInputConstraints ? { callerInputConstraints } : {}), ...('waited' in row ? {} : { sentAgainAfterRefusal: true }) } as UserMessage);
+    expect(rejected).not.toHaveBeenCalled();
+    const turn = await queue.waitForMessagesAndGetAsString();
+    expect(turn?.message.text).toContain('Look at this');
+    expect(turn?.message.attachments).toEqual([attachment]);
+    expect(turn?.mode).toMatchObject({ permissionMode: row.expected, causalPermissionAuthority: { admittedPermissionCeiling: row.expected } });
+  });
+
   it('still refuses a yolo message sent with a limited token of the owner', () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
     const harness = createSessionHarness();

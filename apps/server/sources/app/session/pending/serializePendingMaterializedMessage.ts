@@ -14,6 +14,7 @@ type MaterializedPendingMessage = Readonly<{
     providerAction?: PendingProviderAction;
     inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 | null;
     deliveryResolution?: SessionMessageDeliveryResolutionV1 | null;
+    sentAgainAfterRefusal?: true;
     createdAt: Date;
     updatedAt: Date;
 }>;
@@ -30,6 +31,7 @@ export function serializePendingMaterializedMessage(message: MaterializedPending
         ...(message.providerAction ? { providerAction: message.providerAction } : {}),
         ...projectSessionInputAdmissionReceipt(message.inputAdmissionReceipt, options),
         ...(message.deliveryResolution ? { deliveryResolution: message.deliveryResolution } : {}),
+        ...(message.sentAgainAfterRefusal ? { sentAgainAfterRefusal: true as const } : {}),
         createdAt: message.createdAt.getTime(),
         updatedAt: message.updatedAt.getTime(),
     };

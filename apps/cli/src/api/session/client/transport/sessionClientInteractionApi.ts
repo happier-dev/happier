@@ -909,7 +909,7 @@ export function createSessionClientInteractionApi(
             }))
             : materializedUserMessage
             ? (deps.deliverMaterializedUserMessageToAgentQueue?.(
-                materializedUserMessage,
+                { ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal },
                 materializedMessage?.providerAction ?? null,
                 materializedMessage?.requestedAction,
             ) ?? false)

@@ -1032,9 +1032,12 @@ describe('createSessionClientInteractionApi diagnostics', () => {
           updatedAt: 1_000,
           providerAction: 'send',
           deliveryState: { mode: 'provider', unresolved: true },
+          sentAgainAfterRefusal: true,
         },
     });
+    const deliverMaterializedUserMessageToAgentQueue = vi.fn(() => true);
     const api = createApi({
+      deliverMaterializedUserMessageToAgentQueue,
       getSocket: () => socket as never,
       getStoredContentCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
       getSessionSyncPendingInputServerContractResult: () => contractResult,
@@ -1051,6 +1054,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       localId: 'legacy-local',
       seq: 1810,
     });
+    expect(deliverMaterializedUserMessageToAgentQueue).toHaveBeenCalledWith(
+      expect.objectContaining({ localId: 'legacy-local', sentAgainAfterRefusal: true }), 'send', { v: 1, kind: 'enqueue' });
 
     expect(socketAckMock).toHaveBeenCalledWith('pending-materialize-next', expect.objectContaining({
       sid: 's1',
