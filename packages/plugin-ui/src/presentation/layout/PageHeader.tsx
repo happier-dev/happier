@@ -129,6 +129,11 @@ export type HappierPageHeaderProps = Readonly<{
    * ends that line, as a phone's navigation bar draws it, instead of standing on a row of its own under the title.
    */
   overflowOnly?: boolean;
+  /**
+   * The control of the page's top trailing corner (a phone's assistant launcher). It ends the actions; where those
+   * stack under the title and Back has its own line above it, it ends that line instead of wrapping under the actions.
+   */
+  corner?: ReactNode;
   /** How the default text owner copies a mono meta fact; without it the fact is plain mono text. */
   metaIdCopy?: HappierPageHeaderMetaIdCopy;
   /**
@@ -375,7 +380,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   }, []);
 
   const hasCount = props.countPending === true || (props.count !== undefined && formatHappierPageCount(props.count) !== null);
-  if (!showTitle && !props.description && !props.actions && !props.status && !props.details && !meta && !hasCount) return null;
+  if (!showTitle && !props.description && !props.actions && !props.corner && !props.status && !props.details && !meta && !hasCount) return null;
 
   const columnMaxWidthPx = props.columnMaxWidthPx ?? Number.POSITIVE_INFINITY;
   const frameWidthPx = props.initialFrameWidthPx ?? detailWidthPx;
@@ -417,7 +422,9 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const titleLineHeight = HAPPIER_PAGE_TEXT[titleRole].lineHeight;
   const backOnLine = Boolean(renderBack) && !centered && (backPlacement === 'above-title' || measuringOnLine);
   const actionsOnBackLine = props.overflowOnly === true && Boolean(props.actions) && backOnLine;
-  const actions = actionsOnBackLine ? undefined : props.actions;
+  const cornerOnBackLine = Boolean(props.corner) && backOnLine && (stackActions || actionsOnBackLine);
+  const actions = actionsOnBackLine ? undefined
+    : props.corner && !cornerOnBackLine ? <>{props.actions}{props.corner}</> : props.actions;
   const backLine = renderBack && backOnLine ? (
     <View
       testID={props.testID ? `${props.testID}-back-line` : undefined}
@@ -428,7 +435,9 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
     >
       {renderBack({})}
       {/* Everything that ends the line stands side by side on it, as in the title's actions row (D6-7). */}
-      {actionsOnBackLine ? <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 8 }}>{props.actions}</View> : null}
+      {actionsOnBackLine || cornerOnBackLine ? <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        {actionsOnBackLine ? props.actions : null}{cornerOnBackLine ? props.corner : null}
+      </View> : null}
     </View>
   ) : null;
   const gutterBack = renderBack && (backPlacement === 'gutter' || (measuring && !measuringOnLine)) ? (

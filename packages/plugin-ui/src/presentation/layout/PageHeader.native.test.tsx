@@ -51,6 +51,24 @@ it('keeps everything that ends the Back line side by side on it', () => {
   expect(slot.props.style.flexDirection).toBe('row');
 });
 
+// A Machine's page at 390: "Start session", "Free memory" and "⋯" filled the row under its name and the launcher
+// wrapped onto one of its own.
+it('stands the corner control on the Back line once the actions stack under the name', () => {
+  const header = (initialFrameWidthPx: number) => <HappierPageHeader testID="header" title="Studio" initialFrameWidthPx={initialFrameWidthPx}
+    columnMaxWidthPx={760} actionsLayout="hang" markSpan="title" leading={<View testID="mark" />} renderBack={() => <Pressable testID="back" />}
+    actions={<Pressable testID="start" />} corner={<View testID="launcher" />} />;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(header(390)); });
+  onTestFinished(() => { act(() => renderer.unmount()); });
+  const within = (testID: string) => renderer.root.findAllByType('View').find(node => node.props.testID === testID)!;
+  expect(within('header-back-line').findAllByProps({ testID: 'launcher' })).toHaveLength(1);
+  expect(within('header-actions-below').findAllByProps({ testID: 'launcher' })).toHaveLength(0);
+  // Beside the name there is room: it ends the actions as before.
+  act(() => renderer.update(header(1100)));
+  expect(renderer.root.findAllByProps({ testID: 'launcher' })).toHaveLength(1);
+  expect(within('header-title-row').findAllByProps({ testID: 'launcher' })).toHaveLength(1);
+});
+
 describe('page header action continuity', () => {
   it.each(['plain', 'leading identity', 'compact centered'] as const)('keeps an open control mounted while a %s header narrows and widens', presentation => {
     let mounts = 0;

@@ -353,11 +353,10 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         ? <SideChatTitleRowLauncherSlot testID={props.testID ? `${props.testID}-side-chat-reserve` : undefined}
             spacerWidthPx={Math.max(0, launcherReservePx - theme.space.s8)} />
         : null;
-    const ownActions = pageButtons || routeActions
+    const actions = pageButtons || routeActions
         ? <View style={stylesheet.actions}>{pageActions}{routeActions}{pageButtons}{trailingActions}{hideMain}</View>
         : hideMain ? <>{pageActions}{trailingActions}{hideMain}</>
         : trailingActions === null ? pageActions : <>{pageActions}{trailingActions}</>;
-    const actions = launcherReserve === null ? ownActions : ownActions != null ? <>{ownActions}{launcherReserve}</> : launcherReserve;
     const pageMenuHasNoContextControls = menu != null && pageActions == null && routeActions == null && hideMain == null
         && trailingActions === menu;
     // A header whose only control is "⋯" ends its own Back line with it on a narrow page, as the phone bar would (lab b6/390).
@@ -419,6 +418,7 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
             leading={props.leading}
             markSpan={props.markSpan}
             actions={actions ? <RoundButtonSizeScope size="normal">{actions}</RoundButtonSizeScope> : actions}
+            corner={launcherReserve}
             // The editor takes the title's column. The shared hanging layout moves controls below
             // once the remaining width cannot hold the title column.
             actionsLayout={actionsLayout}
