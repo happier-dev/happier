@@ -154,6 +154,14 @@ export async function bindManagedCreationScopeRetentionInTx(tx: Tx, row: StoredM
     if (admission.homeCreation?.pending) await settleManagedHomeCreationInTx(tx, row.id);
 }
 
+/** A Broker makes a computer for one Run. It has no other work, so it is not needed once the person stops that Run. */
+export async function hasOwnBrokerComputerInTx(tx: Tx, run: Readonly<{ id: string; managedCreationId: string | null }>): Promise<boolean> {
+    if (!run.managedCreationId) return false;
+    const row = await tx.managedMachine.findUnique({ where: { id: run.managedCreationId },
+        select: { admittedActionRequestId: true, admittedInput: true } });
+    return row?.admittedActionRequestId === run.id && readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined;
+}
+
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;

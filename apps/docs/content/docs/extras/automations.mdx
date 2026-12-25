@@ -313,7 +313,9 @@ are left, the Run fails before a computer is made. The computer can open only
 what this Run was given, never your Account key. A Before trigger you set for
 starting a Session isn't checked for the Agent steps on this computer, even if it
 would have stopped them. You can stop the computer under Managed
-Machines. It is deleted when its Run has ended. While the Run is still working, the Home
+Machines. It is deleted when its Run has ended, or as soon as you stop the Run. If the Run
+was still working, its cleanup steps run there first. What was only on that computer is
+deleted with it. While the Run is still working, the Home
 holds the next hours for it, for 24 hours after the scheduled time at most. If the hours are
 used up or the 24 hours are over, the computer is deleted, the Run ends and says why.
 

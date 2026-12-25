@@ -56,7 +56,7 @@ import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsR
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
 import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
 import { bindRestrictedStartToCredentials } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
-import { runInstalledRestrictedWorkflowFirstStart } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
+import { createInstalledRestrictedWorkflowFirstStartWorker } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import type { WorkflowSessionStartup } from '@/daemon/workflows/sessionStepExecutor';
 import { runObservedWorkflowSessionStartup } from '@/daemon/workflows/workflowSessionStartup';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
@@ -89,6 +89,7 @@ import { machineUpdateHandler, observeMachineAliveFromSocket } from '../../../..
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
+import { eventRouter } from '../../../../server/sources/app/events/eventRouter';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createBrokerTestDatabase } from '../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
@@ -157,7 +158,15 @@ it('ends the Run with the reason and deletes the computer when the Agent can\'t 
 
 it('skips the Run without a failure and deletes the computer when the trigger\'s own filter leaves it out', () => runOnBrokerComputer('status first', 'filtered'), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered'): Promise<void> {
+it('deletes the computer when the person stops a Run that is working', () => runOnBrokerComputer('status first', 'stopped'), 300_000);
+
+it('deletes the computer when the person stops a Run whose computer no longer answers', () => runOnBrokerComputer('status first', 'stopped while off'), 300_000);
+
+it('deletes the computer when the person stops a Run that was interrupted', () => runOnBrokerComputer('status first', 'interrupted'), 300_000);
+
+it('deletes the computer when the person stops an interrupted Run that has a cleanup step', () => runOnBrokerComputer('status first', 'interrupted with cleanup'), 300_000);
+
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'interrupted' | 'interrupted with cleanup'): Promise<void> {
   const agentInstalls = course !== 'no Agent';
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -192,8 +201,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const previousAdapter = axios.defaults.adapter;
   onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
   const homeDefaultsAnswers: number[] = [];
+  let computerAnswers = true;
   axios.defaults.adapter = async config => {
     const { pathname, search } = new URL(rawAxios.getUri(config));
+    if (!computerAnswers && !String(config.headers.Authorization).endsWith(personToken)) throw new rawAxios.AxiosError('offline', 'ECONNREFUSED', config);
     const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
       headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
       ...(config.data === undefined ? {} : { payload: String(config.data) }) });
@@ -310,7 +321,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
       inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
-        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } } } });
+        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }],
+        ...(course === 'interrupted with cleanup' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
+          execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) } } } });
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);
@@ -449,7 +462,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: ownAdmission } });
   } };
   const heartbeatRun = vi.fn(claims.heartbeatRun);
-  const working = runInstalledRestrictedWorkflowFirstStart({ serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
+  let settle!: (result: unknown) => void, computerFailed!: (error: unknown) => void;
+  const working = new Promise<unknown>((resolve, reject) => { settle = resolve; computerFailed = reject; });
+  working.catch(() => {});
+  const computer = createInstalledRestrictedWorkflowFirstStartWorker({ canStart: () => true, reportResult: settle, reportError: computerFailed, serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
     managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
     hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun, heartbeatRun, failRun: claims.failRun,
     coordinate: async (claim, start) => {
@@ -463,8 +479,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
         machineAdmissionTransport: (...request) => machineClient.enqueueSessionPendingByMachine(...request),
         machineActionDirectTargetTransport })(claim);
     } });
+  // A step whose Agent never ends its turn is still waited for.
+  onTestFinished(() => { void computer.stop(); });
+  const updates = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(({ payload, recipientFilter }) => {
+    if (recipientFilter?.type === 'machine-only' && recipientFilter.machineId === machineId) computer.handleServerUpdate(payload);
+  });
+  onTestFinished(() => updates.mockRestore());
+  await computer.catchUp();
 
-  if (course !== 'answers') {
+  if (course === 'no Agent' || course === 'filtered') {
     const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' } : { state: 'failed', errorCode: 'target_unavailable' };
     expect(await working).toMatchObject({ state: end.state, reason: end.errorCode, ...(agentInstalls ? {} : { agentInstallErrorCode: 'install_failed' }) });
     const ended = await readRun();
@@ -501,6 +524,22 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   expect(await settlePendingInputAdmission({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority, decision: { kind: 'admit',
     finalContent: SessionStoredMessageContentSchema.parse(waiting.content), validation: { reply: { mode: 'wait', workflow: invocation,
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } })).toMatchObject({ ok: true });
+  const stopAndExpectDeletion = async () => {
+    await personStorage.execute({ operation: 'cancel', runId, expectedRevision: (await readRun()).revision });
+    await vi.waitFor(async () => { expect(web.sandboxes.size, `${why()} ${JSON.stringify(await readRun())}`).toBe(0); }, { timeout: 45_000, interval: 100 });
+    // The hours that were held for it and not used are the person's again.
+    const lease = await vi.waitFor(async () => {
+      const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+      expect(held.status).toBe('settled');
+      return held;
+    }, { timeout: 20_000, interval: 100 });
+    expect(lease.settledCredits).toBeLessThan(lease.reservedCredits);
+    const { _sum } = await db.sandboxCreditEntry.aggregate({ where: { accountId, bucket: 'purchased' }, _sum: { credits: true } });
+    expect(_sum.credits).toBe(10_000 - lease.settledCredits);
+    // Nothing of the Run waits for a computer that is gone.
+    await vi.waitFor(async () => expect(await readRun()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }), { timeout: 20_000, interval: 100 });
+    expect(web.state.created).toBe(1);
+  };
   const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
   const envelope = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: accountId } });
   const cipher = createSessionDataKeyCipher((await openResourceDataKeyEnvelope({ credentials: person, purpose: 'session',
@@ -511,6 +550,32 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     startingInputId: localId!, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
   expect(await resolveAcceptedPendingDelivery({ actorUserId: accountId, sessionId, localId: localId!, publisherAuthority,
     acceptedDelivery: { t: 'encrypted', c: 'accepted' }, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
+  const openSteps = async () => await createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
+    resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
+      credentials: { token: personToken, encryption: person.encryption }, signal }) })
+    .execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+  if (course === 'stopped' || course === 'stopped while off') {
+    // Nobody reports the end of this turn: the Agent goes on, or its computer is gone.
+    computerAnswers = course === 'stopped';
+    await stopAndExpectDeletion();
+    return;
+  }
+  if (course === 'interrupted' || course === 'interrupted with cleanup') {
+    expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'fail', action: 'fail', observedAt: Date.now() + 1,
+      issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'FreeUsageLimitError', source: 'usage_limit', occurredAt: Date.now(),
+        sanitizedPreview: 'Usage limit reached' } } })).toMatchObject({ ok: true });
+    expect(await working).toMatchObject({ state: 'interrupted' });
+    expect(await readRun()).toMatchObject({ state: 'interrupted' });
+    await expectPersonTold('A workflow was interrupted', 'interrupted');
+    // The person reads why with their key. The Home's own row of the Run says only that the step failed.
+    expect(JSON.stringify(await openSteps())).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
+    // It waits for the person, so its computer stays.
+    expect(web.sandboxes.size).toBe(1);
+    await stopAndExpectDeletion();
+    // The person sees that the cleanup didn't run.
+    if (course !== 'interrupted') expect((await readRun()).errorCode).toBe('workflow_cleanup_machine_offline');
+    return;
+  }
   const { purpose: _purpose, ...answered } = invocation!;
   const answer = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
     c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
@@ -533,10 +598,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The task reached the Agent, and the person opens the task and the result with their own key only.
   const stored = SessionStoredMessageContentSchema.parse(waiting.content);
   expect(JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''))).toContain(task);
-  const opened = await createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
-    resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
-      credentials: { token: personToken, encryption: person.encryption }, signal }) })
-    .execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+  const opened = await openSteps();
   expect(JSON.stringify(opened)).toContain(answerText);
   // Neither database holds a readable word of it. The preset's id is in both, so the search does read them.
   const homeRows = readdirSync(home.baseDir).filter(name => name.startsWith(basename(home.dbPath)))

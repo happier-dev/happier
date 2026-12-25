@@ -198,15 +198,17 @@ type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[nu
 /**
  * A Broker makes a computer for one Run. The computers here are those whose Run has ended. They are finished when no Session on
  * them is still answering. A turn's end follows its messages on the same way to the Home, so once it is here they are too.
+ * A Run that the person stopped waits for nothing: the computer may not hear of it, and only its deletion settles that Run.
  */
 async function readBrokerComputersOfEndedRuns(rows: readonly HostedLifecycleRow[]): Promise<ReadonlyMap<string, 'answering' | 'finished'>> {
     const ended = new Map<string, 'answering' | 'finished'>();
     for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 1, fixedBindings: 20 })) {
-        const runs = new Set((await db.automationRun.findMany({ where: { id: { in: chunk.map(row => row.admittedActionRequestId) },
-            ...automationRunCustodyTerminalWhere() }, select: { id: true } })).map(run => run.id));
+        const runs = new Map((await db.automationRun.findMany({ where: { id: { in: chunk.map(row => row.admittedActionRequestId) },
+            OR: [automationRunCustodyTerminalWhere(), { state: 'cancelled' }] }, select: { id: true, state: true } })).map(run => [run.id, run.state]));
         for (const row of chunk) {
-            if (!runs.has(row.admittedActionRequestId)) continue;
-            ended.set(row.id, await db.session.findFirst({ where: { accountId: row.custodianAccountId,
+            const state = runs.get(row.admittedActionRequestId);
+            if (state === undefined) continue;
+            ended.set(row.id, state !== 'cancelled' && await db.session.findFirst({ where: { accountId: row.custodianAccountId,
                 latestTurnStatus: { in: ['in_progress', 'waiting'] }, runtimeMachineTarget: jsonPathEquals(['machineId'], row.enrolledMachineId!) },
                 select: { id: true } }) ? 'answering' : 'finished');
         }

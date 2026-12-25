@@ -57,7 +57,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
-import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
+import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, hasOwnBrokerComputerInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
@@ -4517,7 +4517,12 @@ export async function cancelWorkflowRunTx(
     const root = current.workflowInvocations[0];
     const machineId = current.assignments[0]?.machineId;
     const mayHaveCleanup = current.workflowHasCleanup === true && root !== undefined && !permanentTargetLoss;
-    const machine = mayHaveCleanup && machineId ? await tx.machine.findUnique({ where: { id: machineId },
+    const expiredClaim = !immediate && !permanentTargetLoss && isWorkerLeaseExpired(current.leaseExpiresAt, now);
+    const needsAnotherClaim = immediate || expiredClaim || current.state === "interrupted";
+    // The Home deletes the computer it had made for only this Run, whether that computer hears of the Stop or not.
+    const hasOwnComputer = !permanentTargetLoss && await hasOwnBrokerComputerInTx(tx, current);
+    // Such a computer finishes the cleanup of a Run it is working on, but takes no Run a second time.
+    const machine = mayHaveCleanup && machineId && !(hasOwnComputer && needsAnotherClaim) ? await tx.machine.findUnique({ where: { id: machineId },
         select: { active: true, lastActiveAt: true, installationId: true, revokedAt: true, replacedByMachineId: true } }) : null;
     const cleanupOnline = mayHaveCleanup && machine !== null && classifyMachineAvailabilityState(machine) === "available"
         && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });
@@ -4528,12 +4533,11 @@ export async function cancelWorkflowRunTx(
     if (cleanupOnline && root.lifecycle === "cancel_requested") {
         return { row: current, intent: "cancel_requested" as const };
     }
-    const expiredClaim = !immediate && !permanentTargetLoss && isWorkerLeaseExpired(current.leaseExpiresAt, now);
-    const requeueCleanup = cleanupOnline && (immediate || expiredClaim || current.state === "interrupted");
+    const requeueCleanup = cleanupOnline && needsAnotherClaim;
     // Offline Stop ends authored work immediately. Preserve any active physical
     // input custody for the same recovery path as ordinary expired Stop.
     const settlesCustody = !cleanupOnline && (immediate || permanentTargetLoss);
-    const settlesNow = settlesCustody || cleanupOffline || (!cleanupOnline && expiredClaim);
+    const settlesNow = settlesCustody || cleanupOffline || (!cleanupOnline && (expiredClaim || hasOwnComputer));
     const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
     const changed = await tx.automationRun.updateMany({
         where: {

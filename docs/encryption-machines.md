@@ -1352,8 +1352,9 @@ hours are used up or the longest time is reached, Home ends the Run with
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. Home deletes the computer once
 the Run it was made for has ended (a Run that waits for an answer hasn't) and no Session on
-it is still answering. A turn's end reaches Home behind that turn's messages, so
-they are there by then. What a stopped turn hadn't sent yet, and a usage report that failed to arrive, can't be
+it is still answering. When the person stops that Run, Home ends it at once and deletes the
+computer without waiting for its answer; only a cleanup step that can still run there comes first.
+A turn's end reaches Home behind that turn's messages, so they are there by then. What a stopped turn hadn't sent yet, and a usage report that failed to arrive, can't be
 known from Home. A Session that never reports its turn's end, or a failed delete, leaves
 the computer until the hold ends, because the next hour is held only while the Run goes on. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup
