@@ -158,7 +158,7 @@ function createExactUsageReplay(diagnostics: UsageDiagnostics, summedReplies: Re
         const identity = scopedUsageInferenceId(row);
         if (identity && summedReplies.has(usageSumReplyKey(identity))) {
             // A sum of the Agent's own history already counts this reply.
-            return { identity, fact: newFact(row), increment: emptyUsageMeasurements(row.cost.currency), first: false, increased: false };
+            return { identity, increment: emptyUsageMeasurements(row.cost.currency), first: false, increased: false };
         }
         const previousFact = identity ? observed.get(identity) : undefined;
         const fact = previousFact ?? newFact(row);
@@ -896,13 +896,13 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             ownIncrement = { ...observed, tokens };
             const { identity, fact, increment, increased, first } = replayExact(row);
             if (increased) exactFloor.add(increment);
-            const previousCompletion = fact.nativeCompletionEnd;
-            if (first) fact.firstObservedIndex = index;
-            if (path === 'native') {
+            const previousCompletion = fact?.nativeCompletionEnd;
+            if (fact && first) fact.firstObservedIndex = index;
+            if (fact && path === 'native') {
                 // A total read while a sum was still growing may already include its first replies.
                 fact.nativeCompletionEnd ??= checkpointsBefore(ordered, sums.get(row.id)?.fromMs ?? row.observedAt.getTime());
             }
-            if (increased || previousCompletion !== fact.nativeCompletionEnd) {
+            if (fact && (increased || previousCompletion !== fact.nativeCompletionEnd)) {
                 const firstIndex = fact.firstObservedIndex!;
                 const originalSource = threadUsageSource(ordered[firstIndex]!);
                 const credit = createUsageSeries();

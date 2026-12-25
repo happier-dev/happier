@@ -23,7 +23,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader, readRunnerUsageThreads } from "./readNativeUsageBatchRows";
-import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
+import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, isReplyInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
 import { usageRowRecordCount, USAGE_SUM_QUARTER_MS } from "./usageSum";
 import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
@@ -1222,7 +1222,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         const sumRecords = prepared.map(row => row && toNativeUsageSumRecord(row.data));
         let sums = await readNativeUsageSums(reader, sumRecords.filter(record => record !== null));
         // A linked conversation stays single, and so does one that its own Runner reported to this Home at the same time.
-        const summable = sumRecords.map((record, index) => record && !nativeUsageLinkCandidate(keyed[index]!.event)
+        // Only a reply that a sum already lists goes back into it.
+        const summed = new Set(sumRecords.filter(record => record && isReplyInNativeUsageSums(sums, record)));
+        const summable = sumRecords.map((record, index) => record && (summed.has(record) || !nativeUsageLinkCandidate(keyed[index]!.event))
             && !isInNativeUsageSums(sums, record) ? record : null);
         let fromMs = Infinity;
         let toMs = -Infinity;
@@ -1238,7 +1240,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             Math.floor(fromMs / USAGE_SUM_QUARTER_MS) * USAGE_SUM_QUARTER_MS - RUNNER_REPORT_MARGIN_MS, toMs + RUNNER_REPORT_MARGIN_MS);
         const joinsSum = (index: number) => {
             const record = index < sumFallbackUntil ? null : summable[index];
-            return record && !runnerThreads.has(record.thread) ? record : null;
+            return record && (summed.has(record) || !runnerThreads.has(record.thread)) ? record : null;
         };
         /** Settle many rows in one savepoint. False means an SQL error: the caller then settles them one by one. */
         const settleTogether = async (write: (writeTx: Tx) => Promise<void>): Promise<boolean> => {

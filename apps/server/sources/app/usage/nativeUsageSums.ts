@@ -68,9 +68,12 @@ export function toNativeUsageSumRecord(data: SumData): NativeUsageSumRecord | nu
     if (!key || !thread || !isTotal && (data.scope !== 'turn_delta' || data.isCumulative)
         || status !== 'available' && status !== 'partial'
         || data.contextUsedTokens != null || data.contextWindowTokens != null || data.turnId != null) return null;
-    const measured = measure(data);
+    const { accountingSubject, ...metadata } = data.metadata as SumMetadata;
+    const { linkedSessionId: _linkedSessionId, ...subject } = accountingSubject ?? {};
+    // A sum belongs to no Session, also when the reply it lists is now known to be from one.
+    const measured = measure({ ...data, sessionId: null, metadata: accountingSubject ? { ...metadata, accountingSubject: subject } : metadata });
     // Each source keeps its own sums: a second one with the same conversations stays whole when the first is deleted.
-    const source = (data.metadata as SumMetadata).accountingSubject?.sourceRootKey;
+    const source = accountingSubject?.sourceRootKey;
     const quarter = Math.floor(measured.atMs / USAGE_SUM_QUARTER_MS);
     const quarterKeys = [quarter, quarter - 1, quarter + 1]
         .map(start => `${USAGE_SUM_KEY_PREFIX}${hash([data.accountId, thread, data.source, source, start])}`);

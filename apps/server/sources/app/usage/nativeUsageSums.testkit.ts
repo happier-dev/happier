@@ -5,6 +5,7 @@ import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventR
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { readNativeUsageImportCoverage } from './query/readNativeUsageImportCoverage';
+import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
 import { queryUsageAnalytics } from './usageQueryService';
 import { USAGE_MODEL_PRICE_CACHE_KEY } from './usageModelPriceCatalog';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
@@ -277,6 +278,62 @@ export function registerNativeUsageSumTests(): void {
             expect(summed).toMatchObject({ eventCount: 3, tokens: { total: 700 } });
             expect(comparable(summed)).toEqual(comparable(await play(asSingles)));
         });
+
+        // A single row from the log, a sum that lists the same reply and a report of the Runner stand together.
+        it.each([['without', undefined], ['with', 7]] as const)('counts a reply once when an old single row %s a sequence mark stands beside its sum and its Runner', async (_name, sequence) => {
+            const { accountId, machineId } = owner;
+            const session = await createSession(accountId);
+            const [first, second] = [0, 1].map(index => observe(machineId, 'claude',
+                { conversation: 'beside', key: `reply-${index}`, at: START + index * MINUTE, total: 100 }));
+            await send(accountId, asSingles([first!]));
+            const [single] = await readRows(accountId);
+            await db.usageEvent.update({ where: { id: single!.id }, data: { idempotencyKey: `older:${single!.id}`,
+                metadata: { ...single!.metadata as object, ...(sequence === undefined ? {} : { nativeCoverageSequence: sequence }) } } });
+            await send(accountId, [first!, second!]);
+            await reportFromSession(accountId, session.id, first!);
+            expect(await readRows(accountId)).toHaveLength(3);
+            // Two people share one running read, another reads by itself.
+            const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
+            const start = () => startUsageAnalyticsBatch(accountId, { queries: [query], includeContributions: false }, [query], () => false).result;
+            const answers = await Promise.all([start(), start()]);
+            for (const { results } of answers) expect(results).toMatchObject([{ value: { totals: { eventCount: 2, tokens: { total: 200 } } } }]);
+            expect((await readPage(accountId)).totals).toMatchObject({ eventCount: 2, tokens: { total: 200 } });
+        });
+
+        it('keeps a single row that is already stored instead of adding its reply to a sum', async () => {
+            const [first, second] = [0, 1].map(index => observe(owner.machineId, 'claude',
+                { conversation: 'kept', key: `reply-${index}`, at: START + index * MINUTE, total: 100 }));
+            await send(owner.accountId, asSingles([first!]));
+            await send(owner.accountId, [first!, second!]);
+            expect((await readRows(owner.accountId)).map(row => row.totalTokens)).toEqual([100, 100]);
+            expect((await readPage(owner.accountId)).totals).toMatchObject({ eventCount: 2, tokens: { total: 200 } });
+        });
+
+        it.each([['its Runner reported', (event: NativeEvent) => event], ['Happier knows its Session', (event: NativeEvent) => asSingles([event])[0]!]] as const)(
+            'takes the final numbers of a reply that a sum holds after %s', async (_name, sendAs) => {
+                const { accountId, machineId } = owner;
+                const session = await createSession(accountId);
+                const reply = (key: string, minute: number, total: number) => observe(machineId, 'claude',
+                    { conversation: 'growing', key, at: START + minute * MINUTE, total });
+                await send(accountId, [reply('a', 1, 100), reply('b', 2, 120)]);
+                await reportFromSession(accountId, session.id, reply('a', 1, 100));
+                await send(accountId, [sendAs(reply('b', 2, 150))]);
+                expect((await readPage(accountId)).totals).toMatchObject({ eventCount: 2, tokens: { total: 250 } });
+                expect(await readRows(accountId)).toHaveLength(2);
+            });
+
+        it.each([['in the same quarter', [2, 2, 2]], ['in the next quarter', [14, 16, 17]]] as const)(
+            'keeps a sum of one reply that goes on growing %s after its Session is known', async (_name, minutes) => {
+                const { accountId, machineId } = owner;
+                const externalIdentityTag = `direct:v1:${'1'.repeat(64)}`;
+                const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', externalIdentityTag } });
+                const [first, ...later] = [120, 150, 180].map((total, index) => observe(machineId, 'claude',
+                    { conversation: 'growing', key: 'only', at: START + minutes[index]! * MINUTE, total }));
+                await send(accountId, [first!]);
+                for (const event of later) await send(accountId, [{ ...event, nativeSessionLink: { sessionId: session.id, externalIdentityTag } as NativeEvent['nativeSessionLink'] }]);
+                expect(await readRows(accountId)).toMatchObject([{ sessionId: null, totalTokens: 180 }]);
+                expect((await readPage(accountId)).totals).toMatchObject({ eventCount: 1, tokens: { total: 180 } });
+            });
 
         it('follows a changed price list', async () => {
             const events = claudeHistory(owner.machineId);
