@@ -1330,6 +1330,11 @@ describe('local service preview routes', () => {
             grants: [{ accountId: 'guest_1', accessLevel: 'view', account: account('guest_1'), principalKind: 'account' as const,
                 teamId: null, teamGroupId: null, team: null, teamGroup: null }] });
         sessionFindUnique.mockResolvedValue({ ...sharedSession, accountId: 'guest_1', grants: [] });
+        // The Machine and its endpoint are its owner's, never the guest's.
+        machineFindFirst.mockImplementation(async (query: unknown) => (query as { where: { accountId: string } }).where.accountId === 'user_1'
+            ? { id: 'machine_1', revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) },
+                localServicePreviewNativeAccess: { protocolVersions: [1] } } } : null);
         const resource = { ...preview, inventoryEntryId: 'inventory_1' };
         const serviceTarget = { kind: 'inventory_entry' as const, inventoryEntryId: resource.inventoryEntryId,
             machineId: preview.machineId, sessionId: preview.sessionId! };
@@ -1349,7 +1354,8 @@ describe('local service preview routes', () => {
             const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier-preview.test',
-                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
+                HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
             const runtimes = createLocalServiceRouteRuntimes(env);
             const app = createFakeRouteApp();
             registerLocalServiceRoutes(app as never, { env, runtimes });
@@ -1375,10 +1381,43 @@ describe('local service preview routes', () => {
             // Requests reach the listener over the connection of the Machine's owner.
             expect(runtimes.preview.resolvePreviewContext(resource.previewId)).toMatchObject({ accountId: 'guest_1', custodianAccountId: 'user_1' });
 
+            // Their App may also reach the Machine directly, without a relay.
+            expect(allowed.send.mock.calls[0]?.[0]).toMatchObject({ nativeDirect: {} });
+            const openDirectly = async (userId: string) => {
+                const reply = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId, authAuthority: 'present_user',
+                    params: { previewId: resource.previewId }, body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) },
+                        ephemeralPublicKeyBase64Url: 'c'.repeat(43) } }, reply);
+                return reply;
+            };
+            for (const userId of ['user_1', 'someone_else']) expect((await openDirectly(userId)).statusCode, userId).toBe(403);
+            const opened = await openDirectly('guest_1');
+            expect(opened.statusCode, JSON.stringify(opened.send.mock.calls[0]?.[0])).toBe(200);
+            const { grant, target: endpoint } = LocalServicePreviewNativeDirectAccessV1Schema.parse(opened.send.mock.calls[0]?.[0]);
+            expect(endpoint.endpointId).toBe('b'.repeat(64));
+            // The Machine admits only grants that name its owner, and claims this one with its own sign-in.
+            expect(grant.payload.accountId).toBe('user_1');
+            const { scope } = grant.payload;
+            if (scope.kind !== 'tcp_tunnel' || !scope.preview) throw new Error('Expected a preview grant');
+            const claimed = { body: { ...scope.preview, grantId: grant.payload.grantId }, params: { previewId: resource.previewId }, authAuthority: 'present_user' };
+            const claim = async (userId: string) => {
+                const streamEnded = vi.fn();
+                const reply = Object.assign(createReplyStub(), { hijack() {}, raw: Object.assign(new EventEmitter(), { writeHead() {}, write: () => true, end: streamEnded }) });
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/native-registration')({ ...claimed, userId }, reply);
+                return { reply, streamEnded };
+            };
+            expect((await claim('someone_else')).reply.statusCode).toBe(403);
+            const { reply: claimReply, streamEnded } = await claim('user_1');
+            expect(claimReply.send.mock.calls).toEqual([]);
+            expect(streamEnded).not.toHaveBeenCalled();
+
             const loseAccess = () => eventRouter.receiveMachineAccessLoss({ accountId: 'guest_1', machineId: preview.machineId });
             loseAccess();
             expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
             expect((await viewAccess()).statusCode).toBe(404);
+            // The page that is open ends, and no new one opens.
+            expect(streamEnded).toHaveBeenCalledOnce();
+            expect((await openDirectly('guest_1')).statusCode).toBe(404);
             // Access withdrawn while the Machine is still answering registers nothing either.
             answered = loseAccess;
             expect((await register('guest_1')).statusCode).not.toBe(201);

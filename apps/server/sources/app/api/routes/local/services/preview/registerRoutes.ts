@@ -89,6 +89,8 @@ export type RegisterLocalServicePreviewRoutesOptions = Readonly<{
     openTunnel?: OpenLocalServicePreviewTunnel;
     observability?: PeerMediationObservabilityEmitter;
     resolvePreviewAccountId?: (previewId: string) => string | null | undefined;
+    /** Whose Machine it runs on, as its registration was admitted. */
+    resolvePreviewCustodianAccountId?: (previewId: string) => string | null | undefined;
     /** The upgrade request being served, so the decision reads that request's Home configuration. */
     featureEnabled?: (request: object) => boolean | Promise<boolean>;
     proxyHttp?: (input: Parameters<typeof proxyLocalServicePreviewHttpRequest>[0]) => Promise<ProxyLocalServicePreviewHttpRequestResult>;
@@ -685,16 +687,17 @@ async function handleRegisterPreviewRequest(
             return;
         }
 
+        const custodianAccountId = (serviceAdmission ?? inventoryAdmission)?.custodianAccountId;
         const previous = options.resolvePreview(parsedResource.data.previewId);
         const accountId = serviceAdmission && parsedResource.data.owner.kind === 'user' ? parsedResource.data.owner.id : userId;
         const result = options.registerPreview({
             resource: parsedResource.data,
             accountId,
-            custodianAccountId: (serviceAdmission ?? inventoryAdmission)?.custodianAccountId,
+            custodianAccountId,
             ...(serviceAdmission ? { viewerAccountId: userId } : {}),
             machineAccessSignal: mintAccess?.signal,
             nativeDirectSupported: options.resolveNativeDirectTarget
-                ? Boolean(await options.resolveNativeDirectTarget({ accountId: serviceAdmission?.custodianAccountId ?? userId, machineId: parsedResource.data.machineId })) : false,
+                ? Boolean(await options.resolveNativeDirectTarget({ accountId: custodianAccountId ?? userId, machineId: parsedResource.data.machineId })) : false,
         });
         if (!result.ok) {
             sendMintRefusal(reply, result.reasonCode, 'registration');
@@ -838,7 +841,8 @@ export function registerLocalServicePreviewRoutes(
             }
             if (!accountId || !options.resolveNativeDirectTarget || !options.mintNativeDirectAccess
                 || options.nativeDirectEnabled && !await options.nativeDirectEnabled(request)) { sendError(reply, 503, 'preview_transport_unavailable', 'native_preview_unavailable'); return rawReply; }
-            const target = await options.resolveNativeDirectTarget({ accountId: serviceAdmission?.custodianAccountId ?? accountId, machineId: resource.machineId });
+            const target = await options.resolveNativeDirectTarget({
+                accountId: serviceAdmission?.custodianAccountId ?? options.resolvePreviewCustodianAccountId?.(previewId) ?? accountId, machineId: resource.machineId });
             if (!target) { sendError(reply, 503, 'preview_transport_unavailable', 'machine_iroh_endpoint_unavailable'); return rawReply; }
             // Revoke/replacement during the asynchronous target read cannot mint old authority.
             if (options.resolvePreview(previewId) !== resource) { sendError(reply, 404, 'preview_not_found', 'preview_not_found'); return rawReply; }
@@ -860,7 +864,9 @@ export function registerLocalServicePreviewRoutes(
         if (!previewId || !parsed.success || parsed.data.previewId !== previewId) { sendError(reply, 400, 'invalid_preview_request', 'preview_registration_mismatch'); return rawReply; }
         const resource = options.resolvePreview(previewId);
         if (!resource) { sendError(reply, 404, 'preview_not_found', 'preview_not_found'); return rawReply; }
-        if (!await isPreviewLifecycleAuthorized(request, options, resource, 'register')) { sendError(reply, 403, 'preview_access_denied', 'session_not_authorized'); return rawReply; }
+        // The Machine claims a grant for a guest's own program with its owner's sign-in; the guest was admitted when it was minted.
+        const machineOwnerId = resource.inventoryEntryId ? options.resolvePreviewCustodianAccountId?.(previewId) : null;
+        if (!(machineOwnerId && machineOwnerId === request.userId) && !await isPreviewLifecycleAuthorized(request, options, resource, 'register')) { sendError(reply, 403, 'preview_access_denied', 'session_not_authorized'); return rawReply; }
         const { grantId, ...binding } = parsed.data;
         const lease = options.openNativeRegistration?.(binding, grantId);
         if (!lease?.ok) { sendError(reply, 404, 'preview_not_found', lease?.reasonCode ?? 'preview_registration_unavailable'); return rawReply; }

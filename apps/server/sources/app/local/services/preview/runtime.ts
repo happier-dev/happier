@@ -523,8 +523,8 @@ export function createLocalServicePreviewRuntime(
             const resource = entry.resource;
             const { previewId, machineId, target } = resource;
             const minted = mintDirectRouteGrantV2({
-                // The computer admits its own registrar; a Session's viewer is known to this Home only.
-                accountId: (resource.serviceTarget ? input.actorAccountId : undefined) ?? entry.accountId, machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
+                // The computer admits its owner; a guest or a Session's viewer is known to this Home only.
+                accountId: (resource.serviceTarget ? input.actorAccountId : undefined) ?? entry.custodianAccountId, machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
                 endpointFingerprint: input.target.endpointId, nowMs: nowMs(), ttlMs: null, serverGateEnabled: true,
                 signingKey: { keyId: signing.keyId, secretKey: signing.secretKey, expiresAt: signing.capability.expiresAt },
                 ephemeralPublicKeyBase64Url: input.request.ephemeralPublicKeyBase64Url,

@@ -286,6 +286,7 @@ export function registerLocalServiceRoutes(
         openTunnel,
         observability: routeApp.peerMediationObservability,
         resolvePreviewAccountId: (previewId) => runtimes.preview.resolvePreviewContext(previewId)?.accountId ?? null,
+        resolvePreviewCustodianAccountId: (previewId) => runtimes.preview.resolvePreviewContext(previewId)?.custodianAccountId ?? null,
         featureEnabled: (request) => isServerFeatureEnabledForHome("localServices.preview", { env, request }),
     };
     // The aggregate owns the single shared host plane below; this registration
