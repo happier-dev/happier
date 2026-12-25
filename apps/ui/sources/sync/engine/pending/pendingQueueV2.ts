@@ -2446,6 +2446,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             text: coerced.text,
             displayText: coerced.displayText,
             rawRecord: coerced.rawRecord,
+            pendingSentWithLimitedAccess: r.sentWithLimitedAccess,
             discardedAt: r.discardedAt ?? r.updatedAt,
             discardedReason: coerceDiscardReason(r.discardedReason),
             ...(r.failure ? { pendingFailure: r.failure } : {}),

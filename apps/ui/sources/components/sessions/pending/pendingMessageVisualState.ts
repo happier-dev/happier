@@ -1,4 +1,4 @@
-import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
@@ -689,11 +689,12 @@ export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: 
 
 /**
  * How Edit works for a message. Once the Session's computer has taken a message in, the transcript holds it and the Home
- * doesn't deliver a changed version, also after the agent refused it. Edit then takes the text back to the composer, to be
+ * doesn't deliver a changed version, also after the agent refused it. A message under "Not sent" is no longer delivered
+ * either. Edit then takes the text back to the composer, to be
  * sent as a new message in the mode chosen there: only its writer can do that, and the composer has no way to a helper Run.
  */
-export function resolvePendingMessageEditMode(message: PendingMessage, viewer: ServerAccountScope | null): 'edit' | 'withdraw' | null {
-    const takenIn = message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+export function resolvePendingMessageEditMode(message: PendingMessage | DiscardedPendingMessage, viewer: ServerAccountScope | null): 'edit' | 'withdraw' | null {
+    const takenIn = 'discardedAt' in message || message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         || readSessionInputAuthority(message.rawRecord?.meta, 'stored') !== null;
     if (!takenIn) return 'edit';
     const author = message.accountActor;

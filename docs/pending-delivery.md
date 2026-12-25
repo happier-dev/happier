@@ -1224,7 +1224,8 @@ plugin attachments below the composer's draft; the person sends them as a new
 message in the mode chosen there. A row with uploaded files, pictures or review
 comments stays where it is, with a notice, because the composer can't take those
 back. The earlier text stays in the transcript, as after
-Remove. Only the message's writer gets this Edit. The Home marks a row with
+Remove. A discarded row under "Not sent" gets the same Edit. Only the message's
+writer gets it. The Home marks a row with
 `sentWithLimitedAccess` when an Embed's visitor or a limited token sent it
 through the owner's Account, because `accountActor` then names the owner.
 

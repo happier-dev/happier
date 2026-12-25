@@ -1195,12 +1195,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
         const text = getPendingText(message, accountActorViewerScope).trim();
-        const { isHostInput: isHostFollowInput, followInput } = resolvePendingMessageContentPresentation(message);
+        const { isHostInput: isHostFollowInput, followInput, returnedAnswer } = resolvePendingMessageContentPresentation(message);
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
         const menuAnchor = menuPressAnchor?.menuKey === menuKey ? menuPressAnchor.anchor : undefined;
         const isArchivedUncertainty = message.discardedReason === 'dismissed_uncertain'
             || message.discardedReason === 'resent_as_new';
+        const canEdit = !isArchivedUncertainty && !isHostFollowInput && !followInput && !returnedAnswer
+            && message.pendingDecryption?.kind !== 'loading' && !message.pendingDecryptFailure
+            && resolvePendingMessageEditMode(message, accountActorViewerScope) !== null;
         // Under a "Not sent" title, a cause the Session's transcript already says is not repeated on the row.
         const causeSaidBySession = all.every(isRetainedSendFailure)
             && admissionFailure !== null && session?.lastRuntimeIssue?.code === message.discardedReason;
@@ -1214,6 +1217,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             } as const] : []),
             ...(!isArchivedUncertainty ? [
                 { id: 'requeue', title: t('session.pendingMessages.actions.requeue'), icon: <Icon name="arrow-elbow-up-left" size={16} color={theme.colors.text.secondary} /> },
+                ...(canEdit ? [{ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: <Icon name="pencil" size={16} color={theme.colors.text.secondary} /> }] : []),
                 // Remove stays last, as on a queued row.
                 { id: 'remove', title: t('common.remove'), icon: <Icon name="trash" size={16} color={theme.colors.text.secondary} /> },
             ] : []),
@@ -1234,6 +1238,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     setOpenMenuKey(null);
                     if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
                     if (itemId === 'requeue') await handleRequeueDiscarded(message.id);
+                    if (itemId === 'edit') await handleEdit(message);
                     if (itemId === 'remove') await handleRemoveDiscarded(message.id, selection?.primaryModifier);
                 }}
                 popoverAnchor={menuAnchor}
@@ -1344,6 +1349,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                             icon="arrow-elbow-up-left"
                                             onPress={() => handleRequeueDiscarded(message.id)}
                                         />
+                                        {canEdit ? (
+                                            <IconAction
+                                                testID={`pendingMessages.discarded.edit:${message.id}`}
+                                                accessibilityLabel={t('session.pendingMessages.actions.edit')}
+                                                icon="pencil"
+                                                onPress={() => handleEdit(message)}
+                                            />
+                                        ) : null}
                                         <IconAction
                                             testID={`pendingMessages.discarded.remove:${message.id}`}
                                             accessibilityLabel={t('common.remove')}
@@ -1367,6 +1380,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         props.workspacePath,
         collapsedLines,
         hoveredMessageId,
+        handleEdit,
         handleRequeueDiscarded,
         handleRemoveDiscarded,
         isWeb,

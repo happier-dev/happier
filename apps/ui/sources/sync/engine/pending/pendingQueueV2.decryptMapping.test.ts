@@ -137,11 +137,12 @@ describe('pendingQueueV2 decrypt mapping', () => {
         const encryption = await createPendingQueueEncryption({ sessionId });
         const content = { t: 'encrypted', c: await encryptRawRecordForPending({ encryption, sessionId,
             rawRecord: { role: 'user', content: { type: 'text', text: 'from a visitor' } } }) };
-        for (const sentWithLimitedAccess of [true, undefined]) {
+        for (const [list, sentWithLimitedAccess] of [['messages', true], ['messages', undefined], ['discarded', true], ['discarded', undefined]] as const) {
             await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => Response.json({ pending: [{
-                localId: 'visitor', messageRole: 'user', content, status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
+                localId: 'visitor', messageRole: 'user', content, position: 0, createdAt: 1, updatedAt: 1,
+                ...(list === 'messages' ? { status: 'queued' } : { status: 'discarded', discardedReason: 'resume_failed', discardedAt: 1 }),
                 sentWithLimitedAccess }] }) });
-            expect(storage.getState().sessionPending[sessionId]?.messages[0]?.pendingSentWithLimitedAccess).toBe(sentWithLimitedAccess);
+            expect(storage.getState().sessionPending[sessionId]?.[list][0]?.pendingSentWithLimitedAccess, list).toBe(sentWithLimitedAccess);
         }
     });
 

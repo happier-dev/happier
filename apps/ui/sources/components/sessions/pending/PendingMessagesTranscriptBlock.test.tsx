@@ -3128,6 +3128,35 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(onEditPendingMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'refused', message, mode }));
     });
 
+    it.each([
+        ['their own message', {}, true],
+        ['a message an Embed visitor or a limited token sent', { pendingSentWithLimitedAccess: true }, false],
+        ["another person's message", { author: 'other-account' }, false],
+        ['a message without a known writer', { author: null }, false],
+        ['a message that was already sent as a new one', { discardedReason: 'resent_as_new' }, false],
+        ["an answer to another Session's question", { returnedAnswer: true }, false],
+        ['a message this device cannot open', { pendingDecryptFailure: { kind: 'decrypt_failed' } }, false],
+    ] as const)('takes %s under "Not sent" back to the composer with Edit, or offers no Edit', async (_case, { author, returnedAnswer, ...fields }: Readonly<{
+        author?: string | null; pendingSentWithLimitedAccess?: true; discardedReason?: 'resent_as_new'; returnedAnswer?: true;
+        pendingDecryptFailure?: PendingMessage['pendingDecryptFailure'];
+    }>, offered) => {
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const message = createDiscardedPendingMessageFixture({ ...queuedMessage('refused', 1), discardedReason: 'resume_failed', ...fields,
+            ...(returnedAnswer ? { rawRecord: buildProtectedSessionInputTextRecordV1({ text: 'refused', meta: {}, admission: { provenance: admission.provenance,
+                request: SessionInputRequestV1Schema.parse({ ...admission.request, returnedAnswer: {
+                    requestSessionId: 's1', requestLocalId: 'request-1', outcome: 'answer', delivery: 'wake' } }) } }) } : {}),
+            accountActor: author === null ? null : { v: 1, serverId: homeA, accountId: author ?? 'account-a', profile: null } });
+        const onEditPendingMessage = vi.fn();
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(<Component sessionId="s1" pendingMessages={[]} discardedMessages={[message]}
+            onEditPendingMessage={onEditPendingMessage} />);
+
+        expect(screen.findByTestId('pendingMessages.discarded.edit:refused') !== null).toBe(offered);
+        if (!offered) return;
+        await screen.pressByTestIdAsync('pendingMessages.discarded.edit:refused');
+        expect(onEditPendingMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'refused', message, mode: 'withdraw' }));
+    });
+
     it('shows the exact textless sticker in both queued and retained failed prompts', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const sticker = (assetId: string, label: string) => ({
