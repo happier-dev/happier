@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "Diese Session ist nicht verfügbar",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "Dieser Workflow ist nicht verfügbar",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Aus",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Neue Session erstellen",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "Hier kann keine neue Session erstellt werden.",
   "plugins.channels.surface.bindingSaveUnknownDescription": "Möglicherweise hat es geklappt. Lade neu und sieh nach, bevor du es erneut versuchst.",
   "plugins.channels.surface.savedPendingMachineReconciliation": "Gespeichert. Der Computer der Verbindung übernimmt es, sobald er an ist.",

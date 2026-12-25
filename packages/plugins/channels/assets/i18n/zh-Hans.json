@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "此会话不可用",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "此工作流不可用",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "关闭",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "创建一个新会话",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "此处无法创建新会话。",
   "plugins.channels.surface.bindingSaveUnknownDescription": "操作可能已成功。请重新加载并确认后再试。",
   "plugins.channels.surface.savedPendingMachineReconciliation": "已保存。连接所用的电脑开机后会应用此更改。",

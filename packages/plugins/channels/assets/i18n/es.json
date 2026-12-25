@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "Esta sesión no está disponible",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "Este flujo de trabajo no está disponible",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Desactivado",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Crear una nueva sesión",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "Aquí no se puede crear una sesión nueva.",
   "plugins.channels.surface.bindingSaveUnknownDescription": "Puede que haya funcionado. Vuelve a cargar y compruébalo antes de intentarlo de nuevo.",
   "plugins.channels.surface.savedPendingMachineReconciliation": "Guardado. El ordenador de la conexión lo aplicará cuando esté encendido.",

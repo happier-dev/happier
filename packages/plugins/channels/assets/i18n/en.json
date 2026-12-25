@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "This session isn’t available",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "This workflow isn’t available",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Off",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Create a new Session",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "A new session can’t be created here.",
   "plugins.channels.surface.bindingSaveUnknownDescription": "It may have worked. Reload and look before you try again.",
   "plugins.channels.surface.savedPendingMachineReconciliation": "Saved. The connection’s computer follows when it’s on.",

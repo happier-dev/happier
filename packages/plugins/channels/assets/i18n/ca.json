@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "Aquesta sessió no està disponible",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "Aquest flux de treball no està disponible",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Desactivat",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Crea una nova sessió",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "Aquí no es pot crear una sessió nova.",
   "plugins.channels.surface.bindingSaveUnknownDescription": "Potser ha funcionat. Torna a carregar i comprova-ho abans de tornar-ho a provar.",
   "plugins.channels.surface.savedPendingMachineReconciliation": "Desat. L’ordinador de la connexió ho aplicarà quan estigui engegat.",

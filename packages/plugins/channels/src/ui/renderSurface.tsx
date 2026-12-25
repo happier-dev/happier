@@ -4051,7 +4051,7 @@ function bindingSessionTargetPolicyFacts(target: BindingEditorSessionTarget, t: 
       label: t('plugins.channels.surface.bindingCreateNewSessionCommand', 'Allow /new'),
       value: target.policy.newSession.kind === 'off'
         ? t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Off')
-        : t('plugins.channels.surface.bindingCreateNewSessionEnabled', 'Create a new Session'),
+        : t('plugins.channels.surface.bindingCreateAllowBotsAllowed', 'Allowed'),
     },
   ];
 }

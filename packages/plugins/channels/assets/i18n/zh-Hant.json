@@ -362,7 +362,6 @@
   "plugins.channels.surface.bindingCreateSessionUnavailableTitle": "此工作階段無法使用",
   "plugins.channels.surface.bindingCreateAutomationUnavailableTitle": "此工作流程無法使用",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "關閉",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "建立一個新會話",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "此處無法建立新的工作階段。",
   "plugins.channels.surface.bindingSaveUnknownDescription": "操作可能已成功。請重新載入並確認後再試一次。",
   "plugins.channels.surface.savedPendingMachineReconciliation": "已儲存。連線所用的電腦開機後會套用此變更。",
