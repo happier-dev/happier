@@ -20,7 +20,7 @@ export type SessionSideQuestionPresentation = Readonly<Omit<z.infer<typeof State
 }>;
 export type SessionSideQuestionTarget = Readonly<{ scope: ServerAccountScope; sessionId: string }>;
 
-const closed: SessionSideQuestionPresentation = { presentation: 'dismissed', run: null, unread: false };
+const closed = { presentation: 'dismissed', run: null, unread: false } satisfies SessionSideQuestionPresentation;
 const state = createPersistentUiState<SessionSideQuestionPresentation>('session-side-question-presentation-v1',
     value => z.catch(StateSchema, closed).parse(value), { syncWebKeys: true });
 const keyFor = ({ scope, sessionId }: SessionSideQuestionTarget) => serverAccountScopedResourceKey(scope, sessionId);
@@ -82,7 +82,7 @@ export function markSessionSideQuestionUnread(target: SessionSideQuestionTarget,
 
 export function useSessionSideQuestionState(sessionId: string, scope: ServerAccountScope | null) {
     const target = scope ? { scope, sessionId } : null;
-    const presentation = usePersistentUiStateValue(state, target ? keyFor(target) : null) ?? closed;
+    const presentation: SessionSideQuestionPresentation = usePersistentUiStateValue(state, target ? keyFor(target) : null) ?? closed;
     const activeRunId = presentation.refusal ? null : presentation.run?.runId ?? null;
     return { ...presentation, activeRunId, target };
 }
