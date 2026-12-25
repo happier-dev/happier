@@ -289,7 +289,7 @@ const en: StoreCommunityTranslation = {
       'What you publish, where it’s listed, and what people do with it.',
     empty: 'Nothing published yet',
     emptyHint:
-      'Open a design, pack or workflow, choose Share, then Publish to Store.',
+      'Open something you made, such as a design, prompt or workflow, choose Share, then Publish to Store.',
     loadFailed: 'Your listings couldn’t be loaded.',
     status: { live: 'Live', restricted: 'Restricted', withdrawn: 'Withdrawn' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -471,7 +471,7 @@ const ca: StoreCommunityTranslation = {
     subtitle: 'El que publiques, on apareix i què en fa la gent.',
     empty: 'Encara no has publicat res',
     emptyHint:
-      'Obre un disseny, un paquet o un flux de treball, tria Comparteix i després Publica a la Store.',
+      'Obre una cosa que hagis fet, com ara un disseny, un prompt o un flux de treball, tria Comparteix i després Publica a la Store.',
     loadFailed: 'No s’han pogut carregar els teus anuncis.',
     status: { live: 'En línia', restricted: 'Restringit', withdrawn: 'Retirat' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -653,7 +653,7 @@ const de: StoreCommunityTranslation = {
     subtitle: 'Was du veröffentlichst, wo es gelistet ist und was andere damit tun.',
     empty: 'Noch nichts veröffentlicht',
     emptyHint:
-      'Öffne ein Design, ein Paket oder einen Workflow, wähle Teilen und dann Im Store veröffentlichen.',
+      'Öffne etwas, das du gemacht hast, etwa ein Design, einen Prompt oder einen Workflow, wähle Teilen und dann Im Store veröffentlichen.',
     loadFailed: 'Deine Einträge konnten nicht geladen werden.',
     status: { live: 'Online', restricted: 'Eingeschränkt', withdrawn: 'Zurückgezogen' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -835,7 +835,7 @@ const es: StoreCommunityTranslation = {
     subtitle: 'Lo que publicas, dónde aparece y qué hace la gente con ello.',
     empty: 'Todavía no has publicado nada',
     emptyHint:
-      'Abre un diseño, un paquete o un flujo de trabajo, elige Compartir y luego Publicar en la Store.',
+      'Abre algo que hayas hecho, como un diseño, un prompt o un flujo de trabajo, elige Compartir y luego Publicar en la Store.',
     loadFailed: 'No se han podido cargar tus publicaciones.',
     status: { live: 'Publicado', restricted: 'Restringido', withdrawn: 'Retirado' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1017,7 +1017,7 @@ const fr: StoreCommunityTranslation = {
     subtitle: 'Ce que vous publiez, où c’est listé et ce que les gens en font.',
     empty: 'Rien de publié pour l’instant',
     emptyHint:
-      'Ouvrez un design, un pack ou un workflow, choisissez Partager, puis Publier dans le Store.',
+      'Ouvrez quelque chose que vous avez créé, comme un design, un prompt ou un workflow, choisissez Partager, puis Publier dans le Store.',
     loadFailed: 'Impossible de charger vos fiches.',
     status: { live: 'En ligne', restricted: 'Restreinte', withdrawn: 'Retirée' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1199,7 +1199,7 @@ const it: StoreCommunityTranslation = {
     subtitle: 'Cosa pubblichi, dove è elencato e cosa ne fanno le persone.',
     empty: 'Ancora nulla di pubblicato',
     emptyHint:
-      'Apri un design, un pacchetto o un workflow, scegli Condividi, poi Pubblica nello Store.',
+      'Apri qualcosa che hai creato, come un design, un prompt o un workflow, scegli Condividi, poi Pubblica nello Store.',
     loadFailed: 'Non è stato possibile caricare le tue schede.',
     status: { live: 'Online', restricted: 'Limitata', withdrawn: 'Ritirata' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1381,7 +1381,7 @@ const ja: StoreCommunityTranslation = {
     subtitle: '公開したもの、掲載先、そして他の人の使われ方。',
     empty: 'まだ何も公開していません',
     emptyHint:
-      'デザイン、パック、ワークフローを開き、「共有」から「Store に公開」を選びます。',
+      'デザイン、プロンプト、ワークフローなど自分で作ったものを開き、「共有」から「Store に公開」を選びます。',
     loadFailed: '掲載を読み込めませんでした。',
     status: { live: '公開中', restricted: '制限中', withdrawn: '取り下げ済み' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1563,7 +1563,7 @@ const pl: StoreCommunityTranslation = {
     subtitle: 'Co publikujesz, gdzie to jest wystawione i co ludzie z tym robią.',
     empty: 'Nic jeszcze nie opublikowano',
     emptyHint:
-      'Otwórz projekt, pakiet lub przepływ pracy, wybierz Udostępnij, a potem Opublikuj w Store.',
+      'Otwórz własny projekt, prompt lub przepływ pracy, wybierz Udostępnij, a potem Opublikuj w Store.',
     loadFailed: 'Nie udało się wczytać Twoich wpisów.',
     status: { live: 'Aktywny', restricted: 'Ograniczony', withdrawn: 'Wycofany' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1773,7 +1773,7 @@ const pt: StoreCommunityTranslation = {
     subtitle: 'O que você publica, onde está listado e o que as pessoas fazem com isso.',
     empty: 'Nada publicado ainda',
     emptyHint:
-      'Abra um design, pacote ou fluxo de trabalho, escolha Compartilhar e depois Publicar na Store.',
+      'Abra algo que você criou, como um design, um prompt ou um fluxo de trabalho, escolha Compartilhar e depois Publicar na Store.',
     loadFailed: 'Não foi possível carregar suas listagens.',
     status: { live: 'No ar', restricted: 'Restrita', withdrawn: 'Retirada' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -1955,7 +1955,7 @@ const ru: StoreCommunityTranslation = {
     subtitle: 'Что вы публикуете, где это размещено и что с этим делают люди.',
     empty: 'Пока ничего не опубликовано',
     emptyHint:
-      'Откройте дизайн, пакет или рабочий процесс, выберите «Поделиться», затем «Опубликовать в Store».',
+      'Откройте то, что вы создали, например дизайн, промпт или рабочий процесс, выберите «Поделиться», затем «Опубликовать в Store».',
     loadFailed: 'Не удалось загрузить ваши публикации.',
     status: { live: 'Опубликовано', restricted: 'Ограничено', withdrawn: 'Снято' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -2154,7 +2154,7 @@ const zhHans: StoreCommunityTranslation = {
     title: '我的条目',
     subtitle: '你发布了什么、上架在哪里，以及大家怎么使用。',
     empty: '还没有发布任何内容',
-    emptyHint: '打开一个设计、套件或工作流，选择“分享”，再选择“发布到 Store”。',
+    emptyHint: '打开你制作的内容，例如设计、提示词或工作流，选择“分享”，再选择“发布到 Store”。',
     loadFailed: '无法加载你的条目。',
     status: { live: '已上线', restricted: '受限', withdrawn: '已撤下' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
@@ -2326,7 +2326,7 @@ const zhHant: StoreCommunityTranslation = {
     title: '我的項目',
     subtitle: '你發佈了什麼、上架在哪裡，以及大家怎麼使用。',
     empty: '還沒有發佈任何內容',
-    emptyHint: '打開一個設計、套件或工作流程，選擇「分享」，再選擇「發佈到 Store」。',
+    emptyHint: '打開你製作的內容，例如設計、提示詞或工作流程，選擇「分享」，再選擇「發佈到 Store」。',
     loadFailed: '無法載入你的項目。',
     status: { live: '已上線', restricted: '受限', withdrawn: '已下架' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,

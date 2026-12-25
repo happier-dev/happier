@@ -465,7 +465,7 @@ it('updates the copy a person already has from its listing, and asks before losi
 
     // Its listing then opens that copy instead of adding a second one, also when the listing is opened again.
     const { router } = await import('expo-router');
-    expect(await press('1')).toContain(`${copy('capabilities.store.added')} · 1`);
+    expect(await press('1')).toContain(`${copy('capabilities.store.added')} · ${copy('capabilities.store.community.mine.versionLabel')}`);
     expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
     expect(await readBack()).toHaveLength(1);
 
@@ -1923,14 +1923,14 @@ it('says Added for the held version on its listing, Store row and posted sticker
         expect(screen.findByTestId('store.asset:primary')).toBeNull();
         expect(screen.findByTestId('store.asset.uninstall')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain(copy('capabilities.store.community.listing.useAddsPack'));
-        expect(screen.getTextContent()).toContain(`${copy('capabilities.store.added')} · 2`);
+        expect(screen.getTextContent()).toContain(`${copy('capabilities.store.added')} · ${copy('capabilities.store.community.mine.versionLabel')}`);
         expect(screen.findByTestId('store.listing.like')).not.toBeNull();
         const newer = await renderScreen(<StoreListingBody reference={{ ...reference, version: '3' }}
             presentation="pane" onClose={ignore} />);
         await waitForHomeGovernance(() => expect(newer.findByTestId('store.asset:primary')).not.toBeNull());
         expect(newer.findByTestId('store.asset:primary')!.props.disabled).not.toBe(true);
         expect(newer.findByTestId('store.asset.installed')).not.toBeNull();
-        expect(newer.getTextContent()).toContain(`${copy('capabilities.store.added')} · 2`);
+        expect(newer.getTextContent()).toContain(`${copy('capabilities.store.added')} · ${copy('capabilities.store.community.mine.versionLabel')}`);
         expect(screen.findByTestId('sticker:pack:get')).toBeNull();
         expect(screen.findByTestId('sticker:pack:detail')!.props.children)
             .toBe(`${copy('agentInput.expressions.packSticker')} · ${copy('capabilities.store.added')}`);

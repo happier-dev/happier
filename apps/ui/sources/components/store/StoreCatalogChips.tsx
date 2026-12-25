@@ -43,6 +43,8 @@ export const StoreCatalogChips = React.memo(function StoreCatalogChips(
   return (
     <SelectionListFilterChips
       placement={phone ? 'row' : 'wrap'}
+      // The phone's strip stands under the bordered search field and scope chip, on their edge.
+      edge="flush"
       filters={filters}
       testID={testIDPrefix}
     />

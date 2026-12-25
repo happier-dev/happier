@@ -1403,6 +1403,21 @@ describe('Collection table', () => {
       view.unmount();
     }
   });
+  it('names a shelf of cards\' count once too: its All N, or beside its title when it has none', () => {
+    const view = mount({
+      presentation: 'grid',
+      scroll: 'page',
+      anatomy,
+      groupAction: (key) => key === 'needs' ? { kind: 'link', label: 'All 371', onPress: () => undefined } : null,
+    });
+    try {
+      view.measure(1440);
+      expect(view.query('collection:shelf:needs')!.textContent).toMatch(/^Needs you\D*All 371/u);
+      expect(view.query('collection:shelf:rest')!.textContent).toMatch(/^Everything else\d/u);
+    } finally {
+      view.unmount();
+    }
+  });
   it('windows a sheet-sectioned page list without losing its sections, dividers or keyboard reach', async () => {
     const listeners = new Set<() => void>();
     let window = { top: 0, bottom: 800 };

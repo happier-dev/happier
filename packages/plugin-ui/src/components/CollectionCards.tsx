@@ -1029,6 +1029,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
       {(tracker) => inner === null ? null : model.sections.map((section, sectionIndex) => {
         const group = section.group;
         const shelf = group !== null && group.title !== '';
+        const groupAction = shelf ? props.groupAction?.(group.key) ?? null : null;
         const rows = gridRows[sectionIndex] ?? [];
         const renderCard = (row: readonly Item[], rowIndex: number, item: Item, itemIndex: number, onHeight?: (key: string, height: number) => void): ReactElement => {
           const key = keyOf(item);
@@ -1075,12 +1076,13 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
                 <View style={shrinkStyle}>
                   {/* A page-sized grid's shelf heads a page section: the page's section title in primary ink (UI refinements
                       11-20, Store fix 8); a grid inside a pane or card keeps the dense group label. */}
-                  <HappierListSection title={group.title} count={group.count ?? section.items.length}
+                  {/* A shelf whose header ends in its "All N ›" says its number there once, as a directory's section does. */}
+                  <HappierListSection title={group.title} {...(groupAction?.kind === 'link' ? {} : { count: group.count ?? section.items.length })}
                     titleRole={props.pageScroll === true ? 'section' : 'micro'}
                     {...(group.description === undefined ? {} : { description: group.description })} />
                 </View>
                 <CollectionGroupActionButton
-                  action={props.groupAction?.(group.key) ?? null}
+                  action={groupAction}
                   groupKey={group.key}
                   groupTitle={group.title}
                   {...(props.testID === undefined ? {} : { testID: props.testID })}

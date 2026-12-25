@@ -93,6 +93,14 @@ describe('Store directory states', () => {
         ]);
     });
 
+    it('scrolls a kind\'s cards with the page, never inside a scroller of their own beside its scrollbar', async () => {
+        const row = { key: 'a', title: 'Alpha', description: null, mark: null, group: 'g', open: () => {} };
+        const { ScrollView } = await import('react-native');
+        const screen = await renderScreen(<Directory kind="pet" presentation="grid" rows={[row]} groups={[{ key: 'g', title: 'Group' }]} query=""
+            sourceTitle={null} list={idle} />);
+        expect(screen.findAllByType(ScrollView)).toHaveLength(0);
+    });
+
     it('keeps the inline no-match state for a real search', async () => {
         const screen = await render({}, 'garden');
         expect(screen.findAllByType(EmptyState)[0]!.props.layout).toBe('inline');

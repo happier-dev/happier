@@ -440,6 +440,20 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('shows no byline fact without a value, nor the listing\'s raw id under its title', async () => {
+    const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
+    try {
+      const facts = () => screen.getTextContent().split(t('capabilities.store.community.publish.previewHint'))[1];
+      expect(facts()).toContain(t('capabilities.store.community.publish.licence'));
+      expect(facts()).not.toContain(t('capabilities.store.community.publish.byline'));
+      expect(screen.getTextContent()).not.toContain('line-icons');
+      screen.changeTextByTestId('store.publish.byline', 'Mika T.');
+      await vi.waitFor(() => expect(facts()).toContain(t('capabilities.store.community.publish.byline')));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('names the current byline in the public notice', async () => {
     const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
     try {

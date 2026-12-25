@@ -300,7 +300,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         </>,
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
             provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
-                ? holdsThisVersion ? `${t('capabilities.store.added')} · ${heldCopy.version}`
+                ? holdsThisVersion ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
                     : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
                 ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
                     ? storeWorkflowNeedsChoices(item.payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'

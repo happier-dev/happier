@@ -24,6 +24,7 @@ import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResu
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -470,7 +471,7 @@ const SearchKindBar = React.memo(function SearchKindBar(props: Readonly<{
 }>): React.ReactNode {
   const localize = useProjectedPluginLocalizedTextResolver();
   return (
-    <View style={[styles.inset, styles.kinds]}>
+    <View style={styles.kinds}>
       <SegmentedTabBar<string>
         role="radiogroup"
         // Seven kinds are a list filter, not a 2–4 segment choice: separate pills, each with what it found.
@@ -483,7 +484,7 @@ const SearchKindBar = React.memo(function SearchKindBar(props: Readonly<{
         tabs={[
           {
             id: 'all',
-            label: t('capabilities.store.search.all'),
+            label: t('capabilities.store.search.allKinds'),
             testID: 'store.search.kind.all',
           },
           ...KIND_ORDER.map((kind) => ({
@@ -626,7 +627,7 @@ const styles = StyleSheet.create((theme) => ({
   sourceLabel: { color: theme.colors.text.secondary },
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   // A changing count keeps its width per digit.
-  count: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-  // The kinds sit a step under the search they narrow (lab h:search chips).
-  kinds: { marginTop: theme.space.s12, alignItems: 'flex-start' },
+  count: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'], paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx },
+  // The kinds stand under the search they narrow, on its edge as a kind page's catalogs do.
+  kinds: { alignItems: 'flex-start' },
 }));

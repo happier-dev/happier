@@ -52,7 +52,6 @@ import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, storeGalleryIma
 import {
   buildStoreCatalogFile,
   buildStorePublishInput,
-  deriveStoreListingSlug,
   STORE_PUBLISH_LICENCES,
   storePublishFailureMessage,
   storePublishLicenceName,
@@ -357,7 +356,7 @@ export function StorePublishSheet(
     bylineFact,
   ] : [
     ...(toFile ? [] : [{ label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') }]),
-    bylineFact,
+    ...(byline ? [bylineFact] : []),
     licenceFact,
     ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
   ];
@@ -475,7 +474,6 @@ export function StorePublishSheet(
           <HappierField
             label={t('capabilities.store.community.publish.titleLabel')}
             theme={pluginTheme}
-            hint={deriveStoreListingSlug(draft.title) || undefined}
           >
             <HappierTextField
               label={t('capabilities.store.community.publish.titleLabel')}

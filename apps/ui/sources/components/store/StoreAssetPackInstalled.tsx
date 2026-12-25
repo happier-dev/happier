@@ -46,7 +46,7 @@ function InstalledPackLine(props: Readonly<{ artifact: DecryptedArtifact; versio
             <View style={styles.line}>
                 <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                 <Text variant="meta" style={styles.installed}>
-                    {`${t('capabilities.store.added')} · ${props.version}`}
+                    {`${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: props.version })}`}
                 </Text>
                 <View style={styles.spacer} />
                 {props.accessory}

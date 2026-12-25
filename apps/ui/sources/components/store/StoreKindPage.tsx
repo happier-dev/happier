@@ -419,7 +419,7 @@ export function StoreKindFrameBody(props: Readonly<{
             {/* A phone: the scope chip under the title, then the catalogs on their own strip, then the kind's either-or. */}
             {scope != null || props.accessory !== undefined
               ? <View style={styles.phoneScope}>{scope}{props.accessory ?? null}</View> : null}
-            {props.accessory === undefined && catalogs ? <View style={styles.phoneCatalogs}>{catalogs}</View> : null}
+            {props.accessory === undefined && catalogs ? catalogs : null}
             {props.condition ? <View style={styles.phoneConditions}>{props.condition}</View> : null}
           </> : (
             // One filter row: the scope chip leads, then what narrows the page by catalog, the kind's either-or ends it.
@@ -1316,7 +1316,9 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
             presentation={props.presentation ?? 'list'}
             {...(props.minCardWidth === undefined ? {} : { minCardWidth: props.minCardWidth })}
             detail="none"
-            scroll="page-virtualized"
+            // Cards scroll with the page as rows do (a grid windows itself there); `page-virtualized` names no grid, which
+            // would then scroll beside its own scrollbar, short of the page's edge.
+            scroll={props.presentation === 'grid' ? 'page' : 'page-virtualized'}
             minListWidth={280}
             minDetailWidth={280}
             preferredListRatio={1}
@@ -1359,8 +1361,7 @@ const styles = StyleSheet.create((theme) => ({
   pageStatus: { paddingTop: theme.space.s12 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   // In MainScreenHeader's band, which already stands on the sheets' edge: no second inset (OWNER-UI-1115B A1, chip under the title).
-  phoneScope: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, alignItems: 'center', marginBottom: theme.space.s8 },
-  phoneCatalogs: { marginBottom: theme.space.s8 },
+  phoneScope: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, alignItems: 'center' },
   // On the page text edge with the section titles above it.
   more: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s12, marginTop: theme.space.s16,
     paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
