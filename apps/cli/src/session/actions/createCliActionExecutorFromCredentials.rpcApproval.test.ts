@@ -1,15 +1,22 @@
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, buildApprovalRequestArtifactHeaderV1, encodePlainArtifactStoredContent,
+  FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalExecutionOriginV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
+import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -129,6 +136,61 @@ it('reads an Account approval through an external CLI client without a daemon, a
       .toMatchObject({ ok: true, result: { artifactId, request: { status: 'open' } } });
     expect(await executor(bob).execute('approval.request.get', { artifactId }, context))
       .toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+  });
+});
+
+it.each([
+  { ok: true, status: 'executed', execution: { executedAtMs: 2, ok: true, result: { runId: 'run' } } },
+  { ok: true, status: 'failed', execution: { executedAtMs: 2, ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } },
+])('tells a guest who approves by command that his request $status on the other computer', async answer => {
+  await withApprovalHome('cli-requester-approval-', async ({ home, serverId, serverIdentityId, alice, features }) => {
+    const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
+    const actionId = 'execution.run.stop', requestId = 'stop', actionArgs = { sessionId, runId: 'run' };
+    const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const target = { kind: 'session' as const, sessionId };
+    const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
+    const actionRequestAttributionV1 = { requestRef: 'guest-request', requester: { serverId, accountId: 'alice' },
+      persona: { serverId, sessionId }, origin: null };
+    const keys = tweetnacl.sign.keyPair();
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId,
+      runtimeAccountId: 'owner', actionRequestId: requestId, actionCaller: caller, defaultSessionId: sessionId,
+      callerPermissionMode: 'default', causalPermissionAuthority, actionRequestAttributionV1, externalActionTarget: target,
+      sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
+      externalActionExecutionAuthorization: { v: 1, token: 'owner-root', binding: { serverIdentityId, accountId: 'owner',
+        custodianAccountId: 'owner', machineId: 'owner-machine', installationId: 'installation', actionId, requestId, target,
+        authentication: { kind: 'account', tokenEpoch: 0 },
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionArgs }),
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority,
+          requestId, actionRequestAttributionV1 },
+        sessionActionSource: { machineId: 'owner-machine', installationId: 'installation' } } },
+      signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
+        authorizationToken: args.authorization.token, privateKey: keys.secretKey }) };
+    const requesterConfirmation = buildApprovalRequesterConfirmationV1({ context, actionId, input: actionArgs });
+    if (!requesterConfirmation) throw new Error('Expected the guest to be asked');
+    const artifactId = 'guest-request';
+    const request = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent',
+      actionId, actionArgs, summary: 'Stop the Run', approval: { flow: 'deferred', result: 'required' }, requesterConfirmation,
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: sessionId, requesterConfirmation, context }),
+    });
+    // The owner's computer stored it; the guest reads his copy.
+    await axios.post(`${home}/v1/artifacts`, { id: artifactId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) });
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+      ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: 'plain' } } }
+      : await get(url, config));
+    // The other computer answers as its own registered handler does.
+    const calls = vi.spyOn(sessionRpc, 'callSessionRpc')
+      .mockImplementation(async () => unwrapActionResultForRpc('approval.request.decide', { ok: true, result: answer }));
+    const executor = createCliActionExecutorFromCredentials({ credentials: alice, serverId, serverApiUrl: home, serverIdentityId,
+      readCredentials: async () => alice, externalActionClient: true, admittedAccountEncryptionMode: 'plain',
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }) });
+    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+      { surface: 'cli', authority: 'present_user', actionRequestId: 'decide' });
+    expect(calls).toHaveBeenCalledOnce();
+    expect(decided, JSON.stringify(decided)).toEqual({ ok: true, result: answer });
   });
 });
 

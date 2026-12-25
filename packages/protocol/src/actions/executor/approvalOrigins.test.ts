@@ -65,6 +65,21 @@ it.each([
   }
 });
 
+it.each([
+  { actionId: 'workflow.run.start', input: { runId: 'new-run' } },
+  { actionId: 'execution.run.stop', input: { runId: 'other-run' } },
+  { actionId: 'session.message.send', input: { recipient: { kind: 'execution_run', runId: 'other-run' } } },
+] as const)('names the Run that asked, never the Run $actionId is about', ({ actionId, input }) => {
+  const context = { surface: 'agent', authority: 'account_automation', serverId: 'home', actionRequestId: 'request',
+    defaultSessionId: 'session', defaultSessionMachineId: 'machine',
+    actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } as const;
+  const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context });
+  expect(origin).toMatchObject({ caller: { sessionId: 'session' } });
+  expect(origin?.runId).toBeUndefined();
+  expect(buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null,
+    context: { ...context, runtimeRunId: 'asking-run' } })).toMatchObject({ runId: 'asking-run' });
+});
+
 describe('reviewed Discussion Account read authority', () => {
   it('requires the signed approve decision for this Artifact, Home, Account and Machine', () => {
     const artifactId = 'reviewed-artifact';

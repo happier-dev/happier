@@ -537,6 +537,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
   ] as const)('freezes $startedBy starter through durable plugin Workflow approval and replay', async ({ initiatingCaller, startedBy }) => {
     const runId = '99999999-9999-4999-8999-999999999999';
     let acceptedEnvelope: string | undefined;
+    const callingRuns: (string | undefined)[] = [];
     let storedRequest: ApprovalRequest | null = null;
     const run = WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null,
       attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
@@ -574,6 +575,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['workflow.run.start']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       workflowAction: args => {
         if (args.actionId !== 'workflow.run.start') throw new Error('unexpected_workflow_action');
+        callingRuns.push(args.context.runtimeRunId);
         return owner.execute(args);
       },
     } satisfies Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsGet' | 'approvalsUpdate'
@@ -595,6 +597,8 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
     });
     expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    // No Run asked: the id in the input names the Run this start creates.
+    expect(callingRuns).toEqual([undefined]);
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),

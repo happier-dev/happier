@@ -1220,6 +1220,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // A decision sent while its Ask is still open goes only to another person's Machine, so a refusal there
         // leaves the Ask to answer again. That Machine records the approval and claims the Ask before it runs it.
         const decideOnForeignMachineOnly = request.v === 2 && request.status === 'open' && context.surface === 'cli';
+        // The computer that decides answers with the decided request itself, or with its refusal.
+        const readDecisionResult = async (response: unknown): Promise<ActionExecuteResult> => {
+          const failure = ActionExecuteFailureSchema.safeParse(response);
+          if (failure.success) return failure.data;
+          const value = readRecord(response);
+          const output = (await loadActionSpec('approval.request.decide')).outputSchema?.safeParse(
+            value?.ok === true && Object.hasOwn(value, 'result') ? value.result : response);
+          return output?.success ? { ok: true, result: output.data } : actionFailure('invalid_action_transport_output');
+        };
         try {
         const live = await replayLiveCliApprovalOrigin(args, { token: credentials.token,
           serverUrl: approvalServerApiUrl,
@@ -1240,10 +1249,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               request: { artifactId, sessionId: transport.sessionId, decision }, timeoutMs: null,
               ...(signal ? { signal } : {}) });
           });
-          const value = readRecord(result);
-          if (value?.ok === true && Object.hasOwn(value, 'result')) return { ok: true, result: value.result };
-          const failure = ActionExecuteFailureSchema.safeParse(result);
-          return failure.success ? failure.data : actionFailure('invalid_action_transport_output');
+          return await readDecisionResult(result);
         }
         if (request.v !== 2) return null;
         // This is placement only: the existing replay owner admits the decision.
@@ -1280,14 +1286,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             originServerId: request.executionOriginV1.serverId } : { artifactId },
           ...(requestId ? { requestId } : {}), requireCurrentMachine: true, timeoutMs: null,
           ...(signal ? { signal } : {}) });
-        if (forwardedDecision) {
-          const failure = ActionExecuteFailureSchema.safeParse(replay);
-          if (failure.success) return failure.data;
-          const value = readRecord(replay);
-          const output = (await loadActionSpec('approval.request.decide')).outputSchema?.safeParse(
-            value?.ok === true && Object.hasOwn(value, 'result') ? value.result : replay);
-          return output?.success ? { ok: true, result: output.data } : actionFailure('invalid_action_transport_output');
-        }
+        if (forwardedDecision) return await readDecisionResult(replay);
         const result = readRecord(replay);
         if (result?.ok === true && Object.hasOwn(result, 'result')) return { ok: true, result: result.result };
         const failure = ActionExecuteFailureSchema.safeParse(replay);

@@ -20,7 +20,7 @@ it('opens an approval for the first signed delete of exact detached Run history'
     const result = await h.run(input, 'cli', false, 'account_automation', 'session.delete', requestId);
     expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(await h.approval()).toMatchObject({ status: 'open', actionId: 'session.delete', actionArgs: input,
-      executionOriginV1: { requestId, runId: input.runId, target: { kind: 'machine', machineId: input.machineId } } });
+      executionOriginV1: { requestId, target: { kind: 'machine', machineId: input.machineId } } });
   } finally { await h.close(); }
 }, 120_000);
 

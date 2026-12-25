@@ -232,10 +232,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const grantCallerMaterialization = isPluginPermissionGrantRequestActionV1(params.actionId)
     && params.context.actionCaller?.kind === 'plugin' ? params.context.actionCaller.materialization : undefined;
 
-  const recipient = readRecord(inputRecord.recipient);
-  const runId = normalizeId(params.context.runtimeRunId)
-    || (recipient.kind === 'execution_run' ? normalizeId(recipient.runId) : '')
-    || normalizeId(inputRecord.runId);
+  // Only the Run that asked. A Run named in the input is what the Action is about, and replay would take it for the caller.
+  const runId = normalizeId(params.context.runtimeRunId);
   const externalCredential = params.context.externalActionCredential;
   // A Run started by another person's turn asks that person: its retained start names them, not a step's own admission.
   const requesterStart = params.requesterConfirmation && !params.context.externalActionExecutionAuthorization
