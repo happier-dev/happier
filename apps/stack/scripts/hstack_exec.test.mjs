@@ -341,6 +341,26 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
   }
 });
 
+test('of several workers that fit, the one with the most room for runs is taken, in memory and on the disk', { skip }, t => {
+  const { base, run } = checkout(t);
+  const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
+  const fake = (name, freeDiskGb) => {
+    const bin = join(base, name);
+    mkdirSync(bin);
+    symlinkSync(pnpm, join(bin, 'pnpm'));
+    writeFileSync(join(bin, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${freeDiskGb * 1e6} 0% /\n`, { mode: 0o755 });
+    return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), dirname(process.execPath)] };
+  };
+  const order = names => {
+    writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
+      targets: [fake(names[0], 500), fake(names[1], 21)] }));
+    return run('--worker', '--', 'true').stderr.match(/running on (\w+)/)?.[1];
+  };
+  // Both have the same memory. The names must not decide.
+  assert.equal(order(['a', 'b']), 'a');
+  assert.equal(order(['d', 'c']), 'd');
+});
+
 test('the module cache keeps what was read last, also when that was not the first time', { skip }, async t => {
   const { run, repo } = checkout(t);
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {

@@ -253,13 +253,18 @@ default_places() { # size
 # What has to be free, in GB, before a run starts.
 needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
-# Prints the free memory in GB when this worker can take a run now: a place, enough memory, 20 GB of disk.
+# Prints how much room this worker has when it can take a run now: a place, enough memory, 20 GB of disk. The worker with
+# the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
+# a run takes up to 3 GB of disk where it takes 12 GB of memory.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size places
   [ "$(uname)" = Linux ] && [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || return
   for place in $(seq "${3:-$(default_places "$2")}"); do
-    if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then echo "$memory"; return; fi
+    if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
+      room=$(( ($(free_disk_mb "$HOME") / 1000 - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
+      echo "$room"; return
+    fi
   done
 }
 
