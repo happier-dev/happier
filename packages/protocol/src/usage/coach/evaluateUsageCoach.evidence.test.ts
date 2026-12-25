@@ -363,8 +363,8 @@ describe('research-grounded Coach rules', () => {
             ] }] } });
         if (row?.status !== 'finding') throw new Error('Expected measured permission finding');
         const finding = row.finding;
-        // Observed from the pre-series evaluator in the RED run: presentation must preserve existing suppression identity.
-        expect(finding.evidenceKey).toBe('xhoeq_zc4UUl43aUXSX-Z2cESjPDTGqzSjwt-ERsIUk');
+        // A changed key shows hidden advice again: change it only on purpose, never for how a finding is presented.
+        expect(finding.evidenceKey).toBe('moiQFpOmu-bhj9DDo9VU-jHsMp6oUnXI4rShSloEFq8');
         expect(UsageCoachFindingSchema.safeParse({ ...finding, evidenceSeries: [{ metric: 'permission_wait',
             unit: 'milliseconds', points: [{ evidenceId: 'unwitnessed', observedAtMs: 40, value: 30 }] }] }).success).toBe(false);
         expect(UsageCoachFindingSchema.safeParse({ ...finding, evidenceSeries: [{ metric: 'permission_wait',

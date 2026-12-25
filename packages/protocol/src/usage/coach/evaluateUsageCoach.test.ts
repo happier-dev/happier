@@ -358,8 +358,11 @@ describe('evidence-bound usage coach', () => {
         const stored = JSON.stringify({ suppressions: [{ kind: 'dismissed', evidenceKey: initial.evidenceKey }] });
         const reloaded: typeof accounting = JSON.parse(JSON.stringify(accounting));
         expect(finding(applyUsageCoachPreferences(evaluate(reloaded), JSON.parse(stored), 1_000)).state.dismissed).toBe(true);
-        const replacement = { ...reloaded, contributions: [{ ...reloaded.contributions[0]!, id: 'replacement' }] };
-        expect(finding(applyUsageCoachPreferences(evaluate(replacement), JSON.parse(stored), 1_000)).state.dismissed).toBe(false);
+        // More work outside Happier is no news for somebody who hid this.
+        const later = { ...reloaded, contributions: [...reloaded.contributions, { ...reloaded.contributions[0]!, id: 'later' }] };
+        const grown = finding(applyUsageCoachPreferences(evaluate(later), JSON.parse(stored), 1_000));
+        expect(grown.measurements[0]!.value).toBeGreaterThan(initial.measurements[0]!.value);
+        expect(grown.state.dismissed).toBe(true);
     });
     it('never proves a negative from partial detail or includes facts outside the requested period', () => {
         expect(result({ detail: { coverage: 'partial', compactions: [] } }, 'compaction_storms').status).toBe('insufficient_evidence');

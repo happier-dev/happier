@@ -279,9 +279,10 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
         const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
         const domain = 'happier.usage.coach.finding.v1';
         // A projection moves with every reading of the same plan window. Its evidence id names that window, so
-        // hiding the finding lasts until the reset.
-        const parts = [detectorId, summaryCode, ...(details.allowance ? evidence.map(row => row.id)
-            : [JSON.stringify(identityEvidence), ...identityTail])];
+        // hiding the finding lasts until the reset. Work outside Happier is a plain fact with nothing to fix:
+        // one more entry is no news, so hiding it lasts until the person shows it again.
+        const parts = [detectorId, summaryCode, ...(detectorId === 'outside_usage' ? []
+            : details.allowance ? evidence.map(row => row.id) : [JSON.stringify(identityEvidence), ...identityTail])];
         return hash ? computeCanonicalDomainSeparatedDigest(domain, parts, hash).then(present)
             : present(computeCanonicalDomainSeparatedDigest(domain, parts));
     };
