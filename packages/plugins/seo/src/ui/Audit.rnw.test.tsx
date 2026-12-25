@@ -28,6 +28,7 @@ function props(over: Partial<SeoAuditProps> = {}): SeoAuditProps {
     crawledLine: 'Crawled today at 11:42 · 412 pages',
     projectName: 'fathom-web',
     issues,
+    noIssues: null,
     openIssueId: null,
     onOpenIssue: vi.fn(),
     search: '',

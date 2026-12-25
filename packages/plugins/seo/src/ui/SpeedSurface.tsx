@@ -219,6 +219,14 @@ export function SeoSiteSpeed(
           },
         },
       });
+    } else if (result.cause === 'site_address_disallowed') {
+      setLabNote({
+        line: sourceSetup(text).psi.line,
+        action: { title: sourceSetup(text).psi.action, onPress: () => {
+          setLabSelection((current) => ({ ...current, runner: 'local' }));
+          return runLab('local');
+        } },
+      });
     } else {
       setLabNote({
         line: labRefusals(text)[result.cause] ?? text('plugins.seo.ui.theLabRunDidNot', 'The lab run did not start.'),

@@ -681,6 +681,11 @@ export function SeoSiteSurface(
               : auditMode === 'audit' ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
           }
           issues={issues}
+          noIssues={audit?.crawl ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')} />
+            : auditRead.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={3} />
+            : auditRead.kind === 'failed' ? <Action.Failure layout="centered" execution={auditRead.failure}
+                title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} onRetry={retryAudit} />
+            : <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} />}
           openIssueId={openIssueId}
           onOpenIssue={setOpenIssueId}
           search={auditSearch}

@@ -459,7 +459,7 @@
   "plugins.seo.ui.localChrome": "ローカルの Chrome",
   "plugins.seo.ui.loadsThePageThreeTimes": "サイトのマシンでページを 3 回読み込み、中央値を採用します。",
   "plugins.seo.ui.googleLoadsThePageOnce": "Google がページを 1 回読み込み、そのアドレスを受け取ります。",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "どちらも公開ページをシミュレートしたデバイスで計測します。同じページ、デバイス、計測方法の結果を比べてください。",
+  "plugins.seo.ui.bothLoadThePageOn": "どちらもシミュレートしたデバイスでページを読み込みます。同じページ、デバイス、計測方法の結果を比べてください。",
   "plugins.seo.ui.runLabAudit": "ラボ監査を実行",
   "plugins.seo.ui.deploy2": "デプロイ {version}",
   "plugins.seo.ui.details": "詳細",

@@ -184,7 +184,7 @@ export async function fetchPsiReport(input: Readonly<{
     return { status: 'measured', report: labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult) } as const;
 }
 
-type LabResult = { status: 'unavailable'; cause: LocalLabMissing | 'psi_key_required' | 'unsupported_lab_form_factor' }
+type LabResult = { status: 'unavailable'; cause: LocalLabMissing | 'psi_key_required' | 'site_address_disallowed' | 'unsupported_lab_form_factor' }
     | { status: 'rate_limited' }
     | { status: 'measured'; run: LabRun; diff: LabDiff | null };
 
@@ -204,7 +204,12 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
     } else {
         const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();
         const result = await fetchPsiReport({ url, strategy, key,
-            request: services.http.request.bind(services.http), signal });
+            request: services.http.request.bind(services.http), signal }).catch((error: unknown) => {
+            if (error instanceof PluginError && error.code === 'site_address_disallowed') return 'site_address_disallowed' as const;
+            throw error;
+        });
+        // Google can't open an address only this computer or its network reaches; its own Chrome can.
+        if (result === 'site_address_disallowed') return { status: 'unavailable', cause: result };
         // Google gives a call without a key no quota, so waiting never helps it.
         if (result.status === 'rate_limited') return key ? result : { status: 'unavailable', cause: 'psi_key_required' };
         report = result.report;

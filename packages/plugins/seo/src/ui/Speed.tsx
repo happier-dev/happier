@@ -340,7 +340,7 @@ export function SeoLabStartBody(
       <Text
         variant="meta"
         tone="secondary"
-        value={text('plugins.seo.ui.bothMeasurePublicPagesOn', 'Both measure public pages on a simulated device. Compare runs of the same page, device and runner.')}
+        value={text('plugins.seo.ui.bothLoadThePageOn', 'Both load the page on a simulated device. Compare runs of the same page, device and runner.')}
       />
       <Row gap="small" justify="flex-end">
         <Button

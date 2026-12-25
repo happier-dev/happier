@@ -459,7 +459,7 @@
   "plugins.seo.ui.localChrome": "本機 Chrome",
   "plugins.seo.ui.loadsThePageThreeTimes": "在網站的機器上載入頁面三次，並取中位數。",
   "plugins.seo.ui.googleLoadsThePageOnce": "Google 載入頁面一次，並會收到其位址。",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "兩者都在模擬裝置上測量公開頁面。請比較同一頁面、裝置和工具的執行結果。",
+  "plugins.seo.ui.bothLoadThePageOn": "兩者都在模擬裝置上載入頁面。請比較同一頁面、裝置和工具的執行結果。",
   "plugins.seo.ui.runLabAudit": "執行實驗室稽核",
   "plugins.seo.ui.deploy2": "部署 {version}",
   "plugins.seo.ui.details": "詳細資料",

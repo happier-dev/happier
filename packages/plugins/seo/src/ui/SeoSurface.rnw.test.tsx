@@ -1172,6 +1172,33 @@ describe('the site surface', () => {
     }
   });
 
+  it('calls a Site clean only after a crawl', async () => {
+    const boundary = handlers(false, []);
+    let crawl: unknown = null;
+    mounted = await mountSeo(() => <SeoSiteSurface siteId="site-fathom" now={NOW} />, {
+      ...boundary,
+      readResource: () => ({ ...history, bytes: new TextEncoder().encode(JSON.stringify({ items: crawl ? CRAWLS : [], searchSyncedAt: NOW })) }),
+      executeAction: async (call: { action: unknown }) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit
+        ? json({ ...AUDIT, crawl, findings: [], extensions: [] }) : boundary.executeAction(call),
+    } as never);
+    await settle(mounted, 'Site health');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    await settle(mounted, 'No finished crawl yet.');
+    expect(mounted.byTestId('seo-audit-tab')?.textContent).toContain('No finished crawl yet.');
+    expect(mounted.text()).not.toContain('Every page reads well');
+
+    crawl = AUDIT.crawl;
+    await mounted.dispose();
+    mounted = await mountSeo(() => <SeoSiteSurface siteId="site-fathom" now={NOW} />, {
+      ...boundary, executeAction: async (call: { action: unknown }) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit
+        ? json({ ...AUDIT, crawl, findings: [], extensions: [] }) : boundary.executeAction(call),
+    } as never);
+    await settle(mounted, 'Site health');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    await settle(mounted, 'Every page reads well');
+    expect(mounted.text()).toContain('No issues. Every page reads well.');
+  });
+
   it('says the history Machine is offline instead of drawing an empty chart', async () => {
     const boundary = handlers(true, []);
     const removeRequests: unknown[] = [];
@@ -2502,6 +2529,32 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await mounted.pressByName('Run with PageSpeed Insights');
     await vi.waitFor(() => expect(labCalls).toHaveLength(2));
     expect(labCalls[1]).toMatchObject({ runner: 'psi' });
+  });
+
+  it('says that PageSpeed Insights can\u2019t open a local test site and measures it on Local Chrome instead', async () => {
+    const boundary = handlers(false, []);
+    const runners: unknown[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
+      if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (localId === SEO_ACTION_IDS.cwvLabRun) {
+        const { runner } = call.input as { runner?: string };
+        runners.push(runner);
+        return runner === 'psi' ? json({ status: 'unavailable', cause: 'site_address_disallowed' })
+          : json({ status: 'measured', run: { ...LAB_RUN, id: 'local-run', source: 'local' }, diff: null });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await mounted.pressByName('Run lab audit');
+    await act(async () => mounted!.byTestId('seo-lab-run')!.click());
+    await settle(mounted, 'PageSpeed Insights measures public pages only.');
+    expect(mounted.text()).toContain('PageSpeed Insights measures public pages only.');
+    await mounted.pressByName('Run on Local Chrome');
+    await vi.waitFor(() => expect(runners).toEqual(['psi', 'local']));
   });
 
   it('says that PageSpeed Insights needs a key instead of asking to try again', async () => {

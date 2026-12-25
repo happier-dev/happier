@@ -92,6 +92,8 @@ export type SeoAuditProps = Readonly<{
   crawledLine: string | null;
   projectName: string | null;
   issues: readonly SeoIssue[];
+  /** What stands in place of the list when it has no issue: a clean crawl, no crawl yet, or a read in progress. */
+  noIssues: React.ReactNode;
   openIssueId: string | null;
   onOpenIssue: (id: string | null) => void;
   search: string;
@@ -427,16 +429,9 @@ function SiteAudit(props: SeoAuditProps) {
         onValueChange: props.onSearchChange,
         conditions: filter,
       }}
-      empty={
-        <Text
-          tone="secondary"
-          value={
-            props.search || props.severity
-              ? text('plugins.seo.ui.noIssuesMatch', 'No issues match.')
-              : text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')
-          }
-        />
-      }
+      empty={props.search || props.severity
+        ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesMatch', 'No issues match.')} />
+        : props.noIssues}
       detailHeader={(key) => {
         const issue = byId(key);
         return {

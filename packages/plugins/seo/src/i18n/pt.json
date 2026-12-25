@@ -459,7 +459,7 @@
   "plugins.seo.ui.localChrome": "Chrome local",
   "plugins.seo.ui.loadsThePageThreeTimes": "Carrega a página três vezes na máquina do site e fica com a mediana.",
   "plugins.seo.ui.googleLoadsThePageOnce": "O Google carrega a página uma vez e recebe o endereço dela.",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "Os dois medem páginas públicas em um dispositivo simulado. Compare medições da mesma página, dispositivo e ferramenta.",
+  "plugins.seo.ui.bothLoadThePageOn": "Os dois carregam a página em um dispositivo simulado. Compare medições da mesma página, dispositivo e ferramenta.",
   "plugins.seo.ui.runLabAudit": "Executar auditoria de laboratório",
   "plugins.seo.ui.deploy2": "deploy {version}",
   "plugins.seo.ui.details": "Detalhes",

@@ -1572,6 +1572,8 @@ describe('crawler network boundaries and sitemap limits', () => {
         const baseUrl = web.baseUrl.replace(new URL(fixtureOrigin).hostname, '127.0.0.1');
         const { site, action } = await hostFixture(baseUrl);
         await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded' });
+        await expect(action('cwv/lab-run', { siteId: site.id, url: baseUrl, formFactor: 'PHONE', runner: 'psi' }))
+            .resolves.toEqual({ status: 'unavailable', cause: 'site_address_disallowed' });
         const { crawlSite } = await import('./hosted.js');
         for (const target of [baseUrl, 'http://169.254.169.254', 'http://LOCALHOST.', 'http://foo.internal']) {
             await expect(crawlSite({ baseUrl: target, maxPages: 2, signal: new AbortController().signal }), target)

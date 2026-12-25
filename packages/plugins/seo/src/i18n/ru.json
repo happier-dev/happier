@@ -459,7 +459,7 @@
   "plugins.seo.ui.localChrome": "Локальный Chrome",
   "plugins.seo.ui.loadsThePageThreeTimes": "Загружает страницу три раза на машине сайта и берёт медиану.",
   "plugins.seo.ui.googleLoadsThePageOnce": "Google загружает страницу один раз и получает её адрес.",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "Оба измеряют публичные страницы на имитируемом устройстве. Сравнивайте замеры одной страницы, устройства и инструмента.",
+  "plugins.seo.ui.bothLoadThePageOn": "Оба загружают страницу на имитируемом устройстве. Сравнивайте замеры одной страницы, устройства и инструмента.",
   "plugins.seo.ui.runLabAudit": "Запустить лабораторный аудит",
   "plugins.seo.ui.deploy2": "деплой {version}",
   "plugins.seo.ui.details": "Сведения",
