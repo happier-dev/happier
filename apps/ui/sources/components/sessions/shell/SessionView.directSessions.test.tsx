@@ -6534,6 +6534,88 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
+  describe('while the computer has not answered the model choice yet', () => {
+    const agentTargetKey = 'agent:happier.agent.muse/muse';
+    const before = { agentTargetKey, providerConnectionId: null, modelId: 'meta/muse-spark-1.3-contributor' };
+    const chosen = { ...before, modelId: 'meta/muse-spark-1.2-contributor' };
+    const noAnswer = () => SessionModelTransitionResultV1Schema.parse({ ok: false, status: 'owner_unavailable',
+      activeSelection: null, requestedSelection: chosen, reason: 'rpc_timeout' });
+
+    async function chooseWithoutAnswer(ref: typeof chosen) {
+      const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+      storageState.sessions.s1 = { ...storageState.sessions.s1,
+        latestTurnStatus: 'completed', latestTurnStatusObservedAt: 12,
+        runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityObservedAt: 12, runtimeActivityRevision: 1,
+        metadata: { ...metadata, flavor: 'muse',
+          modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'native', agentTargetKey, modelId: before.modelId } },
+          sessionModelsV1: { v: 1, agentId: 'muse', updatedAt: 11, currentModelId: before.modelId, availableModels: [
+            { id: before.modelId, name: 'Previous model' }, { id: chosen.modelId, name: 'Next model' },
+          ] } },
+      };
+      await seatMachineSendRelay();
+      const answer = createDeferred<SessionModelTransitionResultV1>();
+      modelTransitionReply = () => answer.promise;
+      const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+      const picker = await mountSessionModelPicker(screen);
+      let settled: unknown;
+      await act(async () => { void Promise.resolve(picker.props.onSelect(ref)).then((value: unknown) => { settled = value; }); });
+      await settleDirectSessionView();
+      return { screen, answer: async (result: SessionModelTransitionResultV1) => {
+        await act(async () => { answer.resolve(result); });
+        await waitForHomeGovernance(() => expect(settled).toBeDefined());
+        await settleDirectSessionView();
+      } };
+    }
+    const sentMeta = () => (syncSubmitMessageSpy.mock.calls.at(-1)?.[0] as
+      { message: { v: { meta: Record<string, unknown> } } }).message.v.meta;
+    const send = async (screen: Awaited<ReturnType<typeof renderSessionView>>, text: string) => {
+      await act(async () => { findAgentInput(screen).props.onChangeText(text); });
+      await act(async () => { await findAgentInput(screen).props.onSend(); });
+    };
+
+    it('shows the choice at once and sends the next message with it, also when no answer comes', async () => {
+      const { screen, answer } = await chooseWithoutAnswer(chosen);
+      expect((await mountSessionModelPicker(screen)).props.selected).toEqual(chosen);
+      expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+
+      await send(screen, 'answer with the new model');
+      expect(sentMeta()).toMatchObject({ model: chosen.modelId, modelSelectionV1: { v: 1, ref: chosen } });
+
+      await answer(noAnswer());
+      // The message already carries the choice, so nothing says that it was not changed.
+      expect((await mountSessionModelPicker(screen)).props.notes ?? []).toEqual([]);
+      expect((await mountSessionModelPicker(screen)).props.selected).toEqual(chosen);
+      await send(screen, 'and the one after it');
+      expect(sentMeta()).toMatchObject({ modelSelectionV1: { v: 1, ref: chosen } });
+    });
+
+    it('takes the choice back and says so when no answer comes and nothing was sent with it', async () => {
+      const { screen, answer } = await chooseWithoutAnswer(chosen);
+      await answer(noAnswer());
+      const picker = await mountSessionModelPicker(screen);
+      expect(picker.props.selected).toEqual(before);
+      expect(picker.props.notes).toEqual([expect.stringContaining('modelTransitionFailure.cause.owner_unavailable')]);
+    });
+
+    it('drops the choice at once when the person takes it back', async () => {
+      const { screen, answer } = await chooseWithoutAnswer(chosen);
+      await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
+      expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+      await send(screen, 'stay on the old model');
+      expect(sentMeta()).toMatchObject({ modelSelectionV1: { ref: { modelId: before.modelId } } });
+      await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: chosen }));
+      expect((await mountSessionModelPicker(screen)).props.selected).toEqual(before);
+    });
+
+    it('says at Send that a choice no message can carry was not changed', async () => {
+      const { screen } = await chooseWithoutAnswer({ ...before, modelId: 'default' });
+      await send(screen, 'answer now');
+      expect(sentMeta()).toMatchObject({ modelSelectionV1: { ref: { modelId: before.modelId } } });
+      expect((await mountSessionModelPicker(screen)).props.notes)
+        .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
+    });
+  });
+
   it('keeps an unarm owner refusal inline without dispatching or losing the draft', async () => {
     requireModelRestartAtSocketBoundary();
     featureEnabledState.providers = true;

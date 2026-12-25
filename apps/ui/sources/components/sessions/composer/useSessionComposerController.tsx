@@ -365,7 +365,7 @@ import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/s
 import { readSessionProviderBindingMetadataV1 } from "@happier-dev/protocol/providers/sessions/bindingMetadataV1";
 import { SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
 import { sameStrictJsonValue, StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
-import type { ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
+import { withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
 import { useProviderBindingStatus } from "@/providers/hooks/useProviderBindingStatus";
 import { presentSessionProviderBinding } from "@/providers/session/presentation";
@@ -1109,6 +1109,8 @@ export function useSessionComposerController({
      */
     const [modelTransitionActionRequired, setModelTransitionActionRequired] = React.useState<Readonly<{
         status: 'armed' | 'restart_required' | 'reconciliation_required';
+        /** The computer has not answered this choice, so the next message has to carry it. */
+        unanswered?: true;
         requestedSelection: NonNullable<SessionModelPickerOptionValue>;
         connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
         intentBaselineUpdatedAt: number;
@@ -1120,6 +1122,8 @@ export function useSessionComposerController({
         failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
         activeSelection?: ProviderBoundModelRef | null;
     }> | null>(null);
+    // The newest press, and whether a message already left with it. Only its own answer settles it.
+    const modelChoiceRef = React.useRef<{ carried: boolean } | null>(null);
     const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
         sessionId: string;
         scopeKey: string;
@@ -1244,6 +1248,7 @@ export function useSessionComposerController({
         ? visibleLocalModelTransitionActionRequired.activeSelection
         : null;
     React.useEffect(() => {
+        modelChoiceRef.current = null;
         setModelTransitionActionRequired(null);
     }, [sessionAccountScopeKey, sessionId]);
     React.useEffect(() => {
@@ -4331,12 +4336,27 @@ export function useSessionComposerController({
         const intentBaselineUpdatedAt = durableModelSelectionIntentUpdatedAt;
         const input = readSelectableModelActionInput(ref, modelOptionsContext, binding);
         if (!input) return false;
+        const choice = { carried: false };
+        modelChoiceRef.current = choice;
+        const requested = ref ?? (providerAgentTargetKey
+            ? { agentTargetKey: providerAgentTargetKey, providerConnectionId: null, modelId: 'default' } : null);
+        if (session.active === true && requested) {
+            // A computer that is away answers late or never, while Home still shows the Session as
+            // running. The choice counts from the press.
+            const saved = sessionModelPickerValueFromRef(modelSelectionDisposition?.proposedSelectionV2?.ref
+                ?? modelSelectionDisposition?.proposedSelection ?? modelSelectionDisposition?.activeRouteSelection);
+            setModelTransitionActionRequired(sessionModelSelectionKey(saved) === sessionModelSelectionKey(requested) ? null : {
+                status: 'armed', unanswered: true, requestedSelection: requested, intentBaselineUpdatedAt,
+                ...(binding ? { connectedAccountBinding: binding } : {}),
+            });
+        }
         try {
             const result = await actionExecutor.execute('session.model.set', input, {
                 surface: 'ui',
                 defaultSessionId: sessionId,
                 serverId: sessionRouteServerId,
             });
+            if (modelChoiceRef.current !== choice) return false;
             if (result.ok) {
                 const value = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
                     ? result.result : null;
@@ -4382,11 +4402,14 @@ export function useSessionComposerController({
                 });
                 return true;
             }
+            // A message is waiting with this choice: it stays until the computer has saved it.
+            if (choice.carried && result.errorCode === 'owner_unavailable') return true;
             setModelTransitionActionRequired(null);
             if (presentUnavailableModelTransition(result)) return false;
             Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, failureFallback) ?? failureFallback);
             return false;
         } catch (error) {
+            if (modelChoiceRef.current !== choice) return false;
             setModelTransitionActionRequired(null);
             Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, failureFallback));
             return false;
@@ -4397,6 +4420,9 @@ export function useSessionComposerController({
         canSelectModel,
         presentUnavailableModelTransition,
         durableModelSelectionIntentUpdatedAt,
+        modelSelectionDisposition,
+        providerAgentTargetKey,
+        session.active,
         sessionAccountScopeKey,
         sessionId,
         sessionRouteServerId,
@@ -4433,6 +4459,8 @@ export function useSessionComposerController({
             })
             : undefined;
         if (admitted === null) return false;
+        // This press replaces a choice that is still waiting for its answer.
+        modelChoiceRef.current = null;
         try {
             const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                 sessionId,
@@ -6686,6 +6714,11 @@ export function useSessionComposerController({
         const [unarmRoutePending, setUnarmRoutePending] = React.useState(false);
         const unarmRoute = React.useCallback(() => {
             setModelTransitionFailure(null);
+            if (visibleLocalModelTransitionActionRequired?.unanswered) {
+                // Nobody has taken this choice yet, so it is gone at the press.
+                modelChoiceRef.current = null;
+                setModelTransitionActionRequired(null);
+            }
             setUnarmRoutePending(true);
             void unarmSessionModel().then((result) => {
                 if (!result.ok) {
@@ -6693,7 +6726,7 @@ export function useSessionComposerController({
                     alertComposerActionResultFailure(result);
                 }
             }).finally(() => setUnarmRoutePending(false));
-        }, [presentUnavailableModelTransition, unarmSessionModel]);
+        }, [presentUnavailableModelTransition, unarmSessionModel, visibleLocalModelTransitionActionRequired?.unanswered]);
         // The picker is built before this hook resolves the Agent's own account, so its heading reads it here.
         const sessionNativeSourceLabel = sessionConnectedServicesAuthSwitch.nativeSourceLabel;
         const existingSessionModelPickerWithNativeSource = React.useMemo(() => existingSessionModelPicker !== undefined ? (
@@ -8172,6 +8205,24 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        // The message carries a model choice its computer has not answered yet.
+                        const withUnansweredModelChoice = (meta: Record<string, unknown> | null | undefined) => {
+                            const unanswered = visibleLocalModelTransitionActionRequired?.unanswered
+                                && outboundDestination.kind === 'sessionAgent' ? visibleLocalModelTransitionActionRequired : null;
+                            if (!unanswered) return meta;
+                            const ref = unanswered.requestedSelection;
+                            if (isTeamCredentialProviderModelPickerValue(ref) || 'source' in ref
+                                || (ref.providerConnectionId === null && ref.modelId === 'default')) {
+                                // A message has no form for "Automatic" or for one exact account.
+                                setModelTransitionActionRequired(null);
+                                presentUnavailableModelTransition({ errorCode: 'owner_unavailable' });
+                                return meta;
+                            }
+                            if (modelChoiceRef.current) modelChoiceRef.current.carried = true;
+                            return mergeMessageMetaOverrides(meta,
+                                withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref }));
+                        };
+
                         // Native permission feedback carries the guidance text. Send payloads that also
                         // contain attachments, context, or a staged permission change as messages.
                         if (redirectTargets && trimmedText.length > 0 && !hasAttachments && !hasComposerAttachments
@@ -8823,7 +8874,7 @@ export function useSessionComposerController({
                                     // settlement owner derives sidechain provenance from it.
                                     const outboundMetaOverrides = mergeMessageMetaOverrides(
                                         outbound.metaOverrides,
-                                        admissionStructuredInputMetaOverrides,
+                                        withUnansweredModelChoice(admissionStructuredInputMetaOverrides),
                                     );
                                     const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outboundMetaOverrides, uploaded);
                                     if (outboundMetaOverridesWithBrowserContext === null) {
@@ -9086,7 +9137,7 @@ export function useSessionComposerController({
                                 }
                                 outbound.metaOverrides = mergeMessageMetaOverrides(
                                     outbound.metaOverrides,
-                                    admissionStructuredInputMetaOverrides,
+                                    withUnansweredModelChoice(admissionStructuredInputMetaOverrides),
                                 );
 
                                 const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outbound.metaOverrides);

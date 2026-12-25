@@ -82,6 +82,18 @@ describe('outgoing user message projection', () => {
             model: 'sealed-model', modelSelectionV1: { v: 1, updatedAt: 20, ref: selection },
         }));
     });
+    it("runs a message on the model chosen for it, before the Session's saved one, and only on an allowed one", async () => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const saved = { agentTargetKey, providerConnectionId: null, modelId: 'saved-model' };
+        const chosen = { v: 1 as const, updatedAt: 30, ref: { agentTargetKey, providerConnectionId: null, modelId: 'chosen-model' } };
+        const send = (allowedModels: (typeof saved)[] | null) => buildOutgoingUserTextRecord({ text: 'hello', agentId: 'codex',
+            permissionMode: 'default', settings: {}, allowedModels, metaOverrides: { modelSelectionV1: chosen },
+            session: { metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'codex' } }, ownerMetadataView: null,
+                composerOptionsInput: { modelSelectionIntentV1: { v: 1, updatedAt: 20, selection: saved } } } }).meta;
+        expect(send(null)).toMatchObject({ model: 'chosen-model', modelSelectionV1: chosen });
+        expect(send([saved])).toMatchObject({ model: 'saved-model', modelSelectionV1: { ref: saved } });
+    });
     afterEach(() => {
         storage.setState(initialStorageState, true);
         vi.restoreAllMocks();

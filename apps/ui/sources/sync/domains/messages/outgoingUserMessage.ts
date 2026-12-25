@@ -16,7 +16,7 @@ import { nowServerMs } from '@/sync/runtime/time';
 import type { RawRecord } from "@happier-dev/session-core/raw";
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, stripSessionInputProtectedMeta } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { projectSessionMessageModelSelectionToLegacyModelV1, SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import { projectSessionMessageModelSelectionToLegacyModelV1, readSessionMessageModelSelectionV1, SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
@@ -151,8 +151,10 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
             meta: stripOutgoingUserMessageProtectedMeta(params.metaOverrides) });
     }
     const modelContext = resolveOutgoingModelContext(params.session, params.agentId);
+    // A model chosen for this message comes before the one the Session has saved.
+    const chosenModel = readSessionMessageModelSelectionV1(params.metaOverrides);
     const structuredModelSelection = params.inheritSessionExecutionOptions ? null : constrainOutgoingModelSelection(
-        modelContext.selection,
+        chosenModel.status === 'valid' ? chosenModel.selection : modelContext.selection,
         params.allowedModels,
         modelContext.agentTargetKey,
     );
