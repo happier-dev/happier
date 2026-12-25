@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -28,8 +30,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' } as const;
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
+const keyService = { pluginId: 'happier.connected-account.openai', localId: 'openai' } as const;
+const historyService = { pluginId: 'happier.test.history', localId: 'history' } as const;
 const serviceId = 'happier.agent.codex/openai-codex';
-const proposal = `bot-template-need-proposal:${serviceId}`;
+const proposalOf = (id: string) => `bot-template-need-proposal:${id}`;
+const proposal = proposalOf(serviceId);
+const OWN = [{ purpose: { consumer, purpose: 'primary' }, choice: { account: 'own' as const } }];
 const runtime = installSessionPaneRuntimeTestHarness({
     accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }),
 });
@@ -39,12 +45,16 @@ beforeEach(() => {
     machineRpc.mockReset();
     machineRpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
         ? { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: { codex: {
-            id: 'codex', identity: consumer, isBuiltIn: true, title: 'Codex', connectedAccounts: [{ purpose: 'primary', service }],
+            id: 'codex', identity: consumer, isBuiltIn: true, title: 'Codex', connectedAccounts: [
+                { purpose: 'primary', service, exclusiveGroup: 'model' },
+                { purpose: 'openai-api-key', service: keyService, exclusiveGroup: 'model' },
+                { purpose: 'history', service: historyService },
+            ],
         } } }) } : { error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' });
 });
 
 /** A Crew whose setup names Codex's sign-in, opened while the App already holds what Codex declares. */
-async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts']) {
+async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], setup: Pick<SessionSetupBodyV1, 'connectedAccounts'> = { connectedAccounts: OWN }) {
     const scope = { serverId: runtime.serverId, accountId: 'account-a' };
     storage.setState({ profileScope: scope, settingsScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }) });
     storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: Date.now() })], true, { sourceServerId: scope.serverId });
@@ -61,9 +71,11 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts']) {
         sections: ['agentsById', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS] }), { wrapper });
     await vi.waitFor(() => expect(held.getCurrent().phase).toBe('ready'));
     machineRpc.mockClear();
-    // Only the author's side of the publication is read here; the public copy is not.
     const crew = { crewId: 'crew-1', authoredNeeds: { software: [], mcpServers: [], connectedAccounts },
-        accountPurposes: [{ consumer, purpose: 'primary' }], mcpServerIds: ['own-mcp-server'], omissions: [] } as
+        copy: { v: 1, roles: [], presets: [], crew: { members: [{ rowId: 'row-1', as: 'subagent', label: 'Reviewer', job: 'review',
+            setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }),
+                ...setup } } }] } },
+        mcpServerIds: ['own-mcp-server'], omissions: [] } as
         unknown as NonNullable<StorePublication['crew']>;
     const onSettled = vi.fn();
     const screen = await renderScreen(<StorePublishCrewNeeds scope={scope} crew={crew} onRevised={() => {}} onSettled={onSettled} />, { wrapper });
@@ -90,6 +102,18 @@ describe('what a published Crew works best with', () => {
         expect(screen.findAll(node => node.props.subtitle === serviceId)).not.toEqual([]);
         await act(async () => { screen.changeTextByTestId(`bot-template-need-field:${key}:name`, 'ChatGPT plan'); });
         expect(screen.find(node => node.props.testID === row.props.testID && 'title' in node.props).props.title).toBe('ChatGPT plan');
+    });
+
+    // The setup shows "Each person's own account" ticked for every service until somebody chooses otherwise.
+    it('proposes the accounts of a setup nobody chose one in, and only the chosen one of several alternatives', async () => {
+        const shown = (screen: Awaited<ReturnType<typeof openNeeds>>['screen']) => [serviceId, 'happier.connected-account.openai/openai',
+            'happier.test.history/history'].map(id => screen.findByTestId(proposalOf(id)) !== null);
+        const untouched = await openNeeds([], {});
+        await vi.waitFor(() => expect(shown(untouched.screen)).toEqual([true, true, true]));
+        const chosen = await openNeeds([]);
+        await vi.waitFor(() => expect(shown(chosen.screen)).toEqual([true, false, true]));
+        const none = await openNeeds([], { connectedAccounts: null });
+        expect(shown(none.screen)).toEqual([false, false, false]);
     });
 
     it('proposes nothing that is already listed, also under the older name of the service', async () => {

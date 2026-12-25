@@ -156,7 +156,7 @@ export const itCrews = {
     openNamed: ({ name }) => `Apri ${name}`,
     whoIsIn: 'Chi ne fa parte',
     worksBestWith: 'Funziona meglio con',
-    worksBestProposed: 'Lo usa un agente di questo team',
+    worksBestProposed: 'Un agente di questo team può usarlo',
     worksBestHint: 'Puoi collegarli dopo averla fatta tua.',
     worksBestDraftHint: 'Collegali ora o più tardi. Puoi salvare e iniziare anche senza.',
     setUpLater: 'Configura più tardi',

@@ -156,7 +156,7 @@ export const frCrews = {
     openNamed: ({ name }) => `Ouvrir ${name}`,
     whoIsIn: 'Qui en fait partie',
     worksBestWith: 'Fonctionne mieux avec',
-    worksBestProposed: 'Un agent de cette équipe l’utilise',
+    worksBestProposed: 'Un agent de cette équipe peut l’utiliser',
     worksBestHint: 'Vous pourrez les connecter une fois l’équipe à vous.',
     worksBestDraftHint: 'Connectez-les maintenant ou plus tard. Vous pouvez enregistrer et démarrer sans eux.',
     setUpLater: 'Configurer plus tard',

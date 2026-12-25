@@ -1,3 +1,4 @@
+import { readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -405,7 +406,7 @@ it('publishes the Crew branches, private Role and Preset for another Account (Pr
         { presetId, kind: 'launch-profile.v1', title: presetName },
         { artifactId: referenceId, kind: 'crew.v1', title: 'Release checks' },
     ]);
-    expect(frozen.publication.crew?.accountPurposes).toEqual([purpose]);
+    expect(readPortableCrewAccountPurposesV1(frozen.publication.crew!.copy, () => [])).toEqual([purpose]);
     expect(frozen.publication.crew).toMatchObject({ mcpServerIds: [privateMcpServer] });
     expect(frozen.publication.crew?.authoredNeeds).toEqual(needs);
     const chosenNeeds = { ...needs, connectedAccounts: [] };

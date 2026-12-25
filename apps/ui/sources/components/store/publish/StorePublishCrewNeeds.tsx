@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 
 import { emptyNeedAuthoring, type BotTemplateNeedAuthoring } from '@/components/sessions/bots/templates/botTemplateEditorBuffer';
@@ -38,11 +40,19 @@ export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Rea
     const [authoring, setAuthoring] = React.useState<BotTemplateNeedAuthoring>(emptyNeedAuthoring);
     const [failure, setFailure] = React.useState<CrewActionFailure | null>(null);
     const machineId = useCrewCatalogMachineId(scope.serverId) ?? null;
-    // The setups name an Agent's sign-in; the declarations this App already holds say which service that is.
+    // The setups name their Agent; the declarations this App already holds say which services it signs in to.
     const { scope: agentScope, agentEntries } = useConnectedServicesAgents({ agents: 'cached' });
-    const usedServices = areServerAccountScopesEqual(agentScope, scope) ? crew.accountPurposes.flatMap(({ consumer, purpose }) => agentEntries
-        .filter(agent => agent.identity && buildQualifiedPluginContributionKey(agent.identity) === buildQualifiedPluginContributionKey(consumer))
-        .flatMap(agent => agent.connectedAccounts.filter(declaration => declaration.purpose === purpose).map(({ service }) => service))) : [];
+    const usedServices = React.useMemo(() => {
+        if (!areServerAccountScopesEqual(agentScope, scope)) return [];
+        const declared = agentEntries.flatMap(({ identity, backendTargetKey, connectedAccounts }) => identity
+            ? connectedAccounts.map(({ purpose, service, exclusiveGroup }) => ({ backendTargetKey, service, exclusiveGroup,
+                purpose: { consumer: identity, purpose } })) : []);
+        const used = new Set(readPortableCrewAccountPurposesV1(crew.copy, agentTargetKey => {
+            const key = readBackendTargetKeyV2(agentTargetKey);
+            return declared.filter(entry => key !== null && entry.backendTargetKey === key);
+        }).map(qualifiedPurposeKey));
+        return declared.filter(entry => used.has(qualifiedPurposeKey(entry.purpose))).map(entry => entry.service);
+    }, [agentEntries, agentScope, crew.copy, scope]);
     const request = React.useRef(new AbortController());
     React.useEffect(() => {
         request.current = new AbortController();

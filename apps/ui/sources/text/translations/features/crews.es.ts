@@ -156,7 +156,7 @@ export const esCrews = {
     openNamed: ({ name }) => `Abrir ${name}`,
     whoIsIn: 'Quién lo forma',
     worksBestWith: 'Funciona mejor con',
-    worksBestProposed: 'Lo usa un agente de este equipo',
+    worksBestProposed: 'Un agente de este equipo puede usarlo',
     worksBestHint: 'Puedes conectarlos cuando ya sea tuyo.',
     worksBestDraftHint: 'Conéctalos ahora o más tarde. Puedes guardar y empezar sin ellos.',
     setUpLater: 'Configurar más tarde',

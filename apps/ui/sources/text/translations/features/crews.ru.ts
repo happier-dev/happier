@@ -156,7 +156,7 @@ export const ruCrews = {
     openNamed: ({ name }) => `Открыть ${name}`,
     whoIsIn: 'Кто в команде',
     worksBestWith: 'Лучше всего работает с',
-    worksBestProposed: 'Этим пользуется агент из этой команды',
+    worksBestProposed: 'Этим может пользоваться агент из этой команды',
     worksBestHint: 'Их можно подключить, когда команда станет вашей.',
     worksBestDraftHint: 'Подключите сейчас или позже. Сохранить и начать можно и без них.',
     setUpLater: 'Настроить позже',

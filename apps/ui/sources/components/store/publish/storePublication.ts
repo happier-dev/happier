@@ -1,6 +1,5 @@
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
-import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import {
   projectRegistryAssetPackListingV1,
@@ -33,7 +32,6 @@ export type StorePublication = Readonly<{
     rows: number;
     authoredNeeds?: SetupNeedsV1;
     needs?: SetupNeedsV1;
-    accountPurposes: readonly QualifiedConnectedAccountPurposeV1[];
     mcpServerIds: readonly string[];
     omissions: readonly PortableStartOmissionV1[];
   }>;

@@ -1,6 +1,6 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readCrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
-import { projectPortableCrewV1, readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { projectPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { readCrewPublicationSources } from './readCrewPublicationSources';
 import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -203,7 +203,7 @@ export async function freezeArtifactForStore(
         if (!crew) return null;
         const { copy, removed: omissions, mcpServerIds } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
         candidate = { ...candidate, body: JSON.stringify(copy) };
-        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, accountPurposes: readPortableCrewAccountPurposesV1(copy), mcpServerIds,
+        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, mcpServerIds,
           roles: copy.roles.length, presets: copy.presets.length,
           rows: copy.crew.members.length + Number(!!copy.crew.lead),
           ...(copy.crew.needs ? { needs: copy.crew.needs } : {}) };

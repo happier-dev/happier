@@ -1,5 +1,5 @@
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
-import type { QualifiedConnectedAccountPurposeV1 } from '../connect/connectedAccountPurposes.js';
+import { withoutNamedConnectedAccountAlternatives, type QualifiedConnectedAccountPurposeV1 } from '../connect/connectedAccountPurposes.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -22,14 +22,24 @@ export const PortableCrewV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine(isPortableCrewV1, 'Crew copy must be portable')));
 export type PortableCrewV1 = z.infer<typeof PortableCrewV1Schema>;
 
-/** Account purposes the portable setups use, for the author and recipient's scoped service catalogs. */
-export function readPortableCrewAccountPurposesV1({ crew, presets }: PortableCrewV1): QualifiedConnectedAccountPurposeV1[] {
+type DeclaredAccountPurpose = Readonly<{ purpose: QualifiedConnectedAccountPurposeV1; exclusiveGroup?: string }>;
+
+/**
+ * Account purposes the portable setups use, for the author and recipient's scoped service catalogs.
+ *
+ * A setup records an account only once somebody chooses one; every other purpose its Agent declares means each
+ * person's own account, except the alternatives of a chosen one. `connectedAccounts: null` uses none.
+ */
+export function readPortableCrewAccountPurposesV1({ crew, presets }: PortableCrewV1,
+  declaredBy: (agentTargetKey: string) => readonly DeclaredAccountPurpose[]): QualifiedConnectedAccountPurposeV1[] {
   const purposes = new Map<string, QualifiedConnectedAccountPurposeV1>();
   const rows = crew.lead ? [crew.lead, ...crew.members] : crew.members;
   for (const setup of [...presets, ...rows.flatMap(row => row.setup?.kind === 'custom' ? [row.setup.setup] : [])]) {
-    for (const { purpose } of setup.connectedAccounts ?? []) {
-      purposes.set(qualifiedPurposeKey(purpose), purpose);
-    }
+    if (setup.connectedAccounts === null) continue;
+    const chosen = new Map(setup.connectedAccounts?.map(({ purpose }) => [qualifiedPurposeKey(purpose), purpose]));
+    const declared = setup.preferredAgentTargetKey ? declaredBy(setup.preferredAgentTargetKey) : [];
+    const used = withoutNamedConnectedAccountAlternatives(declared, entry => chosen.has(qualifiedPurposeKey(entry.purpose)));
+    for (const purpose of [...chosen.values(), ...used.map(entry => entry.purpose)]) purposes.set(qualifiedPurposeKey(purpose), purpose);
   }
   return [...purposes.values()];
 }

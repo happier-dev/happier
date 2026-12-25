@@ -156,7 +156,7 @@ export const caCrews = {
     openNamed: ({ name }) => `Obre ${name}`,
     whoIsIn: 'Qui en forma part',
     worksBestWith: 'Funciona millor amb',
-    worksBestProposed: 'Un agent d’aquest equip l’utilitza',
+    worksBestProposed: 'Un agent d’aquest equip el pot utilitzar',
     worksBestHint: 'Els pots connectar quan ja sigui teu.',
     worksBestDraftHint: 'Connecta’ls ara o més tard. Pots desar i començar sense ells.',
     setUpLater: 'Configura-ho més tard',
