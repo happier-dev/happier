@@ -1627,7 +1627,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
         exec: context.services.exec,
       }),
       includeAdvancedOptions: true,
-      providerBinding: request.providerBinding,
+      request,
     }),
     input.scope === 'session'
       ? Promise.resolve().then(() => context.services.exec.agentCli.checkReadiness({

@@ -38,7 +38,8 @@ for (let index = 0; index < args.length; index++) {
   const parsed = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8'));
   settings = { ...settings, ...parsed, env: { ...settings.env, ...parsed.env } };
 }
-settings = { ...settings, env: { ...settings.env, ...route } };
+// A selected route comes with its own key, so it needs no key helper.
+settings = { ...settings, env: { ...settings.env, ...route }, ...(routeKeys.some(key => route[key]) ? { apiKeyHelper: '' } : {}) };
 const merged = fileURLToPath(import.meta.url) + '.' + process.pid + '.settings.json';
 writeFileSync(merged, JSON.stringify(settings), { mode: 0o600 });
 const child = spawn(executable, [...rest, '--setting-sources', 'user', '--settings', merged], { stdio: 'inherit' });

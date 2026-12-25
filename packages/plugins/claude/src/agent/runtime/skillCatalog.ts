@@ -8,6 +8,7 @@ import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfig
 import { resolveClaudeNativePluginSkillRoots } from '../preflight/pluginSkillRoots.js';
 import { resolveClaudeConfigDir } from '../environment.js';
 import { buildClaudePluginDirArgs } from './pluginDirArgs.js';
+import { readClaudeOtherVendorSource } from './connectedAccountKeys.js';
 import { resolveClaudeLaunchSettingsOverlayArgs, readClaudeProviderSettingsEnv, resolveClaudeNativeBaseLaunchEnvironment } from './launchSettings.js';
 
 function missing(error: unknown) {
@@ -111,13 +112,14 @@ export function createClaudeSessionSkillCatalog() {
           context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session skill catalog', cwd: launch.cwd, signal }),
         ]);
         const values = snapshot.values;
+        const otherVendor = readClaudeOtherVendorSource(launch);
         const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
-        // The settings can hold a key, and other people on this computer can read a command line.
+        // The settings travel in this start's private file, as for every other Claude start.
         const launchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
           interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
           cwd: launch.cwd,
-          ...(launch.providerBinding ? { providerSettingsEnv: readClaudeProviderSettingsEnv(env, launch.providerBinding) } : {}),
+          ...(otherVendor ? { providerSettingsEnv: readClaudeProviderSettingsEnv(env, otherVendor) } : {}),
           skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
         }), message => context.services.logger.warn(message), ['--settings']);
         let result;

@@ -231,9 +231,9 @@ describe('resolveClaudeNativeLaunchSettings', () => {
           ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
         },
         includeAdvancedOptions: false,
-        providerBinding: {
+        request: { providerBinding: {
           upstream: { protocol: 'anthropic', normalizedUrl, credential: 'apiKey' },
-        },
+        } },
       });
       expect(result.providerSettingsEnv).toMatchObject({
         ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
@@ -243,6 +243,36 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         .toBe(normalizedUrl === null ? 'managed-helper' : undefined);
     },
   );
+
+  it.each([
+    ['a Session on a Kimi account', { connectedAccounts: [{ purpose: 'kimi-code-api-key' }] }, true],
+    ['a Run on a Kimi account', { runnerConnectedAccountPurposes: ['kimi-code-api-key'] }, true],
+    ['a Session on a Claude account', { connectedAccounts: [{ purpose: 'model_upstream' }] }, false],
+    ['a Run on an Anthropic key', { runnerConnectedAccountPurposes: ['model_upstream_api_key'] }, false],
+    ["the person's own gateway", {}, false],
+  ] as const)('starts %s on the selected address and key where the account has its own', async (_label, request, ownAddress) => {
+    const result = await resolveClaudeNativeLaunchSettings({
+      settings: { get: () => null, snapshot: async () => ({ values: {} }) },
+      launchEnv: { ANTHROPIC_BASE_URL: 'https://vendor.example.test/', ANTHROPIC_API_KEY: 'selected-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'vendor-model' },
+      includeAdvancedOptions: false, request,
+    });
+    if (!ownAddress) return expect(result.providerSettingsEnv).toBeUndefined();
+    expect(result.providerSettingsEnv).toMatchObject({ ANTHROPIC_BASE_URL: 'https://vendor.example.test/', ANTHROPIC_API_KEY: 'selected-key',
+      ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'vendor-model' });
+  });
+
+  it('starts the terminal with a selected key as the token, so Claude never asks whether to use it', () => {
+    const read = (interactionKind: 'interactive_terminal' | 'noninteractive_sdk', token = '') => {
+      const args = resolveClaudeLaunchSettingsOverlayArgs({ args: [], interactionKind, permissionMode: 'default', launchSettings: {},
+        providerSettingsEnv: { ANTHROPIC_API_KEY: 'selected-key', ANTHROPIC_AUTH_TOKEN: token, ANTHROPIC_CUSTOM_HEADERS: 'x-vendor: one' } });
+      return JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').env;
+    };
+    expect(read('interactive_terminal')).toEqual({ ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'selected-key',
+      ANTHROPIC_CUSTOM_HEADERS: 'x-vendor: one\nx-api-key: selected-key' });
+    expect(read('interactive_terminal', 'second-credential')).toMatchObject({ ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'second-credential',
+      ANTHROPIC_CUSTOM_HEADERS: 'x-vendor: one\nx-api-key: selected-key' });
+    expect(read('noninteractive_sdk')).toEqual({ ANTHROPIC_API_KEY: 'selected-key', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_CUSTOM_HEADERS: 'x-vendor: one' });
+  });
 
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
     "turns off the person's own key command for a %s start on a Provider connection only",

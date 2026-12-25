@@ -109,7 +109,6 @@ const STARTS: Readonly<Record<string, Readonly<{ unified?: boolean; start(fixtur
   } },
 };
 
-// Other people on the same computer can read the command line of every program.
 it.each(Object.keys(STARTS))('keeps the key of a Provider connection off the command line of %s', async name => {
   const { unified = false, start } = STARTS[name]!;
   const fixture = await openFixture(unified);

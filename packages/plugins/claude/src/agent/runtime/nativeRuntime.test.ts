@@ -566,8 +566,11 @@ describe('createClaudeNativeRuntime', () => {
       if (!nativeModel) {
         expect(nativeSettings.env).toMatchObject({
           ...helperPins,
-          ...admittedUpstreamEnv,
-          ANTHROPIC_AUTH_TOKEN: '',
+          ANTHROPIC_BASE_URL: admittedUpstreamEnv.ANTHROPIC_BASE_URL,
+          // The key goes as the token: Claude's terminal asks before it uses ANTHROPIC_API_KEY.
+          ANTHROPIC_API_KEY: '',
+          ANTHROPIC_AUTH_TOKEN: admittedUpstreamEnv.ANTHROPIC_API_KEY,
+          ANTHROPIC_CUSTOM_HEADERS: `x-api-key: ${admittedUpstreamEnv.ANTHROPIC_API_KEY}`,
         });
         expect(args.join(' ')).not.toContain(admittedUpstreamEnv.ANTHROPIC_API_KEY);
         if (process.platform !== 'win32') {

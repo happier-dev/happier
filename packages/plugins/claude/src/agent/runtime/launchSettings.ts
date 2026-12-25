@@ -2,7 +2,7 @@ import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime'
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
 import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
-import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '../../protocol/sessionRetention.js';
@@ -21,6 +21,7 @@ import {
 } from '../../protocol/remoteSettings.js';
 import { buildClaudeHookSettingsOverlay } from '../hooks/settings.js';
 import { CLAUDE_PROVIDER_HELPER_ENV_KEYS, CLAUDE_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
+import { readClaudeOtherVendorSource } from './connectedAccountKeys.js';
 import { readClaudePoolNativeWaitingPreferenceFromEnv } from '../auth/services/runtime/env.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -275,9 +276,10 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     // route and credentials in the existing private per-launch settings file.
     const ownedNames = new Set(Object.keys(input.providerSettingsEnv).map(name => name.toUpperCase()));
     const retainedEnv = Object.entries(existingEnv).filter(([name]) => !ownedNames.has(name.toUpperCase()));
-    mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...input.providerSettingsEnv };
-    // Claude sends the key of the person's own helper command beside the connection's. Empty turns the helper
-    // off; Claude 2.1.358 drops all of these settings for null.
+    mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...(input.interactionKind === 'interactive_terminal'
+      ? projectTerminalProviderSettingsEnv(input.providerSettingsEnv) : input.providerSettingsEnv) };
+    // The selected credential is the only one of this start, so no helper command. Claude 2.1.358 drops all of
+    // these settings for null; empty works.
     mergedSettings.apiKeyHelper = '';
   }
   if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
@@ -378,17 +380,17 @@ export function buildClaudeSettingSourcesArgs(sources: readonly ClaudeSettingSou
   return sources === undefined ? [] : ['--setting-sources', sources.join(',')];
 }
 
-/** What the settings of every Claude start on a Provider connection must hold, whatever the person's own files say. */
+/** The settings of every Claude start on a connected address: that address with its own credential. */
 export function readClaudeProviderSettingsEnv(
   launchEnv: Readonly<Record<string, string | undefined>>,
-  providerBinding?: Pick<AgentSessionProviderBinding, 'upstream'>,
+  source: NonNullable<ReturnType<typeof readClaudeOtherVendorSource>>,
 ): ClaudeProviderSettingsEnv {
   const settingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
   for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
     // An empty value suppresses a competing credential or route from native settings.
     settingsEnv[key] = launchEnv[key] ?? '';
   }
-  if (providerBinding?.upstream.normalizedUrl === null) {
+  if (source.pinsHelperModels) {
     for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
       const value = launchEnv[key];
       if (typeof value === 'string') settingsEnv[key] = value;
@@ -397,12 +399,24 @@ export function readClaudeProviderSettingsEnv(
   return settingsEnv;
 }
 
+/**
+ * In the terminal Claude asks before it uses ANTHROPIC_API_KEY, but uses a token at once. The key was already chosen
+ * in Happier, so it goes as the token and in its own header, as Claude itself sends the key of a helper command.
+ */
+function projectTerminalProviderSettingsEnv(settingsEnv: ClaudeProviderSettingsEnv): ClaudeProviderSettingsEnv {
+  const key = settingsEnv.ANTHROPIC_API_KEY;
+  return !key ? settingsEnv : { ...settingsEnv, ANTHROPIC_API_KEY: '',
+    // A connection with a second credential already uses the token for that one.
+    ANTHROPIC_AUTH_TOKEN: settingsEnv.ANTHROPIC_AUTH_TOKEN || key,
+    ANTHROPIC_CUSTOM_HEADERS: [settingsEnv.ANTHROPIC_CUSTOM_HEADERS, `x-api-key: ${key}`].filter(Boolean).join('\n') };
+}
+
 export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   settings: ClaudeSettingsReader;
   launchEnv: Readonly<Record<string, string>>;
   includeAdvancedOptions: boolean;
   idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-  providerBinding?: Pick<AgentSessionProviderBinding, 'upstream'>;
+  request?: Parameters<typeof readClaudeOtherVendorSource>[0];
 }>): Promise<Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
@@ -418,7 +432,8 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
-  const providerSettingsEnv = input.providerBinding && readClaudeProviderSettingsEnv(input.launchEnv, input.providerBinding);
+  const otherVendor = input.request ? readClaudeOtherVendorSource(input.request) : null;
+  const providerSettingsEnv = otherVendor && readClaudeProviderSettingsEnv(input.launchEnv, otherVendor);
   return {
     ...(providerSettingsEnv ? { providerSettingsEnv } : {}),
     launchEnv: {

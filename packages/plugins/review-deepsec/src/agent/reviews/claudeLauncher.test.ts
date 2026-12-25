@@ -1,10 +1,11 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
+import { buildDeepSecClaudeLauncherSource, DEEPSEC_CLAUDE_ROUTE_ENV_KEYS, findDeepSecBundledClaude } from './claudeLauncher.js';
 
 const roots: string[] = [];
 async function temp(): Promise<string> {
@@ -47,6 +48,22 @@ console.log(JSON.stringify({ args, count: args.filter(arg => arg === '--settings
     expect(seen.settings.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_AUTH_TOKEN: 'admitted-dummy-key',
       ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '', KEEP: 'yes' });
     expect(seen.args.join(' ')).not.toContain('admitted-dummy-key');
+  });
+
+  it.each([
+    ["starts a selected route with its own key only", { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_API_KEY: 'admitted-dummy-key' }, ''],
+    ["keeps the user's key command without a selected route", {}, undefined],
+  ])('%s', async (_name, route, helper) => {
+    const root = await temp();
+    const claude = join(root, 'claude.mjs');
+    await writeFile(claude, `import { readFileSync } from 'node:fs';
+console.log(readFileSync(process.argv.at(-1), 'utf8'));
+`);
+    const launcher = join(root, 'launcher.mjs');
+    await writeFile(launcher, buildDeepSecClaudeLauncherSource({ executable: process.execPath }));
+    const { stdout } = await promisify(execFile)(process.execPath, [launcher, claude], { env: { ...process.env,
+      ...Object.fromEntries(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS.map(key => [key, ''])), ...route } });
+    expect(JSON.parse(stdout).apiKeyHelper).toBe(helper);
   });
 
   it.each([

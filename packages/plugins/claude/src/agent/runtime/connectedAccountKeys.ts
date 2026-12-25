@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
   findConflictingConnectedAccountAlternative,
@@ -33,6 +33,22 @@ export const CLAUDE_MODEL_SOURCE_ACCOUNTS = [{
 }, CLAUDE_KIMI_DECLARATION];
 export const CLAUDE_KIMI_ENVIRONMENT_USES = [KIMI_CODE_API_KEY_ENV, KIMI_CODE_ANTHROPIC_BASE_ENV]
   .map(environmentKey => ({ purpose: CLAUDE_KIMI_PURPOSE, environmentKey }));
+
+type ClaudeModelSourceRequest = Readonly<{
+  providerBinding?: Pick<AgentSessionProviderBinding, 'upstream'>;
+  connectedAccounts?: readonly Readonly<{ purpose: string }>[];
+  runnerConnectedAccountPurposes?: readonly string[];
+}>;
+
+/**
+ * The selected source with an address of its own: a Provider connection, or a connected account of another vendor.
+ * Decided from the selection, because the person may also export an address.
+ */
+export function readClaudeOtherVendorSource(request: ClaudeModelSourceRequest): Readonly<{ pinsHelperModels: boolean }> | null {
+  if (request.providerBinding) return { pinsHelperModels: request.providerBinding.upstream.normalizedUrl === null };
+  const purposes = request.runnerConnectedAccountPurposes ?? request.connectedAccounts?.map(({ purpose }) => purpose);
+  return purposes?.includes(CLAUDE_KIMI_PURPOSE) ? { pinsHelperModels: true } : null;
+}
 
 const MODEL_SOURCE_PURPOSES = CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ purpose }) => purpose);
 function hasSelectedKey(purposes: readonly string[], providerBinding = false): boolean {

@@ -132,7 +132,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     })),
     includeAdvancedOptions: false,
     idleCompaction: input.request.idleCompaction,
-    providerBinding: input.request.providerBinding,
+    request: input.request,
   });
   const codeMode = resolveClaudeCodeModeEligibility({
     unlistedTools: input.request.configuration?.unlistedTools,

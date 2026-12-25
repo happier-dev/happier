@@ -2,12 +2,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { createClaudeSessionSkillCatalog } from './skillCatalog.js';
 
-it("reads the skills of a Session on a Provider connection only with that connection's key", async () => {
+it.each([
+  ['Provider connection', { providerBinding: { upstream: { protocol: 'anthropic', normalizedUrl: 'https://vendor.example.test', credential: 'bearer' } } }],
+  ['Kimi account', { connectedAccounts: [{ purpose: 'kimi-code-api-key' }] }],
+])("reads the skills of a Session on a %s only with that key", async (_label, source) => {
   const started: { args: string[]; settingsPath: string; settings: unknown }[] = [];
   const catalog = createClaudeSessionSkillCatalog();
   const binding = catalog.bind({ kind: 'create', sessionId: 'provider-skills', cwd: '/repo',
     launchEnvironment: { values: { ANTHROPIC_BASE_URL: 'https://vendor.example.test', ANTHROPIC_AUTH_TOKEN: 'connection-key' }, unset: [] },
-    providerBinding: { upstream: { protocol: 'anthropic', normalizedUrl: 'https://vendor.example.test', credential: 'bearer' } } } as never);
+    ...source } as never);
   try {
     // The settings read and the process start are the boundaries here; only the start's arguments matter.
     await catalog.control.list({ kind: 'skills' } as never, { session: { id: 'provider-skills' }, signal: new AbortController().signal, services: {
@@ -22,7 +25,7 @@ it("reads the skills of a Session on a Provider connection only with that connec
       },
     } } as never);
   } finally { binding.dispose(); }
-  // Other people on the computer can read a command line, so the key travels in a private file for this start only.
+  // The settings travel in a private file for this start only.
   expect(started[0]?.args.join(' ')).not.toContain('connection-key');
   expect(existsSync(started[0]!.settingsPath)).toBe(false);
   expect(started[0]?.settings).toMatchObject({ apiKeyHelper: '',
