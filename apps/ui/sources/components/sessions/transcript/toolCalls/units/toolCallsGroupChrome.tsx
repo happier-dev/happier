@@ -162,7 +162,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 : props.status === 'permission_denied'
                 ? t('errors.permissionDenied')
                 : props.status === 'stopped' ? t('machineGuard.session.stopped')
-                : props.status === 'machine_offline' ? t('sessionWork.workerFollow.offline')
+                : props.status === 'machine_offline' ? props.outcomes?.machinePowerWord ?? t('sessionWork.workerFollow.offline')
                 : null;
 
     const status = shouldShowToolCallsGroupStatusIndicator(props) ? (

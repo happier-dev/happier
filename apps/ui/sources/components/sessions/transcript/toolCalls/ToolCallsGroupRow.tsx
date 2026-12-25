@@ -95,6 +95,7 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
         toolMessages: toolMessagesInFlight,
         permissionDisabledReason: props.interaction.permissionDisabledReason,
         machineOffline: props.interaction.machineOffline,
+        machinePowerWord: props.interaction.machinePowerWord,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

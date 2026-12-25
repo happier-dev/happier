@@ -37,6 +37,8 @@ export type TranscriptInteraction = Readonly<{
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
     /** The Session reads as inactive while its Machine is offline: its open work is out of reach, not known to have ended. */
     machineOffline?: boolean;
+    /** Why that Machine is away when it is known ("Asleep"): its rows say this instead of "Machine offline". */
+    machinePowerWord?: string;
 }>;
 
 /**
@@ -65,6 +67,7 @@ export function deriveTranscriptInteractionFromSession(
         historicalContentReadOnly?: Session['historicalContentReadOnly'];
     }>,
     machineReachability?: SessionMachineReachability,
+    machinePowerWord?: string | null,
 ): TranscriptInteraction {
     // Treat `session.active` as the source of truth. When `active` is missing/unknown, be conservative
     // and treat the session as inactive for interaction surfaces like permission approvals.
@@ -72,7 +75,7 @@ export function deriveTranscriptInteractionFromSession(
 
     const interaction: TranscriptInteraction = {
         ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive }),
-        ...(!isSessionActive && machineReachability === 'unreachable' ? { machineOffline: true } : {}),
+        ...(!isSessionActive && machineReachability === 'unreachable' ? { machineOffline: true, ...(machinePowerWord ? { machinePowerWord } : {}) } : {}),
     };
     if (!session.historicalContentReadOnly) return interaction;
     return {

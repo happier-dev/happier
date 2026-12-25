@@ -18,26 +18,25 @@ const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinn
 const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', intent: 'delegate', runClass: 'bounded', status: 'running' };
 const message = createToolCallMessageFixture({ id: 'm1', tool: { id: 'call_1', name: 'SubAgentRun', state: 'running', input: run,
     createdAt: 1, startedAt: 1, completedAt: null, description: null } });
-const surfaces = {
-    'activity row': <ToolTimelineRow tool={message.tool} metadata={null} sessionId="s1" messageId="m1" />,
-    card: <ToolView tool={message.tool} metadata={null} sessionId="s1" messageId="m1" />,
-    group: null,
-};
+const waitingMessage = createToolCallMessageFixture({ id: 'm1', tool: { id: 'call_2', name: 'Bash', state: 'running', input: { command: 'date' },
+    createdAt: 1, startedAt: 1, completedAt: null, description: null, permission: { id: 'perm_1', status: 'pending' } } });
+const surfaces = ['activity row', 'card', 'group'] as const;
 
 afterEach(standardCleanup);
 
-async function renderInactiveSession(surface: keyof typeof surfaces, reachability: SessionMachineReachability) {
-    const interaction = deriveTranscriptInteractionFromSession({ active: false }, reachability);
+async function renderInactiveSession(surface: typeof surfaces[number], reachability: SessionMachineReachability, powerWord?: string, call = message) {
+    const interaction = deriveTranscriptInteractionFromSession({ active: false }, reachability, powerWord);
     const screen = await renderWithSessionTranscriptSource(
-        surfaces[surface] ?? <ToolCallsGroupUnitHeaderRowWithSessionCommon {...createTranscriptSessionCommonPropsFixture()} sessionId="s1" groupId="g1"
-            metadata={null} interaction={interaction} expanded={true} setExpanded={() => {}} toolMessages={[message]} />,
+        (surface === 'activity row' ? <ToolTimelineRow tool={call.tool} metadata={null} sessionId="s1" messageId="m1" />
+            : surface === 'card' ? <ToolView tool={call.tool} metadata={null} sessionId="s1" messageId="m1" /> : null) ?? <ToolCallsGroupUnitHeaderRowWithSessionCommon {...createTranscriptSessionCommonPropsFixture()} sessionId="s1" groupId="g1"
+            metadata={null} interaction={interaction} expanded={true} setExpanded={() => {}} toolMessages={[call]} />,
         createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'server-a', interaction }));
     await flushHookEffects();
     return { text: screen.getTextContent(), spinners: screen.findAllByType(ActivitySpinner).length,
         icons: screen.findAllByType(Icon).map(icon => icon.props.name) };
 }
 
-it.each(Object.keys(surfaces) as (keyof typeof surfaces)[])('says the Machine is offline, not that an open Run failed (%s)', async surface => {
+it.each(surfaces)('says the Machine is offline, not that an open Run failed (%s)', async surface => {
     const away = await renderInactiveSession(surface, 'unreachable');
     expect(away.text).toContain('sessionWork.workerFollow.offline');
     expect(away.text).not.toContain('common.error');
@@ -49,4 +48,22 @@ it.each(Object.keys(surfaces) as (keyof typeof surfaces)[])('says the Machine is
     if (surface !== 'card') expect(ended.text).toContain('machineGuard.session.stopped');
     expect(ended.text).not.toContain('common.error');
     expect(ended.text).not.toContain('sessionWork.workerFollow.offline');
+});
+
+it.each(surfaces)('keeps a command that waits for permission open while its computer is away (%s)', async surface => {
+    const asleep = await renderInactiveSession(surface, 'unreachable', 'Asleep', waitingMessage);
+    expect(asleep.text).toContain('Asleep');
+    expect(asleep.text).not.toContain('sessionWork.workerFollow.offline');
+    expect(asleep.text).not.toContain('approvals.status.canceled');
+    // Nobody can answer it from here until the computer runs.
+    expect(asleep.text).not.toContain('status.waitingForYourResponse');
+    expect(asleep.spinners).toBe(0);
+
+    const offline = await renderInactiveSession(surface, 'unreachable', undefined, waitingMessage);
+    expect(offline.text).toContain('sessionWork.workerFollow.offline');
+
+    // The Session really ended with its question open.
+    const ended = await renderInactiveSession(surface, 'reachable', undefined, waitingMessage);
+    expect(ended.text).not.toContain('sessionWork.workerFollow.offline');
+    if (surface !== 'card') expect(ended.text).toContain('approvals.status.canceled');
 });

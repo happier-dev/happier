@@ -102,8 +102,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         return resolveInactiveSessionToolCallFailure({
             tool: normalizeToolCallForRendering(currentTool),
             permissionDisabledReason: interaction?.permissionDisabledReason,
+            machineOffline: interaction?.machineOffline,
         });
-    }, [detachedOutput, interaction?.permissionDisabledReason, tool]);
+    }, [detachedOutput, interaction?.machineOffline, interaction?.permissionDisabledReason, tool]);
 
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
 

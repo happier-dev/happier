@@ -94,6 +94,7 @@ type ToolTimelineRowProps = {
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
         machineOffline?: boolean;
+        machinePowerWord?: string;
     };
 };
 
@@ -164,7 +165,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         permissionPromptSurface,
     } = props.displaySettings;
 
-    const isWaitingForPermission = headerModel.isWaitingForPermission;
+    const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
     const isPendingUserAction = isPendingUserActionRequest({
         toolName: toolForRendering.name,
         requestKind: toolForRendering.permission?.kind,
@@ -369,7 +370,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         && resolveNativePermissionAnswer(toolForRendering.permission)
         ? toolForRendering.permission : undefined;
     const headerTerminalStatus = isMachineOffline ? (
-        <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+        <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
     ) : nativeAnswerPermission ? (
         <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId} />
     ) : terminalStatusSummary ? (

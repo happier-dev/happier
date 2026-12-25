@@ -514,6 +514,13 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(unreachable).toBe('unreachable');
         expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: unreachable })).toMatchObject({
             text: 'Permission required · machine offline', detail: 'answer it when the machine is back' });
+        // The Session went quiet with its machine: its status no longer says it, the open request does.
+        const quiet = resolvePermissionRequestWait({ statusSaysPermission: false, openRequestCount: 1, presentedRequestCount: 0, machineReachable: false });
+        expect(quiet).toBe('unreachable');
+        expect(resolveSessionViewConnectionStatus({ ...asking, sessionStatusState: 'disconnected', sessionStatusText: 'Offline',
+            inactiveStatusText: 'Inactive (machine offline)', permissionRequest: quiet })).toMatchObject({
+            text: 'Permission required · machine offline', detail: 'answer it when the machine is back' });
+        expect(resolvePermissionRequestWait({ statusSaysPermission: false, openRequestCount: 1, presentedRequestCount: 0, machineReachable: true })).toBe('none');
         // Reachable and nothing pending: no request waits, so no permission line.
         const none = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, machineReachable: true });
         expect(none).toBe('none');

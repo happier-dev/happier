@@ -6,7 +6,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import type { ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
     installTranscriptCommonModuleMocks,
@@ -216,6 +216,19 @@ describe('SessionMessageDetailsView permission prompt fallback', () => {
             serverId: 'home-b',
             interaction: expect.objectContaining({ canApprovePermissions: true }),
         }));
+    });
+
+    it('tells the tool page that the Session is away because its computer sleeps', async () => {
+        const { SessionMessageDetailsView } = await import('./SessionMessageDetailsView');
+        const away = createSessionFixture({ ...session, active: false, presence: 0,
+            metadata: { flavor: 'claude', path: '/tmp', host: 'localhost', machineId: 'm1' } });
+        storage.setState((state) => ({ sessions: { ...state.sessions, [away.id]: away } }));
+        storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: 0,
+            managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } })], true, { sourceServerId: 'home-b' });
+        toolFullViewSpy.mockClear();
+        await renderScreen(React.createElement(SessionMessageDetailsView, { sessionId: away.id, session: away, message }));
+        expect(toolFullViewSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+            interaction: expect.objectContaining({ machineOffline: true, machinePowerWord: 'managedPower.asleep' }) }));
     });
 
     it('routes composer recipient and delivery chips through the shared routing control metadata', async () => {

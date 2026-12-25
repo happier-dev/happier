@@ -108,6 +108,7 @@ interface ToolViewProps {
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
         machineOffline?: boolean;
+        machinePowerWord?: string;
     };
 }
 
@@ -201,7 +202,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
 
     const toolForRendering = headerModel.toolForRendering;
-    const isWaitingForPermission = headerModel.isWaitingForPermission;
+    const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId);
     const pendingLandingToken = messageId ? pendingLanding?.token : undefined;
     React.useEffect(() => {
@@ -503,7 +504,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
                 <View style={styles.headerRight}>
                     {isMachineOffline ? (
-                        <ToolOutcomeStatus testID="tool-view-machine-offline" label={t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+                        <ToolOutcomeStatus testID="tool-view-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
                     ) : null}
                     {errorSummary ? (
                         <View style={styles.headerError}>

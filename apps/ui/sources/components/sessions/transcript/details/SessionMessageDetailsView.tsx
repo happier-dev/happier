@@ -33,6 +33,7 @@ import {
     TranscriptRowSeqProvider,
 } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { t } from '@/text';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { Typography } from '@/constants/Typography';
 import { ToolFullView } from '@/components/tools/shell/views/ToolFullView';
@@ -337,11 +338,12 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
 }>) => {
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
+    const { machineReachability, machinePower } = useSessionMachineReachability(props.sessionId, props.session.serverId);
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
         access: props.session.access,
         active: props.session.active,
         presence: props.session.presence,
-    }), [props.session.access, props.session.active, props.session.presence]);
+    }, machineReachability, machinePower?.word), [machinePower?.word, machineReachability, props.session.access, props.session.active, props.session.presence]);
 
     return (
         <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.session.serverId} interaction={interaction}>

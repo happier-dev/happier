@@ -19,12 +19,15 @@ export type ToolCallsGroupSummary = Readonly<{
     refusalLabel?: string;
     /** True when a typed Action failure is among the failures, so the header uses the row's word ("Failed"). */
     failuresAreActionOutcomes: boolean;
+    /** Why the Machine is away when it is known ("Asleep"). */
+    machinePowerWord?: string;
 }>;
 
 export function resolveToolCallsGroupSummary(params: Readonly<{
     toolMessages: readonly ToolCallMessage[];
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
     machineOffline?: boolean;
+    machinePowerWord?: string;
     showToolCalls?: boolean;
     /** The Session's approvals: a call whose Action approval the person declined is a refusal, never a success. */
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
@@ -95,6 +98,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                             : sawStopped ? 'stopped'
                             : 'completed';
     return { status, failed, refused, failuresAreActionOutcomes,
+        ...(status === 'machine_offline' && params.machinePowerWord ? { machinePowerWord: params.machinePowerWord } : {}),
         ...(hasDecisionRefusal ? { refusalLabel: [...refusalLabels].join(' · ') } : {}),
     };
 }

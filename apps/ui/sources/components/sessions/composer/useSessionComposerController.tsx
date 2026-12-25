@@ -403,6 +403,7 @@ import { useSessionViewExternalControlFooter } from "@/components/sessions/shell
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
 import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
 import { formatSessionFailureLine } from "@/components/sessions/presentation/sessionRuntimeIssuePresentation";
+import { listPermissionRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
@@ -6306,6 +6307,10 @@ export function useSessionComposerController({
         const homeNoticeDetail = homeNotice?.certificate?.body;
         const homeNoticeActionLabel = homeNotice?.action.label ?? null;
         const recoverHome = useEventCallback(() => homeNotice?.action.onPress());
+        const permissionRequestsHeldByAwayMachine = React.useMemo(() => transcriptInteraction.machineOffline === true
+            && autoResumeAdmission !== 'held_by_person' && session.access?.capabilities.approveRuntimePermissions === true
+            ? listPermissionRequestsHeldByAwayMachine(session).length : 0,
+        [autoResumeAdmission, session, transcriptInteraction.machineOffline]);
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -6355,11 +6360,14 @@ export function useSessionComposerController({
                 statusSaysPermission: sessionStatus.state === 'permission_required',
                 waitsForOwner: sessionStatus.awareness.waitsForOwner,
                 presentedRequestCount: pendingPermissionRequests.length,
+                openRequestCount: permissionRequestsHeldByAwayMachine,
                 machineReachable: machineReachability === 'unknown' || isMachineReachable,
             }),
             permissionUnreachableLine: {
-                text: t('session.permissionUnreachable.status'),
-                detail: t('session.permissionUnreachable.detail'),
+                // A computer that sleeps comes back when it's started, so the line says whole what happens to the question.
+                ...(machinePower ? {
+                    text: `${t('status.permissionRequired')} · ${machinePower.word}. ${t('session.permissionUnreachable.detail')}`, wrapText: true,
+                } : { text: t('session.permissionUnreachable.status'), detail: t('session.permissionUnreachable.detail') }),
             },
             approvalAskWaiting,
             composerNotice,
@@ -6371,6 +6379,7 @@ export function useSessionComposerController({
             composerNotice,
             visibleUsageLimitRecoveryPresentation,
             pendingPermissionRequests.length,
+            permissionRequestsHeldByAwayMachine,
             approvalAskWaiting,
             providerBindingLine,
             pendingQueueLine,

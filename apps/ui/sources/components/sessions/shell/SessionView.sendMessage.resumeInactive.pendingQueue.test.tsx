@@ -1890,6 +1890,23 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
+        { away: 'asleep', text: 'status.permissionRequired · managedPower.asleep. session.permissionUnreachable.detail' },
+        { away: 'offline', text: 'session.permissionUnreachable.status' },
+    ] as const)('keeps saying that a permission question waits while its Machine is $away', async ({ away, text }) => {
+        updateSession({ active: false, presence: 0, agentStateVersion: 1, agentState: { controlledByUser: false,
+            requests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100 } } } });
+        setMachineOnline(false, away === 'asleep' ? { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } } : {});
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe(text);
+            // Without an open question the Session is simply out of reach.
+            await act(async () => { updateSession({ agentStateVersion: 2, agentState: { controlledByUser: false, requests: {},
+                completedRequests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100, completedAt: 200, status: 'denied' } } } }); });
+            expect(queueLine(screen)?.text).toBe('session.inactiveMachineOffline');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
         { policy: 'online_only', starts: true },
         { policy: 'manual', starts: false },
     ] as const)('says what happens to a message for an idle-stopped Session whose Machine is away ($policy)', async ({ policy, starts }) => {
