@@ -37,7 +37,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -311,7 +311,7 @@ function deliveryRequests(scope: ServerAccountScope): readonly OpenApprovalAtten
   ];
 }
 
-/** The tray's requests: one per scene, or for `earlierFailures` two settled failures above a waiting request. */
+/** The tray's requests: one per scene, for `earlierFailures` two settled failures above a waiting one, for `several` four waiting. */
 function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): readonly OpenApprovalAttentionArtifactForSession[] {
   const entry = (id: string, approval: ApprovalRequest): OpenApprovalAttentionArtifactForSession => ({
     artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${id}`,
@@ -338,6 +338,7 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
       approval }];
   }
   if (scene === 'delivery') return deliveryRequests(scope);
+  if (scene === 'several') return (['projectCommand', 'open', 'choices', 'profile'] as const).map(name => entry(name, sceneApproval(name, scope)));
   if (scene !== 'earlierFailures') return [entry(scene, sceneApproval(scene, scope))];
   const notRun = {
     ...sceneApproval('facts', scope),
@@ -376,7 +377,7 @@ function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTran
 /**
  * Dev-only: the composer's approval tray at the foot of the page, as a phone shows it, drawn by the real tray and the
  * real approval card. `scene=open` a waiting Browser open, `facts` a request with a longer list of facts, `failed` an
- * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request,
+ * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request, `several` four waiting requests,
  * `workflowReason…` a Workflow's request and where its approval profile came from (`Viewer` is not the Run's owner). `room` is the height the composer leaves the tray.
  */
 export function ApprovalCardSpecimen(

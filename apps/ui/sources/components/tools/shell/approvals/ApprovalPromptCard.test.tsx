@@ -986,6 +986,17 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/account/sign-ins/list')).toHaveLength(1);
     });
 
+    it('shows all of what a waiting request asks: its title and description are never cut', async () => {
+        const summary = 'Replace the release notes in the shared Field guide site folder on Studio runner';
+        const screen = await renderCard({ ...approvalRequest(), summary, preview: { summary } }, { chrome: 'inline' });
+        const head = screen.findAll((node) => node.props?.testID === 'approval-prompt-card' && Object.hasOwn(node.props, 'title'))[0];
+        expect([head?.props.title, head?.props.subtitle].filter(Boolean).length).toBeGreaterThan(0);
+        for (const text of [head?.props.title, head?.props.subtitle].filter(Boolean)) {
+            const drawn = screen.findAll((node) => String(node.type) === 'Text' && node.props.children === text);
+            expect(drawn.map((node) => node.props.numberOfLines ?? null)).toEqual([null]);
+        }
+    });
+
     it('renders the action approval summary in inline chrome', async () => {
         const screen = await renderCard(approvalRequest(), { chrome: 'inline' });
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();

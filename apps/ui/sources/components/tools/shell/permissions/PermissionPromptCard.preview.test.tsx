@@ -230,6 +230,19 @@ describe('PermissionPromptCard (preview)', () => {
         expect(chrome?.props.title).toBe(t('tools.common.permissionSummary.edit', { path: 'src/billing/webhooks.ts' }));
     });
 
+    it('never cuts the title or the description of an ask that waits for an answer', async () => {
+        toolDetailSetting = 'summary';
+        const path = 'apps/website/content/field-guide/release-notes/2026/december/publishing-checklist.md';
+        const request = { id: 'perm-long', tool: 'Edit', arguments: { file_path: path, old_string: 'a', new_string: 'b' } } as PendingPermissionRequest;
+        const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request} location={null}
+            chrome="inline" sessionId="s1" metadata={null} canApprovePermissions={true} />);
+        const head = screen.tree.root.findAll(node => node.props.testID === 'permission-prompt-card' && Object.hasOwn(node.props, 'title'))[0];
+        for (const text of [head?.props.title, head?.props.subtitle].filter(Boolean)) {
+            const drawn = screen.tree.root.findAll(node => String(node.type) === 'Text' && node.props.children === text);
+            expect(drawn.map(node => node.props.numberOfLines ?? null)).toEqual([null]);
+        }
+    });
+
     it('shows all of a shell command that waits for an answer, with the variables set before it', async () => {
         toolDetailSetting = 'summary';
         const command = 'REMOTE=upstream git push --force-with-lease "$REMOTE" feat/composer-drafts';

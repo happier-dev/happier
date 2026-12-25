@@ -620,6 +620,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         : projectCommand || computerAction ? null
             // The page's description line: what the stored request says beyond its title.
             : presentedTitle.detail;
+    const waiting = props.approval.status === 'open' && !failureOutcome;
     const failureHeaderAccessory = failureOutcome && props.approval.status !== 'open'
         ? <ApprovalDecisionFooter isDeciding={false} onDismiss={onDismissFailure} /> : null;
     if (settledFailure && props.settledPresentation === 'line' && viewToolButton) {
@@ -641,11 +642,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             testID="approval-prompt-card"
             chrome={chrome}
             title={cardTitle}
-            titleNumberOfLines={settledFailure ? 1 : failureOutcome ? 2 : 1}
+            // A waiting request is read whole before it is answered; a settled one is a line of history.
+            titleNumberOfLines={settledFailure ? 1 : failureOutcome ? 2 : waiting ? undefined : 1}
             tone={failureOutcome ? 'danger' : undefined}
             icon={failureOutcome ? 'warning-circle' : undefined}
             subtitle={cardSubtitle}
-            subtitleNumberOfLines={2}
+            subtitleNumberOfLines={waiting ? undefined : 2}
             // A failed card closes from its head, so several of them in the tray stay a line or two each.
             headerAccessory={canOpenToolRoute || failureOutcome || (proposal && proposalMode && props.approval.status === 'open') ? (
                 <View style={styles.headerAccessories}>
