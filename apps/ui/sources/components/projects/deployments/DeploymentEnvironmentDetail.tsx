@@ -1136,9 +1136,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       }
     };
     const previewAvailability = deploymentPreviewAvailability(detail);
+    const intended = environmentContent.intendedPlatform;
     const openPlatform = disposition.canLink && platformLink && lifetime ? (initialTargetKey?: string) => {
       showDeploymentPlatformTargetSheet({
-        initialTargetKey: initialTargetKey ?? null,
+        // Unlinked, it opens on the platform the Environment was created for.
+        initialTargetKey: initialTargetKey ?? (intended ? `${intended.pluginId}/${intended.localId}` : null),
         name: environmentContent.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
           projectSourceId: detail.environment.projectSourceId, controllerMachineId,

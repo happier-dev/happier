@@ -6137,7 +6137,9 @@ it('preserves controllerMachineId: null when opening Use a platform for a Home-h
   });
   const detail = {
     ...base,
-    content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } },
+    // Created for this platform, not linked yet; the plugin declares another one first.
+    content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' },
+      intendedPlatform: { pluginId: 'com.example.hosted-detail-platform', localId: 'beta' } },
   };
   const { controller } = controllerFor({ detail });
   let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
@@ -6163,6 +6165,9 @@ it('preserves controllerMachineId: null when opening Use a platform for a Home-h
     await waitForContent(screen, 'project-deployments.environment.unavailable.noTarget.action');
     await screen.pressByTestIdAsync('project-deployments.environment.unavailable.noTarget.action');
     await waitForContent(screen, 'project-deployments.platform.choice');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    expect(screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'project-deployments.platform.choice')!.props.selectedId)
+      .toBe('com.example.hosted-detail-platform/beta');
     // Home-hosted Environments (controllerMachineId: null) use a saved Home token and never enable Machine-only Create new.
     expect(screen.findAllByType(DeploymentHostedCredentialField).length).toBeGreaterThan(0);
     expect(screen.findByTestId('project-deployments.platform.mode')).toBeNull();
