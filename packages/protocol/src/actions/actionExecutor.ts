@@ -2201,6 +2201,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return null;
   }
 
+  /** The computer ran a forwarded decision and answered; the deciding app then sends the result to the Session that asked. */
+  async function settleForwardedApprovalDecision(artifactId: string, request: ApprovalRequest,
+    context: ActionExecutorContext, forwarded: ActionExecuteResult): Promise<ActionExecuteResult> {
+    if (!forwarded.ok || !hasDeferredApprovalSessionResult(request)
+      || !request.executionOriginV1.requesterSessionMachineId) return forwarded;
+    const settled = await settleApprovalExecutionPublication(artifactId, request, context, forwarded);
+    if (settled && 'ok' in settled) return settled;
+    return withApprovalResultDeliveryV1(forwarded, settled?.delivery);
+  }
+
   async function awaitBlockingApproval(args: Readonly<{
     artifactId: string; request: ApprovalRequest; actionId: ActionId; ctx: ActionExecutorContext;
     retainHostOperationApproval?: boolean;
@@ -9980,7 +9990,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const forwarded = await deps.approvalRequestApprovedReplay({ artifactId, request: preview,
               decision, ...(triggerConsent ? { triggerConsent: triggerConsent } : {}), context: ctx, ...(ctx.actionRequestId ? { requestId: ctx.actionRequestId } : {}),
               ...(ctx.signal ? { signal: ctx.signal } : {}) });
-            if (forwarded !== null) return forwarded;
+            if (forwarded !== null) return !requesterDecision && builtInPreview.success
+              ? await settleForwardedApprovalDecision(artifactId, builtInPreview.data, ctx, forwarded) : forwarded;
             // The incumbent daemon keeps ordinary publication decisions in this
             // CAS owner. Only requester-specific decisions require forwarding.
             if (requesterDecision) return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
@@ -10176,13 +10187,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (daemonOwnsBlockingDecision) {
               return forwarded ?? { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
             }
-            if (forwarded) {
-              if (!forwarded.ok || !hasDeferredApprovalSessionResult(existing)
-                || !existing.executionOriginV1.requesterSessionMachineId) return forwarded;
-              const settled = await settleApprovalExecutionPublication(artifactId, existing, ctx, forwarded);
-              if (settled && 'ok' in settled) return settled;
-              return withApprovalResultDeliveryV1(forwarded, settled?.delivery);
-            }
+            if (forwarded) return await settleForwardedApprovalDecision(artifactId, existing, ctx, forwarded);
           }
         }
         // Open decisions forwarded above are admitted by their receiving executor.

@@ -129,6 +129,8 @@ import {
   sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit,
   type SessionUsageLimitRecoveryOperationResult,
 } from '@/sync/ops/sessionUsageLimitRecovery';
+import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
+import { observeSentApprovalDecision } from './observeSentApprovalDecision';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -4528,6 +4530,14 @@ function deferActionPort<T>(create: () => T): () => T {
           foreignCustodyInput: carriedAskForeignCustodyInput(accountContext, artifactId, decideInput),
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
+        if (execution && !execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
+          const recorded = await observeSentApprovalDecision({ artifactId, lifetime: accountContext.accountLifetime, signal,
+            readRequest: async () => {
+              const current = await approvalArtifacts.read(artifactId);
+              return current.kind === 'found' && 'actionId' in current.request ? current.request : null;
+            } });
+          if (recorded) return buildApprovalDecisionResult(recorded);
+        }
         if (execution) return execution;
       }
       if (decidingOpenRequest) return null;

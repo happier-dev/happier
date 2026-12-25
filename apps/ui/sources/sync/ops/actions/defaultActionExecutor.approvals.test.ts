@@ -1252,6 +1252,90 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(result).toMatchObject({ ok: true, result: { status, delivery: { status: 'accepted' } } });
     });
 
+    it.each([
+        { name: 'answered', actionId: 'discussion.create', lost: false },
+        { name: 'answered', actionId: 'discussion.second_opinion.start', lost: false },
+        { name: 'connection lost while it ran', actionId: 'discussion.second_opinion.start', lost: true },
+    ] as const)('returns an approved $actionId to the approver and to the Session that asked ($name)', async ({ actionId, lost }) => {
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const artifactId = `session-discussion-${lost ? 'lost' : 'answered'}-${actionId}`;
+        const machineId = 'machine-exact';
+        const original = approvalRequest();
+        if (original.v !== 2) throw new Error('Expected a current approval');
+        const discussion = { serverId: 'srv_approval_home', discussionId: 'discussion-1' };
+        const source = { kind: 'session', message: { kind: 'session', session: { serverId: 'srv_approval_home', sessionId: 's1' }, messageId: 'answer' } };
+        const actionArgs = actionId === 'discussion.create' ? { title: 'Release', creationLocalId: 'create-1',
+            firstMessage: { localId: 'first-1', content: { v: 1, parts: [{ t: 'text', text: 'What should we check?' }] } } }
+            : { intent: 'ask', title: 'Release', question: 'Is this right?', source,
+                reviewers: [{ selection: { kind: 'session', session: { serverId: 'srv_approval_home', sessionId: 'reviewer' } } }],
+                retry: { creationLocalId: 'create-1', quoteLocalId: 'quote-1', questionLocalId: 'ask-1' },
+                confirmedPreview: { source, sourceContentReady: true, sourceAudienceAccountIds: ['account-a'], discussionAudienceAccountIds: ['account-a'],
+                    missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: [] } };
+        expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).error).toBeUndefined();
+        const answer = actionId === 'discussion.create' ? { ok: true, discussion }
+            : { status: 'asked', mode: 'ask', discussion, messageRef: { kind: 'discussion', discussion, messageId: 'message-1' }, grantedAccountIds: [] };
+        const open = ApprovalRequestV2Schema.parse({
+            ...original, createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent', approval: { flow: 'deferred', result: 'optional' },
+            executionOriginV1: { ...original.executionOriginV1, surface: 'agent', serverIdentityId: 'srv_approval_home', accountId: 'account-a',
+                machineId, requesterSessionMachineId: machineId, target: { kind: 'machine', machineId }, actionId,
+                caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 } },
+            actionId, actionArgs, summary: 'Ask in a Discussion',
+        });
+        await seedApproval(artifactId, open);
+        const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }), kind: 'persistent',
+            installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
+        homes.answer(homeId, '/v1/machines', { body: [machine] });
+        homes.answer(homeId, '/v1/machines/' + machineId, { body: { machine } });
+        await connectPermissionTransport();
+        // The computer saves its request at the Home; the approver's screen is not part of that.
+        let version = 1;
+        const save = async (change: Partial<typeof open>) => {
+            const next = ApprovalRequestV2Schema.parse({ ...open, ...change, decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' } });
+            const saved = await homes.artifacts(homeId).handle(`/v1/artifacts/${artifactId}`, { method: 'POST', body: JSON.stringify({
+                header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(next)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(next) }), expectedHeaderVersion: version, expectedBodyVersion: version }) });
+            expect(await saved?.json()).toMatchObject({ success: true });
+            version++;
+        };
+        const execution = { executedAtMs: 3, ok: true as const, result: answer };
+        homes.answer(homeId, '/v1/actions/approval.request.decide', { select: async body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            await save({ status: lost ? 'executing' : 'executed', ...(lost ? {} : { execution }) });
+            return lost ? { dispatchThenFail: true } : { body: { v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId,
+                execution: { ok: true, result: { ok: true, status: 'executed', execution } } } };
+        } });
+        const received: unknown[] = [];
+        const origin = createActionExecutor({
+            approvalsGet: async () => persistedApproval(artifactId), approvalsUpdate: async () => ({ ok: true }),
+            sessionSendMessage: async ({ sessionId, localId, message }) => {
+                received.push({ sessionId, localId, message: JSON.parse(message) });
+                return { status: 'accepted', localId };
+            },
+        });
+        rpcResponder = ({ method }) => {
+            expect(method).toBe(`${machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`);
+            return origin.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user',
+                currentAccount: { accountId: 'account-a', serverId: homeId, serverIdentityId: 'srv_approval_home' } });
+        };
+
+        const deciding = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
+        if (lost) {
+            await vi.waitFor(() => expect(persistedApproval(artifactId).status).toBe('executing'));
+            expect(await Promise.race([deciding, new Promise(resolve => setTimeout(resolve, 100, 'still running'))])).toBe('still running');
+            await save({ status: 'executed', execution });
+            publishHomeAccountChange(homeId, [artifactId], { changeKinds: ['artifact'] });
+        }
+        const result = await deciding;
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed',
+            execution: { ok: true, result: { discussion } }, delivery: { status: 'accepted' } } });
+        expect(received).toEqual([{ sessionId: 's1', localId: `approval-result:${artifactId}`, message: expect.objectContaining({
+            artifactId, actionId, status: 'executed', execution: expect.objectContaining({ ok: true, result: expect.objectContaining({ discussion }) }) }) }]);
+        expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
+    });
+
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
         online?: boolean; delivery?: unknown }>): Promise<void> {
