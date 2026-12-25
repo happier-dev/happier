@@ -322,7 +322,7 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
     const manager = createTerminalPtySessionManager({ ptyProvider: provider, config, env: process.env });
     try {
       const opened = await manager.ensure({ terminalKey: 'native-inherited', cwd: root, cols: 99, rows: 31,
-        authorizedNativeLaunch: { command: process.execPath, args: ['--import', require.resolve('tsx/esm'), '--input-type=module', '-e', source],
+        authorizedNativeLaunch: { command: process.execPath, args: ['--conditions=happier-source', '--import', require.resolve('tsx/esm'), '--input-type=module', '-e', source],
           cwd: process.cwd(), env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string,string] => typeof entry[1] === 'string')),
             TSX_TSCONFIG_PATH: resolve('tsconfig.json') }, stdinPreamble: encodeAgentLaunchFrame(payload), release() {} },
         launchProcess: { file: process.execPath, args: [], initialInput: 'member-input\n' },
@@ -424,7 +424,7 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
         // bytes to the real shim, holder and interactive payload.
         expect(finalized).toMatchObject({ command: 'sudo', args: ['-n', '-u', 'happier-agent', '--', '/fixture/happier', 'agent-launch'] });
         return { ...finalized, command: process.execPath,
-          args: ['--import', require.resolve('tsx/esm'), '--input-type=module', '-e', shim],
+          args: ['--conditions=happier-source', '--import', require.resolve('tsx/esm'), '--input-type=module', '-e', shim],
           launcherCwd: process.cwd(), env: { TSX_TSCONFIG_PATH: resolve('tsconfig.json') } };
       },
     });
@@ -547,7 +547,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
     try {
       const opened = await manager.ensure({ terminalKey: 'native-job-control-close', cwd: root,
         authorizedNativeLaunch: { command: resolvePythonPtyRelayExecutable({ env: process.env })!,
-          args: ['-c', monitor, process.execPath, '--import', require.resolve('tsx/esm'), '--input-type=module', '-e', source],
+          args: ['-c', monitor, process.execPath, '--conditions=happier-source', '--import', require.resolve('tsx/esm'), '--input-type=module', '-e', source],
           cwd: process.cwd(), env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string,string] => typeof entry[1] === 'string')),
             TSX_TSCONFIG_PATH: resolve('tsconfig.json') }, stdinPreamble: encodeAgentLaunchFrame(payload), release() {} },
         launchProcess: { file: '/bin/bash', args: [], initialInput: "printf 'shell-ready:%s\n' $$\n" },
