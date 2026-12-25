@@ -606,7 +606,7 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         expect(externalOptions.find(option => option.source.home === 'connectedService')?.detail).toBe('wo•••@e•••.com');
     });
 
-    it('distinguishes unnamed connected History sources without exposing profile ids and keeps names stable on reorder', async () => {
+    it('distinguishes unnamed connected History sources without exposing profile ids and keeps names stable when another is added', async () => {
         const { resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
         const profiles = ['profile-b', 'profile-a'].map(profileId => ({ profileId, status: 'connected' as const,
             kind: null, providerEmail: null, providerAccountId: null, expiresAt: null, lastUsedAt: null, health: null }));
@@ -620,7 +620,9 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         expect(names).toHaveLength(2);
         expect(names[0]?.detail).not.toBe(names[1]?.detail);
         expect(names.every(name => name.detail?.includes('account') && !name.detail.includes('profile-'))).toBe(true);
-        expect(details([...profiles].reverse())).toEqual(names);
+        // The Account lists its oldest first; a later one never takes an earlier one's name, whatever its id.
+        const added = { ...profiles[0]!, profileId: 'profile-0' };
+        expect(details([...profiles, added]).filter(name => !name.key.endsWith('profile-0'))).toEqual(names);
     });
 
     it('keeps secondary identities in a single-text History source caption for matching account names', async () => {
