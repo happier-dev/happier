@@ -3003,6 +3003,45 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it.each([
+    { name: 'the App adds text after the answer', steps: ['speaks', 'ends', 'context', 'tool'], last: 'synthetic' },
+    { name: 'the App added text before the answer', steps: ['context', 'speaks', 'ends', 'tool'], last: 'synthetic' },
+    { name: 'a word is still being said before the tool', steps: ['context', 'speaks', 'tool'], last: 'person' },
+    { name: 'the word before the tool ends while the tool runs', steps: ['context', 'speaks', 'tool', 'ends', 'context', 'tool'], last: 'person' },
+    { name: 'the App adds nothing', steps: ['speaks', 'ends', 'tool'], last: 'person' },
+    { name: 'the App adds text after the word before the tool', steps: ['speaks', 'ends', 'tool', 'context', 'tool'], last: 'person' },
+    { name: 'the person asks again', steps: ['speaks', 'ends', 'context', 'asks', 'context', 'tool'], last: 'person' },
+  ] as const)('acts for the person on a service without reply names until it has answered and has other text: $name', async ({ steps, last }) => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const origins: unknown[] = [];
+    const running = deferred<void>();
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: () => ({
+        run: async ({ turnOrigin }) => { origins.push(turnOrigin); await running.promise; return { status: 'submitted' as const }; },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'answered-turn' });
+    const events = {
+      asks: { type: 'input_transcript_finished' }, speaks: { type: 'assistant_output_started' }, ends: { type: 'assistant_output_stopped' },
+      tool: { type: 'tool_calls', calls: [{ v: 1, responseId: 'sdk-1', callId: 'c1', toolName: 'action_execute', order: 0, arguments: {} }] },
+    };
+    for (const step of ['asks', ...steps] as const) {
+      if (step === 'context') await controller.sendClientControl({}, { turnOrigin: 'synthetic', opensResponse: false });
+      else fixture.emitControl(events[step]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(origins.at(-1)).toBe(last);
+    running.resolve();
+    await controller.stop();
+  });
+
   it('hears the next words while what the last ones may look at is still being gathered', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const heard: string[] = [];

@@ -272,7 +272,9 @@ export type VoiceToolFollowUp = Readonly<{
   noteTold(): void;
 }>;
 
-type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number; hasToolCalls?: boolean; stopped?: boolean; followUp?: VoiceToolFollowUp };
+type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number; hasToolCalls?: boolean; stopped?: boolean; followUp?: VoiceToolFollowUp;
+  /** Only for a service that doesn't name its replies: see releaseAnsweredTurn. */
+  toolsRunning?: number; answered?: boolean; contextAdded?: boolean };
 
 type Attempt = {
   heldInput: VoiceHeldInput | null;
@@ -383,6 +385,14 @@ function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthe
   return attempt.hasPersonInput ? 'synthetic' : 'before_person_input';
 }
 
+/**
+ * A service that doesn't name its replies may open one by itself. Once the person's request is answered, text the App
+ * added, which can be an Agent's, may be what such a reply acts on, so the turn is nobody's then.
+ */
+function releaseAnsweredTurn(attempt: Attempt): void {
+  if (attempt.currentTurnInput?.answered && attempt.currentTurnInput.contextAdded) attempt.currentTurnInput = { origin: unattendedTurnOrigin(attempt) };
+}
+
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
   // A reply that goes on after a step has also heard what the person asked since, so it acts for that request
   // unless another reply already took it.
@@ -390,8 +400,12 @@ function recordResponseInput(attempt: Attempt, input: ResponseInput, opensRespon
   if (continuation && (input.origin === 'person' || input.personTurnSeq !== undefined) && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
     && newest === attempt.pendingResponseInput && newest.personTurnSeq !== input.personTurnSeq) input = newest;
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
-  // Context the App adds opens no reply, so the next one still answers whoever asked last.
-  if (!opensResponse) return;
+  // Context the App adds opens no reply, so the next one still answers whoever asked last, if nothing answered them yet.
+  if (!opensResponse) {
+    if (attempt.currentTurnInput) attempt.currentTurnInput.contextAdded = true;
+    releaseAnsweredTurn(attempt);
+    return;
+  }
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
   // An unanswered backchannel and a cancelled request leave no pending input
   // to attribute to the next response.
@@ -994,6 +1008,11 @@ export function createVoiceConversationController(
           if ((event.type === 'assistant_output_started' || event.type === 'assistant_output_stopped') && attempt.replySign !== 'response') {
             if (event.type === 'assistant_output_started') attempt.replySign = 'sound';
             attempt.replyAwaited = false;
+            // A word said while the turn's tool runs is not its answer yet.
+            if (event.type === 'assistant_output_stopped' && attempt.currentTurnInput && !attempt.currentTurnInput.toolsRunning) {
+              attempt.currentTurnInput.answered = true;
+              releaseAnsweredTurn(attempt);
+            }
           }
           if (event.type === 'assistant_output_started' && event.responseId) {
             if (isStopped(attempt, event.responseId)) continue;
@@ -1089,7 +1108,12 @@ export function createVoiceConversationController(
             const turnOrigin = attributedInput?.origin ?? unattributedOrigin;
             // A reply that goes on after a tap may look at what the person shared in that turn, without speaking for them.
             const personTurnSeq = attributedInput?.personTurnSeq;
-            if (attributedInput) attributedInput.hasToolCalls = true;
+            if (attributedInput) {
+              attributedInput.hasToolCalls = true;
+              attributedInput.toolsRunning = (attributedInput.toolsRunning ?? 0) + 1;
+              // What was said before this tool was not the answer.
+              attributedInput.answered = false;
+            }
             attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
               responseId,
@@ -1107,6 +1131,7 @@ export function createVoiceConversationController(
               if (owns(attempt)) await settleReconnectFailure(attempt, 'voice_tool_barrier_failed');
             }).finally(() => {
               attempt.activeToolResponseIds.delete(responseId);
+              if (attributedInput?.toolsRunning) attributedInput.toolsRunning -= 1;
               attempt.toolTasks.delete(task);
               deps.onTurnActivity?.();
             });

@@ -18,6 +18,7 @@ type ElevenSdkOptions = Readonly<{
   onConnect?: () => void;
   onMessage?: (message: Readonly<{ source: 'user'; role: 'user'; message: string; event_id: number }>) => void;
   onIncomingEvent?: (event: unknown) => void;
+  onModeChange?: (event: Readonly<{ mode: 'speaking' | 'listening' }>) => void;
   clientTools?: Readonly<Record<string, (parameters: Readonly<Record<string, unknown>>) => Promise<unknown>>>;
 }>;
 const eleven = vi.hoisted(() => ({
@@ -268,7 +269,7 @@ describe('realtime response origin and canonical approval', () => {
     }
   });
 
-  it.each(['person', 'host_after_person', 'context_after_person', 'first_message', 'missing'] as const)(
+  it.each(['person', 'host_after_person', 'context_after_person', 'context_after_answer', 'first_message', 'missing'] as const)(
     'uses conservative ElevenLabs origin without a response identity (%s)', async opening => {
       eleven.options = null;
       eleven.sendUserMessage.mockClear();
@@ -287,13 +288,21 @@ describe('realtime response origin and canonical approval', () => {
           await waitForTestEvent(listener => subscribeCanonicalVoiceTranscript('qa-history', listener),
             () => readCanonicalVoiceTranscriptSnapshot('qa-history'), rows => rows.some(row => row.role === 'user'));
         }
+        // Only a request that Voice hasn't answered yet stays the person's when the App adds text, which can be an Agent's.
+        const asked = opening === 'person' || opening === 'context_after_person';
+        if (opening === 'context_after_answer') {
+          options.onModeChange?.({ mode: 'speaking' });
+          await waitForTestEvent(listener => adapter.subscribe(listener), () => adapter.getSnapshot().mode, mode => mode === 'speaking');
+          options.onModeChange?.({ mode: 'listening' });
+          await waitForTestEvent(listener => adapter.subscribe(listener), () => adapter.getSnapshot().mode, mode => mode !== 'speaking');
+        }
         if (opening === 'host_after_person') {
           const sent = createDeferred<void>();
           eleven.sendUserMessage.mockImplementation(() => { sent.resolve(); });
           adapter.resolveContextChannel!(storage.getState().settings)!.sendTextMessage(
             'Session update: change the minimum speech duration');
           await sent.promise;
-        } else if (opening === 'context_after_person') {
+        } else if (opening === 'context_after_person' || opening === 'context_after_answer') {
           const sent = createDeferred<void>();
           eleven.sendContextualUpdate.mockImplementation(() => { sent.resolve(); });
           adapter.sendContextUpdate({ sessionId: '', update: 'Change the minimum speech duration' });
@@ -314,10 +323,17 @@ describe('realtime response origin and canonical approval', () => {
             const outcome = settledToolOutcome(value);
             return outcome.ok === true ? 'committed' : outcome;
           }, () => ({ toolResult: 'rejected' }))]);
-        expect(result).toBe(opening === 'person' ? 'committed' : 'review');
+        expect(result).toBe(asked ? 'committed' : 'review');
         const writes = home.httpRequests.filter(request => request.path === '/v2/account/settings' && request.method === 'POST').length;
-        expect(writes).toBe(opening === 'person' ? 1 : 0);
-        expect(approvals.list()).toHaveLength(opening === 'person' ? 0 : 1);
+        expect(writes).toBe(asked ? 1 : 0);
+        expect(approvals.list()).toHaveLength(asked ? 0 : 1);
+        const message = { arguments_json: JSON.stringify({ actionId: 'session.message.send',
+          input: { sessionId: 'qa-history', message: 'Run the tests.' } }) };
+        options.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
+          tool_call_id: 'eleven-message', tool_name: 'action_execute', parameters: message,
+        } });
+        // No such Session is open here: a message the person asked for gets as far as looking for it.
+        await expect(options.clientTools?.action_execute?.(message)).rejects.toThrow(asked ? 'target_unavailable' : 'voice_tool_requires_user_input');
       }, {
         canApproveRequests: true,
         actionsSettings: actionApprovalSettings,
