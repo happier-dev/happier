@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { claimReviewCommentPublication } from "@/testkit/reviewCommentPublicationTestkit";
 import { describe, expect, it } from "vitest";
+import { initEncrypt } from "@/modules/encrypt";
+import { applyReviewCommentPreparedSensitiveMutationV1, projectReviewCommentStructuralMutationV1 } from "@happier-dev/protocol/reviews/comments/mutation";
+import { buildReviewCommentMutationEventEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1 } from "@happier-dev/protocol/reviews/comments/content";
 
 import type {
     ReviewCommentActorRefV1,
@@ -206,6 +209,30 @@ describe("review comment operations", () => {
         const anotherWorkspace = await operations.create({ ...principal, input: { ...input,
             workspace: { machineId: "machine-1", path: "/other" }, clientMutationId: "different-workspace" } });
         expect(anotherWorkspace.comment.id).not.toBe(results[0]!.comment.id);
+    });
+
+    it.each([
+        ["a Review a Team owns", { ownerAccountId: null, level: "edit" }],
+        ["a reader who may comment", { ownerAccountId: "account-1", level: "comment" }],
+    ] as const)("commits the comment it prepared for %s", async (_case, admitted) => {
+        await initEncrypt("review-comment-preparation-test");
+        const { operations } = createHarness();
+        const reader = { accountId: "account-reader", actor: { kind: "user", userId: "account-reader" } as const, storageMode: "plain" as const,
+            reviewAccess: { reviewId: "review-1", encryptionMode: "plain" as const, ...admitted } };
+        const input = { reviewId: "review-1", projectId: "project-1", anchor: { kind: "file" as const, filePath: "a.ts" },
+            snapshot: textSnapshot(["value();"]), body: "Check this", authorIntent: "open" as const, clientMutationId: "remark" };
+        const mutation = projectReviewCommentStructuralMutationV1("reviews.comments.create", input);
+        const preparation = await operations.prepareMutation({ ...reader, input: { v: 1, mutation, contentCommitment: "a".repeat(43),
+            createRequestFingerprint: "b".repeat(43) } });
+        const prepared = preparation.records[0]!;
+        const committed = await operations.commitMutation({ ...reader, input: { v: 1, receipt: preparation.receipt, records: [{
+            commentId: prepared.structural.id,
+            sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ mode: "plain", structural: prepared.structural,
+                sensitive: applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared }) }),
+            eventEnvelope: buildReviewCommentMutationEventEnvelopeV1({ mode: "plain", accountId: reader.accountId, actor: reader.actor,
+                actionId: mutation.actionId, input, event: prepared.event! }),
+        }] } });
+        expect(committed.comments.map(saved => saved.structural.id)).toEqual([prepared.structural.id]);
     });
 
     it("keeps decisions per Review and records each qualified round appearance once", async () => {
