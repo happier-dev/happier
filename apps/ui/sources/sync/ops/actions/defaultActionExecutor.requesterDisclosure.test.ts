@@ -29,6 +29,7 @@ import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/w
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { storage } from '@/sync/domains/state/storage';
@@ -616,6 +617,106 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: code });
         expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
+    });
+
+    // An Agent on another person's computer asked for this start. That computer signed nothing, so the person's App
+    // sends exactly what the stored request says, as their own start.
+    it.each(['starts', 'reviewed there', 'review dismissed', 'refused', 'Session on another computer', 'Session on the own computer'] as const)("starts what a Session on another person's computer asked for, once the person approves (%s)", async outcome => {
+        const homeId = 'srv_workflow_asked';
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow asked Home', serverUrl: 'https://workflow-asked.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const own = outcome === 'Session on the own computer';
+        const machineId = own ? 'bob-machine' : 'alice-machine';
+        const custodian = own ? { accountId: 'bob', displayName: 'Bob' } : { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, `/v1/machines/${machineId}/access`, { body: {
+            machineId, custodian, access: { ...machine.access, effectiveAccessClass: 'full' as const },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const target = { kind: 'machine', machineId, project: { machineId, directory: '/work/shop' } } as const;
+        // Where the App itself reaches the Session that asked.
+        const sessionMachineId = outcome === 'Session on another computer' ? 'alice-second' : machineId;
+        harness.answer(serverId, 'POST /v2/sessions/read-batch', { body: { results: [{ sessionId: 'asking-session', detail: { status: 200, body: {
+            session: createPlainSessionCurrentProjectionRecordFixture({ id: 'asking-session', metadata: { host: 'host', homeDir: '/home',
+                machineId: sessionMachineId, path: '/work/shop' } }),
+        } } }] } });
+        const runId = '88888888-8888-4888-8888-888888888888';
+        const actionArgs = WorkflowRunStartRequestV1Schema.parse({ runId, inputs: { request: 'Say hello' },
+            source: { kind: 'inline', definition: getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition } });
+        const request = ApprovalRequestSchema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent',
+            actionId: 'workflow.run.start', actionArgs, approval: { result: 'required', flow: 'deferred' }, summary: 'Start workflow',
+            preview: { actionId: 'workflow.run.start', actionArgs, summary: 'Start workflow', requesterCredentialDisclosure: {
+                disposition: 'ordinary_requester', accountId: 'bob', machineId, custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass: 'full',
+                fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true } },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, serverIdentityId: homeId, accountId: 'bob', sessionId: 'asking-session', machineId, target,
+                actionId: 'workflow.run.start', requestId: 'asked-by-the-agent' } });
+        const account = await captureLazyActionAccountContext(serverId);
+        let artifactId: string;
+        try { artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)); }
+        finally { account.dispose(); }
+
+        // The question says where it runs, why their App has to do it and what goes along.
+        const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
+        const { t } = await import('@/text');
+        const question = readApprovalPreviewSummary(request.preview, request);
+        expect(question).toContain(t('machineRequester.startsFromApp', { machine: machineId, directory: '/work/shop' }));
+        expect(question).toContain(t('machineRequester.fullSignIn', { machine: machineId, retention: 'run' }));
+
+        const minted: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
+        harness.answer(serverId, '/v1/actions/workflow.run.start/execution-authorization', { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            minted.push(mint);
+            if (outcome === 'refused') return { status: 409, body: { error: 'invalid_request', code: 'approval_stale' } };
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'asked-start-root', binding: {
+                accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+                machineId, installationId: 'alice-installation', custodianAccountId: custodian.accountId,
+                accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
+                target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+            } }) };
+        } });
+        const started: unknown[] = [];
+        harness.answer(serverId, '/v1/actions/workflow.run.start', { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const reviews = outcome !== 'starts' && started.length === 0;
+            started.push(envelope);
+            return { body: { v: 1, actionId: 'workflow.run.start', requestId: envelope.requestId, execution: reviews
+                ? { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false,
+                    details: { review: { actionArgs, preview: { summary: 'Files of the Project' } }, reviewDigest: 'R'.repeat(43) } }
+                : { ok: true, result: { run: createWorkflowRunSummaryFixture({ id: runId, machineId: 'alice-machine', origin: { kind: 'direct' } }), admission: 'created' } } } };
+        } });
+        const shown: unknown[] = [];
+        const approve = () => createFrontDoorActionExecute(createDefaultActionExecutor({
+            presentUserActionConfirmation: async ({ actionId, preview }) => { shown.push([actionId, preview]); return outcome !== 'review dismissed'; },
+        }))('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'ui', serverId, expectedAccountId: 'bob' });
+        const result = await approve();
+        const stored = () => ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
+
+        const trace = JSON.stringify({ result, stored: stored(), paths: harness.requests.map(item => item.path) });
+        if (outcome === 'Session on another computer' || outcome === 'Session on the own computer') {
+            expect(stored(), trace).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'target_unavailable' } });
+            expect([minted, started]).toEqual([[], []]);
+            return;
+        }
+        expect(minted.length, trace).toBeGreaterThan(0);
+        for (const mint of minted) expect(mint, trace).toMatchObject({ envelope: { target, input: actionArgs },
+            workflowRequesterConfirmation: { requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } } });
+        expect(shown.length, trace).toBe(outcome === 'reviewed there' || outcome === 'review dismissed' ? 1 : 0);
+        expect(started.length, trace).toBe({ starts: 1, 'reviewed there': 2, 'review dismissed': 1, refused: 0 }[outcome]);
+        expect(stored(), trace).toMatchObject(outcome === 'starts' || outcome === 'reviewed there'
+            ? { status: 'executed', execution: { ok: true, result: { run: { id: runId } } } }
+            : { status: 'failed', execution: { ok: false, errorCode: outcome === 'refused' ? 'approval_stale' : 'approval_rejected' } });
+        // Another App of the same person has nothing left to start.
+        const before = minted.length;
+        await approve();
+        expect(minted).toHaveLength(before);
     });
 
     // A shared Machine whose secure access is still pending must refuse the start typed, exactly like the

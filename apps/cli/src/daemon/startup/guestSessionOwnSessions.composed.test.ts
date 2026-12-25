@@ -20,6 +20,8 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -777,7 +779,7 @@ it("runs an encrypted guest's request only for their own Session on this compute
   const { fixture, guest, run, issued, bootstrap, createExecutor } = await openGuestJourney('e2ee', undefined, 'admin');
   const { home } = fixture;
   const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
-  await device.saveActions({}, { ...commandAllowed, 'workflow.run.start': ['agent'] });
+  await device.saveActions({}, commandAllowed);
   await device.sendAnyRequest();
   const marker = join(home.baseDir, 'ran');
   const command = { command: `echo x >> '${marker}'` };
@@ -785,8 +787,6 @@ it("runs an encrypted guest's request only for their own Session on this compute
 
   const needsApp = { ok: false, errorCode: 'encryption_material_unavailable', error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
   expect(await run('agents.models.list', { agentId: 'codex', machineId: guest.machineId })).toMatchObject(needsApp);
-  expect(await run('workflow.run.start', { source: { kind: 'inline', definition: { version: 1, blocks: [
-    { kind: 'step', id: 'review', name: 'Review', document: { text: 'Review the changes', references: [], attachments: [] } }] } } })).toMatchObject(needsApp);
   // Another guest's Session on the same computer.
   const other = await openSessionActions(fixture, await addGuest(fixture, 'e2ee', 'admin'));
   expect(await run('machines.command.run', command, undefined, other.sessionId)).toMatchObject({ ok: false });
@@ -814,6 +814,49 @@ it("runs an encrypted guest's request only for their own Session on this compute
     expect(await deliver({ token })).toMatchObject({ kind: 'invalid_request', failureCause: { nativeErrorReason: 'reviewed_input_unavailable' } });
   }
   expect(await runs()).toBe(1);
+}, 180_000);
+
+it.each(['ask', 'allow', 'off'] as const)("leaves a Workflow that an encrypted guest's Agent wants to start to the guest's App (%s)", async saved => {
+  const { fixture, guest, run, issued, bootstrap, createExecutor } = await openGuestJourney('e2ee', undefined, 'admin');
+  const { home } = fixture;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions(saved === 'off' ? { 'workflow.run.start': { disabledSurfaces: ['agent'] } } : {},
+    saved === 'allow' ? { 'workflow.run.start': ['agent'] } : {});
+  await device.sendAnyRequest();
+  const requests = () => db.artifact.count({ where: { accountId: guest.accountId } });
+  const before = await requests();
+  const start = (author?: string) => run('workflow.run.start', { source: { kind: 'inline', definition: { version: 1, blocks: [
+    { kind: 'step', id: 'review', name: 'Review', document: { text: 'Review the changes', references: [], attachments: [] } }] } } }, undefined, undefined, author);
+  const asked = await start();
+  if (saved === 'off') {
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(await requests()).toBe(before);
+    return;
+  }
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  // Nothing was signed for this computer, and nothing runs here.
+  expect(issued.filter(item => item && 'authorization' in item && item.authorization.binding.actionId === 'workflow.run.start')).toEqual([]);
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+  const inTerminal = (actionId: 'approval.request.get' | 'approval.request.decide', input: unknown) => runWithServerHttpBaseUrl(home.baseUrl, () =>
+    createCliActionExecutorFromCredentials({ credentials: device.credentials, serverId: fixture.serverId, serverApiUrl: home.baseUrl,
+      serverIdentityId: home.serverId, readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => fixture.features,
+    }).execute(actionId, input, { surface: 'cli', authority: 'present_user', serverId: fixture.serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
+  // A terminal can't start it, so the question stays open for the App.
+  expect(await inTerminal('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: false,
+    errorCode: 'present_user_required', effectAttempted: false, error: 'Approve this in your App. It starts the Workflow with your accounts.' });
+  const stored = await inTerminal('approval.request.get', { artifactId });
+  const { automaticChecks: _observed, ...record } = (stored.ok ? stored.result as { request: Record<string, unknown> } : { request: {} }).request;
+  const request = StoredApprovalRequestSchema.parse(record);
+  expect(request).toMatchObject({ status: 'open', actionId: 'workflow.run.start', actionArgs: { runId: expect.any(String) },
+    executionOriginV1: { caller: { kind: 'session' }, target: { kind: 'machine', machineId: home.machineId, project: { directory: home.baseDir } } },
+    // What the guest's App shows them and then confirms to the Home.
+    preview: { requesterCredentialDisclosure: { custodian: { accountId: home.accountId }, effectiveAccessClass: 'full', fullSignIn: true } } });
+  expect(resolveApprovalExecutor(request)).toEqual({ kind: 'app', placement: 'machine' });
+  expect(await inTerminal('approval.request.decide', { artifactId, decision: 'reject' })).toMatchObject({ ok: true });
+  // The computer's owner writes in the guest's Session: their turn asks the guest nothing.
+  const after = await requests();
+  await expect(start(home.accountId)).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
+  expect(await requests()).toBe(after);
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {

@@ -1040,6 +1040,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `所有者と ${machine} にサインインできる人は誰でも、このセッションのファイルと出力をそこで見ることができます。`,
         howShared: "共有マシンのしくみ",
         toldOnce: "作業中、あなたの Happier のサインイン情報はこのマシンに保存されます。ターミナルやエージェントにアクセスできる人は、あなたのアカウントを使い、そこでセッションのファイルを見られる可能性があります。",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `このワークフローは ${machine}${directory ? ` の ${directory}` : ''} で実行されます。あなた自身のアカウントを使うため、あなたのアプリからのみ開始できます。`,
         loading: ({ machine }: { machine: string }) => `セッションを開始する前に ${machine} を確認しています。`,
         launching: ({ machine }: { machine: string }) => `${machine} でセッションを開始しています。`,
         offline: ({ machine }: { machine: string }) => `${machine} はオフラインです。下書きはここに保持されます。`,

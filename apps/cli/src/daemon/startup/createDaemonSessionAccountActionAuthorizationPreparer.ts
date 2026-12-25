@@ -237,8 +237,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     const target: ExternalActionTargetV1 = addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
-    // A Workflow Run needs a key of its own, which only the person's device makes today.
-    if (keyless && (selectedMachineId !== params.machineId || operation.actionId === 'workflow.run.start'
+    // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
+    if (keyless && operation.actionId === 'workflow.run.start' && selectedMachineId === params.machineId) return { requesterAppStart: target };
+    if (keyless && (selectedMachineId !== params.machineId
       || doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;
     const isCurrent = async () => {
       const current = readInstallationIdentityIfExistsSync();

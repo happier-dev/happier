@@ -2410,9 +2410,8 @@ that only read, and ask its person a question. The person who owns that Machine
 can see which Actions are Off or on Ask.
 
 That Machine can't open the person's Project rows either. When the person opens
-a Project, looks at or changes its setup, lists, opens or restarts a terminal there, or starts a background Run
-on its own, their own device sends
-what the request needs with it (`requesterPolicy.projectRows`): the folders they
+a Project, looks at or changes its setup, starts a declared service, lists, opens or restarts a
+terminal there, or starts a background Run on its own, their own device sends what the request needs with it (`requesterPolicy.projectRows`): the folders they
 have on that Machine, and the setup choice, setup steps and secret references
 saved for those Projects. It sends no folder names, no folders on other
 computers and no secret values. The Machine writes nothing to the person's
@@ -2427,6 +2426,14 @@ The list of declared services there is a plain read. It names the Session and th
 id of the person's own Project for its folder (`workspaceRef`); the Machine takes
 the folder from the Session's record and answers without the commands. A service
 that is only in the saved Project setup, not in the folder's files, isn't listed.
+
+A Workflow Run needs a key and account choices that the Machine doesn't have
+either. When the person's Agent there starts a Workflow, the Machine signs
+nothing and saves an approval request with the exact start and what the Machine's
+owner gets (`requesterCredentialDisclosure`). `resolveApprovalExecutor` gives it
+to the person's App, which starts the Run as the person's own start after their
+yes. The question comes also when Workflow starts are allowed without one. A
+terminal or a daemon can decline the request but not start it.
 
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing

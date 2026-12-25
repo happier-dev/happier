@@ -47,6 +47,23 @@ describe('resolveApprovalExecutor', () => {
       surface: 'api', principalId: 'principal', credentialId: 'credential' } }))).toMatchObject({ kind: 'daemon', machineId: 'friend' });
   });
 
+  it('lets the deciding app start a Workflow that nobody signed for the computer its Session runs on', () => {
+    const actionId = 'workflow.run.start';
+    const request = requestFor(actionId, { runId: '44444444-4444-4444-8444-444444444444', source: { kind: 'saved', definitionId: '33333333-3333-4333-8333-333333333333',
+      revision: { headerVersion: 1, bodyVersion: 1 } } }, 'agent');
+    const target = { kind: 'machine', machineId: 'machine', project: { machineId: 'machine', directory: '/work' } } as const;
+    const signed = ApprovalRequestV2Schema.parse({ ...request, preview: { summary: 'Start workflow' }, executionOriginV1: { ...request.executionOriginV1,
+      caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 }, serverIdentityId: 'home', target } });
+    const disclosed = ApprovalRequestV2Schema.parse({ ...signed, preview: { summary: 'Start workflow',
+      requesterCredentialDisclosure: { custodian: { accountId: 'owner' }, effectiveAccessClass: 'full' } } });
+    for (const read of [disclosed, projectApprovalRequestForPublicRead(disclosed)]) {
+      expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(read))).toEqual({ kind: 'app', placement: 'machine' });
+    }
+    // A public read of a signed start names no signature, and still belongs to its computer.
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(signed))))
+      .toMatchObject({ kind: 'daemon', machineId: 'machine' });
+  });
+
   it('lets the deciding app deliver an unsigned host MCP permission answer while Session requests keep their executor', () => {
     const actionId = 'session.permission.respond';
     const request = requestFor(actionId, { sessionId: 'target', requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' }, 'mcp');

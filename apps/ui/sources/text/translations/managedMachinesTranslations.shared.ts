@@ -1056,6 +1056,7 @@ export const managedMachinesEn = {
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (native sign-in)`,
         howShared: "How shared machines work",
         toldOnce: requesterMachineNoticeEnglish.toldOnce,
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `This workflow runs on ${machine}${directory ? ` in ${directory}` : ''}. Only your app can start it, because it uses your own accounts.`,
         loading: ({ machine }: { machine: string }) => `Checking ${machine} before starting your session.`,
         launching: ({ machine }: { machine: string }) => `Starting your session on ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} is offline. Your draft is kept here.`,

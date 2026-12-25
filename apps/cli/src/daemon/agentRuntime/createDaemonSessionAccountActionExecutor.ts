@@ -175,6 +175,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     accountSettingsVersion?: number;
     /** Local receiving ingress retained by the original installed Session issuer. */
     verifyMachineAdmissionCurrent?: ActionExecutorContext['verifyMachineAdmissionCurrent'];
+  }> | Readonly<{
+    /** Nothing is signed: this start waits for its person, whose App then sends it to this target. */
+    requesterAppStart: ExternalActionTargetV1;
   }> | ActionExecuteFailure | null | undefined>;
 }>) {
   const requester = params.requesterRuntime;
@@ -540,7 +543,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     let sessionActionOrigin: SessionActionRpcOriginV1;
     try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
-    let external: Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>;
+    let external: Extract<Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>,
+      { authorization: unknown } | ActionExecuteFailure | null | undefined>;
+    let requesterAppStart: ExternalActionTargetV1 | undefined;
     let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
     try {
       const credentials = params.credentials;
@@ -652,7 +657,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         })), authority.signal) : undefined;
       if (needsCallerWorkspace && !workflowTarget) return refuse('external_authorization_preparation_failed');
       const prepare = params.prepareExternalActionAuthorization;
-      external = prepare && !proposesPluginInstallApproval && !sessionOriginRpc && !usesRequesterSignIn
+      const prepared = prepare && !proposesPluginInstallApproval && !sessionOriginRpc && !usesRequesterSignIn
         // The admitted owner uses the CLI's captured Account data provider.
         // Machine-purpose proofs are not credentials for private Task KV/resources.
         && !taskDiscussion?.anchorTask
@@ -671,6 +676,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               ...(targetMachineId ? { targetMachineId } : {}),
               ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
+      if (prepared && 'requesterAppStart' in prepared) { requesterAppStart = prepared.requesterAppStart; external = undefined; }
+      else external = prepared;
     } catch (error) {
       logRefusal('external_authorization_preparation_failed');
       if (authority.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -692,7 +699,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         || !sameStrictJsonValue(external.target.project, operation.scmWorkspace))) {
       return refuse('external_authorization_binding_mismatch');
     }
-    if (requiresMachineAuthorization && !external) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
+    if (requiresMachineAuthorization && !external && !requesterAppStart) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
     if (requiresMachineAuthorization && external && (external.authorization.binding.actionId !== operation.actionId
       || external.authorization.binding.requestId !== operation.requestId
       || !sameStrictJsonValue(external.authorization.binding.sessionActionOrigin, sessionActionOrigin)
@@ -812,6 +819,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       ...admittedSessionBirth,
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
+      // The person answers this start even where they allowed starts without a question: only their App can add their accounts.
+      ...(requesterAppStart ? { externalActionTarget: requesterAppStart, requesterReviewRequired: true } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {
         kind: 'machine' as const, machineId: requesterHistoryWorkspace.machineId, project: requesterHistoryWorkspace,
       } } : {}),

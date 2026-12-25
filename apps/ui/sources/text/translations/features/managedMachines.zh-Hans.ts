@@ -1040,6 +1040,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `其所有者以及任何能登录 ${machine} 的人都可以在那里看到此会话的文件和输出。`,
         howShared: "共享机器如何运作",
         toldOnce: "你在这台机器上工作时，你的 Happier 登录信息会保存在这里。任何拥有终端或代理访问权限的人都可能使用你的账户，并看到你会话的文件。",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `此工作流在 ${machine}${directory ? ` 的 ${directory}` : ''} 上运行。只有你的应用可以启动它，因为它会使用你自己的账户。`,
         loading: ({ machine }: { machine: string }) => `启动会话前正在检查 ${machine}。`,
         launching: ({ machine }: { machine: string }) => `正在 ${machine} 上启动你的会话。`,
         offline: ({ machine }: { machine: string }) => `${machine} 已离线。你的草稿保留在这里。`,

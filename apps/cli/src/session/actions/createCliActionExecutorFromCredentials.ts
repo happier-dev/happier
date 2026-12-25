@@ -209,7 +209,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
-import { readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isRequesterAppWorkflowStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
 import { isCliTerminalAccountLifecycleActionId, isOriginalCliActionContext } from './cliActionDeps/terminalClientActions';
 import { ExternalActionExecutionAuthorizationV1Schema, isExternalActionDeploymentWorkflowActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1205,6 +1205,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           : {}),
       admitOpenApprovalDecision: ({ request, context }) => {
         if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
+        if (isRequesterAppWorkflowStartV1(request)) return { ok: false, errorCode: 'present_user_required', effectAttempted: false,
+          error: 'Approve this in your App. It starts the Workflow with your accounts.' };
         const placement = resolveApprovalReplayPlacement(request).kind;
         if (placement === 'local') return { kind: 'local' };
         const decisionAdmission = readApprovalReplayDecisionAdmission(request);

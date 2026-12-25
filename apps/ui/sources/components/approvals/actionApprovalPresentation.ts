@@ -40,7 +40,7 @@ import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/rol
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
 import { presentLocalServiceControlApproval, presentLocalServiceShareApproval, readLocalServiceControlSubject } from './localServiceControlApprovalPresentation';
-import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isRequesterAppWorkflowStartV1, type ApprovalRequest, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
 import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
@@ -48,6 +48,8 @@ import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/a
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { formatRequesterDisclosureCopy } from '@/components/machines/managed/requesterDisclosureNotice';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
@@ -306,6 +308,20 @@ function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMember
     return seat.renewsPlan ? `${cost}\n\n${t('planSurface.renewsAgain')}` : cost;
 }
 
+/** A Workflow that a Session on another person's computer asked for: why it still asks, and what goes along. */
+function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInput): string | null {
+    const target = input.executionOriginV1?.target;
+    if (!isRequesterAppWorkflowStartV1(input) || target?.kind !== 'machine') return null;
+    const { custodian } = readRecord(readRecord(input.preview).requesterCredentialDisclosure);
+    const state = readRegisteredStorageState();
+    const known = state && resolveServerScopedMachine(state, input.serverId ?? input.executionOriginV1?.serverId, target.machineId);
+    const machine = readDisplayedMachineName(known) ?? target.machineId;
+    const directory = target.project?.directory ?? null;
+    return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
+        owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), signIn: 'full', retention: 'run', machine,
+    }).description].join('\n\n');
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -549,7 +565,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         : spec.id === MANAGED_ACQUIRE_ACTION_ID_V1 && readRecord(input.preview).accountSignIn === 'requester_confirms'
             ? t('machineSignIn.consequence')
             // The Inbox reads the whole saved summary; a confirmation states the requester disclosure it answers above its facts.
-            : input.kind === 'confirmation' ? readNonEmptyString(readRecord(input.preview).requesterDisclosureSummary) ?? null : null;
+            : input.kind === 'confirmation' ? readNonEmptyString(readRecord(input.preview).requesterDisclosureSummary) ?? null
+                : describeRequesterAppWorkflowStart(input);
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;

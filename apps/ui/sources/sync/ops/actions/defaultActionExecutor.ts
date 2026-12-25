@@ -194,7 +194,7 @@ import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/s
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -2931,7 +2931,43 @@ function deferActionPort<T>(create: () => T): () => T {
       transport: accountContext.artifactAccessGrants,
       prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),
     }) } : {}),
-    get workflowAction() { return readWorkflowAction(); },
+    get workflowAction() {
+      const workflowAction = readWorkflowAction();
+      if (!workflowAction) return undefined;
+      // A Session asked for this start: it runs on that Session's computer, as this App reaches the Session, and nowhere else.
+      const requireAskingSessionComputer = async ({ context }: Parameters<typeof workflowAction>[0]) => {
+        const caller = context.approvedActionReplay?.origin?.caller;
+        if (caller?.kind !== 'session' || !context.presentUserConfirmation?.requesterDisclosure) return;
+        const target = context.externalActionTarget;
+        const machineAccessAction = readMachineAccessAction();
+        const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } as const;
+        if (!accountContext || !machineAccessAction || target?.kind !== 'machine') throw createActionExecuteFailureError(unavailable);
+        const session = await readAccountSessionControlTarget(accountContext, caller.sessionId, context.signal);
+        if (session.target?.machineId !== target.machineId) throw createActionExecuteFailureError(unavailable);
+        const custody = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
+          publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list', context,
+            input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true } }) });
+        accountContext.assertCurrent();
+        // The person's own computer starts its Sessions' Workflows itself.
+        if (custody.kind !== 'requester') throw createActionExecuteFailureError(custody.kind === 'refused'
+          ? projectRequesterSessionSpawnRefusal(custody) : unavailable);
+      };
+      // The computer an approved start reaches can still find something the question couldn't list. The person sees it
+      // before their request settles, as after their own press.
+      return Object.assign(async (args: Parameters<typeof workflowAction>[0]) => {
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) await requireAskingSessionComputer(args);
+        const result = await workflowAction(args);
+        const refused = args.context.approvedActionReplay && args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+          ? readActionFailureEnvelope(result) : null;
+        if (refused?.errorCode !== 'action_interactive_review_required') return result;
+        const answered = await confirmCarriedReview(args.actionId, args.input, { ...args.context, requesterReviewRequired: true,
+          presentUserConfirmation: undefined }, refused);
+        // A cancel only withdraws a request nobody runs yet; this one is running, so closing the review is the person's no.
+        if (!answered.ok) throw createActionExecuteFailureError(answered.errorCode === 'approval_canceled'
+          ? { ...answered, errorCode: 'approval_rejected', error: 'approval_rejected' } : answered);
+        return WorkflowRunStartResultV1Schema.parse(answered.result);
+      }, workflowAction);
+    },
     ...(accountContext ? {
       readAdmittedInputTypeOptions: async ({ input, context }) => {
         const { consumer } = getActionSpec('action.options.resolve').inputSchema.parse(input) as PublicActionInputById['action.options.resolve'];

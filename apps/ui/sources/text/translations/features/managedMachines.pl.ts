@@ -1042,6 +1042,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Jej właściciel i każdy, kto może zalogować się na ${machine}, widzi tam pliki i wyniki tej sesji.`,
         howShared: "Jak działają udostępnione maszyny",
         toldOnce: "Twoje logowanie do Happier jest przechowywane na tej maszynie, gdy na niej pracujesz. Każdy z dostępem do terminala lub agenta mógłby użyć Twojego konta i zobaczyć tam pliki Twoich sesji.",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `Ten workflow działa na ${machine}${directory ? ` w ${directory}` : ''}. Tylko Twoja aplikacja może go uruchomić, bo używa on Twoich własnych kont.`,
         loading: ({ machine }: { machine: string }) => `Sprawdzanie ${machine} przed rozpoczęciem Twojej sesji.`,
         launching: ({ machine }: { machine: string }) => `Rozpoczynanie Twojej sesji na ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} jest offline. Twoja wersja robocza zostaje tutaj.`,

@@ -2817,6 +2817,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         || 'authentication' in origin.data.externalActionExecutionAuthorization.binding)
       && (!isSessionListActionId(actionId)
       || origin.data.sessionListAccess === undefined || origin.data.sessionListAccess === 'mounted_ui');
+    const reviewedRequesterDisclosure = appOwnedContextReplay ? readConfirmedRequesterDisclosureV1(request.preview) : undefined;
     // Home operands authored with the creator's local profile follow this
     // already-verified Account replay Home. Never rewrite the stored/signed
     // proposal, another target, or exact-daemon/external replay custody.
@@ -2954,6 +2955,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(origin.data.caller.kind === 'session'
           ? { defaultSessionId: origin.data.caller.sessionId }
           : origin.data.sessionId ? { defaultSessionId: origin.data.sessionId } : {}),
+        // The person approved this start for this computer and Project, with what they read about its owner.
+        ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && origin.data.target && reviewedRequesterDisclosure ? {
+          externalActionTarget: origin.data.target,
+          presentUserConfirmation: { actionId, requesterDisclosure: reviewedRequesterDisclosure } } : {}),
       } : origin?.success ? {
         authority: origin.data.authority,
         // The immutable caller owns egress custody even when its transport
@@ -4626,7 +4631,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const triggerWrite = isWorkflowTriggerMutationActionId(actionId);
       const resolved = ceiling ? await resolveActionAgentStartContextV1(deps,
         { ...ctx, callerPermissionMode: permission.effectiveCallerMode }, undefined,
-        triggerWrite || requesterPolicyRoot?.actionId === REVIEW_START_ACTION_ID_V1
+        // The person's App picks the Agents of a start it makes itself.
+        triggerWrite || ctx.requesterReviewRequired || requesterPolicyRoot?.actionId === REVIEW_START_ACTION_ID_V1
           ? { purpose: 'workflow_scope' } : undefined) : null;
       if (resolved && 'ok' in resolved) return resolved;
       if (!resolved || !ceiling) {

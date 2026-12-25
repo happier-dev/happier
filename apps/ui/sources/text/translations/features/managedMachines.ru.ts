@@ -1041,6 +1041,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Владелец и все, кто может войти на ${machine}, видят там файлы и вывод этого сеанса.`,
         howShared: "Как работают общие машины",
         toldOnce: "Ваш вход в Happier хранится на этой машине, пока вы на ней работаете. Любой с доступом к терминалу или агенту может воспользоваться вашим аккаунтом и увидеть там файлы ваших сессий.",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `Этот workflow выполняется на ${machine}${directory ? ` в ${directory}` : ''}. Запустить его может только ваше приложение, потому что он использует ваши собственные аккаунты.`,
         loading: ({ machine }: { machine: string }) => `Проверка ${machine} перед запуском вашего сеанса.`,
         launching: ({ machine }: { machine: string }) => `Запуск вашего сеанса на ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} не в сети. Ваш черновик сохранён здесь.`,

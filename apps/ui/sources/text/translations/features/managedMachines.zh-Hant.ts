@@ -1040,6 +1040,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `其擁有者以及任何能登入 ${machine} 的人都可以在那裡看到此工作階段的檔案和輸出。`,
         howShared: "共用機器如何運作",
         toldOnce: "你在這台機器上工作時，你的 Happier 登入資訊會儲存在這裡。任何擁有終端機或代理存取權限的人都可能使用你的帳戶，並看到你工作階段的檔案。",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `此工作流程在 ${machine}${directory ? ` 的 ${directory}` : ''} 上執行。只有你的應用程式可以啟動它，因為它會使用你自己的帳戶。`,
         loading: ({ machine }: { machine: string }) => `啟動工作階段前正在檢查 ${machine}。`,
         launching: ({ machine }: { machine: string }) => `正在 ${machine} 上啟動你的工作階段。`,
         offline: ({ machine }: { machine: string }) => `${machine} 已離線。你的草稿保留在這裡。`,

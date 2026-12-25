@@ -121,6 +121,18 @@ it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID])('re
     }
 });
 
+it('shows every step and command of a Workflow written in the request', () => {
+    const { rows } = describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'step', id: 'look', name: 'Look', document: { text: 'Look at the files', references: [], attachments: [] } },
+        { kind: 'loop', id: 'again', blocks: [
+            { kind: 'step', id: 'build', name: 'Build', action: { id: 'machines.command.run', input: { command: 'make clean build' } } }] },
+    ] } } } });
+    const definition = rows.find(row => row.path === 'source.definition');
+    expect(definition).not.toHaveProperty('technical');
+    const shown = definition?.kind === 'value' ? definition.entries?.filter(entry => !entry.technical).map(entry => entry.value) : [];
+    expect(shown).toEqual(expect.arrayContaining(['Look at the files', 'make clean build']));
+});
+
 it('names the Automation in a trigger Update without disclosing its id in the main rows', () => {
     const actionArgs = { automationId: 'raw-automation-id', triggerId: 'trigger', expectedRevision: 1,
         patch: { trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1795166538066 } } } };

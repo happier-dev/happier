@@ -12,7 +12,7 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
@@ -41,6 +41,18 @@ export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executio
     || origin.target?.kind !== 'machine' || binding.target.kind !== 'machine'
     || origin.target.machineId !== binding.machineId || binding.target.machineId !== binding.machineId) return undefined;
   return authorization;
+}
+
+/**
+ * Nobody signed this Session's Workflow for the computer it runs on: that computer lacks its person's key and accounts.
+ * Only their App holds both, so it starts the Workflow there itself. The disclosure tells it apart from a signed start
+ * in a public read, which leaves the signature out.
+ */
+export function isRequesterAppWorkflowStartV1(request: Readonly<{ actionId: string; preview?: unknown;
+  executionOriginV1?: Pick<ApprovalRequestV2['executionOriginV1'], 'caller' | 'target' | 'externalActionExecutionAuthorization'> }>): boolean {
+  const origin = request.executionOriginV1;
+  return request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && origin?.caller.kind === 'session' && origin.target?.kind === 'machine'
+    && !origin.externalActionExecutionAuthorization && readRecord(request.preview).requesterCredentialDisclosure !== undefined;
 }
 
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
@@ -121,6 +133,9 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   if (requesterProviderConnectionReaderV1(actionId)?.(input.data) !== undefined && origin.caller.kind === 'host'
     && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
+    return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
+  }
+  if (isRequesterAppWorkflowStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
   // An unsigned host MCP answer is a proposal for the person, even with a

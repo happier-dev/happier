@@ -1040,6 +1040,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `El seu propietari i qualsevol persona que pugui iniciar sessió a ${machine} poden veure-hi els fitxers i la sortida d’aquesta sessió.`,
         howShared: "Com funcionen les màquines compartides",
         toldOnce: "El teu inici de sessió de Happier es desa en aquesta màquina mentre hi treballes. Qualsevol amb accés de terminal o d’agent hi podria fer servir el teu compte i veure-hi els fitxers de les teves sessions.",
+        startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `Aquest workflow s’executa a ${machine}${directory ? `, a ${directory}` : ''}. Només la teva app el pot iniciar, perquè fa servir els teus comptes.`,
         loading: ({ machine }: { machine: string }) => `Comprovant ${machine} abans d’iniciar la teva sessió.`,
         launching: ({ machine }: { machine: string }) => `Iniciant la teva sessió a ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} està fora de línia. El teu esborrany es conserva aquí.`,
