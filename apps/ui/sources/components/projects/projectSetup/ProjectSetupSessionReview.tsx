@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -71,9 +72,12 @@ export const ProjectSetupSessionReviews = React.memo(
     const scope: ServerAccountScope = { serverId, accountId };
     const live = operations.filter(isHeldProjectSetupReview);
     const liveKeys = new Set(live.map(reviewKey));
-    const settled = [...decided.values()].filter(
-      (entry) => entry.binding === binding && entry.binding.isCurrent() && !liveKeys.has(reviewKey(entry.operation)),
-    );
+    // An answer is shown while the start it belongs to still runs.
+    const runningKeys = new Set(operations.filter(({ snapshot }) => !isActionOperationTerminal(snapshot.state)).map(reviewKey));
+    const settled = [...decided.values()].filter((entry) => {
+      const key = reviewKey(entry.operation);
+      return entry.binding === binding && entry.binding.isCurrent() && !liveKeys.has(key) && runningKeys.has(key);
+    });
     if (live.length === 0 && settled.length === 0) return null;
     return (
       <View style={styles.list}>

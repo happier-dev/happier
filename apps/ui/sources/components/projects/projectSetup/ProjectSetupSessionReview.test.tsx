@@ -236,6 +236,10 @@ describe('Project setup review inside a Session', () => {
           operationId: 'held-test' }))?.snapshot;
         expect(resumed).toMatchObject({ operationId: held.operationId, actionId: 'execution.run.start' });
         expect(resumed?.setupReview).toBeUndefined();
+        // The answer has done its part once the start it belongs to has ended.
+        await act(async () => { actionOperationStore.mergeSnapshots({ serverId, snapshots: [ActionOperationSnapshotV1Schema.parse({
+          ...resumed, revision: 3, state: 'succeeded', settledAt: 200 })] }); });
+        expect(screen.findByTestId(id)).toBeNull();
       }
     } finally { finishDecision?.(); await screen.unmount(); decisionObservation.mockRestore(); alert.mockRestore(); await connection.dispose(); }
   });
