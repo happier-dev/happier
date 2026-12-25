@@ -289,28 +289,71 @@ it('counts only its own tokens for a conversation that continues the running tot
   ] } });
 });
 
-it('leaves out the history an older Codex copied into a forked conversation', async () => {
+/** Codex ids are UUIDv7: they begin with the time they were made. */
+const idMadeAt = (second: number, tail = 'a') => {
+  const time = (Date.UTC(2026, 0, 1) + second * 1_000).toString(16).padStart(12, '0');
+  return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${tail.repeat(12)}`;
+};
+const usageOf = (input_tokens: number, output_tokens: number) => ({ input_tokens, output_tokens, total_tokens: input_tokens + output_tokens });
+const atSecond = (second: number) => new Date(Date.UTC(2026, 0, 1) + second * 1_000).toISOString();
+const totalAt = (second: number, total: object, last?: object) => ({ type: 'event_msg', timestamp: atSecond(second),
+  payload: { type: 'token_count', info: { total_token_usage: total, ...(last ? { last_token_usage: last } : {}) } } });
+async function readRollouts(...rollouts: object[][]) {
   const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
   const dir = join(homePath, 'sessions'); await mkdir(dir);
-  const usage = (input_tokens: number, output_tokens: number) => ({ input_tokens, output_tokens, total_tokens: input_tokens + output_tokens });
-  const count = (total: object, last: object, timestamp: string) => ({ type: 'event_msg',
-    payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } }, timestamp });
-  // Codex 0.144 to 0.153 wrote the copy in one go, with the time of the copy.
-  const copiedAt = (ms: number) => `2026-01-01T00:00:00.${String(ms).padStart(3, '0')}Z`;
-  await writeFile(join(dir, 'rollout.jsonl'), [
-    { type: 'session_meta', payload: { id: 'fork', forked_from_id: 'parent', cwd: '/fork' }, timestamp: copiedAt(1) },
-    { type: 'session_meta', payload: { id: 'parent', cwd: '/parent' }, timestamp: copiedAt(1) },
-    count(usage(400, 50), usage(400, 50), copiedAt(2)),
-    { type: 'response_item', payload: { type: 'message' }, timestamp: copiedAt(3) },
-    count(usage(900, 90), usage(500, 40), copiedAt(4)),
-    { type: 'turn_context', payload: { turn_id: 'own', model: 'gpt-5' }, timestamp: '2026-01-01T00:00:05.000Z' },
-    count(usage(1_000, 110), usage(100, 20), '2026-01-01T00:00:09.000Z'),
-  ].map(value => JSON.stringify(value) + '\n').join(''));
+  for (const [index, records] of rollouts.entries()) {
+    await writeFile(join(dir, `rollout-${index}.jsonl`), records.map(value => JSON.stringify(value) + '\n').join(''));
+  }
   const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath));
-  if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Fork accounting failed');
-  expect(result.value.observations).toHaveLength(1);
-  expect(result.value.observations).toMatchObject([
-    { nativeSessionId: 'fork', project: { rootPath: '/fork' }, observation: { tokens: { input: 100, output: 20, total: 120 } } },
+  if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Accounting failed');
+  return result.value.observations;
+}
+
+it('leaves out the history an older Codex copied into a forked conversation, however long the copy took', async () => {
+  const parent = idMadeAt(0), fork = idMadeAt(100);
+  const reply = (thread_id: string, response_id: string, second: number, usage: object) => ({ type: 'token_usage_record', timestamp: atSecond(second),
+    payload: { thread_id, response_id, usage } });
+  const own = [reply(parent, 'resp_parent', 10, usageOf(500, 40)), totalAt(10, usageOf(900, 90), usageOf(500, 40))];
+  const observations = await readRollouts([
+    { type: 'session_meta', payload: { id: parent, cwd: '/parent' }, timestamp: atSecond(0) },
+    totalAt(5, usageOf(400, 50), usageOf(400, 50)), ...own,
+  ], [
+    { type: 'session_meta', payload: { id: fork, forked_from_id: parent, cwd: '/fork' }, timestamp: atSecond(100) },
+    { type: 'session_meta', payload: { id: parent, cwd: '/parent' }, timestamp: atSecond(100) },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: idMadeAt(1) }, timestamp: atSecond(100) },
+    { type: 'turn_context', payload: { turn_id: idMadeAt(1), model: 'gpt-5' }, timestamp: atSecond(100) },
+    // Some older turns have an id without a time.
+    { type: 'turn_context', payload: { turn_id: 'f0000000-0000-4000-8000-000000000000', model: 'gpt-5' }, timestamp: atSecond(100) },
+    totalAt(100, usageOf(400, 50), usageOf(400, 50)),
+    // Writing a long copy pauses for seconds.
+    ...own.map(record => ({ ...record, timestamp: atSecond(108) })),
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: idMadeAt(110) }, timestamp: atSecond(110) },
+    { type: 'turn_context', payload: { turn_id: idMadeAt(110), model: 'gpt-5' }, timestamp: atSecond(110) },
+    totalAt(119, usageOf(1_000, 110), usageOf(100, 20)),
+  ]);
+  expect(observations.filter(({ inferenceId }) => inferenceId)).toMatchObject([
+    { nativeSessionId: parent, observedAt: Date.parse(atSecond(10)), observation: { tokens: { total: 540 } } },
+  ]);
+  expect(observations.filter(({ nativeSessionId }) => nativeSessionId === fork)).toMatchObject([
+    { project: { rootPath: '/fork' }, observation: { tokens: { input: 100, output: 20, total: 120 } } },
+  ]);
+  expect(observations).toHaveLength(4);
+});
+
+it('goes on counting when Codex continues from an earlier running total', async () => {
+  const observations = await readRollouts([
+    { type: 'session_meta', payload: { id: idMadeAt(0) }, timestamp: atSecond(0) },
+    totalAt(1, usageOf(1_000, 100), usageOf(1_000, 100)),
+    totalAt(2, usageOf(5_000, 500), usageOf(4_000, 400)),
+    // Reopened with the first total, then from the start, then at its context limit.
+    totalAt(3, usageOf(1_200, 130), usageOf(200, 30)),
+    totalAt(4, usageOf(1_500, 170), usageOf(300, 40)),
+    totalAt(5, usageOf(50, 5), usageOf(50, 5)),
+    totalAt(6, { input_tokens: 0, output_tokens: 0, total_tokens: 9_000 }, usageOf(0, 0)),
+    totalAt(7, usageOf(70, 7), usageOf(70, 7)),
+  ]);
+  expect(observations.map(({ observation: { tokens } }) => [tokens?.input, tokens?.output, tokens?.total])).toEqual([
+    [1_000, 100, 1_100], [5_000, 500, 5_500], [5_200, 530, 5_730], [5_500, 570, 6_070], [5_550, 575, 6_125], [5_550, 575, 6_125], [5_620, 582, 6_202],
   ]);
 });
 

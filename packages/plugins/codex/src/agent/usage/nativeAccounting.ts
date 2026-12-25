@@ -14,9 +14,6 @@ import { resolveUsageTokenCategories, type UsageObservationTokens } from '@happi
 
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
-/** Longer than writing the next copied line takes, shorter than any answer from a model. */
-const COPIED_HISTORY_PAUSE_MS = 500;
-
 const codexAccountingFileFormat = {
   retainsPlainFrontierInReadView: true,
   logicalFilePath(path: string) {
@@ -27,15 +24,31 @@ const codexAccountingFileFormat = {
   },
 };
 
-/** What a running total holds beyond an earlier one, or null when nothing says so. */
-function tokensBeyond(total: UsageObservationTokens, earlier: UsageObservationTokens | null): UsageObservationTokens | null {
-  if (!earlier) return null;
-  const beyond = (facet: keyof UsageObservationTokens) => {
-    const value = total[facet];
-    return value == null ? null : Math.max(0, value - (earlier[facet] ?? 0));
-  };
+/** Codex ids are UUIDv7: up to the second dash they are the time they were made. Some older turns have another id. */
+const isMadeSince = (turnId: string, sessionId: string) => turnId[14] === '7' && turnId.slice(0, 13) >= sessionId.slice(0, 13);
+
+const tokenFacets = ['total', 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
+
+function subtractTokens(total: UsageObservationTokens, earlier: UsageObservationTokens | undefined): UsageObservationTokens {
+  const beyond = (facet: keyof UsageObservationTokens) => total[facet] === null ? null : total[facet] - (earlier?.[facet] ?? 0);
   return { total: beyond('total'), input: beyond('input'), output: beyond('output'),
     cacheRead: beyond('cacheRead'), cacheWrite: beyond('cacheWrite'), reasoning: beyond('reasoning') };
+}
+
+/** Codex's last running total, and what of it isn't this conversation's own. Below zero, Codex forgot own requests. */
+type CodexCounter = Readonly<{ total: UsageObservationTokens; start?: UsageObservationTokens }>;
+
+function advanceCodexCounter(counter: CodexCounter | null, total: UsageObservationTokens, last: UsageObservationTokens | null,
+  isFork: boolean): CodexCounter | null {
+  if (!counter) {
+    // A fork's running total goes on from the conversation it came from. Its first request says where it started.
+    if (!isFork) return { total };
+    return last && { total, start: subtractTokens(total, last) };
+  }
+  if (!tokenFacets.some(facet => total[facet] !== null && total[facet] < (counter.total[facet] ?? 0))) return { ...counter, total };
+  // Codex can reopen a conversation with an earlier total, or none. Then only the last request is new. Without one
+  // the fall is reported as it is, and the accounting says that something is unknown.
+  return last ? { total, start: subtractTokens(subtractTokens(total, last), subtractTokens(counter.total, counter.start)) } : { total };
 }
 
 function accountingRoots(homes: readonly string[]): string[] {
@@ -63,17 +76,18 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
         // The first header names the conversation this file belongs to. Another
         // one opens the history an older Codex copied in from its parent.
         if (id && state.sessionId && id !== state.sessionId) {
-          return { state: { ...state, copiedAt: String(parseTimestampMs(record.timestamp) ?? 0) }, observations: [] };
+          return { state: { ...state, copying: 'true' }, observations: [] };
         }
         const parent = readString(payload.forked_from_id) ?? readString(payload.parent_thread_id);
         const cwd = readString(payload.cwd);
         return { state: { ...state, ...(id ? { sessionId: id } : {}), ...(cwd ? { cwd } : {}), ...(parent ? { parentSessionId: parent } : {}) }, observations: [] };
       }
-      if (state.copiedAt) {
-        // The copy was written in one go, so it ends at the first pause.
-        const { copiedAt, ...own } = state;
-        const writtenAt = parseTimestampMs(record.timestamp) ?? Number(copiedAt);
-        state = writtenAt - Number(copiedAt) < COPIED_HISTORY_PAUSE_MS ? { ...own, copiedAt: String(writtenAt) } : own;
+      const startedTurnId = record.type === 'turn_context' || (record.type === 'event_msg' && payload?.type === 'task_started')
+        ? readString(payload?.turn_id) : null;
+      if (state.copying && startedTurnId && state.sessionId && isMadeSince(startedTurnId, state.sessionId)) {
+        // The copy ends where the first turn begins that is as old as the fork or younger.
+        const { copying: _copying, ...own } = state;
+        state = own;
       }
       if (record.type === 'turn_context' && payload) return { state: { ...state,
         ...(readString(payload.model) ? { model: String(payload.model) } : {}),
@@ -82,14 +96,15 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
       const legacy = record.type === 'event_msg' && payload?.type === 'token_count' && isRecord(payload.info) ? payload.info : null;
       if (!modern && !legacy) return { state, observations: [] };
       let tokens = normalizeCodexTokenUsage(modern?.usage ?? legacy?.total_token_usage);
-      if (legacy && tokens && state.parentSessionId) {
-        // A forked conversation continues the running total of the one it came from,
-        // which has a rollout of its own. Its first request says where it started.
-        if (state.copiedAt) return { state: { ...state, inherited: JSON.stringify(tokens) }, observations: [] };
-        const { inherited = JSON.stringify(tokensBeyond(tokens, normalizeCodexTokenUsage(legacy.last_token_usage))) } = state;
-        state = { ...state, inherited };
-        tokens = tokensBeyond(tokens, JSON.parse(inherited) as UsageObservationTokens | null);
+      if (legacy && tokens) {
+        const counter = state.copying ? { total: tokens, start: tokens }
+          : advanceCodexCounter(state.counter ? JSON.parse(state.counter) as CodexCounter : null, tokens,
+            normalizeCodexTokenUsage(legacy.last_token_usage), Boolean(state.parentSessionId));
+        if (counter) state = { ...state, counter: JSON.stringify(counter) };
+        tokens = counter && subtractTokens(tokens, counter.start);
       }
+      // The first conversation has a rollout of its own, with the copied replies and totals.
+      if (state.copying) return { state, observations: [] };
       const nativeSessionId = readString(modern?.thread_id) ?? state.sessionId;
       const observedAt = parseTimestampMs(record.timestamp);
       if (!tokens || !nativeSessionId || observedAt === null) return { state, observations: [], incomplete: true };
