@@ -2363,7 +2363,6 @@
     "src/daemon/controlServer.sshTunnels.runtimeCatalog.integration.test.ts",
     "src/daemon/controlServer.stop.runtimeCatalog.integration.test.ts",
     "src/daemon/daemon.integration.test.ts",
-    "src/daemon/daemon.opencodeManagedServerCleanup.integration.test.ts",
     "src/daemon/daemon.spawnStop.stress.slow.test.ts",
     "src/daemon/daemonBackgroundLoops.perf.test.ts",
     "src/daemon/daemonBarrelCuts.w71ColdImport.cost.test.ts",
