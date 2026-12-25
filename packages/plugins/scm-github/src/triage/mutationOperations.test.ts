@@ -1462,7 +1462,8 @@ describe('fresh merge requirement admission', () => {
 
   it.each(['agent', 'cli'] as const)('performs one fresh admitted status decision for a %s call without a mounted view', async (surface) => {
     const stub = transportFor({ reads: [pullRequestBody()], mergeStatus: { mergeStateStatus: 'BLOCKED' } });
-    expect(await mergeGithubPullRequestAction(mergeInput(), { ...stub.context, surface }))
+    const context = { ...stub.context, surface };
+    expect(await mergeGithubPullRequestAction(mergeInput(), context))
       .toMatchObject({ kind: 'refused', reason: 'requirements_unmet' });
     expect(entryReads(stub)).toHaveLength(1);
     expect(stub.requests.filter((request) => new URL(request.url).pathname === GRAPHQL_PATH)).toHaveLength(1);
@@ -2480,7 +2481,7 @@ describe('GitHub pull-request review publication', () => {
         publication: { verdict: { outcome: { kind: 'failed', code } } },
       });
     }
-    expect(writes(stub).map(write => readRecordedJsonBody(write).event)).toEqual([event]);
+    expect(writes(stub).map(write => readRecordedJsonBody(write))).toEqual([expect.objectContaining({ event })]);
   });
 
   it('preserves a marker-confirmed comment when a 4xx response leaves the verdict uncertain', async () => {

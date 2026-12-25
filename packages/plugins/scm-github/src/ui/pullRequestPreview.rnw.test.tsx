@@ -695,7 +695,7 @@ describe('the PR Overview Preview step', () => {
       { 'preview-machine': 'vps-1' },
     );
     await vi.waitFor(() => detail.getByText('vps-1 · web, worker, postgres'));
-    await expect(detail.getByText(/—/)).rejects.toThrow();
+    expect(document.body.textContent).not.toContain('—');
     const projected = GithubPreviewResultV1Schema.parse(await agentRead());
     expect(projected.kind).toBe('preview');
     if (projected.kind !== 'preview' || projected.previews[0]?.kind !== 'preview') {
@@ -715,6 +715,6 @@ describe('the PR Overview Preview step', () => {
       'srv_preview',
     );
     await vi.waitFor(() => detail.getByText('health check passing · web, api'));
-    await expect(detail.getByText(/preview-machine/)).rejects.toThrow();
+    expect(document.body.textContent).not.toContain('preview-machine');
   });
 });
