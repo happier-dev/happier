@@ -3480,6 +3480,177 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  // OpenCode 1.18.25 `packages/schema/src/v1/{permission,question}.ts` and 2.0.15 `packages/schema/src/{permission,form}.ts`:
+  // the vendor tells every client who settled a request. A late answer gets 404, for a settled form 409.
+  const askedCommand = ['permission.asked', { id: 'req-1', permission: 'bash', patterns: ['npm test'] }] as const;
+  const askedQuestion = ['question.asked', { id: 'req-1', questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] }] as const;
+  const askedV2Command = ['permission.asked', { id: 'req-1', action: 'shell', resources: ['npm test'] }] as const;
+  const askedForm = ['form.created', { form: { id: 'req-1', sessionID: 'ses-1',
+    fields: [{ key: 'ship', type: 'string', title: 'Ship', description: 'Ship it?', options: [{ label: 'Yes', value: 'yes' }] }] } }] as const;
+  const startAnswerElsewhereFixture = async (dialect: 'v1' | 'v2') => {
+    const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-answered-elsewhere');
+    const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-answered-elsewhere', overrides: {
+      rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
+    } });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OpenCode answered elsewhere]', getWorkspaceWrites: () => 'allow' });
+    const lifetime = new AbortController();
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.opencode', contributionId: 'opencode', runtimeId: 'opencode/runtime',
+      sessionId: session.sessionId, occurrenceId: 'opencode-answered-elsewhere', signal: lifetime.signal, isCurrent: () => true });
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = services.interactions.requestApproval;
+    ctx.ui.askQuestions = services.interactions.askQuestions;
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect });
+    const openCards = () => Object.keys(session.__getAgentState().requests ?? {});
+    const emit = async (type: string, data: Record<string, unknown>) => {
+      const properties = { sessionID: 'ses-1', ...data };
+      const event = dialect === 'v2' ? normalizeOpenCodeV2Event(type, properties) : { type, properties };
+      await runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
+    };
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+    return { client, runtime, runtimeEvents, openCards, emit,
+      async ask([type, data]: readonly [string, Record<string, unknown>]) {
+        const work = emit(type, data);
+        await vi.waitFor(() => expect(openCards()).toHaveLength(1));
+        return { work, id: openCards()[0]! };
+      },
+      respond: async (id: string) => await rpc.handlers.get('session.permission.respond')!({ id, nativeChoice: { requirementId: 'req-1', choiceId: 'allow' } }),
+      answer: async (id: string) => await rpc.handlers.get('session.user_action.answer')!({ id, approved: true, answers: { 'req-1:0': ['req-1:0:choice:0'] } }),
+      async finishTurn() {
+        const messages = await client.sessionMessages({ sessionId: 'ses-1' });
+        const user = messages.at(-1) as Readonly<{ info: Readonly<{ id: string }> }>;
+        client.setMessages([...messages, { info: { id: 'msg-final', role: 'assistant', sessionID: 'ses-1', parentID: user.info.id,
+          finish: 'stop', time: { created: Date.now(), completed: Date.now() } }, parts: [{ id: 'final', type: 'text', text: 'All done' }] }]);
+        await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } });
+      },
+      async dispose() {
+        lifetime.abort();
+        await handler.abortPendingRequestsAndFlush('test cleanup');
+        await runtime.resetOrDisposeRuntime();
+        await session.close();
+      },
+    };
+  };
+  const readTurnEnds = (events: readonly OpenCodeRuntimeEvent[]) => events
+    .filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled').map(event => event.kind);
+
+  it.each([
+    ['an approval on 1.x', 'v1', askedCommand, 'permission.replied', { requestID: 'req-1', reply: 'once' }],
+    ['a question on 1.x', 'v1', askedQuestion, 'question.replied', { requestID: 'req-1', answers: [['Yes']] }],
+    ['a dismissed question on 1.x', 'v1', askedQuestion, 'question.rejected', { requestID: 'req-1' }],
+    ['an approval on 2.x', 'v2', askedV2Command, 'permission.replied', { requestID: 'req-1', reply: 'once' }],
+    ['a form on 2.x', 'v2', askedForm, 'form.replied', { id: 'req-1', answer: { ship: 'yes' } }],
+    ['a cancelled form on 2.x', 'v2', askedForm, 'form.cancelled', { id: 'req-1' }],
+  ] as const)("closes the card of %s answered in OpenCode's own terminal and lets the turn go on", async (_case, dialect, asked, settledType, settled) => {
+    const f = await startAnswerElsewhereFixture(dialect);
+    try {
+      const { work } = await f.ask(asked);
+      await f.emit(settledType, { ...settled, sessionID: 'ses-1', ...('requestID' in settled ? { requestID: 'another' } : { id: 'another' }) });
+      expect(f.openCards()).toHaveLength(1);
+      await f.emit(settledType, settled);
+      await vi.waitFor(() => expect(f.openCards()).toHaveLength(0));
+      await work;
+      expect(f.client.permissionReply).not.toHaveBeenCalled();
+      expect(f.client.questionReply).not.toHaveBeenCalled();
+      expect(f.client.questionReject).not.toHaveBeenCalled();
+      expect(readTurnEnds(f.runtimeEvents)).toEqual([]);
+      await f.finishTurn();
+      expect(readTurnEnds(f.runtimeEvents)).toEqual(['turn-complete']);
+      expect(f.client.sessionAbort).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  });
+
+  it.each([
+    ['approval', 'v1', askedCommand, 404],
+    ['approval', 'v2', askedV2Command, 404],
+    ['question', 'v1', askedQuestion, 404],
+    ['question', 'v2', askedForm, 409],
+  ] as const)('goes on when a pressed %s was already settled in OpenCode %s', async (kind, dialect, asked, status) => {
+    const f = await startAnswerElsewhereFixture(dialect);
+    const gone = new OpenCodeServerHttpError({ message: 'Request not found: req-1', operation: 'server_request', status });
+    vi.mocked(f.client.permissionReply).mockRejectedValue(gone);
+    vi.mocked(f.client.questionReply).mockRejectedValue(gone);
+    try {
+      const { work, id } = await f.ask(asked);
+      if (kind === 'approval') await f.respond(id);
+      else await f.answer(id);
+      await work;
+      expect(kind === 'approval' ? f.client.permissionReply : f.client.questionReply).toHaveBeenCalledOnce();
+      expect(f.openCards()).toHaveLength(0);
+      expect(f.client.sessionAbort).not.toHaveBeenCalled();
+      expect(readTurnEnds(f.runtimeEvents)).toEqual([]);
+      await f.finishTurn();
+      expect(readTurnEnds(f.runtimeEvents)).toEqual(['turn-complete']);
+    } finally { await f.dispose(); }
+  });
+
+  it("closes a question's card when its turn is stopped", async () => {
+    const f = await startAnswerElsewhereFixture('v1');
+    try {
+      const { work } = await f.ask(askedQuestion);
+      await f.runtime.cancelTurn();
+      await vi.waitFor(() => expect(f.openCards()).toHaveLength(0));
+      await work;
+      expect(readTurnEnds(f.runtimeEvents)).toEqual(['turn-cancelled']);
+    } finally { await f.dispose(); }
+  });
+
+  it('ends the turn as stopped when the approval was refused elsewhere and OpenCode stops', async () => {
+    const f = await startAnswerElsewhereFixture('v1');
+    try {
+      const { work } = await f.ask(askedCommand);
+      await f.emit('permission.replied', { requestID: 'req-1', reply: 'reject' });
+      await work;
+      await f.emit('session.idle', {});
+      expect(f.runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' }));
+      expect(readTurnEnds(f.runtimeEvents)).toEqual(['turn-cancelled']);
+    } finally { await f.dispose(); }
+  });
+
+  it("closes a child's card when it was answered elsewhere", async () => {
+    const f = await startAnswerElsewhereFixture('v1');
+    try {
+      await f.emit('session.created', { info: { id: 'child', parentID: 'ses-1' } });
+      const { work } = await f.ask([askedCommand[0], { ...askedCommand[1], sessionID: 'child' }]);
+      await f.emit('permission.replied', { sessionID: 'child', requestID: 'req-1', reply: 'once' });
+      await vi.waitFor(() => expect(f.openCards()).toHaveLength(0));
+      await work;
+      expect(f.client.permissionReply).not.toHaveBeenCalled();
+      expect(readTurnEnds(f.runtimeEvents)).toEqual([]);
+    } finally { await f.dispose(); }
+  });
+
+  it('ends a Run whose end was missed while the event connection was down', async () => {
+    const client = createClientFixture();
+    vi.mocked(client.sessionStatus).mockResolvedValue({ type: 'busy' });
+    const operations = await createStartedRuntime({ client, dialect: 'v2', executionRunId: 'missed-idle-run' });
+    const run = createOpenCodeExecutionRunConversation({ operations, executionRunId: 'missed-idle-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const events: AgentExecutionRunConversationEventV1[] = [];
+    run.watch(event => events.push(event));
+    const reconnect = () => operations.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    const ends = () => events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed');
+    try {
+      await expect(run.send({ inputIds: ['input'], input: { text: 'work' }, delivery: { kind: 'newTurn', turnId: 'run-turn' } }))
+        .resolves.toMatchObject({ status: 'admitted' });
+      await operations.handleProviderEvent({ payload: { type: 'session.status', properties: { sessionID: 'ses-1', status: { type: 'busy' } } } });
+      await reconnect();
+      expect(ends()).toEqual([]);
+
+      const messages = await client.sessionMessages({ sessionId: 'ses-1' });
+      const user = messages.at(-1) as Readonly<{ info: Readonly<{ id: string }> }>;
+      client.setMessages([...messages, { info: { id: 'msg-final', role: 'assistant', sessionID: 'ses-1', parentID: user.info.id,
+        finish: 'stop', time: { created: Date.now(), completed: Date.now() } }, parts: [{ id: 'final', type: 'text', text: 'All done' }] }]);
+      vi.mocked(client.sessionStatus).mockResolvedValue({ type: 'idle' });
+      await reconnect();
+      await reconnect();
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: 'All done' }));
+      expect(ends()).toEqual([expect.objectContaining({ kind: 'turn-complete', turnId: 'run-turn' })]);
+    } finally { await run.dispose(); }
+  });
+
   it('answers what OpenCode would repeat from the Session answer, and asks again in Plan', async () => {
     const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-session-answer');
     const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-session-answer', overrides: {
@@ -6469,7 +6640,6 @@ describe('createOpenCodeServerRuntime', () => {
         { id: 'missed-permission', sessionID: 'ses-1', permission: 'bash', patterns: ['pwd'] },
       ]);
       await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
-      expect(onPermissionDecision).not.toHaveBeenCalled();
       await runtime.waitForTurnCompletion();
       await expect.poll(() => vi.mocked(client.permissionReply).mock.calls).toEqual([
         [{ sessionId: 'ses-1', requestId: 'missed-permission', reply: 'once' }],

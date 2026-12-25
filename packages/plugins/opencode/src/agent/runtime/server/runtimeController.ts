@@ -101,6 +101,11 @@ function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
     || error instanceof OpenCodeServerUnsupportedOperationError;
 }
 
+/** Somebody answered first, or OpenCode withdrew the request: 404, and 409 for a settled OpenCode 2 form. */
+function isOpenCodeRequestAlreadySettled(error: unknown): boolean {
+  return error instanceof OpenCodeServerHttpError && (error.status === 404 || error.status === 409);
+}
+
 function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
   const metadata = asRecord(part.state.metadata);
   return readNonBlankOpaqueIdentifier(metadata?.sessionId) ?? readNonBlankOpaqueIdentifier(metadata?.sessionID) ?? undefined;
@@ -197,6 +202,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const handledQuestionRequestKeys = new Set<string>();
   const pendingQuestionRequestKeys = new Set<string>();
   const pendingPermissionRequestKeys = new Set<string>();
+  /** Requests a person still sees here, by native Session and request. OpenCode names the one that somebody answered elsewhere. */
+  const presentedNativeRequests = new Map<string, (reply: unknown) => void>();
   let retryTurnRequestInventory = false;
   const pendingPermissionDecisionAbortControllers = new Set<AbortController>();
   const observedAutomaticCompactionMessageIds = new Set<string>();
@@ -618,6 +625,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const retirePendingQuestions = (): void => {
+    // The question belongs to this turn; its card must not outlive the call that could take the answer.
+    for (const requestKey of [...pendingQuestionRequestKeys]) presentedNativeRequests.get(requestKey)?.(undefined);
     pendingQuestionRequestKeys.clear();
   };
 
@@ -1647,8 +1656,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!childAttention) pendingQuestionRequestKeys.add(requestKey);
     const questionProviderSessionId = state.providerSessionId;
     const questionTurnId = state.activeTurnId;
+    const answeredElsewhere = new AbortController();
     const questionIsStillCurrent = (): boolean => (
-      (childAttention
+      !answeredElsewhere.signal.aborted
+      && (childAttention
         ? !childAttention.signal.aborted
           && providerNativeChildSessions.get(providerSessionId)?.attentionAbortController === childAttention
         : pendingQuestionRequestKeys.has(requestKey))
@@ -1682,16 +1693,24 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
       await abort;
     };
+    const settleQuestion = (reply: Promise<void>, failure: string): Promise<void> => reply.catch(error => (
+      isOpenCodeRequestAlreadySettled(error) ? undefined : failQuestionInteraction(failure)
+    ));
+    presentedNativeRequests.set(requestKey, () => {
+      pendingQuestionRequestKeys.delete(requestKey);
+      answeredElsewhere.abort(new Error('OpenCode question was answered elsewhere'));
+    });
     try {
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
-      }, { ...(toolCallId ? { toolCallId } : {}),
-        ...(childAttention ? { lifetime: 'occurrence' as const, signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : {}) })
-        .catch(() => undefined);
+      }, { ...(toolCallId ? { toolCallId } : {}), lifetime: 'occurrence' as const,
+        signal: params.ctx.abort.compose([params.ctx.abort.signal, answeredElsewhere.signal, ...(childAttention ? [childAttention.signal] : [])]) })
+        .catch(() => undefined)
+        .finally(() => presentedNativeRequests.delete(requestKey));
       if (!questionIsStillCurrent()) return;
       if (result?.status === 'userCancelled') {
-        await rejectQuestion(result.status).catch(() => failQuestionInteraction('native_reject_failed'));
+        await settleQuestion(rejectQuestion(result.status), 'native_reject_failed');
         return;
       }
       if (result?.status !== 'answered') {
@@ -1720,7 +1739,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (answer.kind === 'singleChoice') return [renderChoice(answer.answer)].filter(Boolean);
         return answer.answers.map(renderChoice).filter(Boolean);
       });
-      await replyToQuestion(answers).catch(() => failQuestionInteraction('native_reply_failed'));
+      await settleQuestion(replyToQuestion(answers), 'native_reply_failed');
     } finally {
       pendingQuestionRequestKeys.delete(requestKey);
     }
@@ -1771,8 +1790,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const requestTurnId = state.activeTurnId;
     const requestProviderSessionId = state.providerSessionId;
     const requestIsTurnScoped = !isChildRequest && requestTurnId !== null;
+    const answeredElsewhere = new AbortController();
     const permissionRequestIsStillCurrent = (): boolean => {
       return !state.disposed
+        && !answeredElsewhere.signal.aborted
         && !params.ctx.abort.signal.aborted
         && (!requestIsTurnScoped || pendingPermissionRequestKeys.has(requestKey))
         && (!requestIsTurnScoped || state.activeTurnId === requestTurnId)
@@ -1797,6 +1818,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const permissionDecisionSignal = requestIsTurnScoped
       ? createTurnScopedPermissionDecisionSignal()
       : null;
+    const presentedRequestKey = `${askSessionId ?? ''}:${ask.requestId}`;
+    presentedNativeRequests.set(presentedRequestKey, (elsewhereReply) => {
+      if (requestIsTurnScoped && permissionRequestIsStillCurrent()) {
+        if (elsewhereReply === 'reject') currentTurnPermissionRejected = true;
+        restartCurrentTurnAssistantHistoryGrace();
+        pendingPermissionRequestKeys.delete(requestKey);
+      }
+      answeredElsewhere.abort(new Error('OpenCode permission was answered elsewhere'));
+    });
     try {
       try {
         const approvalRequest = buildOpenCodePermissionApprovalRequest(ask, params.directory, params.mcpProjection, params.mcpToolPolicy,
@@ -1804,9 +1834,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const decision = await params.ctx.sessions.current.permissions.requestDecision(
           approvalRequest,
           {
-            signal: permissionDecisionSignal?.signal ?? (childAttention
-              ? params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal])
-              : params.ctx.abort.signal),
+            signal: params.ctx.abort.compose([permissionDecisionSignal?.signal ?? params.ctx.abort.signal, answeredElsewhere.signal,
+              ...(childAttention ? [childAttention.signal] : [])]),
             ...(childAttention ? { lifetime: 'occurrence' as const } : {}),
             buildNativeChoices: ({ mcpTool }) => {
               const nativeChoices = approvalRequest.nativeChoices!;
@@ -1823,6 +1852,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (permissionDecisionSignal?.isAborted() || !permissionRequestIsStillCurrent()) return;
         params.ctx.logger.debug('[OpenCodeServer] permission request failed closed', { error });
         message = 'OpenCode permission request failed closed.';
+      } finally {
+        presentedNativeRequests.delete(presentedRequestKey);
       }
 
       if (!await prepareCurrentPermissionReply()) return;
@@ -1841,6 +1872,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       } catch (error) {
         if (!await prepareCurrentPermissionReply()) return;
         params.ctx.logger.debug('[OpenCodeServer] permission reply failed', { error });
+        if (isOpenCodeRequestAlreadySettled(error)) {
+          if (requestIsTurnScoped) restartCurrentTurnAssistantHistoryGrace();
+          return;
+        }
         if (isChildRequest) {
           params.ctx.logger.warn('opencode_child_permission_reply_failed', { childSessionId: childRequestSessionId });
           return;
@@ -2145,6 +2180,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const { type, properties, directory: eventDirectory, sessionId: eventSessionId } = readProviderEvent(event);
     if (!type || (eventDirectory && eventDirectory !== params.directory)) return;
 
+    if (type === 'permission.replied' || type === 'question.replied' || type === 'question.rejected') {
+      const requestId = readNonBlankOpaqueIdentifier(properties.requestID);
+      if (eventSessionId && requestId) presentedNativeRequests.get(`${eventSessionId}:${requestId}`)?.(properties.reply);
+      return;
+    }
+
     if (type.startsWith('session.next.tool.')) {
       if (!eventSessionId || !ownsNativeSession(eventSessionId)) return;
       const callID = readNonBlankOpaqueIdentifier(properties.id);
@@ -2280,6 +2321,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       // Lane H/S2: catch up on externally-authored (e.g. TUI) turns when no Happier turn is active.
       // Self-gates on `turnInFlight`, so it is a no-op during an active turn (live path owns it).
       await projectExternalSessionMessagesBestEffort();
+      // The stream replays nothing, so an end that fell into the gap is read once here. A Run has no poll of its own.
+      await operations.waitForTurnCompletion();
       return;
     }
     if (type === 'provider.updated' || type === 'model.updated') {

@@ -75,6 +75,11 @@ export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCo
   if (!data) return { type, properties: rawData };
 
   switch (type) {
+    // A form is OpenCode 2's question; its end names the form as `id`.
+    case 'form.replied':
+    case 'form.cancelled':
+      return { type: type === 'form.replied' ? 'question.replied' : 'question.rejected',
+        properties: { sessionID: data.sessionID, requestID: data.id } };
     case 'session.created':
       return { type, properties: { sessionID: data.sessionID, info: { ...data, id: data.sessionID } } };
     case 'session.text.started':
