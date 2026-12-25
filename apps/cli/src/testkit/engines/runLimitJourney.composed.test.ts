@@ -64,7 +64,7 @@ async function admitGuestRunStart(input: Record<string, unknown>, signal: AbortS
       transportMaterial: { type: 'dataKey' as const, machineKey: randomBytes(32) },
       invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const,
         requesterPolicy: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId,
-          approvalRequired: false, settingsVersion: 1 } },
+          approvalRequired: false } },
     } : {}),
   });
   const opened = await prepareInstalledRequesterAccountActionContext({

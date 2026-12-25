@@ -136,6 +136,8 @@ type AdmittedSessionRunOptions = Readonly<{
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
+  providerLaunch?: import('../runtime/providerLaunch').ExecutionRunProviderLaunchServices;
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
   machineRunOwner?: boolean;
@@ -430,9 +432,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(options?.runPendingLimits ? { callerInputConstraints: options.runPendingLimits } : {}), admittedTarget: {
         homeId: 'srv_admitted_home', accountId, sessionId: 'admitted-session',
         machineId: attribution.machineId, installationId: attribution.installationId } }),
-    onEnqueued: (runId, pendingVersion) => socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,
-      body: { t: 'pending-changed', sid: 'admitted-session', recipient: { kind: 'execution_run', runId },
-        pendingCount: 1, pendingBlockedCount: 0, pendingVersion } }),
+    onEnqueued: (runId, pendingVersion) => {
+      // Home keeps one change per Session for a client that was away; an open connection gets the update itself.
+      if (options?.parentRuntime) sessionChange = { cursor: (sessionChange?.cursor ?? 0) + 1, runId };
+      socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,
+        body: { t: 'pending-changed', sid: 'admitted-session', recipient: { kind: 'execution_run', runId },
+          pendingCount: 1, pendingBlockedCount: 0, pendingVersion } });
+    },
     commit: input => {
       const message = { localId: input.localId, content: input.content,
         ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}),
@@ -441,6 +447,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return message;
     },
   });
+  let sessionChange: Readonly<{ cursor: number; runId: string }> | undefined;
   const leftRunIds = new Set<string>();
   const sessionMethodHosts = new Map<string, import('socket.io').Socket>();
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
@@ -601,10 +608,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // This owned Session starts with no queued inputs. Child input enters through
   // the real Run RPC, not a fabricated pending row or provider admission.
   home.get('/v2/sessions/admitted-session/pending', async () => ({ pending: [], pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }));
-  home.get<{ Querystring: { sessionAccessSessionId?: string } }>('/v2/changes', async (request, reply) => {
+  home.get<{ Querystring: { sessionAccessSessionId?: string; after?: string } }>('/v2/changes', async (request, reply) => {
     const sessionId = request.query.sessionAccessSessionId;
     if (sessionId && sessionId !== 'admitted-session') return reply.code(404).send({ error: 'session-not-found' });
-    return ChangesResponseSchema.parse({ changes: [], nextCursor: 0,
+    const change = sessionChange && sessionChange.cursor > Number(request.query.after ?? 0) ? sessionChange : undefined;
+    return ChangesResponseSchema.parse({ changes: change ? [{ cursor: change.cursor, kind: 'session', entityId: 'admitted-session',
+      changedAt: change.cursor, hint: { pendingExecutionRunIds: [change.runId] } }] : [], nextCursor: sessionChange?.cursor ?? 0,
       ...(sessionId ? { sessionAccessProbe: { v: 1, sessionId, throughCursor: 0, status: 'available' } } : {}),
     });
   });
@@ -1147,6 +1156,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   let phase = 'admission';
   let completed = false;
   let bridge: ExecutionRunHostBridge | undefined;
+  const withProviderLaunch = (resolve: ReturnType<typeof createRunnerExecutionRunSnapshotResolver>): typeof resolve =>
+    options?.providerLaunch ? async (...args) => ({ ...await resolve(...args), providerLaunch: options.providerLaunch }) : resolve;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
     onPublicStateUpdated: options.observePublicRunState,
     ...(options.observeLiveTranscript ? { streamedTranscriptSession: {
@@ -1166,7 +1177,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       metadata: { ...options.machineMetadata }, metadataVersion: 1 }) } : {}),
     resolveExecutionRunProfileCatalog: options.machineRunOwner
       ? () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: attribution.machineId })
-      : createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId }),
+      : withProviderLaunch(createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId })),
     resolveAccountSettings: () => accountSettings.rawSettings ?? null,
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
