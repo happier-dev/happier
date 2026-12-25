@@ -122,7 +122,7 @@ test('without the generated clients it needs a package is not run, whatever its 
   assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);
 });
 
-test('lands generated files without those somebody changed since or that would undo a landing', async t => {
+test('lands generated files, also over an older generated line, but none that somebody changed since', async t => {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const repo = join(home, 'repo');
@@ -145,8 +145,8 @@ test('lands generated files without those somebody changed since or that would u
   write('b.json', 'by hand\n');
   push('fix: change it by hand');
   const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
-  assert.match(await land(patches, sha, home), /^1 generated files made at \w+, without 2 .*: landed .*Refused: This would undo[\s\S]*c\.json/u);
-  assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'old\n']);
+  assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since: landed/u);
+  assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'made\n']);
   assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
 });
 

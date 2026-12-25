@@ -560,21 +560,15 @@ export async function land(patches, sha, folder, really = true) {
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, newest)));
   const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
   writeFileSync(message, 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
-  let own = Object.keys(patches).filter(path => !moved.has(path));
-  let refused = '';
-  for (;;) {
-    writeFileSync(patch, own.map(path => patches[path]).join(''));
-    const count = `${own.length} generated files made at ${sha.slice(0, 11)}${own.length < Object.keys(patches).length ? `, without ${Object.keys(patches).length - own.length} that changed since or were refused` : ''}`;
-    if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}${refused}`;
-    const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} --patch-file ${quote(patch)}`);
-    if (run.code === 0) return `${count}: landed ${clock(Date.now())}${refused}`;
-    refused = `. Refused: ${run.output.trim().slice(0, 1500)}`;
-    // One file that would undo somebody's landing must not hold back the others.
-    const named = new Set(lines(run.output).map(line => line.trim()));
-    const rest = own.filter(path => !named.has(path));
-    if (rest.length === own.length) return `${count}: NOT landed ${clock(Date.now())}${refused}`;
-    own = rest;
-  }
+  const own = Object.keys(patches).filter(path => !moved.has(path));
+  writeFileSync(patch, own.map(path => patches[path]).join(''));
+  const dropped = Object.keys(patches).length - own.length;
+  const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since` : ''}`;
+  if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}`;
+  // They were written from everything landed up to that revision, so an older line in them may go.
+  const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');
+  const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} ${merged} --patch-file ${quote(patch)}`);
+  return run.code === 0 ? `${count}: landed ${clock(Date.now())}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}`;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
