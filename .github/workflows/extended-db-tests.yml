@@ -437,8 +437,7 @@ jobs:
           DB: ${{ matrix.db }}
         run: |
           if [ "$DB" = sqlite ]; then
-            cd packages/tests
-            HAPPIER_E2E_DB_PROVIDER=sqlite pnpm exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "$TEST_FILE"
+            HAPPIER_E2E_DB_PROVIDER=sqlite pnpm --dir packages/tests exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "$TEST_FILE"
           else
             node packages/tests/scripts/run-extended-db-docker.mjs --db "$DB" --mode e2e --e2e-file "$TEST_FILE"
           fi

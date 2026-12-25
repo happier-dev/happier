@@ -284,18 +284,18 @@ export async function buildSessionHolder({
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2);
+  const argv = process.argv.slice(2);
   try {
-    const profile = args.includes("--debug") ? "debug" : "release";
-    const musl = args.includes("--musl");
-    const offline = args.includes("--offline");
-    const holderOnly = args.includes("--holder-only");
+    const profile = argv.includes("--debug") ? "debug" : "release";
+    const musl = argv.includes("--musl");
+    const offline = argv.includes("--offline");
+    const holderOnly = argv.includes("--holder-only");
     const artifact = holderOnly
       ? await buildSessionHolder({ profile, musl, offline })
       : await buildNodeAddon({ profile, musl, offline,
-        testRelayFixture: args.includes("--test-relay-fixture"), addonOnly: args.includes("--addon-only") });
+        testRelayFixture: argv.includes("--test-relay-fixture"), addonOnly: argv.includes("--addon-only") });
     process.stdout.write(`${artifact} (rust target ${resolveRustTarget(process.platform, process.arch, { musl })}, ${profile})\n`);
-    if (holderOnly && args.includes("--with-target-holders")) {
+    if (holderOnly && argv.includes("--with-target-holders")) {
       for (const target of await buildSessionTargetHolders({ profile, offline })) process.stdout.write(`${target}\n`);
     }
   } catch (error) {
