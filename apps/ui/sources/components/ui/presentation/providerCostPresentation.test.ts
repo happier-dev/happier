@@ -36,7 +36,10 @@ describe('provider cost presentation', () => {
     });
     const files = ['projects', 'approvals'].flatMap((tree) => sources(join(root, tree)));
     expect(files.length).toBeGreaterThan(50);
-    const offenders = files.filter((file) => /\.amount\b|\.currency\b|managedMachines\.price\./.test(readFileSync(file, 'utf8')));
+    // What a person pays Happier isn't a provider's price: these arrive as finished text or go to the money formatter.
+    const happierPrices = [/\bhosted\?\.price\?\.amount\b/g, /\bpack\.price\.amount\b/g, /\bformatMinorAmount\(minor, seat\.currency\b/g];
+    const offenders = files.filter((file) => /\.amount\b|\.currency\b|managedMachines\.price\./
+      .test(happierPrices.reduce((text, known) => text.replace(known, ''), readFileSync(file, 'utf8'))));
     expect(offenders.map((file) => file.slice(root.length))).toEqual([]);
   });
 });
