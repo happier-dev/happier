@@ -65,6 +65,9 @@ export async function acquireReviewedRunnerPluginRuntimeLease(input: Readonly<{
     happyHomeDir: input.happyHomeDir,
     generation: 1,
     pluginIds: [input.target.identity.pluginId],
+    // The requester chose this Agent with its plugin on, and the reviewed launch carries that choice. The
+    // Session's token may not read plugin choices, and those of the person signed in on this computer don't count.
+    accountStorageDependencies: { readCredentials: async () => null },
     ...(input.resolveDevelopmentSourceAuthority
       ? { resolveDevelopmentSourceAuthority: input.resolveDevelopmentSourceAuthority }
       : {}),
