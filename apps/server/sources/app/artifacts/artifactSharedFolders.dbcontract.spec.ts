@@ -219,7 +219,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             if (!opened.ok) throw new Error(opened.error);
             expect(await inReadSnapshot(tx => admitArtifactEditProposalDecisionInTx(tx, { actorAccountId: reader.id,
                 authentication: createPresentUserSessionAccessAuthentication(), discussionId: opened.value.discussion.id },
-            { kind: 'doc', ...doc }))).toEqual({ ok: false, error: 'doc_edit_proposal_edit_access_required' });
+            doc))).toEqual({ ok: false, error: 'doc_edit_proposal_edit_access_required' });
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: reader.id, artifactId: item.id,
                 body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'not-found' });
             const upload = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
