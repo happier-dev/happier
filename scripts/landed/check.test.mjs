@@ -266,6 +266,15 @@ test('tests that were stopped are named and not green', async t => {
   const { page } = await tests();
   assert.match(page, /\*\*tests\*\*: NOT COMPLETE, 0 failures/u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
+
+  // Of a run that ends in the middle, the file that was still running is the one to look at.
+  write('packages/a/vitest.config.ts', 'export default {};\n');
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  file('two', "it('ends the run', async () => { await new Promise(next => setTimeout(next, 4_000)); process.kill(process.ppid, 'SIGKILL'); await new Promise(() => {}); });");
+  commit('test: add one that ends the run', 'THREE');
+  const ended = (await tests()).page;
+  assert.match(ended, /not run: tests of packages\/a: finished, but their run did not[^\n]*: src\/one\.test\.ts\n/u);
+  assert.match(ended, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/two\.test\.ts\n/u);
 });
 
 test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', async t => {

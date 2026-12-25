@@ -300,13 +300,13 @@ function importLines(sha) {
 }
 
 // Vitest writes its report to a file, and the launcher deletes the folder: the run prints it at its end.
-const RUN_TESTS = 'VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=json --outputFile="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
+const RUN_TESTS = 'VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
 async function launch(sha, folder, command) {
   const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} -- timeout -k 10 15m ${command}`, { minutes: 1440 });
   const [reports, said] = [[], []];
   for (const line of lines(run.output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
-  return { code: run.code, reports: reports.map(line => JSON.parse(line)), reason: run.code === 124 ? 'stopped after 15 minutes' : tail(said.join('\n')) || `exit ${run.code}` };
+  return { code: run.code, output: run.output, reports: reports.map(line => JSON.parse(line)), reason: run.code === 124 ? 'stopped after 15 minutes' : tail(said.join('\n')) || `exit ${run.code}` };
 }
 
 const ENTRY_LOADS = 'apps/stack/scripts/perf/entry-load.mjs';
@@ -364,11 +364,15 @@ export async function tests({ entry, sha, tell }) {
     for (let i = 0; i < all.length; i += TESTS_AT_ONCE) {
       const group = all.slice(i, i + TESTS_AT_ONCE);
       tell({ now: [folder] });
-      const { code, reports: [report], reason } = await launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${config} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`);
+      const { code, output, reports: [report], reason } = await launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${config} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`);
       const seen = new Set();
       const skipped = new Set();
       const failures = new Map();
-      if (!report) leave(group, reason, 'revision');
+      if (!report) {
+        const ended = Map.groupBy(group, file => output.includes(` ${posix.relative(folder, file)} `));
+        leave(ended.get(false) ?? [], reason, 'revision');
+        leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'revision');
+      }
       else {
         const suites = report.testResults;
         const healthy = code === 0 || suites.some(suite => suite.status === 'failed');
