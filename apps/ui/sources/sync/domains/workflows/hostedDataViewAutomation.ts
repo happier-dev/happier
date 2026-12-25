@@ -11,7 +11,7 @@ import {
     type SavedAnalyticsViewV1,
 } from '@happier-dev/database-protocol/v1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -118,9 +118,8 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
 export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowHostedSeriesCondition,
     operation: ViewOperation) {
     const { viewRef, granularity } = await readDataViewSeriesSource(artifactId, operation);
-    const machineId = viewAuthoringContext(operation.accountLifetime, {
-        pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readSeries,
-    }).externalActionTarget?.machineId;
+    const machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1)
+        .externalActionTarget?.machineId;
     const { series: _series, cooldownMs: _cooldown, ...policy } = condition;
     const rule = policy.kind === 'anomaly' ? {
         seasonality: policy.seasonality, robustScoreThreshold: policy.robustScoreThreshold,
