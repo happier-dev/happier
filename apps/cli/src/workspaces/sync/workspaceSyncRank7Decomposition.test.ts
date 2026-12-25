@@ -459,7 +459,8 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       sourceMachineId: REMOTE_MACHINE_ID,
       openCarrier: async () => ({ localPort: 61235, observedPath: 'direct', finiteAdmission, close: failingTunnelClose }),
       fetchPayloadFile: async () => { throw new Error('network drop'); },
-    })).rejects.toThrow('network drop');
+      // The first payload arrives before anything is written: the copy failed for certain.
+    })).rejects.toMatchObject({ code: 'target_bootstrap_offline', effectAttempted: false, cause: { message: 'network drop' } });
     expect(failingTunnelClose).toHaveBeenCalledTimes(1);
   });
 
