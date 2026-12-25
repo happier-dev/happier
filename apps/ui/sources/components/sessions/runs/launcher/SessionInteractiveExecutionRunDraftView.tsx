@@ -3,7 +3,7 @@ import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
 import { nameReviewLauncherAgentDefaults, presentReviewLauncherReviewer, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
-import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { PersonalSessionModelRefSchema, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -24,7 +24,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildRolesRailPickerOption } from '@/components/roles/rail/buildRolesRailPickerOption';
 import { ContextualStartComposerBody, ContextualStartWhere, useContextualStartComposer, type ContextualStartSource, type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { leafFolderName } from '@/utils/path/pathUtils';
@@ -1044,7 +1044,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const sheetHosted = props.sheet !== undefined && intent === 'review';
     // A Review's own form asks its walkthrough, report and launch settings (ReviewStartOptions); its box asks none again.
     const reviewForm = intent === 'review' && !credentialSelectionOnly;
-    const chipRevision = sheetHosted ? null : JSON.stringify([actionInput, editable]);
+    const chipRevision = sheetHosted ? undefined : JSON.stringify([actionInput, editable]);
     const renderOptions = React.useCallback((
         sections: React.ComponentProps<typeof ExecutionRunLauncherOptions>['sections'],
         includeFieldPath?: (path: string) => boolean,
@@ -1265,7 +1265,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         invoke: () => saveReviewAsWorkflow(),
     }] : [], { unbound: 'local' });
     const saveMountedReviewAsWorkflow = useEventCallback(() => { void reviewDraftCommands.invoke('review.start.save_as_workflow'); });
-    const chooseContextualWorkspace = React.useCallback((target: unknown) => {
+    const chooseContextualWorkspace = React.useCallback((target: WorkflowAuthoringTarget) => {
         if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
     }, []);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
@@ -1375,7 +1375,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
                     predicateContext={{ reviewRunnerSelected: Boolean(reviewer.runnerAgentTarget
-                        || (parsed.success && parsed.data.providerConnectionId)) }}
+                        || (parsed.success && readSessionModelRefProviderConnectionId(parsed.data))) }}
                     onPatch={patch => setEngineInput(previous => ({ ...previous, options: {
                         ...(previous.options && typeof previous.options === 'object' ? previous.options : {}),
                         ...patch,

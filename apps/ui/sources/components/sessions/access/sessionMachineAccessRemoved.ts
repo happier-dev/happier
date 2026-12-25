@@ -14,7 +14,7 @@ type EndedSession = Readonly<{
     active: boolean;
     serverId?: string;
     lifecycleStateReason?: unknown;
-    metadata: Readonly<{ lifecycleStateReason?: unknown }> | null;
+    metadata: object | null;
     metadataLayoutVersion?: number;
     ownerMetadataView?: unknown;
     access?: Session['access'];
@@ -23,8 +23,10 @@ type EndedSession = Readonly<{
 
 /** The Home's own record comes first: a guest's runner may hold no owner sign-in to write one. */
 function isWithdrawalRecorded(session: EndedSession): session is NonNullable<EndedSession> {
-    return session?.active === false
-        && (session.lifecycleStateReason ?? session.metadata?.lifecycleStateReason) === 'machine_access_withdrawn';
+    if (session?.active !== false) return false;
+    const { metadata } = session;
+    return (session.lifecycleStateReason ?? (metadata && 'lifecycleStateReason' in metadata ? metadata.lifecycleStateReason : undefined))
+        === 'machine_access_withdrawn';
 }
 
 function readMachineTarget(session: NonNullable<EndedSession>, serverId: string | null | undefined) {

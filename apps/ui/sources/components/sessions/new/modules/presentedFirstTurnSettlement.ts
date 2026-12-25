@@ -1,6 +1,5 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { readSessionSpawnNewActionResultV1, SessionSpawnNewActionResultV1Schema,
-    type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { SessionSpawnNewActionResult } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -28,7 +27,7 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
     let settled = false;
     let lastResult: SessionSpawnNewActionResult | null = null;
 
-    const resolveFailureMessage = (result: SessionSpawnNewResultV1 | null,
+    const resolveFailureMessage = (result: SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1 | null,
         operation: ReturnType<typeof params.readCanonicalOperation>): string | null => {
         if (result?.type === 'error') return resolveSessionSpawnNewResultFailureMessage(result);
         if (lastResult?.ok) return null;
@@ -70,7 +69,7 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
             // that typed result just as the direct response does, rather than invent uncertainty.
             const recovered = operation?.state === 'succeeded'
                 ? SessionSpawnNewActionResultV1Schema.safeParse(operation.result) : null;
-            const result = recovered?.success ? readSessionSpawnNewActionResultV1(recovered.data) : observedResult;
+            const result = recovered?.success ? recovered.data : observedResult;
             const succeeded = result?.type === 'success';
             if (succeeded && (!options.final || options.acceptedLocalId === presented.firstTurnLocalId)) return;
             const message = succeeded ? null : resolveFailureMessage(result, operation);

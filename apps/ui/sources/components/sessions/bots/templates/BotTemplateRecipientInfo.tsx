@@ -57,7 +57,7 @@ export function BotTemplateRecipientInfo({ instance: suppliedInstance, serverId,
     };
     return displayedInstance.follow && (displayedInstance.source.kind === 'registry'
         || displayedInstance.source.kind === 'plugin' && !isBundledBotTemplateSource(displayedInstance.source))
-        ? <React.Suspense fallback={present(null)}><PluginFollowOffer instance={{ ...displayedInstance, source: displayedInstance.source }} serverId={serverId}>
+        ? <React.Suspense fallback={present(null)}><PluginFollowOffer instance={displayedInstance} source={displayedInstance.source} serverId={serverId}>
             {present}</PluginFollowOffer></React.Suspense> : present(follow.offer);
 }
 

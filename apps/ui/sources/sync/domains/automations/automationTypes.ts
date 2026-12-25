@@ -10,8 +10,7 @@ import type {
     BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type {
     SessionCapabilitySelectionV1} from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import type {
-    SessionModelSelectionV1} from '@happier-dev/protocol/providers/selection/v1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type {
     RuntimeDescriptorV1} from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type {
@@ -134,7 +133,7 @@ export type AutomationTemplate = Readonly<{
     resume?: string;
     permissionMode?: string;
     permissionModeUpdatedAt?: number;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     /** Read-only compatibility fields. New templates write `modelSelection`. */
     modelId?: string;
     modelUpdatedAt?: number;

@@ -87,7 +87,7 @@ function readFiringTurnId(run: WorkflowRunSummaryV1, sessionId: string): string 
     const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
     if (cause?.kind !== 'trigger' || cause.triggerKind !== 'sessionLifecycle') return null;
     const evidence = cause.evidence;
-    return 'sourceTurnId' in evidence && evidence.sourceSessionId === sessionId ? evidence.sourceTurnId : null;
+    return 'sourceTurnId' in evidence && evidence.sourceSessionId === sessionId ? evidence.sourceTurnId ?? null : null;
 }
 
 function deriveStepInputLocalId(invocation: Readonly<{ runId: string; invocationRecordId: string }>): string | null {

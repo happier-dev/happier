@@ -240,7 +240,7 @@ function DeclaredEnvironmentFields({ environment, savedId, object, onSelection, 
                 return <HappierField key={field.key} label={label} theme={fieldTheme} required
                     issue={invalid ? t('newSession.cloudFieldInvalid', { field: label }) : undefined}>
                     <FieldTextInput testID={field.testId} accessibilityLabel={label} placeholder={field.placeholder}
-                        value={values[field.key] ?? ''} autoCapitalize="none" autoCorrect={false} monospace
+                        value={values[field.key] ?? ''} autoCapitalize="none" monospace
                         onChangeText={next => changeField(field.key, next)} />
                 </HappierField>;
             })}

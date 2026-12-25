@@ -138,7 +138,8 @@ export type SessionAuthoringFieldControlModel =
             id: string;
             title: string;
             options: readonly SessionAuthoringFieldOption[];
-            selectedOptionId: string;
+            /** Null while neither the person nor the Agent names a value. */
+            selectedOptionId: string | null;
             /** Mixed selections use the same unselected display contract as ordinary options. */
             unselectedLabel?: string;
         }>>;
@@ -437,7 +438,7 @@ function buildConfigOptionGroups(
     id: string;
     title: string;
     options: readonly SessionAuthoringFieldOption[];
-    selectedOptionId: string;
+    selectedOptionId: string | null;
 }>> {
     if (!controls) return [];
     return controls.flatMap((control) => {

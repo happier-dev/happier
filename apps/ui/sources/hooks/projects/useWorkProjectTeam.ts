@@ -9,7 +9,7 @@ import { projectSessionDefaultsSelectionForHome, useProjectSessionDefaults } fro
 /** Which Project some work belongs to: the one it was started from, or the one its folder is part of. */
 export type WorkProject =
     | Readonly<{ selection: ProjectSessionDefaultsContextSelectionV1 | null | undefined }>
-    | Readonly<{ folder: Readonly<{ machineId?: string; path?: string; workspaceId?: string }> }>;
+    | Readonly<{ folder: Parameters<typeof resolveSessionProjectKeyV1>[0] }>;
 
 /** The Team that owns that Project's Source, read only while `enabled`; `loading` until it is known. */
 export function useWorkProjectTeam(work: WorkProject | null | undefined, scope: ServerAccountScope, enabled: boolean): Readonly<{ teamId: string | null; loading: boolean }> {

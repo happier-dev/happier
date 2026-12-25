@@ -399,6 +399,9 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     const probeFailureCause = probeFailureMessage !== null ? props.probe?.failureCause : undefined;
     const probeActionCause = probeFailureCause?.actionCause;
     const probeFailureStatus = probeActionCause?.httpStatus ?? probeFailureCause?.httpStatus;
+    // A provider names its own code as text or as a number.
+    const probeFailureCode = probeFailureCause?.code ?? probeFailureCause?.providerErrorCode
+        ?? probeActionCause?.errorCode ?? probeFailureCause?.failureReason;
     // The state line is the failure's one voice, in a pane and a popover alike: it has the Retry a note cannot carry.
     const notes = props.notes ?? EMPTY_NOTES;
     const headerNotes = multiColumn ? EMPTY_NOTES : notes;
@@ -792,8 +795,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         size="line"
                         kind="error"
                         title={probeFailureMessage}
-                        diagnosticCode={probeFailureCause?.code ?? probeFailureCause?.providerErrorCode
-                            ?? probeActionCause?.errorCode ?? probeFailureCause?.failureReason}
+                        diagnosticCode={probeFailureCode === undefined ? undefined : String(probeFailureCode)}
                         diagnosticDetail={probeFailureCause ? [
                             probeActionCause?.phase ?? probeFailureCause.phase,
                             probeActionCause?.errorClass,

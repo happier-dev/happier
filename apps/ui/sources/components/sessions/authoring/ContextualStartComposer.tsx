@@ -433,13 +433,14 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
-            return { ...option, ...(grid || short ? {} : { subtitle: undefined }), ...(fixes ? { command: true, onSelect: toggle } : {}),
-                rightAccessoryOutsidePressable: true,
+            const decoration = { ...(grid || short ? {} : { subtitle: undefined }), rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
                         label={fact || t('common.change')} accessibilityLabel={t('common.change')}
                         tone={fixes ? 'attention' : undefined}
                         disabled={busy || (option.disabled && !fixes)} onPress={toggle} /></View> };
+            return option.onSelect || option.openStep ? { ...option, ...decoration }
+                : { ...option, ...decoration, command: true, onSelect: toggle };
         };
         // Under All each kind keeps its owner's heading; under its own chip the kind goes without saying.
         const decorateSection = (section: SelectionListSectionDescriptor, headed: boolean): SelectionListSectionDescriptor => section.kind === 'static'

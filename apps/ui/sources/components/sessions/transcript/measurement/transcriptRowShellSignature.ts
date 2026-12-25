@@ -43,6 +43,8 @@ export type TranscriptRowShellItem =
         kind: 'turn';
         id: string;
         turn: TranscriptTurn;
+        /** The message that offers the steps this turn hides. */
+        toolStepsMessageId?: string;
         /** The one folded row of a run that continued this session (05 §5.2). */
         workflowRun?: WorkflowOriginRunFold;
     }

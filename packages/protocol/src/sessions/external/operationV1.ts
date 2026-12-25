@@ -773,7 +773,7 @@ type ExternalSessionTakeoverFailureV1 = Readonly<{
   status: ExternalSessionOperationStatusV1;
   phase: ExternalSessionOperationPhaseV1;
   retryTargetPhase?: ExternalSessionOperationPhaseV1;
-  error?: ExternalSessionOperationErrorV1;
+  error?: Pick<ExternalSessionOperationErrorV1, 'code' | 'retryable'>;
 }>;
 
 export function isRetryablePersistedTakeoverAdmissionFailureV1(operation: ExternalSessionTakeoverFailureV1): boolean {

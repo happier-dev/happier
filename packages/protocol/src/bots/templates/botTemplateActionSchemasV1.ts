@@ -116,10 +116,10 @@ export const BotTemplateActionInputSchemasV1 = {
 /** Copy reports optional pet import failure without changing ordinary creation outcomes. */
 export const BotTemplatePetOutcomeV1Schema: typeof PetImportOutcomeV1Schema = PetImportOutcomeV1Schema;
 export type BotTemplatePetOutcomeV1 = z.infer<typeof BotTemplatePetOutcomeV1Schema>;
-export const BotTemplateInstantiateResultV1Schema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnNewMachineActionResultV1Schema.def.options[0], { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }),
-  ...SessionSpawnNewMachineActionResultV1Schema.def.options.slice(1),
-]));
+export const BotTemplateInstantiateResultV1Schema = lazyZodSchema(() => {
+  const [started, ...otherOutcomes] = SessionSpawnNewMachineActionResultV1Schema.def.options;
+  return z.union([z.extend(started, { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }), ...otherOutcomes]);
+});
 export const BotTemplateActionOutputSchemasV1 = {
   'template.draft': BotTemplateDraftResultV1Schema,
   'template.release': BotTemplateReleaseResultV1Schema,

@@ -102,7 +102,7 @@ export function resolveRunAnsweringEngine(params: Readonly<{
 export function resolveRunNativeModelLabel(
   backendTarget: BackendTargetRefV2Input | null | undefined,
   catalogProfiles?: RunNativeModelCatalog,
-  selection?: Pick<ExecutionRunResolvedSelection, 'teamCredentialModel'> & Readonly<{ modelSelection?: SessionModelRef }>,
+  selection?: Readonly<{ teamCredentialModel?: ExecutionRunResolvedSelection['teamCredentialModel'] | null; modelSelection?: SessionModelRef | null }>,
   sessionModels?: RunSessionModels,
 ) {
   let agentId: string | null = null;

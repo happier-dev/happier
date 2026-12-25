@@ -188,7 +188,7 @@ export function MessageReactionPickerPopover(props: Readonly<{
 
 export type MessageReactorPresentation = Readonly<{
   label: string;
-  avatar: Readonly<{ id: string; imageUrl: string | null }>;
+  avatar: Readonly<{ id: string; imageUrl: string | null | undefined }>;
 }>;
 
 /**

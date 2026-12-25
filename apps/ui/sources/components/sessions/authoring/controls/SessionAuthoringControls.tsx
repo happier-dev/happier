@@ -158,7 +158,7 @@ function SessionAuthoringOptionChip(props: Readonly<{
     controlId: string;
     title: string;
     options: readonly SessionAuthoringFieldOption[];
-    selectedOptionId: string;
+    selectedOptionId: string | null;
     /** Shown instead of "Default" when the selection names no offered option. */
     unselectedLabel?: string;
     valueLabel?: string;
@@ -646,7 +646,7 @@ function SessionAuthoringToolListInput(props: Readonly<{
 /** What an option chip says for its current selection: the one reading every presentation shares. */
 function resolveSessionAuthoringOptionLabel(
     options: readonly SessionAuthoringFieldOption[],
-    selectedOptionId: string,
+    selectedOptionId: string | null,
     unselectedLabel: string | undefined,
 ): string {
     return options.find((option) => option.id === selectedOptionId)?.label ?? unselectedLabel ?? t('common.default');

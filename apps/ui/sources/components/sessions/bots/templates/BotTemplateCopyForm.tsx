@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { BotTemplateInstantiateResultV1Schema, BotTemplateStartRefusalDetailsV1Schema, type BotTemplatePreviewResultV1,
     type BotTemplateSavedSetupV1, type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { NewSessionEmbeddedHostProvider, mergeNewSessionHostParams, type NewSessionEmbeddedHost, type NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -67,7 +67,7 @@ export default function BotTemplateCopyForm(props: CopyProps) {
         if (savedSetup.current?.draft !== draft) { savedSetup.current = null; setSetupSaved(false); }
         const result = await execution.execute('template.instantiate', { source: preview.source,
             expectedVersion: preview.release.version, ...(preview.revision ? { expectedRevision: preview.revision } : {}),
-            creation: projectSessionSpawnNewActionInputV2(creation),
+            creation: projectSessionSpawnNewActionAuthoringInputV2(creation),
             setup: petsAvailable ? setup.current : { ...setup.current, pet: false },
             ...(savedSetup.current ? { savedSetup: savedSetup.current.value } : {}),
             ...(creation.title ? { name: creation.title } : {}), ...(creation.identity?.botFace ? { face: creation.identity.botFace } : {}),

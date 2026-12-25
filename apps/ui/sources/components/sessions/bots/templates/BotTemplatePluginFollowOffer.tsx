@@ -14,15 +14,17 @@ import type { BotTemplateFollowOffer } from './useBotTemplateFollowOffer';
 
 /** Registry selects the read; the existing template owner decides the nested release offer. */
 export default function BotTemplatePluginFollowOffer(props: Readonly<{
-    instance: BotTemplateInstance & { source: Extract<BotTemplateInstance['source'], { kind: 'plugin' | 'registry' }> };
+    instance: BotTemplateInstance;
+    /** The instance's own source, already known to be a followed one. */
+    source: Extract<BotTemplateInstance['source'], { kind: 'plugin' | 'registry' }>;
     serverId: string;
     children: (offer: BotTemplateFollowOffer | null, failure?: Readonly<{ status: RegistryFailureStatus | null }>) => React.ReactNode;
 }>) {
-    const { instance, serverId } = props;
+    const { instance, source: instanceSource, serverId } = props;
     const active = useActiveServerSnapshot();
     const enabled = instance.follow && areServerProfileIdentifiersEquivalent(active.serverId, serverId);
-    const pointer = instance.source.registryItem;
-    const plugin = instance.source.kind === 'plugin';
+    const pointer = instanceSource.registryItem;
+    const plugin = instanceSource.kind === 'plugin';
     const sourceIds = [pointer.sourceId];
     const selection = useRegistryListSourceSelection('botTemplate', enabled && !plugin, sourceIds);
     const descriptor = useRegistrySourceDescriptor(pointer.sourceId, enabled && !plugin);
@@ -55,10 +57,10 @@ export default function BotTemplatePluginFollowOffer(props: Readonly<{
         : legacy ? storeRelease && item?.summary.version ? { ...pointer, version: item.summary.version } : null
             : storeUpdate?.kind === 'current' ? pointer : storeRelease && storeUpdate?.kind === 'read' ? storeUpdate.source : null;
     const changed = enabled && selected !== null && selected.version !== pointer.version;
-    const source = React.useMemo<BotTemplateReleaseSourceV2>(() => plugin
-        ? { ...instance.source, registryItem: selected ?? pointer }
+    const source = React.useMemo<BotTemplateReleaseSourceV2>(() => instanceSource.kind === 'plugin'
+        ? { ...instanceSource, registryItem: selected ?? pointer }
         : { kind: 'registry', registryItem: selected ?? pointer },
-        [plugin, instance.source, pointer.sourceId, pointer.itemId, pointer.version, selected?.version]);
+        [instanceSource, pointer.sourceId, pointer.itemId, pointer.version, selected?.version]);
     const { preview } = useBotTemplateRecipient(source, serverId, plugin && changed);
     const offer: BotTemplateFollowOffer | null = !enabled || !selected ? null : !changed
         ? { offer: 'current', name: null, author: null, version: instance.acceptedVersion }

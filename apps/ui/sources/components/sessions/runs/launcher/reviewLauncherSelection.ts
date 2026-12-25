@@ -11,6 +11,7 @@ import {
     requiresReviewWorkflowCompositionV1,
     reviewReviewerIdForSelectionV1,
     type ReviewEngineReviewerSelectionV1,
+    type ReviewReviewerSelectionInputV1,
     type ReviewReviewerSelectionV1,
     type ReviewStepV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -114,7 +115,7 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
 /** An explicit Profile resolves through the selected rows of the same inventory read. */
 export function readReviewInventoryItemForReviewer(
     inventory: ReviewEngineInventory | undefined,
-    reviewer: ReviewEngineReviewerSelectionV1,
+    reviewer: Pick<ReviewEngineReviewerSelectionV1, 'engineId' | 'profileId' | 'profileSourceCustody'>,
     defaultItem?: ReviewEngineListItem,
 ): ReviewEngineListItem | undefined {
     const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
@@ -124,7 +125,7 @@ export function readReviewInventoryItemForReviewer(
 }
 
 /** The Machine can't run this reviewer's chosen Profile. The start settles it alone, so it never holds back the others. */
-export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInventory | undefined, reviewer: ReviewReviewerSelectionV1): boolean {
+export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInventory | undefined, reviewer: ReviewReviewerSelectionInputV1): boolean {
     return inventory !== undefined && reviewer.kind === 'engine' && reviewer.profileId !== undefined
         && readReviewInventoryItemForReviewer(inventory, reviewer)?.enabled !== true;
 }
@@ -157,7 +158,7 @@ export function canReviewLauncherChoiceTakeRole(choice: ExecutionRunLauncherBack
 
 /** A reviewer chosen as a Role: an Agent that runs this one role by name, whatever the start's own role is. */
 export function isReviewLauncherRoleReviewer(reviewer: ReviewReviewerSelectionV1, roles: readonly RoleRailItem[]):
-    reviewer is ReviewEngineReviewerSelectionV1 & Readonly<{ roleId: string }> {
+    reviewer is Extract<ReviewReviewerSelectionV1, { kind: 'engine' }> & Readonly<{ roleId: string }> {
     return reviewer.kind === 'engine' && reviewer.roleId !== undefined && roles.some(role => role.roleId === reviewer.roleId);
 }
 

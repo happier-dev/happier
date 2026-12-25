@@ -118,7 +118,8 @@ export function presentSessionAccessFailure(
     }
     if (error instanceof SessionAccessApiError) {
         if (SessionTeamCredentialBindingMutationRejectionV1Schema.shape.code.safeParse(error.code).success) {
-            const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(error.failureCause?.nativeErrorReason);
+            const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(
+                error.failureCause && 'nativeErrorReason' in error.failureCause ? error.failureCause.nativeErrorReason : undefined);
             return {
                 code: error.code,
                 message: reason.success

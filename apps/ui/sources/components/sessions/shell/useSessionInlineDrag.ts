@@ -1,7 +1,7 @@
 import { useMemo, useRef, useSyncExternalStore } from 'react';
 import { Platform, type ViewStyle } from 'react-native';
 import { useSharedValue, useAnimatedStyle, type AnimatedStyle } from 'react-native-reanimated';
-import { Gesture, type ComposedGesture, type GestureType } from 'react-native-gesture-handler';
+import { Gesture, type GestureType } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import { ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@/components/ui/treeDragDrop/entityDragGestureAdapter';
 import { HAPPIER_CARRIED_SOURCE_OPACITY } from '@happier-dev/plugin-ui/presentation';
@@ -68,7 +68,7 @@ export type UseSessionInlineDragParams = Readonly<{
 }>;
 
 export type UseSessionInlineDragResult = Readonly<{
-    gesture: GestureType | ComposedGesture | undefined;
+    gesture: GestureType | undefined;
     animatedStyle: AnimatedStyle<ViewStyle>;
     dragSourceRef: (node: unknown) => void;
 }>;

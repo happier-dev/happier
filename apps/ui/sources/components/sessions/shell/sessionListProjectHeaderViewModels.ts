@@ -182,7 +182,7 @@ function refreshLegacyLabelHints(cache: ProjectHeaderCache, input: ProjectHeader
         if (!cache.migrationAliases) {
             const aliases = new Map<string, WorkspaceScopeBase | null>();
             for (const [key, ref] of buildLegacySessionWorkspaceAliasIndex(input.workspaceRefs, home, input.machinesById)) {
-                aliases.set(key, ref ? { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath } : null);
+                aliases.set(key, ref?.machineId ? { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath } : null);
             }
             // Retain only the migration address, not superseded ref/repository bodies.
             cache.migrationAliases = aliases;
@@ -498,7 +498,8 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
         const projectDisplay = projectIdentityKey ? displayByProject.get(projectIdentityKey) : undefined;
         const baseline = projectDisplay?.baseline;
         const workspace = item.workspace;
-        const scopeHint = item.projectKey ? baseline
+        // A cloud or Team checkout names no computer, so it has no folder address here.
+        const scopeHint = item.projectKey ? baseline?.machineId
             ? { serverId: baseline.serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null
             : item.workspaceScopeHint ?? (workspace?.t === 'workspaceScope'
             && workspace.serverId && workspace.machineId

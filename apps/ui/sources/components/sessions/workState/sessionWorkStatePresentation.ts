@@ -3,18 +3,16 @@ import type {
     SessionWorkStateKind,
     SessionWorkStateSnapshot,
 } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import type { t } from '@/text';
 import type { SessionWorkDisplayItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 
-type WorkStateBadgeTranslationKey =
-    | 'session.workState.badge.goal'
+type WorkStateStatusTranslationKey =
     | 'session.workState.badge.goalPaused'
     | 'session.workState.badge.goalBlocked'
     | 'session.workState.badge.goalBudgetLimited'
-    | 'session.workState.badge.goalComplete'
-    | 'session.workState.badge.item'
-    | 'session.workState.goal.title';
+    | 'session.workState.badge.goalComplete';
 
-type Translate = (key: WorkStateBadgeTranslationKey, params?: { title: string }) => string;
+type Translate = typeof t;
 
 export const SESSION_WORK_STATE_STATUS_BADGE_KEY = 'work-state';
 
@@ -44,7 +42,7 @@ export function namesGoalBadgeStatus(item: SessionWorkDisplayItemV1): boolean {
 }
 
 /** The badge's state word for a goal, or null when the badge names the goal's title instead. */
-function goalBadgeStatusKey(item: SessionWorkDisplayItemV1): WorkStateBadgeTranslationKey | null {
+function goalBadgeStatusKey(item: SessionWorkDisplayItemV1): WorkStateStatusTranslationKey | null {
     if (item.status === 'paused') return 'session.workState.badge.goalPaused';
     if (item.statusReason === 'budgetLimited') return 'session.workState.badge.goalBudgetLimited';
     if (item.status === 'blocked') return 'session.workState.badge.goalBlocked';

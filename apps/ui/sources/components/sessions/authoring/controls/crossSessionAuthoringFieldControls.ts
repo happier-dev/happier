@@ -23,9 +23,10 @@ function withSessionMcpScope(target: CrossSessionAuthoringControlTarget): Sessio
         serverId: target.facts.agentPickerContext?.serverId ?? null } };
 }
 
-type Options = Extract<SessionAuthoringFieldControlModel, { kind: 'options' }>;
+type Options<TSelected extends string | null> = Omit<Extract<SessionAuthoringFieldControlModel, { kind: 'options' }>, 'selectedOptionId'>
+    & Readonly<{ selectedOptionId: TSelected }>;
 
-function intersectOptions(models: readonly Options[], mixedLabel: string): Options {
+function intersectOptions<TSelected extends string | null>(models: readonly Options<TSelected>[], mixedLabel: string): Options<TSelected | string> {
     const first = models[0]!;
     const others = models.slice(1).map(model => new Map(model.options.map(option => [option.id, option])));
     const options = first.options.filter(option => others.every(choices => choices.has(option.id)))
@@ -78,7 +79,7 @@ export function resolveCrossSessionAuthoringFieldControl(params: Readonly<{
     if (refusal) return refusal;
     const first = models[0]!;
     if (first.kind === 'options') {
-        const optionsModels = models.filter((model): model is Options => model.kind === 'options');
+        const optionsModels = models.filter(model => model.kind === 'options');
         if (optionsModels.length !== models.length) return unavailable('not_supported_on_target');
         const result = intersectOptions(optionsModels, mixedLabel);
         if (result.options.length === 0) return unavailable('not_supported_on_target');
@@ -100,7 +101,7 @@ export function resolveCrossSessionAuthoringFieldControl(params: Readonly<{
         const groups = first.groups.flatMap(group => {
             const peers = groupsModels.map(model => model.groups.find(peer => peer.id === group.id));
             if (peers.some(peer => !peer)) return [];
-            const result = intersectOptions(peers.map(peer => ({ ...peer!, kind: 'options', field, title: group.title })), mixedLabel);
+            const result = intersectOptions(peers.map(peer => ({ ...peer!, kind: 'options' as const, field, title: group.title })), mixedLabel);
             return result.options.length ? [{ id: group.id, title: group.title, options: result.options,
                 selectedOptionId: result.selectedOptionId, ...(result.unselectedLabel ? { unselectedLabel: result.unselectedLabel } : {}) }] : [];
         });

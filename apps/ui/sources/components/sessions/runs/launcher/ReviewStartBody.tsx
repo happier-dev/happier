@@ -274,6 +274,8 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
     const remove = (position: number) => changeReviewers(step.reviewers.filter((_reviewer, index) => index !== position));
     const newReviewer = (choice: ExecutionRunLauncherBackendChoice) => readReviewLauncherReviewers(
         selectReviewLauncherEngines({ reviewers: [] }, [choice.reviewEngineId ?? choice.backendId], props.choices));
+    const newRoleReviewer = (choice: ExecutionRunLauncherBackendChoice, roleId: string) => readReviewLauncherReviewers({
+        reviewers: newReviewer(choice).map(added => ({ ...added, roleId })) });
     // The Role a review takes by itself leads the Roles and is the one offered up front; the others wait in Show all.
     const ownRoleId = resolveExecutionRunImplicitRoleIdV1('review');
     const roleOptions = [...roles].sort((a, b) => Number(b.roleId === ownRoleId) - Number(a.roleId === ownRoleId)).flatMap(role => {
@@ -284,7 +286,7 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
             const choice = reviewer?.kind === 'engine'
                 ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) ?? null : agent;
             const roster = reviewer?.kind === 'engine' ? step.reviewers
-                : agent ? [...step.reviewers, ...newReviewer(agent).map(added => ({ ...added, roleId: role.roleId }))] : step.reviewers;
+                : agent ? [...step.reviewers, ...newRoleReviewer(agent, role.roleId)] : step.reviewers;
             const at = position ?? roster.length - 1;
             const shown = roster[at];
             return { id: positions.length > 1 ? reviewReviewerIdForSelectionV1(at) : reviewLauncherRoleRowId(role.roleId),
@@ -298,7 +300,7 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
                     : <Icon name={START_AS_ICONS.role} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
                 disabled: position === null && !agent, pick: role.roleId === ownRoleId && agent !== null,
                 onSelect: () => position !== null ? remove(position)
-                    : agent && changeReviewers([...step.reviewers, ...newReviewer(agent).map(added => ({ ...added, roleId: role.roleId }))]) };
+                    : agent && changeReviewers([...step.reviewers, ...newRoleReviewer(agent, role.roleId)]) };
         };
         return positions.length > 0 ? positions.map(option) : [option(null)];
     });
