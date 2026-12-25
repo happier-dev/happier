@@ -5,7 +5,7 @@ import { executeVoiceToolSequence } from './executeVoiceToolSequence';
 import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
-import { isMessageNotDelivered } from '@/voice/context/spokenActionOutcome';
+import { isMessageNotDelivered, readGitReport } from '@/voice/context/spokenActionOutcome';
 
 export class RealtimeToolBarrierError extends Error {
   readonly code: 'duplicate_call_id' | 'response_conflict' | 'disposed';
@@ -116,11 +116,11 @@ function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeTool
 
 /**
  * While the person's own answer or the page's controls are missing, nothing has happened, and a message that waits was not
- * sent: the model may not say otherwise, so the host does.
+ * sent: the model may not say otherwise, so the host does. It also says what a finished Git Action left undone.
  */
 function readHostText(results: readonly RetainedToolResult[]): string | undefined {
   return results.find(({ result, awaitingApproval }) => result.summary && (awaitingApproval
-    || result.status === 'success' && isMessageNotDelivered(result.output)
+    || result.status === 'success' && (isMessageNotDelivered(result.output) || readGitReport(result.output)?.worked)
     || result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode)))?.result.summary;
 }
 

@@ -477,7 +477,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     bindings: { rpcMethod: 'scm.change.discard', voiceClientToolName: 'discardChanges', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
-    approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named' },
+    approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named', technicalInputPaths: ['unchangedSince'] },
     inputSchema: ScmChangeDiscardActionInputSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
     inputHints: {

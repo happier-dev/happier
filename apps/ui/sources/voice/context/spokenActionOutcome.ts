@@ -3,6 +3,7 @@ import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/action
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -84,6 +85,17 @@ export function isMessageNotDelivered(result: unknown): boolean {
 }
 const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
 
+/** What a Git Action reports beside its result, also behind a yes: files it kept, or why it did not work. */
+export function readGitReport(result: unknown): Readonly<{ worked: boolean; says: string }> | null {
+  const envelope = record(result);
+  if (envelope?.ok !== true) return null;
+  const { body } = readOwnerOutput(envelope);
+  const outcome = ScmOperationOutcomeSchema.safeParse((record(record(body.execution)?.result) ?? body).outcome).data;
+  if (!outcome?.message) return null;
+  const worked = outcome.kind === 'succeeded';
+  return { worked, says: worked ? `${t('common.done')}. ${outcome.message}` : outcome.message };
+}
+
 /** A message that was not sent; when the person's access is why, the App's own words for that refusal follow. */
 function describeUnsentMessage(errorCode: unknown): string {
   const notSent = t('session.askRecord.notSent');
@@ -120,6 +132,8 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     const explanation = record(envelope?.details)?.explanation;
     if (envelope?.ok === false && typeof explanation === 'string') return explanation;
   }
+  const gitReport = readGitReport(envelope);
+  if (gitReport) return gitReport.says;
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
   const unknown = t('errors.scmOutcomeUnknown');
   const unconfirmed = envelope?.ok === false && isActionOutcomeUnknownErrorCodeV1(envelope.errorCode ?? envelope.code);

@@ -591,6 +591,17 @@ describe('What Voice asks aloud before it does something', () => {
             expect(git_('status', '--porcelain')).toBe('');
         });
 
+        it('asks about everything with the number of files, and says no other number', async () => {
+            writeFileSync(join(gitOnMachine.folder, 'new.txt'), 'new\n');
+            await begin(shares, SESSION);
+            const asked = await asks('scm.change.discard', { scope: { kind: 'all-pending' } });
+            expect(asked.summary, JSON.stringify(asked)).toContain('2 files');
+            // When the list was made only serves the computer that discards.
+            const { unchangedSince } = call.requests()[0]!.actionArgs as { unchangedSince: number };
+            expect(unchangedSince).toEqual(expect.any(Number));
+            for (const noise of [String(unchangedSince), 'nchanged since']) expect(asked.summary).not.toContain(noise);
+        });
+
         it.each([true, false])('names the request a no took back, also one that only a tap may approve (yes by voice: %s)', async canApproveRequests => {
             await begin(shares, SESSION);
             storage.setState(state => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice, canApproveRequests } } }));

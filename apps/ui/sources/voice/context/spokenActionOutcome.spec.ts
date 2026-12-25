@@ -65,6 +65,18 @@ describe('spoken Action owner outcomes', () => {
         toolInput: { ...input, ...(reply ? { reply } : {}) }, toolResult: { ok: true, ...result } })).toBe(t(says));
     }
   });
+  const discarded = (message: string, success = true) => ({ success, entries: [{ path: 'notes.txt', status: 'kept_edited', hashBefore: null, hashAfter: null }],
+    outcome: { v: 1, kind: success ? 'succeeded' : 'failed', ...(success ? {} : { errorCode: 'INVALID_PATH' }), nextActions: [], message } });
+  it('says what a Git Action reports beside its result, after a yes and without one', () => {
+    const kept = '1 file changed after it was listed and was kept.';
+    const refused = 'That file is outside the folder.';
+    for (const [result, says] of [[discarded(kept), `${t('common.done')}. ${kept}`], [discarded(refused, false), refused]] as const) {
+      expect(resolveSpokenActionOutcome({ t: 'action_execute', args: { actionId: 'approval.request.decide', input: { artifactId: 'request-1', decision: 'approve' } },
+        result: { ok: true, status: 'executed', execution: { ok: true, result } } })).toBe(says);
+      expect(resolveSpokenActionOutcome({ t: 'discardChanges', args: { scope: { kind: 'all-pending' } }, result: { ok: true, ...result } })).toBe(says);
+      expect(resolveSpokenActionOutcome({ t: 'action_execute', args: { actionId: 'scm.change.discard', input: {} }, result: { ok: true, result } })).toBe(says);
+    }
+  });
   it('never calls a message done that still waits, after the person said stop', () => {
     const report = formatVoiceRequestReport({ actionId: 'session.message.send', input: { sessionId: 'session-1', message: 'Look' },
       result: { ok: true, result: { status: 'held', localId: 'message-1', code: 'session_input_target_unavailable' } }, continues: () => false }, false);
