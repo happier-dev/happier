@@ -275,6 +275,8 @@ export interface SessionListRenderableSession {
     hasPendingPermissionRequests?: boolean;
     hasPendingUserActionRequests?: boolean;
     pendingRequestObservedAt?: number | null;
+    /** Memory-only: a request this person's own Inbox lists for the Session, so the answer is theirs. */
+    openApprovalObservedAt?: number | null;
     /** Memory-only address of the current request; no arguments, transcript or Session body. */
     currentRequestRef?: CollectionSessionRequestIdentity | null;
     /** Opened, memory-only presentation from the same request projection as the address. */

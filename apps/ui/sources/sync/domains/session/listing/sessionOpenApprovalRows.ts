@@ -93,6 +93,7 @@ export function projectSessionOpenApprovalRow<T extends SessionListRenderableSes
         projected = {
             ...row,
             hasPendingPermissionRequests: true,
+            openApprovalObservedAt: approval.observedAt,
             hasPendingUserActionRequests: row.hasPendingUserActionRequests ?? false,
             pendingRequestObservedAt: row.pendingRequestObservedAt ?? approval.observedAt,
             ...(row.viewer ? { viewer: { ...row.viewer,

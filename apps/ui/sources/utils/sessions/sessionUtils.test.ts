@@ -17,6 +17,7 @@ import type { ToolCall, ToolCallMessage } from "@happier-dev/session-core/messag
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { projectSessionOpenApprovalRow } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { resolveSessionViewConnectionStatus } from '@/components/sessions/shell/view/resolveSessionViewConnectionStatus';
 
 vi.mock('@/text', async () => {
@@ -179,6 +180,19 @@ describe('nullable static session presentation', () => {
         const approver = { ...steering, access: { ...access,
             capabilities: { ...access.capabilities, approveRuntimePermissions: true } } };
         expect(getSessionStatus(approver, 1_001)).toMatchObject({ bucket: 'needs_you', statusText: 'status.permissionRequired' });
+    });
+    it('asks a person who may only view the Session for the answer to their own request', async () => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        const session = createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000, presence: 'online',
+            thinking: false, agentState: null, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+            access: createSessionAccessFixture('view') });
+        const row = projectSessionOpenApprovalRow(buildSessionListRenderableFromSession(session, undefined, []),
+            { serverId: 'home-a', sessionId: session.id, observedAt: 1_000 });
+        if (!row) throw new Error('Expected a row');
+        for (const subject of [{ ...session, openApprovalObservedAt: 1_000 }, row]) {
+            expect(getSessionStatus(subject, 1_001)).toMatchObject({ state: 'permission_required', bucket: 'needs_you',
+                statusText: 'status.permissionRequired' });
+        }
     });
     it('keeps an unbound presenter inert and uses canonical static work copy when it binds', async () => {
         const { useSessionStatus } = await import('./sessionUtils');

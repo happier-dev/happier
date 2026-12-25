@@ -2131,6 +2131,39 @@ describe('ApprovalPromptCard', () => {
         }
     });
 
+    it.each([
+        { asker: 'the viewer', accountId: 'account-1', answers: true },
+        { asker: 'another person', accountId: 'account-2', answers: false },
+    ])('lets someone who may only view the Session answer a request from $asker: $answers', async ({ accountId, answers }) => {
+        const request = localUiApprovalRequest();
+        const approval = ApprovalRequestV2Schema.parse({ ...request, createdBy: { surface: 'cli', sessionId: 'session-1' },
+            executionOriginV1: { ...request.executionOriginV1, accountId } });
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        try {
+            await seedApproval(approval);
+            const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+                artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1"
+                canApprovePermissions={false} disabledReason="readOnly" chrome="inline"
+            />, createTestSessionTranscriptSource({ sessionId: 'session-1', navigate: routerPushSpy,
+                interaction: { canSendMessages: false, canApprovePermissions: false },
+                actions: { respondToPermission: runtimePermissionDecisionSpy, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } }));
+            await waitForHomeGovernance(() => {
+                expect(Boolean(screen.findByTestId('approval-prompt-approve'))).toBe(answers);
+                expect(screen.getTextContent().includes('session.sharing.permissionApprovalsDisabledReadOnly')).toBe(!answers);
+            });
+            if (answers) {
+                await screen.pressByTestIdAsync('approval-prompt-reject');
+                await vi.waitFor(() => expect(readApproval().status).toBe('canceled'), { timeout: 5_000 });
+            }
+            await screen.unmount();
+        } finally {
+            publishAppliedActiveServerSnapshot(previous, available);
+        }
+    });
+
     it('routes a V2 durable approval through this device profile for the same stable Home', async () => {
         home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);

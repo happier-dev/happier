@@ -124,14 +124,15 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
  * Runtime permission prompts need a live process; artifact decisions use the same access grant without that
  * lifecycle restriction, so a stopped Session never takes the person's answer away. A request only its own
  * requester may decide doesn't use that grant, which is about the owner's requests: they need only work in the Session.
+ * What a person asked for themselves is theirs to answer or take back, even where they may only view, as in the Inbox.
  */
 function resolveArtifactDecisionAccess(
     props: Pick<ApprovalPromptCardProps<ApprovalRequest>, 'canApprove' | 'canApprovePermissions' | 'disabledReason'>,
     sourceHasActions: boolean,
     interaction: Readonly<{ canSendMessages: boolean; canApproveActions?: boolean; canApprovePermissions: boolean }>,
-    viewerIsRequester = false,
+    requester: Readonly<{ viewerIsRequester: boolean; viewerAskedDirectly: boolean }> = { viewerIsRequester: false, viewerAskedDirectly: false },
 ): Readonly<{ canApprove: boolean; disabledReason: TranscriptPermissionDisabledReason | undefined }> {
-    if (viewerIsRequester && interaction.canSendMessages) return { canApprove: sourceHasActions, disabledReason: undefined };
+    if (requester.viewerAskedDirectly || requester.viewerIsRequester && interaction.canSendMessages) return { canApprove: sourceHasActions, disabledReason: undefined };
     const presentationAllowsApproval = props.disabledReason === 'inactive'
         ? props.canApprove !== false
         : props.canApprovePermissions ?? props.canApprove ?? true;
@@ -220,7 +221,8 @@ function usePromptAutomaticChecksPresentation(
 function useRequesterDecisionPresentation(
     approval: ApprovalRequest | TargetActionApprovalRequestV1,
     serverId: string | null,
-): Readonly<{ viewerIsRequester: boolean; withheld: boolean; waitingText: string | null }> {
+): Readonly<{ viewerIsRequester: boolean; viewerAskedDirectly: boolean; withheld: boolean; waitingText: string | null }> {
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const subject: ApprovalRequesterConfirmationV1 | undefined = isTargetActionApproval(approval)
         ? approval.requesterConfirmation
         : approval.v === 2 ? approval.requesterConfirmation : undefined;
@@ -232,6 +234,9 @@ function useRequesterDecisionPresentation(
     ) ?? resolveUnknownAccountActorName('sentence');
     return {
         viewerIsRequester: Boolean(subject && requesterMayDecide),
+        viewerAskedDirectly: !subject && readApprovalRequestViewerDecision(readDirectApprovalRequesterAccountId(
+            approval, readApprovalRequesterSurface(approval, !isTargetActionApproval(approval)),
+        ), binding?.isCurrent() ? binding.scope.accountId : null).decision === 'cancel',
         withheld: Boolean(subject && !requesterMayDecide),
         waitingText: subject ? t('detailPages.approval.requester.thread.waiting', { name: requester }) : null,
     };
@@ -252,7 +257,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const [recordedQuestion, setRecordedQuestion] = React.useState<string | null>(null);
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision);
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
@@ -474,7 +479,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const cannotRun = readApprovalCannotRunReason(approveAdmission);
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision);
     const decidingHere = useApprovalsDecidingHere().has(props.artifact.id);
     const approvedNotStarted = !decidingHere && canStartApprovedRequest(props.approval, computerNotice);
     const approvalRouteUnavailable = (props.approval.status === 'open' || approvedNotStarted) && isApprovalReplayRouteUnavailable(props.approval);
