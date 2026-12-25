@@ -300,7 +300,10 @@ function projectComposedHomeConnectionDescriptor(
     visibility: HomeConnectionDescriptorVisibility,
 ): HomeConnectionDescriptorV1 | undefined {
     if (!composed || composed.homeServerIdentityId !== facts.homeServerIdentityId) return undefined;
-    if (visibility === "authenticated") return composed;
+    return visibility === "authenticated" ? composed : withoutDirectAddresses(composed);
+}
+
+function withoutDirectAddresses(composed: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 | undefined {
     const publicEndpoints = composed.endpoints.flatMap((endpoint): HomeConnectionEndpointV1[] => {
         if (endpoint.kind !== "iroh") return [endpoint];
         if (!endpoint.relayUrls || endpoint.relayUrls.length === 0) return [];
@@ -315,6 +318,19 @@ function projectComposedHomeConnectionDescriptor(
         ...composed,
         endpoints: publicEndpoints,
     };
+}
+
+/**
+ * What a link may carry (invitation, sign-in, password). The person who opens it is usually on another network, and
+ * the Home's own network addresses (every local and container interface) only make the link long and its QR code
+ * unreadable. They stay when nothing else in the descriptor reaches the Home from another device. After sign-in the
+ * App replaces the link's descriptor with the authenticated one.
+ */
+export function projectHomeConnectionDescriptorForLink(descriptor: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 {
+    const reduced = withoutDirectAddresses(descriptor);
+    return reduced?.endpoints.some((endpoint) => endpoint.kind === "iroh" || !isLoopbackHostname(new URL(endpoint.url).hostname))
+        ? reduced
+        : descriptor;
 }
 
 export type HomeConnectionDescriptorVisibility = "public" | "authenticated";

@@ -107,7 +107,9 @@ descriptor, including trusted direct hints and explicit higher-revision endpoint
 authentication fetches that exact projection before persisting the profile, and the daemon uses the
 same authenticated snapshot for refresh. The existing profile owner reconciles newer observations
 and rejects an identity mismatch or equal-revision conflict instead of creating a second descriptor
-authority. The server persists one outer `{ revision, contentKey }` continuity fact so an
+authority. Links the Home writes (invitation, sign-in, password) carry the public shape too; they keep direct
+hints only when neither a relay nor a non-loopback HTTPS address reaches the Home. The server
+persists one outer `{ revision, contentKey }` continuity fact so an
 Iroh-to-HTTPS-only transition cannot regress across restart.
 
 Before a descriptor is committed, public discovery may legitimately omit it. In 0.3

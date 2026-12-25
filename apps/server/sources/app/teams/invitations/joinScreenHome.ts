@@ -7,7 +7,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
-import { readRequiredAuthenticatedHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
+import { projectHomeConnectionDescriptorForLink, readRequiredAuthenticatedHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
 import type { JoinScreenHomeIdentity } from "./invitationService";
 
 /**
@@ -130,7 +130,7 @@ export async function resolveTeamJoinLinkTarget(
         serverId: descriptor.homeServerIdentityId,
         homeTarget: JSON.stringify({
             kind: "descriptor",
-            descriptor,
+            descriptor: projectHomeConnectionDescriptorForLink(descriptor),
             authority: "trusted_enrollment",
         }),
     };

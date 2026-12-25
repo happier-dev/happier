@@ -78,6 +78,22 @@ describe('resolveTeamJoinLinkTarget', () => {
     expect(result.serverId).toBe('home-identity-1');
   });
 
+  const https = { kind: 'https' as const, url: 'https://home.example.test' };
+  const loopback = { kind: 'https' as const, url: 'http://127.0.0.1:3005' };
+  const relayUrls = ['https://relay.example.test'];
+  const iroh = { kind: 'iroh' as const, endpointId: 'a'.repeat(64), directAddresses: ['172.17.0.1:41000', '192.168.1.20:41000'] };
+  it.each([
+    { name: 'a public address', published: [https, iroh], linked: [https] },
+    { name: 'a relay', published: [{ ...iroh, relayUrls }], linked: [{ kind: 'iroh', endpointId: iroh.endpointId, relayUrls }] },
+    { name: 'only its own network', published: [loopback, iroh], linked: [loopback, iroh] },
+  ])('leaves the Home\'s internal network addresses out of a link unless nothing else reaches it: $name', async ({ published, linked }) => {
+    const result = await resolveTeamJoinLinkTarget({}, {
+      read: async () => null,
+      write: async () => ({ status: 'unchanged' as const, continuity: { revision: 1, contentKey: 'v1:n:' + 'a'.repeat(64) } }),
+    }, async () => ({ v: 1, homeServerIdentityId: 'home-identity-1', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: published }));
+    expect(JSON.parse(result.homeTarget!).descriptor.endpoints).toEqual(linked);
+  });
+
   it('fails closed when descriptor publication is unavailable', async () => {
     const result = await resolveTeamJoinLinkTarget(
       { HAPPIER_WEBAPP_URL: 'https://app.example.test' },
