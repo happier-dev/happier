@@ -438,7 +438,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
         /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
         manager?: SessionManagerV1; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
-        authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls;
+        authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;
         accountSettings?: Readonly<Record<string, unknown>> }>,
 ): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
     & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
@@ -446,7 +446,8 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
         nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
-        attestedContext: _inheritedAttestation, work, ...base } = metadata;
+        attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
+        ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
     const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
     const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
         : z.nullable(ApprovalProfileIdV1Schema).parse(facts.approvalProfileId);
@@ -608,9 +609,6 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     if (options.capabilitySelection !== undefined) metadata = writeSessionCapabilitySelectionToMetadataV1(
         metadata, options.capabilitySelection, { sessionActive: false },
     );
-    if (options.initialTitle) metadata = applyDisplayTitleSessionMetadata(metadata, {
-        title: options.initialTitle, staleBehavior: 'bump-if-value-changed',
-    });
     const agentModeId = input.agentModeId?.trim();
     if (agentModeId) metadata = applyAcpSessionModeIntentSessionMetadata(metadata, {
         v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),

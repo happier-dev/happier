@@ -2520,7 +2520,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
     vi.restoreAllMocks();
   });
 
-  it('binds a replay child only after its creation identity is trusted and before dispatch', async () => {
+  it('commits an explicit replay child title before binding and dispatch', async () => {
     getOrCreateSessionByTag.mockResolvedValue({ session: { id: 'replay-child-bind-order' }, created: true });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { accessKey: null } } as never);
     const order: string[] = [];
@@ -2536,12 +2536,14 @@ describe('createSpawnedSession replay-seeded creation', () => {
     await createSpawnedSession(replaySeededParams({
       // This access-key boundary case starts after Account creation settings admission.
       accountSettings: {},
+      initialTitle: 'Explicit replay title',
       directTransport: {
         spawn: directSpawn,
         resolveSpawnSessionByNonce: async () => ({ status: 'unsupported' as const }),
       },
     }));
 
+    expect(getOrCreateSessionByTag.mock.calls[0]?.[0].metadata?.summary).toMatchObject({ text: 'Explicit replay title' });
     expect(order).toEqual(['access-key', 'spawn']);
     expect(vi.mocked(axios.get).mock.calls.some(([url]) => String(url).includes('/v1/access-keys/replay-child-bind-order/machine-1'))).toBe(true);
   });
