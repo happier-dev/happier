@@ -1,8 +1,10 @@
 import axios from 'axios';
-import { readdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createProjectAccountSnapshotMutation, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,7 +20,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeBase64, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
@@ -34,6 +37,9 @@ import {
 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { workspaceCheckoutNativeBoundary as native } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
+import { prepareProjectSetup } from '@/workspaces/projectSetup/projectSetupPreparation';
+import { resolveProjectTeardownConsent } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceSyncFixture.testkit';
 
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -501,13 +507,53 @@ describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on ano
       workspaceRefId: setup.targetRef.id, rootFingerprint: review.preview.rootFingerprint,
       ...(files === 'removes' ? {} : { skipCleanup: true }) } }) });
     expectAnswer(retired).toMatchObject({ ok: true, result: { status: 'retired' } });
-    // X's computer can't open the person's saved Project cleanup, so the answer says that it didn't run, unless they chose that.
-    expect((retired as { result: { cleanupSkipped?: true } }).result.cleanupSkipped).toBe(files === 'removes' ? true : undefined);
+    // This Project has no cleanup, so none was skipped.
+    expect((retired as { result: { cleanupSkipped?: true } }).result.cleanupSkipped).toBeUndefined();
     expect(await stat(setup.targetPath).then(() => 'kept', () => 'gone')).toBe(files === 'keeps' ? 'kept' : 'gone');
     expect((await guest.readAccount()).relationships).toEqual([]);
     expect((await guest.readRunning()).map(value => value.relationshipId)).not.toContain(relationshipId);
     expect(setup.custodianRows).toEqual(setup.custodianBefore);
     expect(setup.targetAccountRowRequests.filter(path => path.endsWith('/mutate'))).toEqual([]);
+  }, 120_000);
+
+  it('runs the Project cleanup on a removed copy after the yes that the person gave earlier', async () => {
+    let agreed: Readonly<{ project: Readonly<{ serverId: string; projectId: string }>; reviewedEffectDigest: string }> | undefined;
+    const guest = await createEncryptedGuestSync({ role: 'manage', targetCustodianAccountId: 'target-owner', gitReplica: undefined,
+      remoteSeed: undefined, isolationOff: undefined, workerCleanCopy: true, withRetainedCopyRemoval: true,
+      readHomePost: async url => new URL(url).pathname === `${PROJECT_TRUST_ROUTE_V1}/list` && agreed ? { status: 200, data: { rows: [{
+        project: agreed.project, revision: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: resolveCliAccountScopedCryptoMaterial(guest.setup.credentials)!, randomBytes: tweetnacl.randomBytes,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          payload: { ...agreed, approvedAtMs: 1 } }) } }] } } : undefined });
+    const { setup } = guest;
+    const project = { serverId: setup.sourceRef.serverId, projectId: setup.targetRef.projectKey! };
+    const marker = join(setup.installed.directory, 'cleanup-ran');
+    await rmdir(setup.targetPath);
+    expectLink(await guest.create());
+    // The repository's file, on both sides as Sync leaves it.
+    for (const root of [setup.sourcePath, setup.targetPath]) {
+      await mkdir(join(root, '.happier'), { recursive: true });
+      await writeFile(join(root, '.happier', 'project.json'), JSON.stringify({ version: 1,
+        workspace: { teardown: [{ kind: 'command', command: `: > ${marker}` }] } }));
+    }
+    const [expectedRelationship] = (await guest.readAccount()).relationships;
+    const link = { workspace: { serverId: setup.installed.homeServerIdentityId, refId: setup.sourceRef.id },
+      machineId: setup.installed.machineId, expectedRelationship };
+    // What the person agreed to is the content of these steps, as the copy's computer reads them.
+    const asked = await prepareProjectSetup({ workspace: setup.targetRef, projectAssociation: { workspace: setup.targetRef, project },
+      requester: { credentials: setup.credentials, serverHttpBaseUrl: 'http://localhost' }, acceptedSetup: { kind: 'ready' }, purpose: 'teardown',
+      platform: { os: process.platform, arch: process.arch }, nativeIo: createProjectNativeIo().commandIo,
+      checkoutTeardownConsent: digest => Promise.resolve(resolveProjectTeardownConsent(null, digest)) });
+    if (asked.kind !== 'pendingApproval') throw new Error(`Expected the setup question, got ${JSON.stringify(asked)}`);
+    agreed = { project, reviewedEffectDigest: asked.plan.reviewedEffectDigest };
+    const reviewed = await guest.copy('inspect', { kind: 'preview', ...link, targetMachineId: 'target-parent', targetWorkspaceRefId: setup.targetRef.id });
+    const review = ProjectWorkerCopyInspectResultV1Schema.parse((reviewed as { result: unknown }).result);
+    if (!review.ok) throw new Error('Missing copy review');
+    const removed = await guest.copy('retire', { ...link, removeTargetCopy: { workspaceRefId: setup.targetRef.id, rootFingerprint: review.preview.rootFingerprint } });
+    expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true, result: { status: 'retired' } });
+    expect(JSON.stringify(removed)).not.toContain('cleanupSkipped');
+    await expect(access(marker)).resolves.toBeUndefined();
+    await expect(access(setup.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 120_000);
 
   it.each(['the same request', 'a new request'] as const)(

@@ -279,7 +279,7 @@ describe('requester bootstrap installation confidentiality', () => {
     const route = { routing, request, machineId: 'worker', installationId: 'worker-install' };
     const project = { serverId: 'home', projectId: 'app' };
     const data = { project, organization: null, acceptedSetup: { kind: 'ready' as const },
-      trust: { project, reviewedEffectDigest: 'effect', approvedAtMs: 1 },
+      trust: { reviewedEffectDigest: 'effect' },
       selectedEnvironment: { SECRET: 'invocation-only' } };
     const seal = (data: bootstrap.RetainedCheckoutTeardownDataV1) => bootstrap.sealRetainedCheckoutTeardownV1({
       ...route, authorization, data, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes,
@@ -294,7 +294,7 @@ describe('requester bootstrap installation confidentiality', () => {
       ...routing, target: { ...routing.target, targetRootPath: '/different-copy' },
     } })).toBeNull();
     expect(bootstrap.openRetainedCheckoutTeardownV1({ ...read, authorization: seal({
-      ...data, trust: { ...data.trust, project: { ...project, projectId: 'different-project' } },
+      ...data, project: { ...project, serverId: 'another-home' },
     }) })).toBeNull();
   });
 

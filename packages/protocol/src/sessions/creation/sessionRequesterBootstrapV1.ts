@@ -59,7 +59,7 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, type WorkspaceSyncSourc
 import { ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema,
   ProjectRequestRowsV1Schema, type ProjectRequestRowsV1 } from '../../projects/projectAccountRowsV1.js';
 import { ProjectSetupContentV1Schema } from '../../projects/projectSetupV1.js';
-import { ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema } from '../../workspaces/projectSetup/projectTrustRowV1.js';
+import { QualifiedProjectTrustProjectV1Schema } from '../../workspaces/projectSetup/projectTrustRowV1.js';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '../../actions/projectActionIdsV1.js';
 import { DeploymentChildRpcV1Schema, readDeploymentChildRpcV1 } from '../../deployments/deploymentChildRpcV1.js';
 import { deploymentChildEffectActionIdForRootV1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -642,7 +642,7 @@ const RetainedCheckoutTeardownDataV1Schema = lazyZodSchema(() => z.strictObject(
   project: QualifiedProjectTrustProjectV1Schema,
   organization: z.nullable(z.strictObject({ key: ProjectAccountOrganizationKeyV1Schema, value: ProjectAccountOrganizationV1Schema })),
   acceptedSetup: z.strictObject({ ...ProjectSetupContentV1Schema.shape, kind: z.literal('ready') }),
-  trust: z.nullable(ProjectTrustValueV1Schema),
+  trust: z.nullable(z.strictObject({ reviewedEffectDigest: z.string().check(z.minLength(1)) })),
   selectedEnvironment: z.record(z.string(), z.string()),
 }));
 export type RetainedCheckoutTeardownDataV1 = z.infer<typeof RetainedCheckoutTeardownDataV1Schema>;
@@ -714,8 +714,7 @@ export function openRetainedCheckoutTeardownV1(input: RetainedCheckoutTeardownRo
     const { data } = plaintext;
     if (data && (data.project.serverId !== authorization.binding.serverIdentityId
       || data.organization && (data.organization.key.serverId !== data.project.serverId
-        || data.organization.key.projectKey !== data.project.projectId)
-      || data.trust && (data.trust.project.serverId !== data.project.serverId || data.trust.project.projectId !== data.project.projectId))) return null;
+        || data.organization.key.projectKey !== data.project.projectId))) return null;
     return { data };
   } catch { return null; }
 }

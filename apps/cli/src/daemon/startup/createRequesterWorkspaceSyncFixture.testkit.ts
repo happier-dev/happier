@@ -194,12 +194,17 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   };
   let workspaceSyncService: ApiMachineClientLifecycleDependencies['workspaceSync'];
   let projectFiniteRuntime: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
+  let targetProjectFiniteRuntime: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
+  let projectFinitePorts: Parameters<NonNullable<typeof projectFiniteRuntime>>[0] | undefined;
   // The Session an Agent asks from in `executeRelationshipAction(..., { askedBy: 'session_agent' })`.
   const agentSessionId = 'agent-session';
   const installed = await createInstalledFilesystemMachineFixture({ agentIsolation, credentials: installedCredentials,
     accountId: sourceCustodianAccountId,
     ...(options.withRetainedCopyRemoval ? {
-      createProjectFiniteRuntime: (ports, ingress) => projectFiniteRuntime?.(ports, ingress) ?? Promise.resolve(null),
+      createProjectFiniteRuntime: (ports, ingress) => {
+        projectFinitePorts = ports;
+        return projectFiniteRuntime?.(ports, ingress) ?? Promise.resolve(null);
+      },
     } : {}),
     // The SOURCE owner's published policy: a running daemon's admission reads it.
     ...(options.isolationOff ? { metadata: { host: 'source-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/source',
@@ -524,8 +529,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     } });
   Reflect.set(installed.machine, 'socket', sourceSocket);
   const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, withScmRuntime: true, projectRowsFromHttp: true,
-    ...(options.withRetainedCopyRemoval ? {
+    ...(options.withRetainedCopyRemoval ? { workerRunAtMost: 1,
       resolveSourceProjectRuntime: context => installed.machine.resolveProjectFiniteRuntime(context),
+      ...(options.remoteTarget ? { resolveTargetProjectRuntime: async context =>
+        projectFinitePorts ? await targetProjectFiniteRuntime?.(projectFinitePorts, context) ?? null : null } : {}),
     } : {}),
     ...(options.allowRelationshipControls || options.isolateInstalledProjectRows ? { isolateInstalledProjectRows: true } : {}),
     ...(options.gitReplica ? { gitWorktreeSeed: true } : {}),
@@ -974,7 +981,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const admission = fixture.workerAdmissions.get(installed.machineId);
     const prepareBetween = fixture.parent.handoffAdapter.prepareBetween;
     if (!admission || !prepareBetween) throw new Error('Missing installed Project worker runtime');
-    projectFiniteRuntime = createInstalledProjectFiniteRuntime({
+    const computer: Parameters<typeof createInstalledProjectFiniteRuntime>[0] = {
       api: await ApiClient.create(installed.bootstrap.credentials),
       credentials: installed.bootstrap.credentials,
       externalActionAccountId: sourceCustodianAccountId,
@@ -987,7 +994,12 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       isCurrent: async () => installed.isHomeCurrent(),
       prepareBetween,
       resolveCurrentMachineExecutionOriginContext: async () => null,
-    });
+    };
+    projectFiniteRuntime = createInstalledProjectFiniteRuntime(computer);
+    // The target computer's own daemon runs the Project's cleanup there.
+    targetProjectFiniteRuntime = createInstalledProjectFiniteRuntime({ ...computer, credentials: targetCredentials,
+      externalActionAccountId: targetCustodianAccountId, registeredMachineId: 'target-parent',
+      admission: fixture.workerAdmissions.get('target-parent') ?? admission });
   }
   await fixture.registerSeedExport(installed.rpcHandlerManager);
   await fixture.registerSeedExport(rpc);

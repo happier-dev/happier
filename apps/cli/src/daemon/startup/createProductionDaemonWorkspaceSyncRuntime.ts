@@ -2120,11 +2120,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const projectRuntime = retirementContext && await input.resolveProjectRuntime?.(retirementContext);
       if (!projectRuntime || !retirementContext) throw compositionError('project_setup_operation_unavailable', 'Requester Project cleanup is unavailable');
       const skipCleanup = approval.actionInput.removeTargetCopy?.skipCleanup === true;
-      // An encrypted person's saved Project cleanup can't be opened here, so it doesn't run and the answer says so, unless they chose that.
-      cleanupSkipped = !skipCleanup && retained.execution.deviceRows !== undefined && workspace.projectKey !== undefined;
-      retainedCheckoutTeardown = { data: retained.execution.deviceRows ? null : await captureRetainedCheckoutTeardown({ runtime: projectRuntime,
+      retainedCheckoutTeardown = { data: await captureRetainedCheckoutTeardown({ runtime: projectRuntime,
         workspace, sourceRoot: retained.input.sourceRootPath, skipCleanup,
         signal: signal ?? retirementContext.signal }) };
+      // A cleanup that can't run here is skipped and the answer says so, unless the person chose that.
+      cleanupSkipped = !skipCleanup && retainedCheckoutTeardown.data === null && workspace.projectKey !== undefined;
     }
     const routing = { v: 1 as const, phase, accountServerId: semanticServerId,
       targetMachineId: target.machineId, targetRootPath: workspace.rootPath,

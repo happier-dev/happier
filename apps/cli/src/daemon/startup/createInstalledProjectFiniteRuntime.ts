@@ -123,6 +123,8 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       if (!installationId || !externalActionAccountId) return refuse('installed_account_unavailable');
       const requesterIdentity = selectHostRequesterExecutionIdentity({ rpcContext: ingress,
         hostHomeServerIdentityId: serverIdentityId, hostCustodianAccountId: externalActionAccountId,
+        // The person's removal was signed for the computer that runs the link; this one admitted them itself.
+        ...(ingress.machineAdmission ? { verifiedReceivingChild: ingress.machineAdmission } : {}),
         hostExecutionTarget: { machineId: registeredMachineId, installationId } });
       return { ...ports, ...nativeRuntime(async () => !ingress.signal.aborted, accountId, serverIdentityId),
         accountAuthorization: authorization, requesterIdentity, accountId, serverId: finiteServerId, machineId: registeredMachineId,
