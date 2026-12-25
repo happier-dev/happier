@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
@@ -459,6 +459,42 @@ describe('SavedSecretCreateEditor', () => {
             expect(Reflect.get(createdInput().storedContent, 'v')).not.toHaveProperty('value');
             expect(onCreated).toHaveBeenCalledWith(createdRef(), 'shared');
         }
+    });
+
+    it('says that nothing was linked when the chosen items are no longer in the vault', async () => {
+        const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const contribution = { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' };
+        replacePluginAccountAvailabilityProjection({ scope: scopeA, snapshot: {
+            availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [{
+                serverIdentityId: 'srv_fixture', machineId: 'machine-a', materializationId: 'bundled-onepassword',
+                pluginId: contribution.pluginId, version: '0.0.0', sourceClass: 'localPath', portableRelease: false,
+                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+                declaredManifest: PluginManifestV2Schema.parse({ schemaVersion: 2, id: contribution.pluginId, version: '0.0.0', displayName: '1Password',
+                    engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                    contributes: { secretSources: [{ id: contribution.localId, title: '1Password', capabilities: { list: true } }] } }),
+            }],
+        } });
+        // The Machine's answer is the boundary: the vault listed one item, and it is gone when the link is made.
+        const listVault = vi.spyOn(await import('@/sync/ops/teams/teamActionClient'), 'runTeamAction').mockResolvedValue({ kind: 'succeeded', value: {
+            secrets: [], fields: [{ account: 'team', reference: 'op://Deploy/Token/credential', vault: { id: 'v', name: 'Deploy' },
+                item: { id: 'i', title: 'Token' }, field: { id: 'f', title: 'credential', kind: 'secret' } }],
+        } } as never);
+        onTestFinished(() => { listVault.mockRestore(); });
+        const onCreated = vi.fn(async () => {});
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(<SavedSecretCreateEditor scope={scopeA} onCreatePersonal={vi.fn(async () => 'unused')}
+            onLinkVault={async () => ({ kind: 'succeeded', value: { secrets: [] } })} approvalPending={false}
+            requestApproval={vi.fn()} onCancel={vi.fn()} onCreated={onCreated} />);
+        const sourceTab = 'saved-secret-create-origin:happier.secret-source.onepassword/onepassword';
+        await vi.waitFor(() => expect(screen.findByTestId(sourceTab)).toBeTruthy());
+        await screen.pressByTestIdAsync(sourceTab);
+        screen.changeTextByTestId('saved-secret-create-vault-account', 'team');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-vault-show');
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-submit')?.props.disabled).not.toBe(true));
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+        expect(screen.getTextContent()).toContain('secretsSettings.vaultLinkFailed');
+        expect(onCreated).not.toHaveBeenCalled();
     });
 
     it('offers no link choice when no secret source is installed', async () => {

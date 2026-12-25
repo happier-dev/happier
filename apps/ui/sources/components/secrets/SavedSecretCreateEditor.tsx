@@ -11,11 +11,11 @@ import {
     SavedSecretVaultFields,
     SavedSecretVaultFieldChoice,
     SavedSecretVaultItemsField,
-    savedSecretVaultFieldName,
     useSavedSecretVaultChoice,
     savedSecretVaultRepairCopy,
     type SavedSecretVaultItemSelection,
 } from './vault/SavedSecretVaultFields';
+import { savedSecretVaultFieldName } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { useSavedSecretSources } from './vault/useSavedSecretSources';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
@@ -177,6 +177,14 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         await props.onCreated(ref, created);
     }, [props.onCreated]);
 
+    // An account and a reference belong to the source they were typed for.
+    const chooseOrigin = React.useCallback((origin: string) => {
+        setChosenOrigin(origin);
+        setLinkAccount('');
+        setLinkReference('');
+        setFailure(null);
+    }, [setFailure]);
+
     const submitPersonal = React.useCallback(async (trimmedName: string) => {
         const create = props.onCreatePersonal;
         if (!create) return;
@@ -226,6 +234,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             if (outcome.kind === 'succeeded') {
                 const first = outcome.value.secrets[0]?.secretRef;
                 if (first) { await finishCreated(first, scopeKey, 'personal'); return; }
+                // The chosen items left the vault since it was read, so nothing was linked.
+                setFailure(t('secretsSettings.vaultLinkFailed'));
             } else {
                 setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', outcome.failure, t('secretsSettings.vaultLinkFailed')), homeDomainActionFailureFromDomainFailure('secrets', outcome.failure));
             }
@@ -483,7 +493,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                     <HappierField theme={fieldTheme} label={t('secretsSettings.originTitle')}
                         hint={linkedSource ? t('secretsSettings.originLinkedDescription', { provider: linkedSource.title }) : undefined}>
                         {choice(t('secretsSettings.originTitle'), 'saved-secret-create-origin', originTabs,
-                            linkedSource ? linkedSource.key : VALUE_ORIGIN, setChosenOrigin)}
+                            linkedSource ? linkedSource.key : VALUE_ORIGIN, chooseOrigin)}
                     </HappierField>
                 ) : null}
                 {personalAvailable && sharedAvailable ? (

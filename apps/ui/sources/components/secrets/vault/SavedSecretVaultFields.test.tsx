@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 (
@@ -100,5 +101,17 @@ describe('SavedSecretVaultFields', () => {
       ?? screen.findByTestId('field:secret/app#user')?.props['aria-checked']).toBe(true);
     await screen.pressByTestIdAsync('field:secret/app#password');
     expect(onChange).toHaveBeenCalledWith('secret/app#password');
+  });
+
+  it('forgets the account typed for one source when another is chosen', async () => {
+    const other = { ...source(['machine-a']), key: 'happier.secret-source.infisical/infisical', title: 'Infisical',
+      contribution: { pluginId: 'happier.secret-source.infisical', localId: 'infisical' } };
+    const hook = await renderHook((props: Readonly<{ source: ReturnType<typeof source> }>) =>
+      useSavedSecretVaultChoice({ scope: null, source: props.source }), { initialProps: { source: source(['machine-a']) } });
+    await act(async () => hook.getCurrent().setAccount('my-team.1password.com'));
+    await act(async () => hook.getCurrent().commit());
+    expect(hook.getCurrent().current).toBe(true);
+    await hook.rerender({ source: other });
+    expect(hook.getCurrent()).toMatchObject({ account: '', current: false, target: null });
   });
 });

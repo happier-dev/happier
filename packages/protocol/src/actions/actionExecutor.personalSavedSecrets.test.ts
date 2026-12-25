@@ -4,7 +4,7 @@ import { createActionExecuteFailureError, projectActionFailureCauseV1 } from './
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
-import { createPersonalSavedSecretActionExecuteV1 } from '../account/settings/personalSavedSecretActionsV1.js';
+import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1 } from '../account/settings/personalSavedSecretActionsV1.js';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../account/settings/personalSavedSecretActionsV1.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { compileActionInputJsonSchema } from './actionInputJsonSchemaValidation.js';
@@ -181,5 +181,24 @@ describe('personal Saved Secret Action boundary', () => {
     }
     expect(getActionSpec('secrets.list').outputSchema?.safeParse({ secrets: [{ secretId: 'resource-id',
       name: 'Private token', kind: 'token', updatedAt: 1, value: 'must never be listed' }] }).success).toBe(false);
+  });
+
+  it("reads a vault's items without opening the saved secrets first", async () => {
+    const field = { account: 'team', reference: 'p/prod/DB_URL', vault: { id: 'p/prod', name: 'App / Production' },
+      item: { id: 'DB_URL', title: 'DB_URL' }, field: { id: 'value', title: 'DB_URL', kind: 'secret' } };
+    const execute = createPersonalSavedSecretActionExecuteV1({ list: async () => { throw new Error('the catalog is unavailable'); },
+      browse: async () => ({ fields: [field] }), create: async () => { throw new Error('unused'); },
+      update: async () => { throw new Error('unused'); }, delete: async () => { throw new Error('unused'); } });
+    const source = { contribution: { pluginId: 'happier.secret-source.infisical', localId: 'infisical' }, account: 'team' };
+    await expect(execute('secrets.list', { source })).resolves.toMatchObject({ secrets: [], fields: [field] });
+    await expect(execute('secrets.list', {})).rejects.toThrow('the catalog is unavailable');
+  });
+
+  it('names a linked secret once when the item is the secret itself', () => {
+    const contribution = { pluginId: 'happier.secret-source.infisical', localId: 'infisical' };
+    const field = (item: string, title: string) => ({ account: 'team', reference: 'r', vault: { id: 'v', name: 'V' },
+      item: { id: item, title: item }, field: { id: 'value', title, kind: 'secret' } });
+    expect(createSavedSecretVaultLinkDraftV1(contribution, field('DB_URL', 'DB_URL')).name).toBe('DB_URL');
+    expect(createSavedSecretVaultLinkDraftV1(contribution, field('GitHub', 'token')).name).toBe('GitHub / token');
   });
 });

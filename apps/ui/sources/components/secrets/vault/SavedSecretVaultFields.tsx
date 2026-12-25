@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveHappierChoiceControl } from '@happier-dev/plugin-ui/presentation';
+import { savedSecretVaultFieldName } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { PluginSecretSourceFailureV1Schema, type PluginSecretSourceFieldV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -99,6 +100,15 @@ export function useSavedSecretVaultChoice(
   const [account, setAccount] = React.useState('');
   const [committed, setCommitted] = React.useState<string | null>(null);
   const [chosenVaultId, setChosenVaultId] = React.useState<string | null>(null);
+  // An account belongs to one source: another source starts empty.
+  const sourceKey = input.source?.key ?? null;
+  const [chosenSourceKey, setChosenSourceKey] = React.useState(sourceKey);
+  if (chosenSourceKey !== sourceKey) {
+    setChosenSourceKey(sourceKey);
+    setAccount('');
+    setCommitted(null);
+    setChosenVaultId(null);
+  }
   const contribution = input.source?.contribution;
   const { machineId, machineChoice, needsMachine } = useSavedSecretVaultMachineChoice(input.scope, input.source?.machineIds, input.machineId);
   const query = React.useMemo(
@@ -182,13 +192,6 @@ const IDLE: SavedSecretVaultPickerState = Object.freeze({
   status: 'idle',
   fields: [],
 });
-
-/** One field's name, as a linked secret carries it: its item, then the field unless the item is the secret itself. */
-export function savedSecretVaultFieldName(field: PluginSecretSourceFieldV1): string {
-  const item = field.item.title || field.item.id;
-  const name = field.field.title || field.field.id;
-  return name === item ? item : `${item} / ${name}`;
-}
 
 function itemsIn(
   fields: readonly PluginSecretSourceFieldV1[],

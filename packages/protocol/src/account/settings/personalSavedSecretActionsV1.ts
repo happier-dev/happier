@@ -18,10 +18,16 @@ export type PersonalSavedSecretActionIdV1 = typeof PERSONAL_SAVED_SECRET_ACTION_
 const identity = () => z.string().check(z.minLength(1));
 const name = () => z.string().check(z.trim(), z.minLength(1), z.maxLength(SAVED_SECRET_NAME_MAX_LENGTH));
 const kind = () => SavedSecretSchema.shape.kind._zod.def.innerType;
+/** One field's name, as a linked secret carries it: its item, then the field unless the item is the secret itself. */
+export function savedSecretVaultFieldName(field: PluginSecretSourceFieldV1): string {
+  const item = field.item.title || field.item.id;
+  const name = field.field.title || field.field.id;
+  return name === item ? item : `${item} / ${name}`;
+}
 /** Native kinds remain metadata; only established Saved Secret kinds select scalar behavior. */
 export function createSavedSecretVaultLinkDraftV1(contribution: PluginContributionIdentityV1, field: PluginSecretSourceFieldV1) {
   const parsedKind = kind().safeParse(field.field.kind);
-  return { name: `${field.item.title || field.item.id} / ${field.field.title || field.field.id}`.trim().slice(0, SAVED_SECRET_NAME_MAX_LENGTH),
+  return { name: savedSecretVaultFieldName(field).trim().slice(0, SAVED_SECRET_NAME_MAX_LENGTH),
     kind: parsedKind.success ? parsedKind.data : 'other' as const,
     source: { kind: 'external' as const, contribution, account: field.account, reference: field.reference,
       metadata: { vault: field.vault, item: field.item, field: field.field } } };
@@ -169,7 +175,8 @@ export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecr
       case 'secrets.list': {
         const input = PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw);
         if (input.source && !port.browse) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', effectAttempted: false });
-        const listed = (await port.list(input.secretId)).filter(secret => input.secretId === undefined || secret.secretId === input.secretId);
+        // A vault read asks for the vault's items only; the person's own secrets stay closed.
+        const listed = (input.source && !input.secretId ? [] : await port.list(input.secretId)).filter(secret => input.secretId === undefined || secret.secretId === input.secretId);
         const older = listed.flatMap(secret => secret.name === null
           ? [{ secretId: secret.secretId, name: '', status: 'unreadable' as const }] : []);
         return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse({ secrets: listed.flatMap(secret => {
