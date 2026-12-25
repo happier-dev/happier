@@ -46,6 +46,7 @@ it('warms the Session runner and loads its attach owner without loading the turn
       HAPPIER_SERVER_URL: 'https://runner.test.invalid', TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
     expect(stdout).toContain('hold: turnLifecycleLoaded=false\n');
     expect(stdout).toContain('attach: turnLifecycleLoaded=false\n');
-    expect(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1]).toBe('[]');
+    // The Session needs the Agents package at its start, so the waiting host has it ready; prices it doesn't.
+    expect(JSON.parse(stdout.match(/^hold: deferredLoaded=(.+)$/m)?.[1] ?? 'null')).toEqual(['Agents barrel', 'built-in skill content']);
   });
 }, 120_000);

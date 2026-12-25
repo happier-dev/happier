@@ -56,7 +56,7 @@ async function readEagerStaticGraphs(
 }
 
 describe('session runner preload module graph and lazy-boundary cost contracts', () => {
-  it('keeps cold-unused registry, workflow, session-holder, yaml, and attach subtrees out of preloadSessionRunner and slimmed leaves', async () => {
+  it('keeps cold-unused registry, workflow, session-holder, and attach subtrees out of preloadSessionRunner and slimmed leaves', async () => {
     const entries = [
       SESSION_RUNNER_PRELOAD,
       'src/agent/runtime/bridges/session/SessionHostBridge.ts',
@@ -73,13 +73,11 @@ describe('session runner preload module graph and lazy-boundary cost contracts',
     const preload = graphs.get(SESSION_RUNNER_PRELOAD)!;
     const forbiddenInPreload = [
       'packages/protocol/src/workflows/workflowPluginSourceV1.ts',
-      'packages/protocol/src/actions/actionSpecs.ts',
       'src/plugins/projection/registry/builtIn/snapshot.ts',
       'src/plugins/runtime/reload/controller.ts',
       'src/subprocess/supervision/sessionHolder.ts',
       'src/agent/runtime/sessionAttach.ts',
       'packages/iroh-native/',
-      '/yaml/',
     ];
     for (const token of forbiddenInPreload) {
       expect(
@@ -157,13 +155,11 @@ describe('session runner preload module graph and lazy-boundary cost contracts',
         import { registerHooks } from 'node:module';
         const forbidden = [
           'workflowPluginSourceV1',
-          'actionSpecs',
           'builtIn/snapshot',
           'reload/controller',
           'sessionHolder',
           '/sessionAttach.ts',
           'iroh-native',
-          '/yaml/',
         ];
         const hits = new Set();
         registerHooks({

@@ -139,7 +139,7 @@ it('reads Project rows for attribution 10 times without an Account mode HTTP rea
     expect({ currentness: after.currentness - before.currentness, mode: after.mode - before.mode }).toEqual({ currentness: 0, mode: 0 });
 });
 
-it('publishes catalog reads with held identity while source preparation retains fresh authority', async () => {
+it('publishes catalog reads with held identity and without an Account mode HTTP read', async () => {
     const fixture = await heldObservationFixture();
     close = fixture.close;
     const { base, credentials } = fixture;
@@ -161,7 +161,7 @@ it('publishes catalog reads with held identity while source preparation retains 
                 await expect(read()).resolves.toMatchObject({ status: 'ready' });
                 counts[catalog] = fixture.modeReads().currentness - before;
             }
-            expect(counts).toEqual({ acp: 0, mcp: 1, notifications: 3, providers: 0, profiles: 1 });
+            expect(counts).toEqual({ acp: 0, mcp: 0, notifications: 0, providers: 0, profiles: 0 });
         });
     } finally {
         resetActiveAccountSettingsSnapshotForTests();
