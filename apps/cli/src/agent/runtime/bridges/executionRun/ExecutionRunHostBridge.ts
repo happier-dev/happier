@@ -1150,6 +1150,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  private createRunFailureProjector(runId: string, session: Parameters<typeof createRuntimeFailureTranscriptProjector>[0]['session']) {
+    const agentId = this.runs.get(runId)?.backendId;
+    return createRuntimeFailureTranscriptProjector({ session, provider: this.parentProvider,
+      providerName: agentId ? resolveAgentDisplayTitle(agentId) ?? '' : '' });
+  }
+
+  /** A message the Agent refused while it works says why in the Run's conversation. Without a working turn the Run itself ends with the reason. */
+  private async commitRunInputRefusal(runId: string, controller: ExecutionRunBackendController,
+    outcome: Parameters<NonNullable<Parameters<typeof createExecutionRunPendingInputConsumer>[0]['onInputRefused']>>[0]): Promise<void> {
+    if (outcome.reason !== 'provider_rejected_before_acceptance' || !controller.currentInputTurn) return;
+    const session = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
+    if (!session) return;
+    await this.createRunFailureProjector(runId, session)({ kind: 'input-rejected', sessionId: session.sessionId,
+      emittedAtMs: this.getNowMs(), inputIds: [outcome.localId], diagnostic: outcome.diagnostic, retryable: false });
+  }
+
   /** A failed turn says why in the Run's own conversation, unless its profile already did, and settles whoever waits. */
   private async commitRunFailure(runId: string, controller: ExecutionRunBackendController,
     failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }>, rawText: string, reasonPublished: boolean): Promise<void> {
@@ -1159,11 +1175,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await commitRuntimeTurnFailureMarker({ session, provider: this.parentProvider, event: failure });
       return;
     }
-    const agentId = this.runs.get(runId)?.backendId;
     const issue = controller.lastInputTurn?.turnId === failure.turnId
       ? controller.lastInputTurn.error?.runtimeIssueV1 : undefined;
-    const project = createRuntimeFailureTranscriptProjector({ session, provider: this.parentProvider,
-      providerName: agentId ? resolveAgentDisplayTitle(agentId) ?? '' : '' });
+    const project = this.createRunFailureProjector(runId, session);
     const event = { ...failure, sessionId: session.sessionId };
     // Some Agents end their answer with the reason itself, such as a usage limit. The writer doesn't repeat it.
     const reason = failure.diagnostic.message?.trim();
@@ -1369,7 +1383,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }),
       isCurrent,
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
-      onInputRefused: (localId, code) => this.endWaitsForRefusedInput(runId, localId, code),
+      onInputRefused: (outcome) => {
+        this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code);
+        void this.commitRunInputRefusal(runId, controller, outcome).catch(() => {
+          logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId });
+        });
+      },
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
         if (bounded) return;
@@ -4616,7 +4635,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
-      onInputRefused: (refusedLocalId, code) => this.endWaitsForRefusedInput(runId, refusedLocalId, code),
+      onInputRefused: (outcome) => this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code),
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async input => {

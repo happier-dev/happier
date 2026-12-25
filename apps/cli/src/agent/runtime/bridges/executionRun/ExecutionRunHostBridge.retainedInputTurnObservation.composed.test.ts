@@ -1693,6 +1693,70 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
+    it('writes why the Agent refused a message sent into its working turn, once, and the Run goes on', async () => {
+        let binding!: ExecutionRunPendingInputBinding;
+        let row: ExecutionRunAdmittedPendingInputV1 | undefined;
+        let wake: (() => void) | undefined;
+        // What the Home recorded for each message.
+        const settled = new Map<string, 'accepted' | 'not_accepted'>();
+        const queue = (localId: string, pendingProviderAction: 'send' | 'steer') => {
+            row = { role: 'user', content: { type: 'text', text: 'Look at this' }, localId,
+                authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction };
+            binding.wake();
+            wake?.();
+        };
+        const { manager, internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false, {
+                bindExecutionRunPendingInput: bound => {
+                    binding = bound;
+                    return {
+                        getMetadataSnapshot: () => createTestMetadata(),
+                        waitForMetadataUpdate: async () => await new Promise<boolean>(resolve => { wake = () => resolve(true); }),
+                        shouldAttemptPendingMaterialization: () => row !== undefined,
+                        reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+                        materializeNextPendingMessageSafely: async () => {
+                            if (!row) return { type: 'no_pending' };
+                            const input = row;
+                            row = undefined;
+                            binding.consume(input);
+                            return { type: 'materialized', localId: input.localId!, seq: null, content: null };
+                        },
+                        observeProviderInputSettlement: async outcome => {
+                            settled.set(outcome.localId, outcome.kind === 'rejected_before_effect' ? 'not_accepted' : 'accepted');
+                            return true;
+                        },
+                        readHomeConnection: () => 1,
+                        waitForHomeConnection: async () => {},
+                        readDurableProviderInputAcceptanceV1: async localId => settled.get(localId) ?? 'unknown',
+                        dispose: () => undefined,
+                    };
+                },
+            },
+        );
+        const refused = vi.fn(async () => ({ status: 'rejected' as const, retryable: false, diagnostic: {
+            code: 'provider_error', severity: 'error' as const, message: 'The message was refused.',
+            details: { failureCause: { phase: 'turn', failureReason: 'unknown',
+                providerErrorMessage: 'This image format is not supported.' } } } }));
+        const taken = vi.fn(async () => ({ status: 'admitted' as const }));
+        Object.assign(internals.controllers.get('run-1')!.backend, { deliverInput: taken, steerInput: refused });
+        try {
+            queue('first-input', 'send');
+            await vi.waitFor(() => expect(taken).toHaveBeenCalledOnce());
+            settled.set('first-input', 'accepted');
+            await acceptInput('first-input', 'working-turn');
+            queue('added-input', 'steer');
+            await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(transcriptPublications).toMatchObject([
+                { localId: 'added-input:runtime_issue', body: { type: 'message', sidechainId: 'sidechain-1',
+                    message: expect.stringContaining('This image format is not supported.') } },
+            ]));
+            expect(manager.get('run-1')?.status).toBe('running');
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'native-session', sequence: 2, emittedAtMs: 2, turnId: 'working-turn' });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(JSON.stringify(transcriptPublications).split('This image format is not supported.')).toHaveLength(2);
+        } finally { await attachment.release(); }
+    });
+
     it('names a refused tool once in the conversation, in words', async () => {
         const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun();
         try {

@@ -73,8 +73,8 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     readPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
     /** A message its sender may not give this Run. It is refused alone; the Run goes on. */
     refuseInput?: (input: ExecutionRunAdmittedPendingInputV1) => SessionProviderInputRejectedBeforeEffectReason | null;
-    /** A message was refused for good, with the code its queue row shows. */
-    onInputRefused?: (localId: string, code: string) => void;
+    /** A message was refused for good; its queue row shows the diagnostic's code. */
+    onInputRefused?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => void;
     delivery: ExecutionRunPendingInputDelivery;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
@@ -182,7 +182,7 @@ export function createExecutionRunPendingInputConsumer(
         try {
             if (outcome) {
                 await port.observeProviderInputSettlement(outcome);
-                if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) options.onInputRefused?.(localId, outcome.diagnostic.code);
+                if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) options.onInputRefused?.(outcome);
             }
             // The durable reader — not the settlement promise or transcript presence —
             // proves the native-accepted user anchor. An unavailable or unclassified row stays `unknown` so no
