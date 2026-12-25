@@ -4651,6 +4651,47 @@ describe('workspace sync target bootstrap authority', () => {
     }
   });
 
+  it('keeps the folder of a link that is still being created when the rows are read again meanwhile', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-staged-link-'));
+    const [alphaRoot, betaRoot] = ['alpha', 'beta'].map(name => join(fixture, name)) as [string, string];
+    await mkdir(alphaRoot, { recursive: true });
+    // A new link stays switched off in the rows until its first copy is done.
+    const base = snapshot(alphaRoot, betaRoot, { relationshipEnabled: false });
+    const staged = { ...base, relationships: [{ ...base.relationships[0]!, contentPolicy: gitContentPolicy }] };
+    let copying = false;
+    let finishCopy!: () => void;
+    const copied = new Promise<void>(resolve => { finishCopy = resolve; });
+    const harness = createAuthorityHarness({
+      getProjectSnapshot: () => staged,
+      materializeRemoteSeed: async () => {
+        copying = true;
+        await copied;
+        await mkdir(betaRoot, { recursive: true });
+        return { receipt: { v: 1, previousTargetName: null, originalTargetIdentity: null, promotedTargetIdentity: null },
+          bindPromotedTarget: async () => undefined, commit: async () => undefined, abort: async () => undefined };
+      },
+    });
+    let prepare: Promise<unknown> | undefined;
+    try {
+      prepare = harness.authority.prepareBootstrapHere(prepareRequest({ policyDigest: gitContentPolicy.policyDigest,
+        transientRelationship: { ...prepareRequest().transientRelationship, contentPolicy: gitContentPolicy } }));
+      await Promise.race([prepare, vi.waitFor(() => expect(copying).toBe(true))]);
+      const pass = harness.authority.reconcileRetainedBootstraps();
+      finishCopy();
+      await prepare;
+      await pass;
+      const probe = await harness.rootOwnershipManager.tryAcquire({ ownerId: 'staged-link-probe', canonicalRoot: betaRoot, operation: 'handoff' });
+      if (!('kind' in probe)) await probe.release();
+      expect(probe).toMatchObject({ kind: 'overlap' });
+    } finally {
+      finishCopy();
+      await prepare?.catch(() => undefined);
+      await harness.authority.releaseAllRetainedBootstraps().catch(() => undefined);
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('rebinds repeated handoffs to one retained relationship endpoint authority', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-rebind-'));
     const alphaRoot = join(fixture, 'alpha');
