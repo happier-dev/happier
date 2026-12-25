@@ -5,6 +5,7 @@ import { resolveWorkflowCombinedRunPlacementV1 } from '@happier-dev/protocol/act
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
@@ -74,7 +75,7 @@ function createBackupReceiverSetupFixture(overrides?: Readonly<{
     },
   };
   const envelope = overrides?.nonBackupRootAction
-    ? { v: 1 as const, requestId: 'setup-root', target: rootTarget, input: applyInput }
+    ? { v: 1 as const, requestId: 'setup-root', target: rootTarget, input: projectNativeJsonValueForTransport(applyInput) }
     : { v: 1 as const, requestId: 'backup-configure', target: rootTarget, input: rootInput };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
     v: 1,
@@ -181,7 +182,7 @@ describe('backup receiver Setup Apply forwarding', () => {
       role: BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.role,
       inputDigest: computeActionInputApprovalDigestV1(BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action, fixture.applyInput),
       environmentId: 'environment',
-      input: fixture.applyInput,
+      input: projectNativeJsonValueForTransport(fixture.applyInput),
     };
     const result = await invokeHostAdmittedSignedReviewedChildV1({
       context: fixture.context,
@@ -242,7 +243,7 @@ describe('backup receiver Setup Apply forwarding', () => {
           actionId: BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action,
           role,
           inputDigest: computeActionInputApprovalDigestV1(BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action, reviewedInput),
-          input: reviewedInput,
+          input: projectNativeJsonValueForTransport(reviewedInput),
         },
         execute: (_value, admitted) => dispatch({ input: fixture.applyInput, context: admitted }),
       });

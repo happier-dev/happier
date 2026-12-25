@@ -207,9 +207,10 @@ describe('Machine setup current-copy plan entry', () => {
       contentEncryptionMode: 'plain' as const, setup }, { kind: 'direct' as const, setup: {} }];
     const sourceFacts = { 'account:preset': { firstPresence: { [key]: 'absent' as const } } };
     const exclusions = [{ ref, reason: 'not_selected' as const }];
-    await fixture.client.updateMachineMetadata(metadata => ({ ...metadata,
-      setup: { version: 1 as const, revision: 2, sources, exclusions, sourceFacts },
-    }));
+    await fixture.client.updateMachineMetadata(metadata => {
+      if (!metadata) throw new Error('Expected installed Machine metadata');
+      return { ...metadata, setup: { version: 1, revision: 2, sources, exclusions, sourceFacts } };
+    });
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const opaqueSources = projectManagedOpaqueSetupSourcesV1(sources);
     // The admitted local copy survives loss of its preset authority.

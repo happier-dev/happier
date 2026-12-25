@@ -9,6 +9,7 @@ import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machi
 import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, MANAGED_POLICY_PROOF_HEADER,
     decodeManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -110,7 +111,7 @@ const machine = ManagedMachineFullV1Schema.parse({ id: 'managed-target', homeId,
 const own = { guest: 'a' };
 
 /** A fixture guest answering the holder bootstrap's commands (platform probe; holder files already present). */
-function guestExec(input: unknown) {
+function guestExec(input: unknown): MachineProvisionerNativeExecResultV1 {
     const { argv, inputBase64 } = input as { argv?: string[]; inputBase64?: string };
     const command = inputBase64 ? Buffer.from(inputBase64, 'base64').toString() : String(argv?.at(-1) ?? '');
     const stdout = command.includes('uname -s') ? 'Linux\naarch64\n/home/u\n'
@@ -500,6 +501,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             }) : await admitRequesterAccountActionContext({ ...base, credentials });
             if (!requester) throw new Error('Expected admitted starter custody');
             onTestFinished(() => requester.dispose());
+            const requesterAuthorization = requester.authorization;
             const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
                 waitForActionOperationCompletion: operations.runner.waitForCompletion,
                 ...(detaches ? { guestCliFetch: (async (url, init) => {
@@ -530,7 +532,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 submittedContent = undefined;
                 return executor.execute('machines.managed.acquire', acquisition, {
                 surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
-                runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requester.authorization,
+                runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requesterAuthorization,
                 ...(detaches ? { sessionCreationDefaults: parentInvocation.sessionCreationDefaults } : {}),
                 signal: new AbortController().signal,
                 externalActionTarget: source.binding.target, originalActionEnvelope,
