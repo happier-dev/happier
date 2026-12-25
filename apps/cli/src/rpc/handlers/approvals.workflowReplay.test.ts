@@ -114,7 +114,7 @@ let workflowStorage: ReturnType<typeof createWorkflowRunStorageTestkit>;
 function tokenSummary(tokenId: string): AccountApiTokenSummaryV1 {
   return {
     tokenId,
-    label: 'Workflow token',
+    label: { content: { t: 'plain', v: 'Workflow token' }, recipientEnvelope: null },
     displayPrefix: 'hap_v1_22222222',
     createdAt: '2026-09-01T00:00:00.000Z',
     lastUsedAt: null,

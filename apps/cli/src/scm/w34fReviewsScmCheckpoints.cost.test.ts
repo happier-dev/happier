@@ -114,7 +114,7 @@ describe('W34-F Reviews, SCM Comparisons & Checkpoint Refs Pass 4 CLI Cost Contr
             binary: false,
             lockfile: false,
             generated: false,
-            occurrences: [{ id: `occ-${i}`, layer: 'pending', before: { startLine: 1, lineCount: 4 }, after: { startLine: 1, lineCount: 5 } }],
+            occurrences: [{ id: `occ-${i}`, alias: `occ-${i}`, path: `src/module-${i}.ts`, position: 0, layer: 'unstaged', before: { startLine: 1, lineCount: 4 }, after: { startLine: 1, lineCount: 5 } }],
             evidence: { state: 'available', unifiedDiff: buildMultiHunkDiff(`src/module-${i}.ts`, 4) },
         }));
 

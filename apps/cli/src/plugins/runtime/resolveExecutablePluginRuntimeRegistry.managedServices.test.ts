@@ -257,7 +257,7 @@ describe('resolveExecutablePluginRuntimeRegistry managed-services production own
                     // registry, custody, admission and OS dispatch remain real.
                     lifecycle: {
                         inspect: async () => ({ phase: 'running', readiness: 'not_reported', endpoint: null }),
-                        stop: async () => ({ status: stoppable ? 'stopped' : 'unsupported' }),
+                        stop: async () => stoppable ? { status: 'stopped' } : { kind: 'unsupported', code: 'native_stop_unsupported' },
                     },
                 },
                 startupTimeoutMs: 1_000,

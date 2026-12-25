@@ -949,7 +949,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         const failure = await supervisor.supervise({
             id: 'project-no-launch', startupTimeoutMs: 30_000,
             watchdog: { intervalMs: 5_000, missedIntervals: 2 },
-            mode: { kind: 'managedSpawn', endpointNone: true },
+            mode: { kind: 'managedSpawn', endpointNone: true as const },
         }).catch((error: unknown) => error);
         expect(projectActionFailureCauseV1(failure)).toMatchObject({
             errorCode: 'plugin_managed_service_unavailable', nativeErrorReason: 'project_launch_authorization_unavailable',

@@ -1814,7 +1814,7 @@ describe('daemon Account Action Session caller context', () => {
       const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
         rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
         getCurrentSessionBackendTarget: () => metadata.backendTarget,
-        getCurrentAppliedChildSelection: async options => {
+        getCurrentAppliedChildSelection: async (options?: Readonly<{ signal?: AbortSignal; waitForReady?: boolean }>) => {
           waits.push(options?.signal);
           return options?.waitForReady ? { status: 'applied', backendTarget: metadata.backendTarget,
             modelId: 'applied-model', connectedServices: null } : { status: 'unavailable' };

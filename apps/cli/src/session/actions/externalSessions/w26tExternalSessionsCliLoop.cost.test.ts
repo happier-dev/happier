@@ -156,7 +156,7 @@ describe('W26-T External Sessions CLI/Daemon loop cost contracts', () => {
     it('observationProjection.resolveQualifiedCurrentLink indexes by remoteSessionId (O(1) instead of scanning all N sessions)', async () => {
         const reconciler = createExternalSessionObservationReconciler({
             acquireObserver: async () => ({ dispose: async () => {} }),
-            reconcileResource: async () => ({ purpose: 'status_facts', outcomes: [] }),
+            reconcileResource: async () => ({ purpose: 'observation_evidence', outcomes: [] }),
         });
         const projection = createExternalSessionObservationProjection({
             reconciler,

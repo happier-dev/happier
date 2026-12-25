@@ -148,7 +148,7 @@ describe('workflowFamily addressed repository definitions', () => {
     const runStorage: CliWorkflowRunStorage = {
       workflowRunServerHttpBaseUrl: 'https://home.example',
       createWorkflowRunStorage: () => ({} as never),
-      workflowRunStorage: null,
+      workflowRunStorage: { execute: unused('workflowRunStorage') },
     };
 
     const family = createCliWorkflowFamily(

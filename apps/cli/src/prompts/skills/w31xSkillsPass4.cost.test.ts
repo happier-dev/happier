@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 const fsStats = vi.hoisted(() => ({
@@ -118,7 +119,7 @@ describe('W31-X CLI Skills library & store cost contracts', () => {
     fsStats.realpathCalls.length = 0;
     const skills = await readPluginSkills(undefined, undefined, {
       skills: declarations as never,
-      occurrenceIdsByPluginId: { 'plugin-alpha': 'occ-1' },
+      occurrenceIdsByPluginId: { 'plugin-alpha': createPluginRuntimeOccurrenceId('plugin-alpha') },
     });
 
     expect(skills).toHaveLength(skillCount);
@@ -135,7 +136,7 @@ describe('W31-X CLI Skills library & store cost contracts', () => {
         identity: { pluginId: 'plugin-alpha', localId: 'escaped' },
         definition: { id: 'escaped', directory: 'skills/escaped-link' },
       }] as never,
-      occurrenceIdsByPluginId: { 'plugin-alpha': 'occ-1' },
+      occurrenceIdsByPluginId: { 'plugin-alpha': createPluginRuntimeOccurrenceId('plugin-alpha') },
     })).rejects.toThrow(/escapes its package/i);
   });
 

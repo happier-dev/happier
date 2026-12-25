@@ -308,7 +308,7 @@ describe('W30-A CLI Conversation Admission, Watcher Broker & Webhook Delivery Co
           transport: {
             renew: async () => ({ kind: 'renewed', revision: 2, expiresAtMs: Date.now() + 60_000 }),
             complete: async () => ({ kind: 'settled', state: 'succeeded' }),
-            fail: async () => ({ kind: 'settled', state: 'deadLettered' }),
+            fail: async () => ({ kind: 'settled', state: 'dead_letter' }),
           },
           execute: async (_actionId, input, options) => {
             await options?.beforeHandlerInvocation();

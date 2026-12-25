@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { Client } from '@/mcp/sdk/client';
 import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import type { Sep3415CheckpointStore, Sep3415ClientTransport } from '@/mcp/events/sep3415EventObserver';
@@ -215,7 +216,7 @@ it.each(['poll', 'push'] as const)('offers an MCP event the Workflow could not a
         sourceContractVersion: 1, observationTransport: { kind: delivery === 'poll' ? 'checkpointedPull' : 'socket', watcherMaterializationRef: caller },
         payloadSchema: declaration.payloadSchema,
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
-            definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig,
+            definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig: StrictJsonValueSchema.parse(sourceConfig),
                 displayLabel: 'MCP Issue', filter: null, maximumObservationAgeMs: null } }) };
     let admitCalls = 0;
     let transientUnavailable = true;

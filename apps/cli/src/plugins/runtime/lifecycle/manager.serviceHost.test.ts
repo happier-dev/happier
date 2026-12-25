@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { ResolvedActivationTarget } from '@/plugins/projection/registry/types';
+import { deriveActivationTargetRegistrationRights, type ActivationTarget } from './activation/targets';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +19,11 @@ import { createProductionPluginInvocationServiceOwners } from '../invocation/ser
 import { createBackgroundServiceProcessServiceClient, createBackgroundServiceProcessServiceHost, type BackgroundServiceProcessBridgeMessage } from './contributions/backgroundServiceProcessBridge';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import type { PluginRuntimeOccurrenceId } from '../runtimeSlots';
+
+function withActivationRights(declaration: ResolvedActivationTarget): ActivationTarget {
+    return { ...declaration, registrationRights: deriveActivationTargetRegistrationRights(declaration),
+        inactiveRoleBackgroundServiceIds: new Set() };
+}
 
 describe('admitted background service host activation', () => {
     it('executes a consumed external-session reader with child-local Exec and daemon-admitted operation roots', async () => {
@@ -79,12 +86,12 @@ describe('admitted background service host activation', () => {
                 custody: { kind: 'development', registeredRootId: root }, resolvedRoot: root, observedRevision: 1,
             });
             const admitted = projectAdmittedBackgroundServicePlugin({
-                target: {
+                target: withActivationRights({
                     provenance: 'external', source: { kind: 'path' }, pluginId,
                     manifestPath: join(root, 'plugin.json'), daemonEntryPath: entryPath,
                     sourceSpec: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link' },
                     manifest: parsed.manifest,
-                },
+                }),
                 occurrenceId, sourceCustody: resolvePluginSourceCustody(sourceAuthority),
                 source: { kind: 'file_backed', sourceAuthority, entryPath },
             });
@@ -206,12 +213,12 @@ describe('admitted background service host activation', () => {
                 custody: { kind: 'development', registeredRootId: root }, resolvedRoot: root, observedRevision: 1,
             });
             const admitted = projectAdmittedBackgroundServicePlugin({
-                target: {
+                target: withActivationRights({
                     provenance: 'external', source: { kind: 'path' }, pluginId,
                     manifestPath: join(root, 'plugin.json'), daemonEntryPath: entryPath,
                     sourceSpec: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link' },
                     manifest: parsed.manifest,
-                },
+                }),
                 occurrenceId: 'daemon-admitted-occurrence' as PluginRuntimeOccurrenceId,
                 sourceCustody: resolvePluginSourceCustody(sourceAuthority),
                 source: { kind: 'file_backed', sourceAuthority, entryPath },

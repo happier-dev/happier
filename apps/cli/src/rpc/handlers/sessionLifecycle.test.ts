@@ -232,7 +232,8 @@ describe('session lifecycle RPC handlers', () => {
             const { handlers, rpcHandlerManager } = createRpcHarness();
             registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager, handoffTargetResume: { prepareJobStore, machineId: 'target' },
                 spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
-                    awaitAgentSessionOpen: async () => ({ status: 'opened' }),
+                    awaitAgentSessionOpen: async () => ({ status: 'opened',
+                        request: { kind: 'resume', sessionId: 'session', cwd: '/target', providerSessionId: 'native-original' } }),
                     stopSession: async () => true,
                     spawnSession: async options => {
                     // Only this prepared handoff may take the Session out of its sandbox; a caller can't claim one.

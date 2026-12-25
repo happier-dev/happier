@@ -13,7 +13,8 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
 import { createContributionRegistrationHost } from '../../api/registrationRightsHost';
 import { createProductionPluginInvocationServiceOwners } from '../../invocation/services/production';
-import type { ActivationTarget } from '../activation/targets';
+import { deriveActivationTargetRegistrationRights, type ActivationTarget } from '../activation/targets';
+import type { ResolvedActivationTarget } from '@/plugins/projection/registry/types';
 import { getPluginHookDefinitionV1 } from '@happier-dev/protocol';
 import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 import { createDevelopmentPluginSourceCustody } from './runtimeIdentity.testkit';
@@ -44,7 +45,7 @@ function target(params: Readonly<{
         enforceEngineCompatibility: false,
     });
     if (!ingested.ok) throw new Error(JSON.stringify(ingested.diagnostics));
-    return {
+    const declaration: ResolvedActivationTarget = {
         provenance: 'external',
         source: { kind: 'path' },
         pluginId: HOOK_FIXTURE_MANIFEST.id,
@@ -61,6 +62,8 @@ function target(params: Readonly<{
         },
         manifest: ingested.manifest,
     };
+    return { ...declaration, registrationRights: deriveActivationTargetRegistrationRights(declaration),
+        inactiveRoleBackgroundServiceIds: new Set() };
 }
 
 describe('target hook handler registry', () => {

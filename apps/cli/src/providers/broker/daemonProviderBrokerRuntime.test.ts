@@ -2085,7 +2085,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
   const brokerResource: TeamCredentialResourceSummaryV1 = {
     id: 'resource-1', teamId: 'team-1', custodianAccountId: 'custodian-account',
     sourceOwnerDisplayName: null,
-    displayName: 'Shared Codex', enabled: true, revision: 7,
+    displayName: { content: { t: 'plain', v: 'Shared Codex' }, recipientEnvelope: null }, enabled: true, revision: 7,
     deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
     source,
     sourcePresentation: { kind: 'connected_service', service: source.target.account.service },

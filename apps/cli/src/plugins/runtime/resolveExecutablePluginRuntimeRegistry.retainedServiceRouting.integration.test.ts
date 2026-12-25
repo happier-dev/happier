@@ -12,6 +12,7 @@ import {
     type PluginSourceCustodyV1,
 } from '@happier-dev/protocol';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { isActivatedExecutionRunFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type {
     ManagedDependenciesService,
     ManagedServiceHandle,
@@ -1333,6 +1334,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 RunnerDaemonPluginServiceOperationV1[] = [];
             pluginServicesHost = createRunnerDaemonPluginServicesHost({
                 async createInvocation(input) {
+                    if (isActivatedExecutionRunFactoryBinding(input.retainedAgent)) throw new Error('Expected the retained Session runner');
                     const retained = await createRetainedInvocation({
                         binding: input.retainedAgent,
                         sessionId: input.sessionId,

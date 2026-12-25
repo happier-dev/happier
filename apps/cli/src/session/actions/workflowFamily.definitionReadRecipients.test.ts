@@ -207,7 +207,7 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     const runStorage: CliWorkflowRunStorage = {
       workflowRunServerHttpBaseUrl: 'https://home.example',
       createWorkflowRunStorage: () => ({} as never),
-      workflowRunStorage: null,
+      workflowRunStorage: { execute: unused('workflowRunStorage') },
     };
 
     const family = createCliWorkflowFamily(

@@ -34,7 +34,8 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
-import type { ActivationTarget } from '../activation/targets';
+import { deriveActivationTargetRegistrationRights, type ActivationTarget } from '../activation/targets';
+import type { ResolvedActivationTarget } from '@/plugins/projection/registry/types';
 import type { ContributionRuntimeRegistration } from '../../api/registrationRightsHost';
 import {
     createContributionRegistrationHost,
@@ -518,14 +519,7 @@ describe('contribution-owned External Sessions managed endpoint', () => {
                     value: { externalSessions: {
                         ...externalSessionsContribution,
                         resolveManagedEndpointService: () => HOST_MINTED_SPAWN_SPEC,
-                        localHistory: {
-                            storage: 'database',
-                            async remove({ remoteSessionId, managedEndpointDelete }) {
-                                if (!managedEndpointDelete) throw new Error('Missing admitted Session deletion');
-                                const response = await managedEndpointDelete({ pathAndQuery: `/session/${remoteSessionId}` });
-                                return { ok: true, value: { removed: response.ok } };
-                            },
-                        },
+                        localHistory,
                     } },
                 } satisfies ContributionRuntimeRegistration,
             }],
@@ -2064,13 +2058,15 @@ describe('target Agent runtime registry', () => {
                 manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
             });
             if (!ingested.ok) throw new Error(ingested.diagnostics.map(({ message }) => message).join('\n'));
-            const publishedTarget: ActivationTarget = {
+            const publishedDeclaration: ResolvedActivationTarget = {
                 provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
                 manifestPath: join(packageRoot, '.happier-plugin', 'plugin.json'),
                 daemonEntryPath: packageName, devDaemonEntryPath: null,
                 sourceSpec: { kind: 'bundled', locator: packageName, trustPolicy: 'local_trusted', installPolicy: 'link' },
                 manifest: ingested.manifest,
             };
+            const publishedTarget: ActivationTarget = { ...publishedDeclaration,
+                registrationRights: deriveActivationTargetRegistrationRights(publishedDeclaration), inactiveRoleBackgroundServiceIds: new Set() };
             await mkdir(join(packageRoot, '.happier-plugin', 'agent'), { recursive: true });
             await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: packageName, version: '1.0.0', type: 'module' }));
             await writeFile(publishedTarget.manifestPath, JSON.stringify(rawManifest));
@@ -2675,6 +2671,7 @@ describe('target Agent runtime registry', () => {
         const descriptor = sessions.resolveCloudSourceDescriptor?.({
             kind: 'environment', selection: { savedEnvironmentId: 'project' },
         });
+        if (!descriptor) throw new Error('Expected the selected cloud source');
         expect(descriptor).toEqual({ v: 1, agentId, agent: { source: 'cloud' } });
         const services = createUnavailablePluginServices();
         const fixture = createAcpSessionRuntimeContextFixture({ agent: agent.richDefinition.definition,

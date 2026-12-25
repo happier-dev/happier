@@ -39,7 +39,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import type { QualifiedExternalSessionHookListener } from '@/plugins/runtime/hooks/session/qualifiedExternalSessionHookTransport';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
@@ -370,7 +370,7 @@ function createFixture(input: Readonly<{
     const selectedVariant = input.installationVariant ?? variant;
     const resolveInstallation = vi.fn(async (
         _request: AgentExternalSessionHookResolveInstallationRequest,
-        _context?: RpcActionExecutorContext,
+        _context: PluginInvocationContext,
     ): Promise<AgentExternalSessionHookResolveInstallationResult> => ({
         ok: true,
         value: {

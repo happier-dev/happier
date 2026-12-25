@@ -244,7 +244,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     if (phase === 'source capture') coldSnapshot();
     vi.mocked(axios.get).mockClear();
     const upstream = vi.fn(async () => ({
-      status: 200, headers: {}, read: async () => null, cancel: () => undefined,
+      status: 200, headers: {}, contentLength: null, read: async () => null, cancel: () => undefined,
     }));
     const transport = createProviderConnectionHttpTransport({ openHttp: upstream });
     const brokerRegistry = { ...registry, providersByContributionKey: new Map([

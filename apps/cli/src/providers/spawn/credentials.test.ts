@@ -79,7 +79,7 @@ describe('provider spawn credential resolution', () => {
       connectionId: 'pc_gateway', machineId: 'machine-a',
     })).toMatchObject({ ok: true, credential: { kind: 'apiKey', value: 'shared-provider-value' } });
     // What the vault answered reaches the person who starts it.
-    const failureCause = { phase: 'secrets.vault_read', errorClass: 'Error', errorCode: 'vault_unreachable', httpStatus: null };
+    const failureCause = { phase: 'secrets.vault_read', errorClass: 'Error' as const, errorCode: 'vault_unreachable', httpStatus: null };
     expect(resolveProviderCredentialPlaintext({
       reference: { kind: 'apiKey', secretId: sharedSecretRef, secretRecordFingerprint: inspected.fingerprint },
       accountSettings: {}, settingsSecretsReadKeys: [], connectionId: 'pc_gateway', machineId: 'machine-a',

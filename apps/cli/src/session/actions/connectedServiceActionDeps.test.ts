@@ -301,7 +301,7 @@ describe('native connected-service Action adapter', () => {
       let current = true;
       const request = axios.request;
       // The HTTP carrier delivers a valid ACK, then the calling intent ends before its consumer resumes.
-      vi.spyOn(axios, 'request').mockImplementation(async <T = unknown, R = AxiosResponse<T>, D = unknown>(config: AxiosRequestConfig<D>): Promise<R> => {
+      vi.spyOn(axios, 'request').mockImplementation(async <T = unknown, R = AxiosResponse<T>, D = unknown>(config: AxiosRequestConfig<D>) => {
         const response = await request<T, R, D>(config);
         if (disposition === 'acknowledged-then-cancelled' && String(config.url).endsWith(promotePath)) controller.abort();
         if (disposition === 'acknowledged-then-retired' && String(config.url).endsWith(promotePath)) current = false;

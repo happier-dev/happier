@@ -161,7 +161,7 @@ describe('CLI managed Machine reference Pool labels', () => {
 
   it('lets the real reference census display only an opened Pool name', async () => {
     const raw = MachinePoolListOutputV1Schema.parse({ pools: [pool] });
-    const census = async (readPools: () => Promise<ReturnType<typeof openCliMachineReferencePoolList>>) =>
+    const census = async (readPools: () => ReturnType<typeof openCliMachineReferencePoolList>) =>
       await readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine-1' }, {
         artifacts: { list: async () => ({ coverage: 'complete' as const, items: [] }), read: async () => null, readMany: async () => [] },
         readSettings: async () => { throw new Error('profiles_not_needed'); },

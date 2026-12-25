@@ -71,7 +71,7 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
         // model requirement must not override that Agent-owned native default.
         const native = resolveAgentSpawnPurposeDeclarations({ agentId: 'pi', contributions: fixture.contributes })
           ?.declarations.find(row => row.purpose === 'openai-api-key');
-        if (!native) throw new Error('Expected Pi native OpenAI declaration');
+        if (!native || typeof native.service === 'string') throw new Error('Expected Pi native OpenAI declaration');
         expect(commitActiveConnectedAccountCatalog({ ...purposePublication, catalog: { ...snapshot.connectedPurposeCatalog,
           record: { key: 'purposes', value: { v: 1, bindings: [{
             purpose: { consumer: { pluginId: 'happier.agent.pi', localId: 'pi' }, purpose: native.purpose },

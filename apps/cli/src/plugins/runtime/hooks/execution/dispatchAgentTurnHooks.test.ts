@@ -436,8 +436,8 @@ describe('agent turn hook dispatch bridge', () => {
         daemonBridge: {
           resolvePrompt: async () => ({
             kind: 'prompt',
-            promptAssetBlocks: externalComposition.promptAssetBlocks,
-            toolPromptContributions: externalComposition.toolPromptContributions,
+            promptAssetBlocks: [...externalComposition.promptAssetBlocks],
+            toolPromptContributions: [...externalComposition.toolPromptContributions],
           }),
           resolveAgentComposition: unexpectedRequest,
           resolveComposerReference: unexpectedRequest,

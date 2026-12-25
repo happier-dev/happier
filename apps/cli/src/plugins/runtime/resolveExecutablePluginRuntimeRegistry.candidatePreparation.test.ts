@@ -53,7 +53,7 @@ import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRu
 const pluginId = 'acme.collection-candidate';
 const collectionId = 'tasks';
 const targetVersion = '2.0.0';
-const migrationArtifact = { artifactId: 'candidate-migrations-artifact', exportName: 'collectionMigrations' };
+const migrationArtifact = { artifactId: 'candidate-migrations-artifact', exportName: 'collectionMigrations' as const };
 const migrationArtifactEntry = `react-native/${migrationArtifact.artifactId}/entry.cjs.bundle`;
 const migrationArtifactBytes = Buffer.from('exports.collectionMigrations = {};');
 const artifactFiles = [{ relativePath: migrationArtifactEntry, bytes: migrationArtifactBytes }];
