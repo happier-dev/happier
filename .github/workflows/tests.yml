@@ -2866,12 +2866,18 @@ jobs:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
+          # One folder per test file; the default of 50 drops the first half of the suite.
+          HAPPIER_E2E_RUN_LOG_KEEP_COUNT: "500"
         run: yarn test:e2e:core:slow
 
       # The whole suite leaves more separate files than the upload action can hold in memory.
       - name: Pack e2e artifacts (on failure)
         if: failure()
-        run: tar -czf "$RUNNER_TEMP/core-e2e-slow.tar.gz" -C .project/logs e2e
+        # Copies of the built CLI, installed tools, databases and generated transcripts are not logs.
+        run: >-
+          tar -czf "$RUNNER_TEMP/core-e2e-slow.tar.gz" -C .project/logs
+          --exclude=cli-dist --exclude=node_modules --exclude=tools --exclude='*.sqlite*'
+          --exclude='fake-claude-session-*.jsonl' e2e
 
       - name: Upload e2e artifacts (on failure)
         if: failure()
