@@ -134,6 +134,34 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
+test('an error that another package\'s check reports is left out, until the own check reports it or if there is none', async t => {
+  const { write, commit, start, types } = repository(t);
+  const typecheck = 'cat messages; test ! -s messages';
+  for (const name of ['a', 'b', 'without']) {
+    write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: name === 'without' ? {} : { typecheck } }));
+    write(`packages/${name}/messages`, '');
+  }
+  write('packages/a/src/value.ts', "import '@/own';\n");
+  start();
+  await types();
+  const error = "error TS2307: Cannot find module '@/own'.\n";
+  write('packages/b/messages', `../a/src/value.ts(1,1): ${error}src/use.ts(1,1): ${error}../without/x.ts(1,1): ${error}`);
+  write('packages/b/src/use.ts', "import '../../a/src/value.ts';\n");
+  write('packages/without/x.ts', '');
+  commit('test: import the source of a', 'TWO');
+  const page = render({ types: await types() }, { restart: 'R' });
+  assert.match(page, /\| packages\/b \| 1 \| 0 \|/u);
+  assert.doesNotMatch(page, /\| packages\/a \||a\/src\/value\.ts/u);
+  assert.match(page, /### TWO \(2\)(?=[^#]*b\/src\/use\.ts)(?=[^#]*without\/x\.ts)/u);
+  assert.match(page, /Left out, [^\n]*: 1 in files of packages\/a from the check of packages\/b\./u);
+  write('packages/a/messages', `src/value.ts(1,1): ${error}`);
+  write('packages/a/src/value.ts', "import '@/own'; // again\n");
+  commit('refactor: lose the module', 'THREE');
+  const own = await types();
+  assert.deepEqual(Object.values(own.failures).filter(({ file }) => file.includes('/a/')).map(({ folder, by }) => [folder, by.lane]), [['packages/a', 'THREE']]);
+  assert.match(render({ types: own }, { restart: 'R' }), /\| packages\/a \| 1 \| 0 \|/u);
+});
+
 test('reads the apps every two hours in turn and before other runs, the others whenever they change', async t => {
   const { repo, write, commit, start, types } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
@@ -487,13 +515,11 @@ test('counts an error at the package its file lives in, and sorts what is open b
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
   assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, on right \|/u);
   assert.match(page, /types\*\*: [^\n]*at new, which is a commit of v0\.3 with its generated files/u);
-  assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
-  assert.match(page, /^- apps\/server\/sources\/s\.ts\(1\): TS1 \(seen by the check of apps\/cli\) <- /mu);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
   const changed = { sha: 'new', failures: { a: at('apps/cli/src/a.ts', 'ONE') }, packages: { 'apps/cli': { sha: 'new', change: { before: { ONE: [5, 0], TWO: [0, 2] }, fresh: { ONE: [1, 0] } } } } };
   assert.match(render({ types: changed }, { restart: 'R' }), /\| ONE \| 5 → 1, new 1 \| 0 \|\n\| TWO \| 0 \| 2 → 0 \|/u);
-  assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| (?:ONE \| 1 \| 0|TWO \| 1 \| 1) \|/u);
+  assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| ONE \| 1 \| 0 \|\n\| TWO \| 0 \| 1 \|/u);
   assert.match(page, /### ONE \(1\)\n- apps\/cli\/src\/a\.ts/u);
   assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);
 });

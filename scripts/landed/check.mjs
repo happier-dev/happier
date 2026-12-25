@@ -245,7 +245,7 @@ export async function types({ entry, sha, tell, large }) {
     entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
-    const own = Object.values(entry.failures).filter(({ file }) => packageOf(file) === folder);
+    const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
     const tests = own.filter(inTests).length;
     tell({ events, now: [], notes: complete && APPS.includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
   };
@@ -482,13 +482,16 @@ function lastChange(file) {
   return sha ? { sha, subject, lane, why: `last changed this file, before ${FIRST_LOOK}`, before: true } : undefined;
 }
 
+/** An error in a file counts from the check of the package the file belongs to. The check of another package reads the file with
+ *  its own settings and reports what is no fault there. A package without a check has only the others. */
+const borrowed = (entry, { file, folder }) => Boolean(folder && folder !== packageOf(file) && entry.packages?.[packageOf(file)]);
 const laneOf = ({ by: commit }) => commit && !commit.before ? commit.lane || 'no Lane' : undefined;
 /** How many errors one package's check found, per Lane: [in product code, in tests]. */
 function perLane(entry, folder, chosen = () => true) {
   const lanes = {};
   for (const failure of Object.values(entry.failures)) {
     const lane = laneOf(failure);
-    if (lane && failure.folder === folder && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
+    if (lane && failure.folder === folder && !borrowed(entry, failure) && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
   }
   return lanes;
 }
@@ -507,7 +510,8 @@ export function compare(entry, { failures, keep }, sha, name, read) {
   };
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
   for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
-    if (before[key]) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
+    // The check of the file's own package takes over what another one came upon first.
+    if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
     if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
     entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from),
       by: !from && name === 'tests' ? firstRun(file) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
@@ -636,8 +640,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     out.push(...parts.map(part => `  - ${part}`));
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
-    // An error counts where its file lives, whichever package's check came upon it, and once, as in the lists by Lane.
-    const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
+    // An error counts where its file lives, and once, as in the lists by Lane.
+    const errors = Map.groupBy(Object.values(entry.failures).filter(failure => !borrowed(entry, failure)), ({ file }) => packageOf(file));
     const found = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests);
     const sum = (folder, tests) => found(folder, tests).length;
     const told = (folder, tests) => {
@@ -657,12 +661,12 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (packages.length) out.push('', `${clean} more packages had no error when they were last read.`, '');
   }
   if (landing && !landing.includes('NOT landed')) out.push(`- ${landing}`);
-  const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === (state[name].packages?.[failure.folder]?.sha ?? state[name].sha) })));
+  const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).map(failure => ({ ...failure, fresh: failure.known && failure.since === (state[name].packages?.[failure.folder]?.sha ?? state[name].sha) })));
   const byLane = (title, list) => {
     if (!list.length) return;
     out.push('', `## ${title} (${list.length})`);
     for (const [lane, own] of [...Map.groupBy(list, ({ by: commit }) => commit?.lane || 'no Lane')].sort(([a], [b]) => a.localeCompare(b))) {
-      out.push('', `### ${lane} (${own.length})`, ...own.map(({ text, file, folder, by: commit }) => `- ${text.slice(0, 220)}${file && folder && folder !== packageOf(file) ? ` (seen by the check of ${folder})` : ''} <- ${commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.why}` : by(commit)}`));
+      out.push('', `### ${lane} (${own.length})`, ...own.map(({ text, by: commit }) => `- ${text.slice(0, 220)} <- ${commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.why}` : by(commit)}`));
     }
   };
   byLane('New at this revision', all.filter(failure => failure.fresh));
@@ -689,6 +693,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.beside || 'no code in the same folder'}`));
   const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && commit.beside === undefined), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
+  const others = Object.values(state.types?.failures ?? {}).filter(failure => borrowed(state.types, failure));
+  if (others.length) out.push('', `Left out, because the package's own check does not report them: ${[...Map.groupBy(others, ({ file, folder }) => `in files of ${packageOf(file)} from the check of ${folder}`)].map(([where, list]) => `${list.length} ${where}`).join('; ')}.`);
   if (all.length) out.push('', 'Complete lists beside this file: LANDED-types.txt, LANDED-generated.txt, LANDED-tests.txt (failure, commit, Lane; separated by tabs).');
   return `${[...out, '', restart].join('\n')}\n`;
 }
@@ -706,7 +712,7 @@ async function follow(folder) {
   const running = {};
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
+    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
     write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
