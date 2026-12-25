@@ -120,8 +120,8 @@ export function subscribeStoragePaths(paths: readonly (readonly PropertyKey[])[]
     };
 }
 
-type ChangedKeyHint = Readonly<{ previous: unknown; keys: ReadonlySet<PropertyKey> }>;
-const changedKeysByObject = new WeakMap<object, ChangedKeyHint>();
+// Both ends are weak: a live record must not keep the one it replaced, or every earlier version stays in memory.
+const changedKeysByObject = new WeakMap<object, WeakMap<object, ReadonlySet<PropertyKey>>>();
 
 /** Attach the writer's exact changed keys for one `(previous -> next)` record transition. */
 export function markChangedStorageKeys<T extends object>(
@@ -129,11 +129,10 @@ export function markChangedStorageKeys<T extends object>(
     previous: unknown,
     keys: Iterable<PropertyKey>,
 ): T {
-    if (next === previous) return next;
-    const existing = changedKeysByObject.get(next);
-    const merged = new Set<PropertyKey>(existing && existing.previous === previous ? existing.keys : undefined);
+    if (next === previous || previous === null || typeof previous !== 'object') return next;
+    const merged = new Set<PropertyKey>(changedKeysByObject.get(next)?.get(previous));
     for (const key of keys) merged.add(key);
-    changedKeysByObject.set(next, { previous, keys: merged });
+    changedKeysByObject.set(next, new WeakMap([[previous, merged]]));
     return next;
 }
 
@@ -188,16 +187,17 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
         }
         const children = current.children;
         if (children === null || children.size === 0) return;
-        const hint = after !== null && typeof after === 'object' ? changedKeysByObject.get(after) : undefined;
-        if (hint && hint.previous === before) {
-            if (hint.keys.size <= children.size) {
-                for (const key of hint.keys) {
+        const changedKeys = after !== null && typeof after === 'object' && before !== null && typeof before === 'object'
+            ? changedKeysByObject.get(after)?.get(before) : undefined;
+        if (changedKeys) {
+            if (changedKeys.size <= children.size) {
+                for (const key of changedKeys) {
                     const child = children.get(key);
                     if (child) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             } else {
                 for (const [key, child] of children) {
-                    if (hint.keys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
+                    if (changedKeys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             }
             return;
