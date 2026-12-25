@@ -13,6 +13,7 @@ import {
   readCanonicalCodexAgentRuntimeDescriptorV1,
   readExactCodexProviderSessionId,
 } from '../../../../protocol/runtimeDescriptorV1.js';
+import { assertCodexNativeProxyAvailable } from './nativeProxy.js';
 
 type CodexExternalSessionTakeoverIdentity =
   Pick<
@@ -59,6 +60,7 @@ function sourcesMatch(left: CodexTakeoverSource, right: CodexTakeoverSource): bo
 
 export function resolveCodexExternalSessionTakeoverPlan(
   identity: CodexExternalSessionTakeoverIdentity,
+  options?: Readonly<{ backgroundServerRuns?: boolean }>,
 ): AgentExternalSessionTakeoverLaunchPlan | null {
   // Codex minted this id; takeover must resume the session it names exactly.
   const remoteSessionId = readExactCodexProviderSessionId(identity.remoteSessionId);
@@ -112,7 +114,10 @@ export function resolveCodexExternalSessionTakeoverPlan(
   }
   // A conversation listed from the Codex files records no mode; search and import name the app server too.
   const backendMode = runtimeDescriptor?.backendMode ?? linkMode ?? 'appServer';
-  const appServerTransport = runtimeDescriptor?.appServerTransport;
+  // The person's running background server opens the conversation itself, also one it hasn't loaded yet.
+  const appServerTransport = runtimeDescriptor?.appServerTransport
+    ?? (identity.transcriptStorage === 'direct' && backendMode === 'appServer' && options?.backgroundServerRuns
+      ? 'daemonProxy' : undefined);
   if (identity.transcriptStorage === 'direct' && appServerTransport !== 'daemonProxy') {
     return null;
   }
@@ -151,22 +156,20 @@ export const codexExternalSessionTakeoverContribution:
       if (!readNonEmptyString(request.linkedDirectory)) {
         return { ok: false, code: 'unavailable' };
       }
-      const plan = resolveCodexExternalSessionTakeoverPlan(request);
-      if (!plan && request.transcriptStorage === 'direct') {
-        const persistedPlan = resolveCodexExternalSessionTakeoverPlan({
-          ...request,
-          transcriptStorage: 'persisted',
-        });
-        if (persistedPlan) return { ok: false, code: 'unsupported' };
-      }
       const source = readCodexSource(request.source);
-      if (!plan || !source) return { ok: false, code: 'source_invalid' };
+      if (!source || !resolveCodexExternalSessionTakeoverPlan({ ...request, transcriptStorage: 'persisted' })) {
+        return { ok: false, code: 'source_invalid' };
+      }
       const environmentVariables = await resolveCodexRuntimeHomeEnvironment({
         env: process.env, codexHome: source.homePath, home: source.home, cwd: request.targetDirectory,
         expandHomePath: value => expandHomePath(value, resolveHomeDirFromEnvironment(process.env)),
       });
       if (request.signal.aborted) return { ok: false, code: 'cancelled' };
       if (Date.now() >= request.deadlineAtMs) return { ok: false, code: 'timeout', retryable: true };
+      const backgroundServerRuns = request.transcriptStorage === 'direct'
+        && await assertCodexNativeProxyAvailable({ ...process.env, CODEX_HOME: source.homePath }).then(() => true, () => false);
+      const plan = resolveCodexExternalSessionTakeoverPlan(request, { backgroundServerRuns });
+      if (!plan) return { ok: false, code: 'unsupported' };
       return { ok: true, value: { ...plan, environmentVariables: { ...plan.environmentVariables, ...environmentVariables } } };
     },
   });

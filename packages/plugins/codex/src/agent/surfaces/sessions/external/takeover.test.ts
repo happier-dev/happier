@@ -379,4 +379,25 @@ describe('Codex External Sessions takeover launch derivation', () => {
       }),
     )).resolves.toEqual({ ok: false, code: 'unsupported' });
   });
+
+  it('takes over without import through the running background server when it has not loaded the conversation yet', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-takeover-background-'));
+    try {
+      const source = { kind: 'codexHome', home: 'user', homePath: root } as const;
+      const resolveLaunch = () => Promise.resolve(codexExternalSessionTakeoverContribution.resolveLaunch({
+        source, remoteSessionId: 'thread-381', linkedDirectory: root, targetDirectory: root,
+        linkData: { source, codexBackendMode: 'appServer' }, transcriptStorage: 'direct',
+        signal: new AbortController().signal, deadlineAtMs: Date.now() + 15_000,
+        maxSerializedBytes: 262_144, linkedSessionId: 'happier-session',
+      }));
+      await expect(resolveLaunch()).resolves.toEqual({ ok: false, code: 'unsupported' });
+
+      await mkdir(join(root, 'app-server-control'));
+      await writeFile(join(root, 'app-server-control', 'app-server-control.sock'), '');
+      await expect(resolveLaunch()).resolves.toMatchObject({
+        ok: true,
+        value: { runtimeDescriptorV1: { agent: { providerSessionId: 'thread-381', appServerTransport: 'daemonProxy' } } },
+      });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });
