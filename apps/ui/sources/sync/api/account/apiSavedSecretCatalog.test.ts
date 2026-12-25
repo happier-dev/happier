@@ -368,6 +368,33 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(reads).toEqual(['/v1/account/saved-secrets/resources/materials?resourceIds=login-a&resourceIds=login-b']);
     });
 
+    it.each([
+        ['of the person themselves', 'owner', [], 'olivia', true],
+        ['shared by the owner of that computer', 'recipient', [{ kind: 'account' }], 'theo', true],
+        ['shared by somebody else', 'recipient', [{ kind: 'account' }], 'olivia', false],
+        ['shared by somebody else through a group', 'recipient',
+            [{ kind: 'group', teamId: 'team', teamName: 'Team', groupId: 'group', name: { kind: 'unavailable' } }], 'olivia', false],
+    ] as const)('decides for a computer of Theo whether a login %s may go there', async (_case, relationship, accessSources, owner, sendable) => {
+        const ref = 'happier:shared-secret:v1:database-login';
+        const context = { serverId: 'home-a', accountId: 'guest', credentials: { token: createAccountTokenForTests('guest') },
+            resolveAccountMode: async () => 'plain' as const,
+            resolveAccountEncryption: async () => { throw new Error('Plain resources must not request Account keys'); },
+            assertCurrent: () => {},
+            request: (async path => {
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return Response.json({ resources: [{ resourceId: 'database-login', encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Database', kind: 'password', value: 'login-value' } },
+                    entry: { ref, source: 'shared_resource', relationship, name: 'Database', kind: 'password', revision: 1, materialStatus: 'ready',
+                        ...(relationship === 'recipient' ? { owner: { kind: 'account', accountId: owner, firstName: null, lastName: null, username: owner, avatarUrl: null },
+                            ownerAccountId: owner, accessSources } : {}),
+                        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] });
+            }) satisfies ServerFetch,
+        };
+        const values = await catalog.readSavedSecretValuesInContext(context, [ref], 'theo');
+        expect(values.get(ref)).toEqual({ value: 'login-value', sendable });
+    });
+
     it('requires exact managed revision admission for person disclosure through the incumbent reader', async () => {
         const ref = 'happier:shared-secret:v1:managed-login';
         let canManage = true;

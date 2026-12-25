@@ -24,6 +24,7 @@ import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { continueConfidentialActionInputs, continueConfidentialSecretFill, type ConfidentialActionInputsContinuationResult,
     type ConfidentialSecretContinuationResult } from '@/sync/ops/actions/confidentialSecretContinuation';
+import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -38,11 +39,12 @@ type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 
 /** The picker consumes the captured Account's resource catalog directly. */
 function SavedChoicePicker(props: Readonly<{ account: Account;
-    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean; ownOnly?: boolean }>) {
+    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean; custodianAccountId?: string }>) {
     const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
-    // A secret somebody else shared with this person never goes to another person's Machine.
-    const sharedEntries = React.useMemo(() => props.ownOnly ? catalog.sharedEntries.filter(entry => entry.relationship === 'owner')
-        : catalog.sharedEntries, [catalog.sharedEntries, props.ownOnly]);
+    const { custodianAccountId, account: { accountId } } = props;
+    const sharedEntries = React.useMemo(() => custodianAccountId === undefined ? catalog.sharedEntries
+        : catalog.sharedEntries.filter(entry => maySendSavedSecretToComputerV1(entry, { accountId, custodianAccountId })),
+    [catalog.sharedEntries, accountId, custodianAccountId]);
     if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale
         && catalog.personalSecrets.length === 0 && sharedEntries.length === 0) {
         return <Item title={t('approvals.confidential.noSavedChoices')} titleLines={0} mode="info" showChevron={false} />;
@@ -119,13 +121,13 @@ function OpenedField(props: Readonly<{ children: React.ReactNode }>) {
  */
 function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft: Draft; testIDSuffix: string;
     prepared: Readonly<{ account: Account }> | null; disabled: boolean; defaultName: string;
-    typeOnly?: boolean; ownSavedOnly?: boolean; onSubmit?: () => void;
+    typeOnly?: boolean; custodianAccountId?: string; onSubmit?: () => void;
     onEditingChange?: (editing: boolean) => void;
     onChange: (next: Draft) => void }>) {
     const { draft, onChange, testIDSuffix: x } = props;
     return <>
         {draft.mode === 'saved' ? props.prepared ? <SavedChoicePicker account={props.prepared.account} selected={draft.saved?.choice ?? null}
-            disabled={props.disabled} referenceOnly={props.typeOnly} ownOnly={props.ownSavedOnly}
+            disabled={props.disabled} referenceOnly={props.typeOnly} custodianAccountId={props.custodianAccountId}
             onSelect={(choice, savedName) => onChange({ ...EMPTY_DRAFT, mode: 'saved', saved: { choice, name: savedName } })} />
             : <Item title={t('approvals.confidential.loading')} mode="info" showChevron={false} /> : <>
         <AskedField><Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
@@ -216,6 +218,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const trayRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const machineId = isActionInputs(reviewed) ? reviewed.machineId : null;
     const otherOwner = useServerScopedMachine(props.serverId, machineId, readOtherMachineOwner);
+    const custodianAccountId = useServerScopedMachine(props.serverId, machineId, machine => machine?.access?.custodian.accountId);
     const commandConsequence = command ? joinHappierFacts(otherOwner === null ? null : t('approvals.confidential.commandGoesTo', { owner: otherOwner }),
         t(command.sharedComputerUser ? 'approvals.confidential.commandConsequenceSharedComputer' : 'approvals.confidential.commandConsequence')) : undefined;
     // Only a Machine known to be away blocks entry; an unanswered presence does not.
@@ -398,7 +401,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     };
     const entry = (input: ConfidentialActionInput, index: number) => <CredentialEntry input={input} draft={draftFor(input.path)}
         testIDSuffix={suffix(index)} prepared={prepared} disabled={disabled} defaultName={defaultName(input)}
-        typeOnly={Boolean(command)} ownSavedOnly={Boolean(command) && otherOwner !== null} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
+        typeOnly={Boolean(command)} custodianAccountId={command ? custodianAccountId : undefined} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
         onEditingChange={command && props.tray ? setEditing : undefined}
         onChange={next => updateDraft(input, next)} />;
     const modeChoice = (input: ConfidentialActionInput, index: number) => <CredentialModeChoice draft={draftFor(input.path)}

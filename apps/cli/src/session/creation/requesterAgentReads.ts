@@ -1,18 +1,21 @@
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 /** What a start on another computer reads of the person's own Agents and saved secrets. Their Account is opened once. */
-export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal, isCurrent, ownMachine }: Readonly<{
+export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal, isCurrent, custodianAccountId }: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   signal?: AbortSignal | undefined;
   isCurrent(): Promise<boolean>;
-  /** That computer is this person's own. */
-  ownMachine?: boolean | undefined;
+  /** Whose computer it is, when what is read here goes to one. */
+  custodianAccountId?: string | undefined;
 }>) {
+  const accountId = readAccountIdFromToken(credentials.token);
   let opened: Promise<SavedSecretOperationContextV1> | undefined;
   const readOperation = () => opened ??= (async () => {
     const [{ bootstrapAccountSettingsContext }, { createInvocationSavedSecretOperationContextV1 }] = await Promise.all([
@@ -30,10 +33,11 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     const { materializer, snapshot } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
       expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal,
       references: refs.map(ref => ({ ref, required: false })) }));
-    const own = new Set(snapshot.savedSecretResources?.flatMap(resource => resource.relationship === 'owner' ? [formatSharedSavedSecretRefV1(resource.resourceId)] : []));
+    const sendable = new Set(snapshot.savedSecretResources?.flatMap(resource => accountId !== null && maySendSavedSecretToComputerV1(resource, { accountId, custodianAccountId })
+      ? [formatSharedSavedSecretRefV1(resource.resourceId)] : []));
     return new Map(refs.flatMap(ref => {
       const resolved = materializer.resolve(ref);
-      return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: ownMachine === true || resolved.source === 'personal' || own.has(ref) }] as const] : [];
+      return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];
     }));
   };
   const readAgentDefinition = async (definitionId: string): Promise<AcpCatalogDefinitionV1 | null> => {

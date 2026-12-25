@@ -1,5 +1,5 @@
 import {
-    SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
+    maySendSavedSecretToComputerV1, SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
     type SavedSecretResourceMaterialV1,
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -247,7 +247,7 @@ export async function readSavedSecretReferenceInContext(
     return { ok: true, value: material.value, revision: material.revision };
 }
 
-/** The values of the secrets that can be read now. `sendable`: the secret is this person's own, or the computer it is for is (`custodianAccountId`). */
+/** The values of the secrets that can be read now. `sendable`: it may go to the computer of `custodianAccountId`. */
 export async function readSavedSecretValuesInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
@@ -258,7 +258,7 @@ export async function readSavedSecretValuesInContext(
         const read = await readSavedSecretContentsInContext(context, [ref], signal);
         const secret = read.ok ? read.contents.get(ref) : undefined;
         return secret?.content.v === 1 ? [[ref, { value: secret.content.value,
-            sendable: secret.entry.relationship === 'owner' || custodianAccountId === context.accountId }] as const] : [];
+            sendable: maySendSavedSecretToComputerV1(secret.entry, { accountId: context.accountId, custodianAccountId }) }] as const] : [];
     }))).flat());
 }
 

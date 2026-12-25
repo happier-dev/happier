@@ -54,7 +54,6 @@ async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<t
       else {
         const secret = (await readSavedSecretValuesInContext(account, [choice.ref], custodianAccountId, signal)).get(choice.ref);
         if (!secret) return refused('saved_secret_unavailable');
-        // A secret somebody else shared with this person goes only to this person's own computer.
         if (!secret.sendable) return refused('saved_secret_forbidden');
         value = secret.value;
       }

@@ -155,7 +155,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   materialRequests.length = 0;
   // Read here, on this person's device: a secret their Agent uses inside a longer value, and the account a Pool uses now.
   const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: 'pool-1' } } };
-  const startAgent = (definitionId: string, ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
+  const startAgent = (definitionId: string, custodianAccountId = 'computer-owner') => prepareRestrictedSessionStart({ custodianAccountId, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId }, connectedServices,
   } });
   await expect(startAgent('review')).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
@@ -166,11 +166,13 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   expect(materialRequests).toEqual([[ownResourceId]]);
   await expect(startAgent('shared')).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'AGENT_HEADER', reason: 'not_shareable' } });
   // On their own Restricted Machine it reaches nobody else.
-  await expect(startAgent('shared', true)).resolves.toMatchObject({ ok: true, secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` } });
+  await expect(startAgent('shared', 'requester')).resolves.toMatchObject({ ok: true, secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` } });
+  // The computer's owner shared it with this person, so they have it there already.
+  await expect(startAgent('shared', 'other-owner')).resolves.toMatchObject({ ok: true, secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` } });
   materialRequests.length = 0;
-  const startIn = (path: string, ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
+  const startIn = (path: string, custodianAccountId?: string) => prepareRestrictedSessionStart({ custodianAccountId: custodianAccountId ?? 'computer-owner', credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
     isCurrent: async () => true, spawnInput: { directory: { kind: 'path', path } } });
-  const startInShop = (ownMachine = false) => startIn('/work/shop', ownMachine);
+  const startInShop = (custodianAccountId?: string) => startIn('/work/shop', custodianAccountId);
   projectBindings = { SHOP_TOKEN: { ref: formatSharedSavedSecretRefV1(ownResourceId), revision: 1 } };
   await expect(startInShop()).resolves.toMatchObject({ ok: true, startValues: { project: true }, startProject: { rows: { setups: [{ key: projectKey }] }, secrets: { SHOP_TOKEN: 'shop-value' } } });
   // What the Team gives every Session of its Project comes along too, read with this person's own access and after their own prompts.
@@ -183,7 +185,8 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   await expect(startIn('/work/team')).resolves.toMatchObject({ ok: true, startValues: { prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [], incomplete: true } } });
   projectBindings = { ...projectBindings, SHARED_TOKEN: { ref: selections[0]!.ref, revision: selections[0]!.revision } };
   await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
-  await expect(startInShop(true)).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
+  await expect(startInShop('requester')).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
+  await expect(startInShop('other-owner')).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
   // The names of the tool servers it would use go to a Machine that can't read this person's list, and to no other.
   const startCodex = (withheld: boolean) => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
     isCurrent: async () => true, ...(withheld ? { toolServersServerId: 'requester-home' } : {}),

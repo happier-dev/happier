@@ -287,7 +287,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. Only a Machine with
    *  this person's own sign-in to a vault can read a value that stays there. */
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<RestrictedStartSecretRevisionsV1>;
-  /** The values of saved secrets that the Agent uses inside a longer value. `sendable`: the secret is this person's own, or that computer is. Unavailable ones are absent. */
+  /** The values of saved secrets that the Agent uses inside a longer value. `sendable`: `maySendSavedSecretToComputerV1`. Unavailable ones are absent. */
   readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
   /** This person's default accounts for the Agent, which that Machine can't read. */
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud'): Promise<ConnectedServiceBindingsV2 | null>;

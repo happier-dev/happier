@@ -20,8 +20,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   serverIdentityId: string;
   /** The Machine this start is addressed to. */
   machineId?: string;
-  /** That Machine is this person's own, a Restricted one. */
-  ownMachine?: boolean;
+  /** Whose Machine that is; this person's own when it is their Restricted one. */
+  custodianAccountId?: string | undefined;
   /** This Home, when that Machine can't read the requester's tool servers. */
   toolServersServerId?: string;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
@@ -31,7 +31,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
 }>) {
   const { credentials, serverHttpBaseUrl, signal } = input;
   const { readOperation, readAgentDefinition, readSavedSecretValues } = createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal,
-    isCurrent: input.isCurrent, ownMachine: input.ownMachine });
+    isCurrent: input.isCurrent, custodianAccountId: input.custodianAccountId });
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
   const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;

@@ -3168,6 +3168,38 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
   });
 
+  it.each([['their own Restricted computer', 'bob', true], ['a computer of the person who shared it', 'olivia', true],
+    ['anybody else\u2019s computer', 'alice', false]] as const)('sends a secret somebody shared with the person to %s only as its owner allows', async (_case, custodianAccountId, goes) => {
+    const actionId = 'session.spawn_new' as const;
+    const ref = formatSharedSavedSecretRefV1('shared-key');
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
+      env: { HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: ref } } } }, createdAt: 1, updatedAt: 1 }] });
+    const target = await home('plain', [], { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true, custodianAccountId,
+      ...(custodianAccountId === 'bob' ? { machineRole: 'manage' as const } : {}),
+      requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'olivia', name: 'Shared', kind: 'token', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        storedContent: { t: 'plain', v: { v: 1, name: 'Shared', kind: 'token', value: 'shared-value' } } }] },
+      restrictedProfile: { observeGrants: async () => {}, read: url => url.pathname === ACP_CATALOG_ROWS_ROUTE_V1
+        ? { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } : undefined } });
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+      input: { creationKey: 'with-shared-secret', executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
+        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' } },
+      target: { kind: 'machine', machineId: placement.machineId },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+    if (goes) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(target.readReceived()).toBeDefined();
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false, details: { name: 'HEADER', reason: 'not_shareable' } });
+      expect(target.readReceived()).toBeUndefined();
+    }
+    expect(JSON.stringify([result, target.readReceived()])).not.toContain('shared-value');
+  });
+
   it.each([false, true])('reads all pinned Profile Secrets once after accepted birth (withdrawn: %s)', async withdrawn => {
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const installationXWingSeed = new Uint8Array(32).fill(25);

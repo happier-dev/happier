@@ -88,7 +88,7 @@ export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
   rows: ProjectRequestRowsV1;
   directory: string;
   machineId: string;
-  /** `sendable`: the secret is the person's own, or that computer is. One somebody else shared goes to nobody else's computer. */
+  /** `sendable`: `maySendSavedSecretToComputerV1`. */
   readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
 }>): Promise<PreparedStartProjectV1> {
   const { rows, machineId, directory: rootPath } = input;

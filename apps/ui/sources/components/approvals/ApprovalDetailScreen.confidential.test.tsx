@@ -285,7 +285,7 @@ describe('confidential approval human continuation', () => {
                     }, ...(othersResourceForChoice ? [{
                     resourceId: 'secret-2', encryptionMode: 'plain', recipientEnvelope: null,
                     entry: { ref: othersResourceRef, source: 'shared_resource', relationship: 'recipient',
-                        name: 'Shared by Kim', kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
+                        ownerAccountId: 'kim', name: 'Shared by Kim', kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
                         materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
                     storedContent: { t: 'plain', v: { v: 1, name: 'Shared by Kim', kind: personal[0].kind, value: 'kims-value' } },
                     }] : [])] : [] });
@@ -1326,9 +1326,10 @@ describe('confidential approval human continuation', () => {
     });
 
     it.each([
-        { computer: 'another person\u2019s', custodian: { accountId: 'avery', displayName: 'Avery' }, foreign: true },
-        { computer: 'this person\u2019s own', custodian: { accountId: 'account-a', displayName: 'Me' }, foreign: false },
-    ] as const)('on $computer computer, names whose computer gets the secret and offers only what may go there', async ({ custodian, foreign }) => {
+        { computer: 'another person\u2019s', custodian: { accountId: 'avery', displayName: 'Avery' }, foreign: true, offersKims: false },
+        { computer: 'the secret owner\u2019s', custodian: { accountId: 'kim', displayName: 'Kim' }, foreign: true, offersKims: true },
+        { computer: 'this person\u2019s own', custodian: { accountId: 'account-a', displayName: 'Me' }, foreign: false, offersKims: true },
+    ] as const)('on $computer computer, names whose computer gets the secret and offers only what may go there', async ({ custodian, foreign, offersKims }) => {
         savedResourceForChoice = true;
         othersResourceForChoice = true;
         const request = applyCommandSecretRequest();
@@ -1337,13 +1338,13 @@ describe('confidential approval human continuation', () => {
         const { screen } = await renderSecretTray(request);
         await settleTray(screen);
         const consequence = 'approvals.confidential.commandConsequence';
-        const expected = joinHappierFacts(foreign ? 'approvals.confidential.commandGoesTo:Avery' : null, consequence);
+        const expected = joinHappierFacts(foreign ? `approvals.confidential.commandGoesTo:${custodian.displayName}` : null, consequence);
         expect(screen.findByTestId('approvals.secret-command-consequence')?.props.children).toBe(expected);
         expect(screen.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toBe(expected);
 
         await screen.pressByTestIdAsync('approvals.secret-mode:saved');
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
-        expect(Boolean(screen.findByTestId(`saved-secret:${othersResourceRef}`))).toBe(!foreign);
+        expect(Boolean(screen.findByTestId(`saved-secret:${othersResourceRef}`))).toBe(offersKims);
         expect(deliveries).toEqual([]);
     });
 

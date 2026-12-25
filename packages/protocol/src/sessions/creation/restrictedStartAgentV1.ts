@@ -30,7 +30,7 @@ export function splitStartAgentSecretsV1(definition: AcpCatalogDefinitionV1): Re
     secrets: new Map(variables.filter(([name, value]) => holdsSecret(name, value))) };
 }
 
-/** What those variables hold now, or the first that can't go along. `sendable`: the secret is this person's own, or that computer is. */
+/** What those variables hold now, or the first that can't go along. `sendable`: `maySendSavedSecretToComputerV1`. */
 export async function readStartAgentSecretsV1(secrets: ReadonlyMap<string, ValueRefV1>,
   readSavedSecretValues: (refs: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>):
   Promise<Readonly<{ ok: true; environment: Readonly<Record<string, string>> }>

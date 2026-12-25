@@ -114,7 +114,7 @@ details; this list is the overview.
 - **The owner of somebody else's computer can also read the settings and secrets of the Project
   your Session works in there.** Your device sends that one Project's setup, with the values of your
   own secrets it uses, sealed to that computer in the Session's `startProject` grant. A secret
-  somebody else shared with you stays out. The App sends the newest state at each reopening;
+  somebody else shared with you goes only to a computer of the person who shared it. The App sends the newest state at each reopening;
   a wake from the CLI uses the state of the last App opening.
 - **The services a Project declares, on somebody else's computer.** The Home can see their
   names and whether they run, not their commands.

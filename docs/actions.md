@@ -11345,7 +11345,8 @@ travels beside it in the sealed requester context (`secretAnswer`), never in the
 Action input, and names nothing: the signed decision's request and revision
 decide where it goes. The Machine hands it to the same private continuation and
 never opens a saved secret for that person; their App opens it and sends only the
-value. A secret somebody else shared with them is neither offered nor sent there.
+value. A secret somebody else shared with them is offered and sent there only when
+that person owns the Machine.
 
 `widget: 'secret'` is the only confidentiality declaration. A built-in secret
 field may add `multiline: true` when its value is a pasted document (the
