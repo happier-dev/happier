@@ -5262,12 +5262,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineId, selectedPath, targetAccountScopeResolution]);
     const linkedCheckoutHome = React.useRef(temporaryComputerTargetBinding);
     linkedCheckoutHome.current = temporaryComputerTargetBinding;
-    const commitLinkedCheckout = React.useCallback((machineId: string, path: string) => {
+    const commitLinkedCheckout = React.useCallback((machineId: string, path: string, projectFolder?: true) => {
         if (!newSessionComposerDocument.isCurrent() || !temporaryComputerTargetBinding?.isCurrent()
             || linkedCheckoutHome.current !== temporaryComputerTargetBinding) return;
         void releaseFailedCreationThenRef.current(() => {
             setReviewedPromptLink(null);
-            setCheckoutCreationDraft(null);
+            // A pull request's checkout is where the Session works; a Project's folder still follows the saved choices.
+            setCheckoutCreationDraft(null, projectFolder ? undefined : { machineId, path });
             setSelectedMachineTarget({ machineId, path });
             setDirectoryIntent({ kind: 'path', path });
         });
@@ -5629,7 +5630,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const projectCheckout = promptLinkCheckoutHint?.workspace;
         const useProject = projectCheckout && !isManagedWorkspaceRefV2(projectCheckout) && !directoryIntentFixed
             && (!hostBoundMachineId || projectCheckout.machineId === hostBoundMachineId)
-            ? { label: useChoice, press: () => commitLinkedCheckout(projectCheckout.machineId, projectCheckout.rootPath) } : chooseFolder;
+            ? { label: useChoice, press: () => commitLinkedCheckout(projectCheckout.machineId, projectCheckout.rootPath, true) } : chooseFolder;
         if (project) rows.push({ id: 'project', label: t('session.composerBanners.promptLink.project'), value: project,
             detail: matchedProject ? projectCheckout?.rootPath ?? selectedPath : t('session.composerBanners.promptLink.projectFallback'),
             action: matchedProject && !projectCheckout ? undefined : useProject,

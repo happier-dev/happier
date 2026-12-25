@@ -20,6 +20,7 @@ import type { ScmWorkingSnapshot, Machine } from '@/sync/domains/state/storageTy
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { NewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
+import type { ChooseNewSessionCheckout } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutSelectionState';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { t } from '@/text';
 import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/agentInput/definitions/createLinkedFilesActionChip';
@@ -60,7 +61,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     hostBoundMachineId?: string | null;
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
-    setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    setCheckoutCreationDraft: ChooseNewSessionCheckout;
     quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;

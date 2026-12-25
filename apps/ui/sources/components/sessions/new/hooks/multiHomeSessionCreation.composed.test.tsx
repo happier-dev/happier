@@ -5075,6 +5075,7 @@ describe('multi-Home Session creation composition', () => {
 
     describe('the worktree of a new Session', () => {
         const directory = '/workspace/project';
+        const otherWorktree = '/workspace/project/.dev/worktree/other';
         async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
             accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -5102,7 +5103,7 @@ describe('multi-Home Session creation composition', () => {
             ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('worktree-choice', { applyConnectionManager: true }));
             // The Machine's own answer about the folder.
             const snapshot = options.git === 'unknown' ? null : { projectKey: 'p', fetchedAt: 1,
-                repo: { isRepo: Boolean(options.git), rootPath: options.git ? directory : null, backendId: options.git ? 'git' : null, mode: options.git ? '.git' : null, worktrees: [] },
+                repo: { isRepo: Boolean(options.git), rootPath: options.git ? directory : null, backendId: options.git ? 'git' : null, mode: options.git ? '.git' : null, worktrees: options.git ? [{ path: directory, branch: 'main', isCurrent: true, isMain: true }, { path: otherWorktree, branch: 'other', isCurrent: false }] : [] },
                 branch: { head: options.git ? 'main' : null, ...(options.git === true ? { headOid: 'a'.repeat(40) } : {}), upstream: null, ahead: 0, behind: 0, detached: false } } as never;
             const read = vi.spyOn(scmRepositoryService, 'fetchSnapshotForMachinePath').mockResolvedValue(snapshot);
             onTestFinished(() => read.mockRestore());
@@ -5154,6 +5155,26 @@ describe('multi-Home Session creation composition', () => {
                 if (expected === 'folder') expect(draft).toBeNull();
                 else expect(draft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new' });
                 expect(draft?.automatic).toBe(expected === 'automatic' ? true : undefined);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it.each([
+            ['an existing worktree', ['other'], otherWorktree],
+            ['the folder itself again', ['other', 'main'], directory],
+        ] as const)('starts in %s picked over a Preset that says New worktree', async (_label, picks, expected) => {
+            const { findCheckoutChip, findCheckoutChipOptionFromChip } = await import('./__tests__/checkoutChipSelectors');
+            const composer = await openWorktreeComposer({ git: true, presetCheckout: 'create_worktree' });
+            try {
+                await vi.waitFor(() => expect(composer.hook.getCurrent()).toMatchObject({ simpleProps: { checkoutCreationDraft: { kind: 'git_worktree' } } }));
+                for (const pick of picks) {
+                    const chip = findCheckoutChip(composer.hook.getCurrent());
+                    const option = pick === 'main' ? findCheckoutChipOptionFromChip(chip, 'worktree:quick-actions', 'current_path')
+                        : findCheckoutChipOptionFromChip(chip, 'worktree:existing', `checkout:${otherWorktree}`);
+                    await act(async () => { await option!.onSelect!(); });
+                    await flushHookEffects();
+                }
+                await vi.waitFor(() => expect(composer.readDraft()?.selectedPath).toBe(expected));
+                expect(await composer.start(composer.hook)).toBeNull();
             } finally { await composer.hook.unmount(); }
         });
 

@@ -258,7 +258,7 @@ describe('useNewSessionCheckoutActionChip', () => {
             currentPathOption?.onSelect?.();
         });
 
-        expect(setCheckoutCreationDraft).toHaveBeenCalledWith(null);
+        expect(setCheckoutCreationDraft).toHaveBeenCalledWith(null, { machineId: 'machine-1', path: '/repo/packages/app' });
         expect(setSelectedPath).toHaveBeenCalledWith('/repo/packages/app');
         expect(setCheckoutPickerOpen).toHaveBeenCalledWith(false);
     });
@@ -324,7 +324,7 @@ describe('useNewSessionCheckoutActionChip', () => {
         });
 
         expect(setSelectedPath).toHaveBeenCalledWith('/repo/.worktrees/release');
-        expect(setCheckoutCreationDraft).toHaveBeenCalledWith(null);
+        expect(setCheckoutCreationDraft).toHaveBeenCalledWith(null, { machineId: 'machine-1', path: '/repo/.worktrees/release' });
         expect(setCheckoutPickerOpen).toHaveBeenCalledWith(false);
     });
 

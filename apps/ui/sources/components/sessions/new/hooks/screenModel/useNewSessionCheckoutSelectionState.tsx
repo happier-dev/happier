@@ -6,12 +6,17 @@ import {
 import { readNewSessionCheckoutChoice, type NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
+import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
 import { readSessionStartCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 type HydratedCheckoutAuthoringDraft = Readonly<{
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
 }>;
+
+type CheckoutFolder = Readonly<{ machineId: string | null; path: string }>;
+/** `folder` names the folder the choice is for when picking it also moves the Session there. */
+export type ChooseNewSessionCheckout = (next: React.SetStateAction<NewSessionCheckoutCreationDraft | null>, folder?: CheckoutFolder) => void;
 
 export function useNewSessionCheckoutSelectionState(params: Readonly<{
     hydratedTempAuthoringDraft: HydratedCheckoutAuthoringDraft | null;
@@ -30,7 +35,7 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     /** What the person chose for this start: `null` is the folder itself, `undefined` nothing yet. The draft keeps only this. */
     checkoutChoice: NewSessionCheckoutCreationDraft | null | undefined;
-    setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    setCheckoutCreationDraft: ChooseNewSessionCheckout;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     checkoutChipModel: NewSessionCheckoutChipModel;
@@ -39,7 +44,9 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
         ? params.hydratedTempAuthoringDraft.checkoutCreationDraft : params.hydratedPersistedAuthoringDraft?.checkoutCreationDraft;
     const initialChoice = React.useMemo(() => readNewSessionCheckoutChoice(hydrated), [hydrated]);
     const [checkoutChoice, setCheckoutChoice] = React.useState(initialChoice);
-    const setCheckoutCreationDraft = React.useCallback<React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>>((next) => {
+    const chosenFolderRef = React.useRef<CheckoutFolder | undefined>(undefined);
+    const setCheckoutCreationDraft = React.useCallback<ChooseNewSessionCheckout>((next, folder) => {
+        chosenFolderRef.current = folder;
         setCheckoutChoice(current => typeof next === 'function' ? next(current ?? null) : next);
     }, []);
     const [generatedName] = React.useState(generateWorktreeName);
@@ -94,11 +101,14 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     React.useEffect(() => {
         const previous = previousFolderRef.current;
         previousFolderRef.current = { machineId: params.selectedMachineId, path: params.selectedPath };
-        if (!previous.machineId || !previous.path
-            || previous.machineId === params.selectedMachineId && previous.path === params.selectedPath) return;
+        if (!previous.machineId || !previous.path) return;
+        const chosenFor = chosenFolderRef.current ?? previous;
+        if (chosenFor.machineId === params.selectedMachineId
+            && pathsAreSameWorktree(chosenFor.path, params.selectedPath, params.machineHomeDir, params.machinePlatform)) return;
         // The choice was made for the folder before; in another one the saved choices count again.
+        chosenFolderRef.current = undefined;
         setCheckoutChoice(undefined);
-    }, [params.selectedMachineId, params.selectedPath]);
+    }, [params.machineHomeDir, params.machinePlatform, params.selectedMachineId, params.selectedPath]);
 
     React.useEffect(() => {
         const autoOpenKey = params.autoOpenWorktreePickerKey ?? null;

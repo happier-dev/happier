@@ -11,6 +11,7 @@ import {
 } from '@/components/sessions/new/modules/buildGitWorktreeCheckoutCreationDraft';
 import { t } from '@/text';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
+import type { ChooseNewSessionCheckout } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutSelectionState';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
@@ -163,7 +164,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     selectedMachineId: string | null;
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
-    setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    setCheckoutCreationDraft: ChooseNewSessionCheckout;
     quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
@@ -206,12 +207,12 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         if (path === null || pathsAreSameWorktree(path, params.selectedPath, params.machineHomeDir, params.machinePlatform)) {
             params.sameFolderSelectedRef?.current?.();
         }
-        setCheckoutCreationDraft(null);
+        setCheckoutCreationDraft(null, path === null ? undefined : { machineId: params.selectedMachineId, path });
         clearPending();
         if (path !== null) setSelectedPath(path);
         closePopover();
     }, [clearPending, closePopover, params.machineHomeDir, params.machinePlatform, params.sameFolderSelectedRef,
-        params.selectedPath, setCheckoutCreationDraft, setSelectedPath]);
+        params.selectedMachineId, params.selectedPath, setCheckoutCreationDraft, setSelectedPath]);
 
     const createWorktree = React.useCallback((selection: WorktreeCreateSelection) => {
         pendingGitWorktreeBaseRefRef.current = selection.baseRef;
