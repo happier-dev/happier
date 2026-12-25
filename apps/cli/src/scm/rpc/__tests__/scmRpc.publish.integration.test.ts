@@ -6,7 +6,7 @@ import { join } from 'path';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers (publish)', () => {
     it('publishes the current branch by setting upstream and pushing', async () => {
@@ -22,7 +22,7 @@ describe('git RPC handlers (publish)', () => {
         git(workspace, ['checkout', '-b', 'publish-branch']);
         const branchName = git(workspace, ['rev-parse', '--abbrev-ref', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
             remote: 'origin',
@@ -50,7 +50,7 @@ describe('git RPC handlers (publish)', () => {
         git(workspace, ['checkout', '-b', 'publish-branch']);
         const branchName = git(workspace, ['rev-parse', '--abbrev-ref', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
         });
@@ -74,7 +74,7 @@ describe('git RPC handlers (publish)', () => {
         git(workspace, ['checkout', '-b', 'publish-branch']);
         const branchName = git(workspace, ['rev-parse', '--abbrev-ref', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
         });
@@ -92,7 +92,7 @@ describe('git RPC handlers (publish)', () => {
         git(workspace, ['commit', '-m', 'base']);
         git(workspace, ['checkout', '-b', 'publish-branch']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
         });
@@ -118,7 +118,7 @@ describe('git RPC handlers (publish)', () => {
         git(workspace, ['remote', 'add', 'origin', remote]);
         git(workspace, ['checkout', '-b', 'publish-branch']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
             remote: 'upstream',
@@ -146,7 +146,7 @@ describe('git RPC handlers (publish)', () => {
 
         git(workspace, ['checkout', '-b', 'publish-branch']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const publish = await call<any, { cwd?: string; remote?: string }>(RPC_METHODS.SCM_REMOTE_PUBLISH, {
             cwd: '.',
             remote: '--upload-pack=hack',

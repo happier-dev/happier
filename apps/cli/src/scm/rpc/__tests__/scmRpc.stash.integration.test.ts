@@ -5,7 +5,7 @@ import { join } from 'path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildHappierBranchStashMarker } from '@happier-dev/plugins-scm-git/operations/stashOperations';
 
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 function initGitWorkspace(): { workspace: string; head: string } {
     const workspace = createGitWorkspace('happier-git-stash-rpc-');
@@ -20,7 +20,7 @@ describe('git RPC handlers (stash)', () => {
     it('creates a transient managed stash through the SCM write route', async () => {
         const { workspace, head } = initGitWorkspace();
         writeFileSync(join(workspace, 'kept.txt'), 'kept\n');
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const created = await call<any, { cwd: string; message: string }>('scm.stash.create', {
             cwd: '.', message: 'Keep these changes',
         });
@@ -42,7 +42,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'managed.txt'), 'managed\n');
         git(workspace, ['stash', 'push', '-u', '-m', `!!Happier<${head}>`]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const list = await call<any, { cwd?: string }>(RPC_METHODS.SCM_STASH_LIST, { cwd: '.' });
 
         expect(list.success).toBe(true);
@@ -61,7 +61,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'managed.txt'), 'managed\n');
         git(workspace, ['stash', 'push', '-u', '-m', `!!Happier<${head}>`]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const list = await call<any, { cwd?: string }>(RPC_METHODS.SCM_STASH_LIST, { cwd: '.' });
         expect(list.success).toBe(true);
         const stashRef = list.managedStashes?.[0]?.stashRef;
@@ -98,7 +98,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'pop.txt'), 'pop\n');
         git(workspace, ['stash', 'push', '-u', '-m', `!!Happier<${head}>`]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const list = await call<any, { cwd?: string }>(RPC_METHODS.SCM_STASH_LIST, { cwd: '.' });
         expect(list.success).toBe(true);
         const stashRef = list.managedStashes?.[0]?.stashRef;
@@ -126,7 +126,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'apply.txt'), 'apply\n');
         git(workspace, ['stash', 'push', '-u', '-m', `!!Happier<${head}>`]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const list = await call<any, { cwd?: string }>(RPC_METHODS.SCM_STASH_LIST, { cwd: '.' });
         expect(list.success).toBe(true);
         const stashRef = list.managedStashes?.[0]?.stashRef;
@@ -163,7 +163,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'managed.txt'), 'managed\n');
 
         // Switch branches with stash strategy - this calls createGitStashPush
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const checkout = await call<any, { cwd?: string; name: string; strategy: string }>(
             RPC_METHODS.SCM_BRANCH_CHECKOUT,
             {
@@ -211,7 +211,7 @@ describe('git RPC handlers (stash)', () => {
         writeFileSync(join(workspace, 'encoded.txt'), 'encoded\n');
         git(workspace, ['stash', 'push', '-u', '-m', buildHappierBranchStashMarker(complexBranch)]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const list = await call<any, { cwd?: string }>(RPC_METHODS.SCM_STASH_LIST, { cwd: '.' });
 
         expect(list.success).toBe(true);

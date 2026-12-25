@@ -5,7 +5,7 @@ import { join } from 'path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers', () => {
     it('lists incoming commits from the configured upstream without treating them as current-branch history', async () => {
@@ -25,7 +25,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['config', 'branch.feature.merge', 'refs/heads/feature']);
         git(workspace, ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd: string; range: 'incoming' }>(RPC_METHODS.SCM_LOG_LIST, {
             cwd: '.', range: 'incoming',
         });
@@ -45,7 +45,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['add', 'a.txt']);
         git(workspace, ['commit', '-m', 'second', '-m', 'second body']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; limit?: number; skip?: number }>(
             RPC_METHODS.SCM_LOG_LIST,
             {
@@ -88,7 +88,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['merge', '--no-ff', 'feature', '-m', 'merge feature']);
         const mergeSha = git(workspace, ['rev-parse', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_COMMIT_BACKOUT, {
             cwd: '.',
             commit: mergeSha,
@@ -109,7 +109,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'feature change']);
         const targetSha = git(workspace, ['rev-parse', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_COMMIT_BACKOUT, {
             cwd: '.',
             commit: targetSha,
@@ -124,7 +124,7 @@ describe('git RPC handlers', () => {
 
     it('returns NOT_REPOSITORY for commit creation outside a git repository', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-rpc-'));
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; message: string }>(
             RPC_METHODS.SCM_COMMIT_CREATE,
             {
@@ -139,7 +139,7 @@ describe('git RPC handlers', () => {
 
     it('returns NOT_REPOSITORY for commit history outside a git repository', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-rpc-'));
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; limit?: number; skip?: number }>(
             RPC_METHODS.SCM_LOG_LIST,
             {
@@ -155,7 +155,7 @@ describe('git RPC handlers', () => {
 
     it('returns NOT_REPOSITORY for commit revert outside a git repository', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-rpc-'));
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(
             RPC_METHODS.SCM_COMMIT_BACKOUT,
             {
@@ -176,7 +176,7 @@ describe('git RPC handlers', () => {
         writeFileSync(join(workspace, 'a.txt'), 'dirty\n');
 
         const sha = git(workspace, ['rev-parse', 'HEAD']);
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_COMMIT_BACKOUT, {
             cwd: '.',
             commit: sha,
@@ -194,7 +194,7 @@ describe('git RPC handlers', () => {
         const sha = git(workspace, ['rev-parse', 'HEAD']);
         git(workspace, ['checkout', '--detach']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_COMMIT_BACKOUT, {
             cwd: '.',
             commit: sha,

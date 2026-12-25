@@ -12,12 +12,12 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import { createTestRpcManager, runGit } from './testRpcHarness';
+import { createTestRpcManager, runGit, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers (repository init)', () => {
     it('advertises repository initialization on authorized non-repository snapshots', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-init-rpc-'));
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
 
         const response = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
@@ -43,7 +43,7 @@ describe('git RPC handlers (repository init)', () => {
         const child = join(workspace, 'project');
         mkdirSync(child, { recursive: true });
         const { call } = createTestRpcManager({
-            workingDirectory: workspace,
+            registry: createTestGitScmBackendRegistry(), workingDirectory: workspace,
             accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
         });
 
@@ -73,7 +73,7 @@ describe('git RPC handlers (repository init)', () => {
         mkdirSync(workspace, { recursive: true });
         mkdirSync(outside, { recursive: true });
         const { call } = createTestRpcManager({
-            workingDirectory: workspace,
+            registry: createTestGitScmBackendRegistry(), workingDirectory: workspace,
             accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
         });
 

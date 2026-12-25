@@ -7,7 +7,7 @@ import { rmSync } from 'fs';
 import { SCM_OPERATION_ERROR_CODES, SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 function initGitWorkspace(): { workspace: string; head: string } {
     const workspace = createGitWorkspace('happier-git-branches-rpc-');
@@ -23,7 +23,7 @@ describe('git RPC handlers (branches + stash)', () => {
         const { workspace, head } = initGitWorkspace();
         git(workspace, ['branch', 'feature']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; includeRemotes?: boolean }>(
             RPC_METHODS.SCM_BRANCH_LIST,
             {
@@ -46,7 +46,7 @@ describe('git RPC handlers (branches + stash)', () => {
         git(workspace, ['branch', 'feature']);
         git(workspace, ['push', 'origin', 'feature']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; includeRemotes?: boolean }>(
             RPC_METHODS.SCM_BRANCH_LIST,
             {
@@ -63,7 +63,7 @@ describe('git RPC handlers (branches + stash)', () => {
     it('creates and checks out branches when requested', async () => {
         const { workspace } = initGitWorkspace();
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const create = await call<any, { cwd?: string; name: string; checkout?: boolean }>(
             RPC_METHODS.SCM_BRANCH_CREATE,
             {
@@ -84,7 +84,7 @@ describe('git RPC handlers (branches + stash)', () => {
     it('creates a worktree through SCM worktree RPCs', async () => {
         const { workspace } = initGitWorkspace();
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const create = await call<any, { cwd?: string; displayName?: string; baseRef?: string }>(
             RPC_METHODS.SCM_WORKTREE_CREATE,
             {
@@ -107,7 +107,7 @@ describe('git RPC handlers (branches + stash)', () => {
         git(workspace, ['branch', 'other']);
         writeFileSync(join(workspace, 'untracked.txt'), 'hello\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const checkout = await call<any, { cwd?: string; name: string; strategy: string }>(
             RPC_METHODS.SCM_BRANCH_CHECKOUT,
             {
@@ -143,7 +143,7 @@ describe('git RPC handlers (branches + stash)', () => {
 
         writeFileSync(join(workspace, 'a.txt'), 'local-1\nbase-2\nbase-3\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const checkout = await call<any, { cwd?: string; name: string; strategy: string }>(
             RPC_METHODS.SCM_BRANCH_CHECKOUT,
             {
@@ -172,7 +172,7 @@ describe('git RPC handlers (branches + stash)', () => {
 
         writeFileSync(join(workspace, 'a.txt'), 'local\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const checkout = await call<any, { cwd?: string; name: string; strategy: string }>(
             RPC_METHODS.SCM_BRANCH_CHECKOUT,
             {
@@ -201,7 +201,7 @@ describe('git RPC handlers (branches + stash)', () => {
         const worktreePath = join(workspace, '.dev', 'worktree', 'feature-auth');
         git(workspace, ['worktree', 'add', worktreePath, '-b', 'feature-auth']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const remove = await call<any, {
             authorizationToken: typeof SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN;
             confirmed: true;
@@ -227,7 +227,7 @@ describe('git RPC handlers (branches + stash)', () => {
         git(workspace, ['worktree', 'add', worktreePath, '-b', 'feature-prune']);
         rmSync(worktreePath, { recursive: true, force: true });
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const prune = await call<any, { cwd?: string }>(
             RPC_METHODS.SCM_WORKTREE_PRUNE,
             {

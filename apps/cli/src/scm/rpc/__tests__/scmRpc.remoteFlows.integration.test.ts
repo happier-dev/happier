@@ -5,7 +5,7 @@ import { join } from 'path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers', () => {
     it('returns ff-only error when local and remote branches diverge', async () => {
@@ -33,7 +33,7 @@ describe('git RPC handlers', () => {
         git(other, ['commit', '-m', 'remote']);
         git(other, ['push', 'origin', branchName]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PULL,
             {
@@ -68,7 +68,7 @@ describe('git RPC handlers', () => {
         git(upstream, ['commit', '-m', 'remote update']);
         git(upstream, ['push', 'origin', branchName]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PULL,
             {
@@ -100,7 +100,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'local update']);
         const localHead = git(workspace, ['rev-parse', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PUSH,
             {
@@ -146,7 +146,7 @@ describe('git RPC handlers', () => {
             // Expected merge conflict state.
         }
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PUSH,
             {
@@ -157,6 +157,7 @@ describe('git RPC handlers', () => {
         );
 
         expect(response.success).toBe(false);
-        expect(response.errorCode).toBe(SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
+        // The conflicts belong to a merge that is still open, and the refusal names it.
+        expect(response.errorCode).toBe(SCM_OPERATION_ERROR_CODES.BRANCH_OPERATION_IN_PROGRESS);
     });
 });

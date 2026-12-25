@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers', () => {
     it('stages file-level changes and reports them in snapshot totals', async () => {
@@ -14,7 +14,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'init']);
         writeFileSync(join(workspace, 'a.txt'), 'hello world\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
 
         const stage = await call<any, { cwd?: string; paths: string[] }>(RPC_METHODS.SCM_CHANGE_INCLUDE, {
             cwd: '.',
@@ -34,7 +34,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'init']);
         writeFileSync(join(workspace, 'a.txt'), 'A\nB\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const patch = [
             'diff --git a/a.txt b/a.txt',
             '--- a/a.txt',
@@ -69,7 +69,7 @@ describe('git RPC handlers', () => {
         writeFileSync(join(workspace, 'a.txt'), 'X\nB\n');
         git(workspace, ['add', 'a.txt']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const patch = [
             'diff --git a/a.txt b/a.txt',
             '--- a/a.txt',
@@ -95,7 +95,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'init']);
         writeFileSync(join(workspace, 'a.txt'), 'A');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const patch = [
             'diff --git a/a.txt b/a.txt',
             '--- a/a.txt',
@@ -127,7 +127,7 @@ describe('git RPC handlers', () => {
         writeFileSync(join(workspace, 'a.txt'), 'A');
         git(workspace, ['add', 'a.txt']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const patch = [
             'diff --git a/a.txt b/a.txt',
             '--- a/a.txt',
@@ -160,7 +160,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'init']);
         writeFileSync(join(workspace, 'a.txt'), 'A  \n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const patch = [
             'diff --git a/a.txt b/a.txt',
             '--- a/a.txt',
@@ -187,7 +187,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['add', 'a.txt']);
         git(workspace, ['commit', '-m', 'init']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_DIFF_COMMIT, {
             cwd: '.',
             commit: '--name-only',
@@ -203,7 +203,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['add', 'a.txt']);
         git(workspace, ['commit', '-m', 'init']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
         const response = await call<any, { cwd?: string; commit: string }>(RPC_METHODS.SCM_COMMIT_BACKOUT, {
             cwd: '.',
             commit: '--abort',

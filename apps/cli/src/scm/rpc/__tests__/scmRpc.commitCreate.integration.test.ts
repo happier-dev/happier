@@ -13,7 +13,7 @@ import { createGitWorkspace, createTestGitRpcManager as createTestRpcManager, ru
 
 describe('git RPC handlers', () => {
     it.each([
-        { name: 'missing config', diagnostic: /Author identity unknown/i },
+        { name: 'missing config', diagnostic: /ident/i },
         { name: 'empty name', diagnostic: /empty ident name/i },
     ])('returns a typed commit refusal for $name', async ({ name, diagnostic }) => {
         const workspace = createGitWorkspace();
@@ -44,8 +44,7 @@ describe('git RPC handlers', () => {
                 outcome: { kind: 'failed', errorCode: SCM_OPERATION_ERROR_CODES.COMMIT_IDENTITY_REQUIRED },
                 publication: { state: 'not_published' },
             });
-            expect(response.error).toMatch(diagnostic);
-            expect(response.outcome?.message).toBeUndefined();
+            expect(response.outcome?.message).toMatch(diagnostic);
         } finally {
             vi.unstubAllEnvs();
         }

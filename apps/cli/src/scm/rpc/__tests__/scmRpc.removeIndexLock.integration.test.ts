@@ -11,7 +11,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import { createTestRpcManager, runGit } from './testRpcHarness';
+import { createTestRpcManager, runGit, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 function confirmedRequest(cwd: string): ScmRepositoryRemoveIndexLockRequest {
     return {
@@ -28,7 +28,7 @@ describe('git RPC handlers (remove index lock)', () => {
         const lockPath = join(workspace, '.git', 'index.lock');
         writeFileSync(lockPath, 'stale lock');
         const { call } = createTestRpcManager({
-            workingDirectory: workspace,
+            registry: createTestGitScmBackendRegistry(), workingDirectory: workspace,
             accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
         });
 
@@ -55,7 +55,7 @@ describe('git RPC handlers (remove index lock)', () => {
         const outsideLock = join(outside, '.git', 'index.lock');
         writeFileSync(outsideLock, 'do not remove');
         const { call } = createTestRpcManager({
-            workingDirectory: workspace,
+            registry: createTestGitScmBackendRegistry(), workingDirectory: workspace,
             accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
         });
 
@@ -76,7 +76,7 @@ describe('git RPC handlers (remove index lock)', () => {
         runGit(workspace, ['init']);
         const lockPath = join(workspace, '.git', 'index.lock');
         writeFileSync(lockPath, 'do not remove');
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestRpcManager({ registry: createTestGitScmBackendRegistry(), workingDirectory: workspace });
 
         const response = await call<ScmRepositoryRemoveIndexLockResponse, ScmRepositoryRemoveIndexLockRequest>(
             RPC_METHODS.SCM_REPOSITORY_REMOVE_INDEX_LOCK,
