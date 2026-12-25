@@ -138,6 +138,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s6,
         minWidth: 0,
     },
+    // Alone beside Add and the ⋯, the line keeps their bottom inset and centres on them.
+    viewsStripBesideActions: {
+        alignSelf: 'stretch',
+        justifyContent: 'center',
+        paddingBottom: theme.space.s4,
+    },
+    viewsLineBesideActions: {
+        paddingHorizontal: theme.space.s12,
+        paddingVertical: theme.space.s4,
+        minWidth: 0,
+    },
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1282,8 +1293,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 ref={viewStripDrag.ref}
                 onLayout={(event) => { viewsRowY.current = event.nativeEvent.layout.y; viewStripDrag.onLayout(event); }}
             >
-                <View style={styles.viewsStrip}>
-                    {inlineLine && !stripVisible ? <View style={styles.viewsLine}><PaneHeaderLineView line={inlineLine} testID={`${testID}-line`} /></View> : null}
+                <View style={inlineLine && !stripVisible ? [styles.viewsStrip, styles.viewsStripBesideActions] : styles.viewsStrip}>
+                    {inlineLine && !stripVisible ? <View style={styles.viewsLineBesideActions}><PaneHeaderLineView line={inlineLine} testID={`${testID}-line`} /></View> : null}
                     <SessionBoardViewStrip
                         views={snapshot.views}
                         activeViewId={controller.activeViewId}
