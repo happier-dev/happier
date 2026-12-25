@@ -61,7 +61,7 @@ export async function startPairingForHome(params: Readonly<{
         // The Home itself names no address of its own, so there is nothing a code could carry.
         if (!descriptor && authenticatedIdentity === retainedDescriptor.homeServerIdentityId) return failed('home_address_missing');
         if (!descriptor || authenticatedIdentity !== retainedDescriptor.homeServerIdentityId || descriptor.homeServerIdentityId !== retainedDescriptor.homeServerIdentityId) return failed('home_identity_unverified');
-        const reconciliation = await reconcileServerProfileHomeConnectionDescriptor({ serverUrl: retainedDescriptor.canonicalServerUrl, observedServerIdentityId: authenticatedIdentity, descriptor, observation: 'exact' });
+        const reconciliation = await reconcileServerProfileHomeConnectionDescriptor({ serverUrl: retainedDescriptor.canonicalServerUrl, observedServerIdentityId: authenticatedIdentity, descriptor, observation: 'exact', reachedDirectly: ownedTransport.carrier === 'iroh' });
         if (reconciliation.kind !== 'applied' && reconciliation.kind !== 'unchanged') return failed('home_identity_unverified');
         if (reconciliation.kind === 'applied') {
             const previous = ownedTransport;

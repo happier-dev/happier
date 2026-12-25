@@ -611,6 +611,7 @@ async function getServerFeaturesSnapshotWithRetry(
             try {
                 let response: Response;
                 let descriptorObservation: 'exact' | 'public' = 'public';
+                let reachedDirectly = false;
                 const observedServerUrl = isExplicitServerRequest ? explicitServerUrl! : activeSnapshot.serverUrl;
                 const primaryEndpointPath: '/v1/features' | '/v1/features/authenticated' =
                     projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features';
@@ -666,6 +667,7 @@ async function getServerFeaturesSnapshotWithRetry(
                         }
                         const homeCarrier = getActiveServerHomeCarrier();
                         const certificateEndpoint = getActiveServerCertificateEndpoint();
+                        reachedDirectly = current.carrier === 'iroh';
                         signedTransport = {
                             canonicalServerUrl: current.serverUrl,
                             runtimeOrigin: current.runtimeOrigin ?? current.serverUrl,
@@ -722,6 +724,7 @@ async function getServerFeaturesSnapshotWithRetry(
                             })
                             : null);
                         if (transport) {
+                            reachedDirectly = transport.carrier === 'iroh';
                             // A caller-supplied scoped transport belongs to that
                             // secondary runtime. Only request-local acquisitions
                             // are released by the feature client.
@@ -909,6 +912,18 @@ async function getServerFeaturesSnapshotWithRetry(
                         etag: refreshedEtag,
                     };
                     etagByCacheKey.set(cacheKey, retainedEntry);
+                    const { serverIdentityId, features } = retainedEntry.snapshot;
+                    if (descriptorObservation === 'exact' && serverIdentityId && features.homeConnectionDescriptor) {
+                        // Unchanged is still an observation: the address it announces may answer by now.
+                        await reconcileServerProfileHomeConnectionDescriptor({
+                            serverUrl: observedServerUrl,
+                            observedServerIdentityId: serverIdentityId,
+                            descriptor: features.homeConnectionDescriptor,
+                            observation: descriptorObservation,
+                            ...(reachedDirectly ? { reachedDirectly } : {}),
+                        });
+                        throwIfAborted(signal);
+                    }
                     const published = publishSnapshot(retainedEntry.snapshot);
                     const canonicalCacheKey = getCacheKey(params?.serverId);
                     if (canonicalCacheKey !== cacheKey) {
@@ -962,6 +977,7 @@ async function getServerFeaturesSnapshotWithRetry(
                             observedServerIdentityId: serverIdentityId,
                             descriptor: parsed.homeConnectionDescriptor,
                             observation: descriptorObservation,
+                            ...(reachedDirectly ? { reachedDirectly } : {}),
                         });
                         throwIfAborted(signal);
                         if (reconciliation.kind === 'conflict') {

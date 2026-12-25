@@ -24,6 +24,8 @@ import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMut
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -2306,18 +2308,31 @@ function adjudicateDescriptorRevision(
         : 'equal_revision_conflict';
 }
 
+const resolveHomeRequestOrigin = (descriptor: HomeConnectionDescriptorV1): string =>
+    resolveDescriptorApplicationOrigin(descriptor) ?? descriptor.canonicalServerUrl;
+
+const connectionChoice = ({ createdAt, homeConnectionDescriptor, addressSelection }: ServerProfile): string =>
+    JSON.stringify([createdAt, homeConnectionDescriptor, addressSelection]);
+
+type HomeConnectionDescriptorObservation = Readonly<{
+    serverUrl: string;
+    observedServerIdentityId: string;
+    descriptor: HomeConnectionDescriptorV1;
+    observation?: 'exact' | 'public';
+    /** Read over the direct connection, which depends on none of the Home's addresses. */
+    reachedDirectly?: boolean;
+}>;
+
 /**
  * Reconciles the exact descriptor published by a Home after the ordinary
  * feature probe has established that Home's server identity. Profile storage,
  * focus, grouping, labels, and runtime invalidation remain owned here; callers
  * only supply the observed identity and snapshot.
  */
-function reconcileServerProfileHomeConnectionDescriptorUnlocked(params: Readonly<{
-    serverUrl: string;
-    observedServerIdentityId: string;
-    descriptor: HomeConnectionDescriptorV1;
-    observation?: 'exact' | 'public';
-}>): HomeConnectionDescriptorReconciliationResult {
+function reconcileServerProfileHomeConnectionDescriptorUnlocked(
+    params: HomeConnectionDescriptorObservation,
+    askAnnouncedAddress?: (runtimeOrigin: string, profile: ServerProfile) => void,
+): HomeConnectionDescriptorReconciliationResult {
     const parsed = HomeConnectionDescriptorV1Schema.safeParse(params.descriptor);
     const observedIdentity = normalizeServerIdentityId(params.observedServerIdentityId);
     const state = readPersistedState();
@@ -2355,22 +2370,37 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(params: Readonly
         }
     }
 
+    // An address the person chose stays the one in use, whatever address the Home announces.
+    const selection = readHomeAddressSelection(profile);
+    const keptAddress = selection?.useCanonical === false ? selection.enteredUrl : null;
+    const announcesAnotherAddress = normalizeUrl(descriptor.canonicalServerUrl) !== (profile.canonicalServerUrl ?? profile.serverUrl);
+    // The Home names the address it was configured with, which need not be reachable from here. The saved one
+    // works, so it stays until the announced one has answered as this Home.
+    const announcedOrigin = resolveHomeRequestOrigin(descriptor);
+    if (askAnnouncedAddress && !keptAddress && !params.reachedDirectly && profile.homeConnectionDescriptor
+        && (announcesAnotherAddress || announcedOrigin !== resolveHomeRequestOrigin(profile.homeConnectionDescriptor))) {
+        if (announcesAnotherAddress) assertOrganizationHomeSelectionAllowed(descriptor.canonicalServerUrl);
+        askAnnouncedAddress(announcedOrigin, profile);
+        return { kind: 'unchanged', profile };
+    }
+
     // First authenticated discovery establishes the canonical audience; it does
     // not replace the address this device already admitted and connected to.
     const retainEnteredAddress = profile.homeConnectionDescriptor === undefined
-        && !readHomeAddressSelection(profile)
+        && !selection
         && normalizeUrl(params.serverUrl) === profile.serverUrl
         && profile.serverUrl !== descriptor.canonicalServerUrl;
+    const addressInUse = retainEnteredAddress ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
     const updated = adoptHomeProfileWithOptionsUnlocked({
         descriptor,
         source: profile.source ?? 'manual',
         preserveUserLabel: true,
         preserveProfileSource: true,
         descriptorAuthority: 'current_connection_observation',
-        ...(retainEnteredAddress ? {
+        ...(addressInUse ? {
             addressSelection: {
                 serverIdentityId: observedIdentity,
-                enteredUrl: profile.serverUrl,
+                enteredUrl: addressInUse,
                 canonicalServerUrl: descriptor.canonicalServerUrl,
                 useCanonical: false,
             },
@@ -2379,13 +2409,27 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(params: Readonly
     return { kind: 'applied', profile: updated };
 }
 
-export async function reconcileServerProfileHomeConnectionDescriptor(params: Readonly<{
-    serverUrl: string;
-    observedServerIdentityId: string;
-    descriptor: HomeConnectionDescriptorV1;
-    observation?: 'exact' | 'public';
-}>): Promise<HomeConnectionDescriptorReconciliationResult> {
-    return await withPersistedStateMutation(() => reconcileServerProfileHomeConnectionDescriptorUnlocked(params));
+export async function reconcileServerProfileHomeConnectionDescriptor(
+    params: HomeConnectionDescriptorObservation,
+): Promise<HomeConnectionDescriptorReconciliationResult> {
+    return await withPersistedStateMutation(() => reconcileServerProfileHomeConnectionDescriptorUnlocked(params,
+        // Nobody waits for the answer: an address that never answers must not hold up the one that works.
+        // When it does not answer as this Home, the next observation asks again.
+        (runtimeOrigin, askedFor) => fireAndForget((async () => {
+            const { verifyHomeEndpointIdentity } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            const answer = await verifyHomeEndpointIdentity({
+                canonicalServerUrl: params.descriptor.canonicalServerUrl, runtimeOrigin,
+                serverIdentityId: params.descriptor.homeServerIdentityId, force: true,
+            });
+            if (answer.kind !== 'verified') return;
+            await withPersistedStateMutation(() => {
+                // The answer can take long. What the person did with this Home meanwhile outranks the announcement.
+                const current = getServerProfileById(askedFor.id);
+                if (current && connectionChoice(current) === connectionChoice(askedFor)) {
+                    reconcileServerProfileHomeConnectionDescriptorUnlocked(params);
+                }
+            });
+        })(), { tag: 'announcedHomeAddress' })));
 }
 
 type ResolvedHomeProfileAdoption = Readonly<{

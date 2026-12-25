@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -54,7 +54,8 @@ describe('AuthContext descriptor publication', () => {
         restored = await restoreServerAccountForTest({
             serverUrl: endpoint, serverIdentityId: homeServerIdentityId, credentials, additionalRequestOrigins: [secondAddress],
             request: async (url) => {
-                const pathname = new URL(String(url)).pathname;
+                const { origin, pathname } = new URL(String(url));
+                if (origin === secondAddress && pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
                 if (pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
                 if (pathname === '/v1/account/encryption') {
                     return Response.json({ mode: currentness.mode, updatedAt: currentness.updatedAt });
@@ -87,9 +88,11 @@ describe('AuthContext descriptor publication', () => {
             });
             expect(getActiveServerSnapshot()).toMatchObject({ connectionDescriptorRevision: 2, generation: startup.generation, carrier: 'https' });
             await act(async () => {
-                expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: endpoint,
+                await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: endpoint,
                     observedServerIdentityId: homeServerIdentityId, descriptor: { ...descriptor, revision: 3, endpoints: [{ kind: 'https', url: secondAddress }] },
-                })).toMatchObject({ kind: 'applied' });
+                });
+                // The move is made once the second address has answered as this Home.
+                await vi.waitFor(() => expect(getActiveServerSnapshot().connectionDescriptorRevision).toBe(3));
             });
             const selected = getActiveServerSnapshot();
             expect(selected.connectionDescriptorRevision).toBe(3);

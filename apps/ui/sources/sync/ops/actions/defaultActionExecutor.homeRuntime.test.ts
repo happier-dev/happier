@@ -149,8 +149,9 @@ describe('UI connected Machine Home restart Action', () => {
     expect(indexOrigins).toEqual([oldOrigin]);
     account.dispose();
 
-    expect(await rotate(newOrigin, 2)).toMatchObject({ kind: 'applied' });
-    expect(getServerProfileById(serverId)).toMatchObject({ id: serverId, homeConnectionDescriptor: { revision: 2 } });
+    await rotate(newOrigin, 2);
+    // The move is made once the new address has answered as this Home.
+    await vi.waitFor(() => expect(getServerProfileById(serverId)).toMatchObject({ id: serverId, homeConnectionDescriptor: { revision: 2 } }));
     publishHomeAccountChange(serverId, undefined, { source: 'snapshot' });
     expect(await port.select(selection)).toMatchObject({ status: 'ready' });
     expect(indexOrigins).toEqual([oldOrigin, newOrigin]);

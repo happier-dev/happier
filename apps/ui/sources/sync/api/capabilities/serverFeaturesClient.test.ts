@@ -1258,6 +1258,7 @@ describe('serverFeaturesClient', () => {
             observedServerIdentityId: 'srv_iroh_home',
             descriptor: authenticatedDescriptor,
             observation: 'exact',
+            reachedDirectly: true,
         });
         expect(release).toHaveBeenCalledTimes(1);
     });

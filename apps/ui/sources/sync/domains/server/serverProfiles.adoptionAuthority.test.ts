@@ -84,7 +84,7 @@ describe('serverProfiles adoption authority', () => {
             endpoints: [{ kind: 'https' as const, url: 'https://edge-b.example.test' }],
         };
         const refresh = (descriptor: typeof next) => profiles.reconcileServerProfileHomeConnectionDescriptor({
-            serverUrl: canonicalServerUrl, observedServerIdentityId: 'srv_retained_refresh', descriptor,
+            serverUrl: canonicalServerUrl, observedServerIdentityId: 'srv_retained_refresh', descriptor, reachedDirectly: true,
         });
         try {
             await expect(refresh(next)).resolves.toMatchObject({ kind: 'applied', profile: {
@@ -495,6 +495,7 @@ describe('serverProfiles adoption authority', () => {
                 revision: 2,
                 endpoints: [{ kind: 'iroh', endpointId: 'd'.repeat(64) }],
             },
+            reachedDirectly: true,
         });
         expect(observed).toMatchObject({ kind: 'applied' });
         const upgraded = profiles.getServerProfileById(placeholder.id);
