@@ -641,7 +641,12 @@ describe('sessionAuthoringDraftAdapters', () => {
         { name: 'nothing picked', picked: null, sent: undefined, team: undefined },
         { name: 'a personal account', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, sent: ['acme.mail/mailbox'], team: undefined },
         { name: 'a Team account', picked: { 'acme.models/account': { source: 'team_resource', resourceId: 'studio-account', deliveryMode: 'brokered' } }, sent: ['acme.models/account'], team: ['studio-account'] },
-    ] as const)('builds a Session start request for $name', ({ picked, sent, team }) => {
+        // These starts read no saved default, so they name the accounts the form shows.
+        { name: 'nothing picked with an earlier Session', picked: null, from: 'session', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
+        { name: 'nothing picked with a conversation to resume', picked: null, from: 'conversation', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
+        { name: 'a personal account with an earlier Session', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, from: 'session', sent: ['acme.mail/mailbox'], team: undefined },
+    ] as const)('builds a Session start request for $name', ({ picked, sent, team, ...start }) => {
+        const from = 'from' in start ? start.from : undefined;
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
             spawn: { executionTarget: { serverId: 'server-1', machineId: 'machine-1' }, agentTarget, directory: { kind: 'managed' }, profileId: 'preset-1', permissionMode: 'default',
@@ -651,13 +656,14 @@ describe('sessionAuthoringDraftAdapters', () => {
         });
         if (authored.kind !== 'available') throw new Error(authored.reason);
         const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
-            draft: { ...authored.draft, connectedServices: { v: 2, bindingsByServiceId: {
+            draft: { ...authored.draft, resumeSessionId: from === 'conversation' ? 'earlier-conversation' : null, connectedServices: { v: 2, bindingsByServiceId: {
                 'acme.models/account': { source: 'team_resource', resourceId: 'studio-account', deliveryMode: 'brokered' },
                 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'my-mailbox' },
             } }, teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose',
                 purpose: { consumer: agentTarget.identity, purpose: 'auth' } }, teamId: 'team-1', resourceId: 'studio-account',
                 expectedResourceRevision: 1, deliveryMode: 'brokered' }] },
             permissionMode: 'default', configurationUpdatedAtMs: 1, creationKey: 'preset-accounts', initialMessage: null,
+            sourceContext: from === 'session' ? { v: 1, kind: 'session_replay', sourceSessionId: 'earlier', forkPoint: { type: 'latest' } } : null,
             authoredConnectedServices: picked && { v: 2, bindingsByServiceId: picked },
         });
         expect(input.connectedServices && Object.keys(input.connectedServices.bindingsByServiceId)).toEqual(sent);

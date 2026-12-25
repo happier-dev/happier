@@ -72,6 +72,7 @@ import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
 import { resolveSelectedProviderRoute } from '@/providers/session/resolveSelectedProviderRoute';
 import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import type { SourceSessionAccountsRead } from '@/components/sessions/new/sourceContext/useSourceSessionAccounts';
 import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 export type NewSessionConnectedServicesResult = Readonly<{
@@ -135,6 +136,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   nativeAgentTargetKey?: string;
   agentTarget?: AgentExecutionTargetV1 | null;
   managedSessionDefaults?: ManagedSessionDefaultsContext;
+  /** The accounts of the Session this start continues aren't read yet, so the saved default doesn't stand in for them. */
+  sourceSessionAccounts?: SourceSessionAccountsRead | null;
   setupConnectedAccounts?: SessionSetupConnectedAccountsV1;
   rowConnectedAccounts?: SessionSetupConnectedAccountsV1;
   teamCredentialResourcesCurrent?: boolean;
@@ -258,6 +261,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     { enabled: needsPurposeCatalog });
   const connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'] = !inheritsPurposeDefaults
     ? 'ready'
+    : params.sourceSessionAccounts ? params.sourceSessionAccounts.status
     : !defaultAuthAgentId || !defaultAuthConsumer
       ? 'unavailable'
       : !purposeScope
@@ -267,12 +271,14 @@ export function useNewSessionConnectedServices(params: Readonly<{
           : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
   const connectedAccountDefaultsBlockLine = React.useMemo<AgentSessionStartBlockLine | null>(() => {
     if (connectedAccountDefaultsStatus !== 'unavailable') return null;
+    if (params.sourceSessionAccounts) return { ...buildConnectedAccountDefaultsBlockLine('source_session_unavailable'),
+      action: { label: t('common.retry'), testID: 'new-session-source-accounts.retry', onPress: params.sourceSessionAccounts.retry } };
     const canRetry = Boolean(purposeScope && defaultAuthAgentId && defaultAuthConsumer
       && (purposeCatalog.status === 'unavailable' || purposeCatalog.status === 'partial'));
     return buildConnectedAccountDefaultsBlockLine(purposeCatalog.reason, canRetry ? () => {
       if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes');
     } : undefined);
-  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer]);
+  }, [connectedAccountDefaultsStatus, params.sourceSessionAccounts, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer]);
   const requireConnectedAccountDefaultsReady = React.useCallback(() => {
     if (hasOptimisticBindings && !areServerAccountScopesEqual(getActiveServerAccountScope(), activeScope)) {
       throw new ConnectedAccountCatalogOperationError('connected_account_purpose_catalog_unavailable');

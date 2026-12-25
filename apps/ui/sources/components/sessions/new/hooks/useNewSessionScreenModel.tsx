@@ -246,6 +246,7 @@ import { useNewSessionCreateSessionAction } from '@/components/sessions/new/hook
 import { useNewSessionScreenAgentInputPresentation } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenAgentInputPresentation';
 import { useNewSessionScreenAuthoringState } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenAuthoringState';
 import { useNewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
+import { useSourceSessionAccounts } from '@/components/sessions/new/sourceContext/useSourceSessionAccounts';
 import { useNewSessionSourceContext } from '@/components/sessions/new/sourceContext/useNewSessionSourceContext';
 import { readDestinationPoolOrigin, useNewSessionScreenSimplePanelProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenSimplePanelProps';
 import { useNewSessionScreenWizardProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenWizardProps';
@@ -1808,6 +1809,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudUi = cloudBehavior?.cloud;
     const cloudResumeById = cloudUi?.cloudResumeById === true;
     const translateCloud = React.useMemo(() => translateAgentCloudLabel(cloudBehavior), [cloudBehavior]);
+    // A host-bound start gets its accounts from its host.
+    const sourceSessionAccounts = useSourceSessionAccounts({
+        sourceContext: hostBoundMachineId === null ? sourceContextState.sourceContext : null, scope: draftScope,
+        optionState: backendNewSessionOptionStateByTargetKey, setOptionState: setBackendNewSessionOptionStateByTargetKey,
+    });
     const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
         && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
         ? readAgentSessionCloudLaunchV1({
@@ -2401,6 +2407,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterSignInPurposes,
     } = useNewSessionConnectedServicesAgentOptions({
         managedSessionDefaults: managedSessionDefaults.read.context,
+        sourceSessionAccounts,
         setupConnectedAccounts: preset && 'connectedAccounts' in preset ? preset.connectedAccounts : undefined,
         rowConnectedAccounts: crewLeadSetup && 'connectedAccounts' in crewLeadSetup ? crewLeadSetup.connectedAccounts : undefined,
         teamCredentialResourcesCurrent: teamCredentialCatalog.current,

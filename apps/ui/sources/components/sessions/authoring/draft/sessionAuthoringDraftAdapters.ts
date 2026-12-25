@@ -30,6 +30,7 @@ import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
     SessionSpawnNewHomeActionInputV2Schema,
@@ -1505,7 +1506,7 @@ type SessionStartAuthoredFields = Readonly<{
     engineOptions?: boolean;
 }>;
 
-/** The start owner settles every account the person didn't pick. */
+/** The start owner settles every account it isn't given. */
 function selectAuthoredCredentialOperands(draft: SessionAuthoringDraft, connectedServices: ConnectedServiceBindingsV2 | null) {
     const teamResourceIds = new Set(Object.values(connectedServices?.bindingsByServiceId ?? {}).flatMap(binding =>
         binding.source === 'team_resource' ? [binding.resourceId] : []));
@@ -1539,6 +1540,11 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
             && (authoredFields?.engineOptions || configuration.mode.value != null || Object.keys(configuration.options).length > 0)
         || 'providerEnvironment' in configuration || 'providerSessionResume' in configuration;
     const model = authoredFields?.modelSelection;
+    const creation = resolveSessionAuthoringCreationInput(params);
+    // A start from an earlier Session or conversation reads no saved defaults, so it names the accounts the form shows.
+    const connectedServices = params.authoredConnectedServices === null
+        && readSessionSpawnConfigurationSource({ ...creation, configuration }) === 'retained'
+        ? ConnectedServiceBindingsV2IngressSchema.safeParse(params.draft.connectedServices).data ?? null : params.authoredConnectedServices;
     const authored = {
         ...spawnFields,
         connectedServices: SessionServerStartSpawnDraftV1Schema.shape.connectedServices.parse(spawnFields.connectedServices),
@@ -1553,11 +1559,11 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
                     selectionSource: model === null ? 'explicit' as const : 'inherited' as const } }),
             } : undefined,
         } : {}),
-        ...(params.authoredConnectedServices !== undefined ? selectAuthoredCredentialOperands(params.draft, params.authoredConnectedServices) : {}),
+        ...(connectedServices !== undefined ? selectAuthoredCredentialOperands(params.draft, connectedServices) : {}),
         directory,
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
-        ...resolveSessionAuthoringCreationInput(params),
+        ...creation,
         ...(params.managedCreation ? { managedCreation: params.managedCreation } : {}),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
     };

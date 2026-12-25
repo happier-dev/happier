@@ -65,6 +65,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
     teamCredentialDisplayNames?: ConnectedServicesParams['teamCredentialDisplayNames'];
     managedSessionDefaults?: ConnectedServicesParams['managedSessionDefaults'];
+    sourceSessionAccounts?: ConnectedServicesParams['sourceSessionAccounts'];
     setupConnectedAccounts?: ConnectedServicesParams['setupConnectedAccounts'];
     rowConnectedAccounts?: ConnectedServicesParams['rowConnectedAccounts'];
     teamCredentialResourcesCurrent?: boolean;
@@ -136,6 +137,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         routeSources: params.routeSources,
         nativeAgentTargetKey: params.selectedBackendTargetKey,
         managedSessionDefaults: params.managedSessionDefaults,
+        sourceSessionAccounts: params.sourceSessionAccounts,
         setupConnectedAccounts: params.setupConnectedAccounts,
         rowConnectedAccounts: params.rowConnectedAccounts,
         teamCredentialResourcesCurrent: params.teamCredentialResourcesCurrent,

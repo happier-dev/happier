@@ -7,14 +7,9 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { buildNewSessionConfigurationDraft, buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
-import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
-import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
-import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readAuthoringSourceSession } from './authoringSourceSession';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import type { AdmittedComposerDraftItems } from '@/components/sessions/composer/admitComposerDraftItems';
@@ -37,23 +32,9 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
             || (context.runtimeAccountId && context.runtimeAccountId !== account.accountId)) {
             return { kind: 'stale', reason: 'host_retired' };
         }
-        const sourceAccount = account;
-        const state = getStorage().getState();
-        // Bare ids are not Account provenance. Only borrow a held detail from its owning scope.
-        const held = account.credentialAuthorityKind === 'account'
-            && areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)
-            ? selectSessionViewShellSessionForRouteState(state, address.sessionId, address.serverId)
-            : null;
-        const session = held ?? (await runWithServerRequestAuthorityForServerAccountScope({
-            scope: account.accountLifetime.scope, activeRequest: account.request,
-        }, authority => readSessionSnapshotForAuthority({ authority, sessionId: address.sessionId,
-            signal: context.signal, isCurrent: sourceAccount.accountLifetime.isCurrent }))).session;
-        account.assertCurrent();
-        const metadata = readSessionOwnerMetadataView(session);
-        if (session.access?.capabilities.readTranscript !== true
-            || !isSessionContentReadable(readSessionContentAvailability(session)) || !metadata) {
-            return { kind: 'unavailable', reason: 'origin_unavailable' };
-        }
+        const source = await readAuthoringSourceSession(account, address, context.signal);
+        if (!source) return { kind: 'unavailable', reason: 'origin_unavailable' };
+        const { session, metadata } = source;
         const target = resolveMachineControlTargetForSessionFromState({ ...getStorage().getState(),
             sessions: { [session.id]: session }, sessionListRowsByServerId: {},
         }, { ...account.accountLifetime.scope, sessionId: session.id });

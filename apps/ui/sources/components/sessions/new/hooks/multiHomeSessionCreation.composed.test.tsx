@@ -4187,6 +4187,79 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it.each([
+        { source: 'ran on another account than the saved default', bound: 'studio', sent: 'studio' },
+        { source: 'names no account', bound: null, sent: 'mine' },
+        { source: 'is read only at a second try', bound: 'studio', sent: 'studio', unreadableAtFirst: true },
+    ] as const)('starts a continued draft opened on another device with the account it shows when the earlier Session $source', async ({ bound, sent, ...first }) => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        await arrangeHomeB();
+        await selectHomeView({ version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [] });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().activateProfileScope({ serverId: homeAScopeId, accountId: 'account-a' });
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
+        const { qualifyPluginContributionReferenceV1, buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionIdentity');
+        const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { openNewSessionSourceContextNavigation } = await import('../navigation/newSessionSourceContextNavigation');
+        const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const agent = getBundledAgentDeclaration('codex')!;
+        const declared = agent.connectedAccounts![0]!;
+        const service = qualifyPluginContributionReferenceV1(declared.service, agent.identity.pluginId);
+        const serviceKey = buildQualifiedPluginContributionKey(service);
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: { v: 1, bindings: [{
+            purpose: { consumer: agent.identity, purpose: declared.purpose },
+            target: { kind: 'account', account: { service, accountId: 'mine' } } }] } });
+        const source = createSessionFixture({ id: 'earlier', serverId: homeBScopeId, metadata: {
+            path: '/source/replay', host: 'home-b-machine', machineId: 'machine-b', flavor: 'codex',
+            ...(bound ? { connectedServices: { v: 2, bindingsByServiceId: { [serviceKey]: { source: 'connected', selection: 'profile', profileId: bound } } } } : {}),
+        } });
+        let readable = true;
+        sessionHttpBoundary = async (rawUrl, init) => {
+            const url = new URL(rawUrl);
+            if (url.origin !== 'https://home-b.example.test') return null;
+            if (url.pathname === purposes.path) return purposes.handle(rawUrl, init);
+            if (url.pathname !== '/v2/sessions/earlier') return null;
+            return readable ? Response.json(createPlainSessionByIdResponseFixture(source))
+                : Response.json({ error: 'Session not found' }, { status: 404 });
+        };
+        const scope = { serverId: homeBScopeId, accountId: 'account-b' };
+        const bindingHook = await renderHook(() => useServerCredentialAccountScopeBindings([homeBScopeId]));
+        await vi.waitFor(() => expect(bindingHook.getCurrent().get(homeBScopeId)?.scope).toEqual(scope));
+        const opened = await openNewSessionSourceContextNavigation({
+            sourceSessionId: 'earlier', forkPoint: { type: 'latest' }, serverId: homeBScopeId,
+            accountLifetime: bindingHook.getCurrent().get(homeBScopeId), restoredDraftText: 'Go on here',
+            navigateToNewSession: route => { routeBoundary.params = { ...route.params }; },
+        });
+        await bindingHook.unmount();
+        if (opened.kind !== 'opened') throw new Error(JSON.stringify(opened));
+        const { draftId } = opened;
+        // The account chosen for a draft stays on the device where it was chosen.
+        writeSessionDraftLocalSupplement({ scope, address: { kind: 'newSession', draftId }, patch: { newSessionLocalState: null } });
+        readable = !('unreadableAtFirst' in first);
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId, draftId });
+        try {
+            await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
+            await flushHookEffects({ cycles: 8, turns: 4 });
+            if (!readable) {
+                const model = hook.getCurrent();
+                const { canCreate, connectionStatus } = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+                expect(canCreate).toBe(false);
+                expect(connectionStatus?.action?.label).toBe('common.retry');
+                readable = true;
+                await act(async () => { connectionStatus!.action!.onPress(); });
+                await flushHookEffects({ cycles: 8, turns: 4 });
+            }
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input)).toMatchObject({ sourceContext: { sourceSessionId: 'earlier' },
+                connectedServices: { bindingsByServiceId: { [serviceKey]: { source: 'connected', selection: 'profile', profileId: sent } } } });
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
         { sourceAvailable: true, sourceMessageRole: undefined, expectedCutoff: undefined },
         { sourceAvailable: false, sourceMessageRole: undefined, expectedCutoff: undefined },
         { sourceAvailable: true, sourceMessageRole: 'user' as const, expectedCutoff: 6 },
