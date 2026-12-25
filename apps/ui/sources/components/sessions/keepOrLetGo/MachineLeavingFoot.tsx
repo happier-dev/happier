@@ -12,7 +12,7 @@ export default function MachineLeavingFoot(props: Readonly<{
     render: (count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) => ReactNode;
 }>) {
     const target = useMachineLocalHistory(props);
-    const machineName = useMachineField(props.machineId, 'metadata', 'displayName', { serverId: props.serverId });
+    const machineName = useMachineField(props.machineId, 'metadata', 'displayName', { serverId: props.serverId }) ?? null;
     const due = useLocalHistoryDue(target, props.dueAt);
     const rows = due.value?.rows;
     const review = useRef<AbortController | null>(null);

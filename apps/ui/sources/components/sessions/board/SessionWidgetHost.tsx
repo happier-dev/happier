@@ -811,7 +811,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 ? (
                     // The same admission owner checks the exact bound target for
                     // both modes. A reference replaces the body before execution.
-                    widgetScope && widgetRecordRevision !== null ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetAboutContext.Provider value={definitionFlows.about ?? null}><SessionInstalledWidgetSurface
+                    widgetScope && widgetProvidedContext && widgetRecordRevision !== null ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetAboutContext.Provider value={definitionFlows.about ?? null}><SessionInstalledWidgetSurface
                         testID={testID}
                         scope={widgetScope}
                         providedContext={widgetProvidedContext}

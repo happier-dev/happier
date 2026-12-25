@@ -377,8 +377,9 @@ function ServicesEmptyState(props: Readonly<{
     addService?: SurfaceFreshnessAction;
     checkAgain?: SurfaceFreshnessAction;
 }>): React.ReactElement {
-    useCurrentUiContextLocalCommands(props.addService ? [{
-        key: 'add', title: props.addService.label, invoke: props.addService.onPress,
+    const { addService } = props;
+    useCurrentUiContextLocalCommands(addService ? [{
+        key: 'add', title: addService.label, invoke: async () => { await addService.onPress(); },
     }] : [], { contextKey: props.testID });
     return <SurfaceStateCard testID={`${props.testID}-empty`} kind="empty" iconName="globe" scene="nothingListening"
         title={t('localServices.pane.emptyTitle')}

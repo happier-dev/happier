@@ -53,7 +53,7 @@ export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.Re
                     {...resolveAgentInputPanelMaterial({ theme, glass })}
                     style={[styles.panel, phone ? styles.phonePanel : null, rhythmStyles.panel, glass ? styles.innerShadow : null]}
                 >
-                    <View dataSet={themeSurfaceDataSet(inputSurface.surface, inputSurface.part, inputSurface.state)}
+                    <View {...{ dataSet: themeSurfaceDataSet(inputSurface.surface, inputSurface.part, inputSurface.state) }}
                         style={[styles.field, resolveAgentInputFieldContainerRhythmStyle(rhythm), surfaceOverridesEnabled ? themeSurfaceStyles.surface(inputSurface) : null]}>
                         <View style={styles.prompt}>
                             {props.input}

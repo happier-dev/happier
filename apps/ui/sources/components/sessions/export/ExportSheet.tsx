@@ -133,8 +133,8 @@ export function ExportSheet(props: ExportSheetProps) {
   const { theme } = useUnistyles();
   const selectedMessages = props.selectedMessages ?? null;
   const sessionIds = props.sessionIds ?? null;
-  const scopes = React.useMemo(() => {
-    if (sessionIds) return ['sessions'] as const;
+  const scopes = React.useMemo<readonly ScopeKind[]>(() => {
+    if (sessionIds) return ['sessions'];
     const available: ScopeKind[] = [];
     if (props.sessionId && selectedMessages && selectedMessages.length > 0)
       available.push('selection');

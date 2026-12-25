@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import type { View } from 'react-native';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import type { UseFilePreviewSourceInput } from '../useFilePreviewSource';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
 import type { ImageAnnotationSource } from '../annotation/annotatorStore';
@@ -25,7 +25,8 @@ export type MediaStageItem = Readonly<{
     sizeBytes?: number | null;
     /** From the classifier (`alphaCapable`): the picture sits on its well's checkerboard or Background. */
     alphaCapable?: boolean;
-    originRef?: React.RefObject<View | null>;
+    /** The mounted thumbnail: a View, or the pressable that stands for one. */
+    originRef?: React.RefObject<HappierFocusable | null>;
     openFile?: () => void;
     /** The message this picture came with (Session Media): the stage's one labelled action (lab pr974 SM1j). */
     showInChat?: () => void;

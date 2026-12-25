@@ -172,7 +172,7 @@ function ConnectMachinePrimaryCardContent(props: Readonly<{
     );
 }
 
-function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuidanceViewProps): React.ReactElement {
+function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuidanceViewProps): React.ReactElement | null {
     const router = useDestinationRouter();
     const { theme } = useUnistyles();
     const styles = stylesheet;

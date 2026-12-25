@@ -2866,7 +2866,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     testIDPrefix="agent-input-reference-kind"
                     tabs={[
                         { id: 'all', label: t('composerReferences.tabAll') },
-                        ...referencePickerKinds.map((kind) => ({ id: kind, label: t(resolveComposerSuggestionKind(kind).sectionTitleKey) })),
+                        ...referencePickerKinds.map((kind) => {
+                            const { sectionTitleKey } = resolveComposerSuggestionKind(kind);
+                            return { id: kind, label: t(sectionTitleKey) };
+                        }),
                     ]}
                     activeTabId={referencePickerKindTab ?? 'all'}
                     onSelectTab={(id) => setReferencePickerKindTab(id === 'all' ? null : id as ComposerSuggestionKindId)}
@@ -4620,7 +4623,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         {composerPresentationFeedback}
                         {headerControlsLine}
                         <AgentInputAttachmentsRow items={attachmentRowItems} />
-                        <View dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)} style={[styles.inputContainer, rhythmStyles.container, styles.readOnlyInputContent, rhythmStyles.readOnlyContent, documentPanel ? styles.readOnlyDocumentContent : null, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}>
+                        <View {...{ dataSet: themeSurfaceDataSet('composer', 'input', composerSurfaceState) }} style={[styles.inputContainer, rhythmStyles.container, styles.readOnlyInputContent, rhythmStyles.readOnlyContent, documentPanel ? styles.readOnlyDocumentContent : null, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}>
                             {/* A reading document's card is calm: about three lines, then More (DESIGN-4 M4). */}
                             <AgentInputReadOnlyDocumentText source={textSource} mentions={structuredInputMentions} accessibilityLabel={props.inputAccessibilityLabel} clamp={documentPanel}
                                 style={[fieldTextStyle, styles.readOnlyText]} />
@@ -4749,7 +4752,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 <View
                     ref={composerAnchorRef}
                     collapsable={false}
-                    dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)}
+                    {...{ dataSet: themeSurfaceDataSet('composer', 'input', composerSurfaceState) }}
                     style={[styles.inputContainer, rhythmStyles.container, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setInputContainerHeightPx, event.nativeEvent.layout.height);
@@ -4827,7 +4830,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 <View
                     ref={composerAnchorRef}
                     collapsable={false}
-                    dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)}
+                    {...{ dataSet: themeSurfaceDataSet('composer', 'input', composerSurfaceState) }}
                     style={[styles.inputContainer, rhythmStyles.container, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setInputContainerHeightPx, event.nativeEvent.layout.height);

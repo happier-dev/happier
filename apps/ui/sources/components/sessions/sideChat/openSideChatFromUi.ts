@@ -30,7 +30,7 @@ type QualifiedSideChatDraft = Extract<
 
 /** Person-facing opens use the same Action admission as launcher drops. The host owns the effect. */
 export async function openSideChatFromUi(
-    execute: FrontDoorActionExecute,
+    execute: (...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>,
     target: SideChatTarget | QualifiedSideChatDraft,
     context?: Parameters<FrontDoorActionExecute>[2],
     record?: CurrentUiContextRecordRef,

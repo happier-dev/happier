@@ -9,6 +9,7 @@ import { isLocalServiceStarting } from '@/sync/domains/local/services/serviceRow
 import { t } from '@/text';
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
+import type { ServiceRowStartHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 
 /**
@@ -54,7 +55,7 @@ export function WorktreeServiceStartControl({
   review,
 }: Readonly<{
   service: LocalServiceLaunchTarget;
-  start: (service: LocalServiceLaunchTarget) => Promise<unknown>;
+  start: ServiceRowStartHandler;
   review?: React.ReactNode;
 }>) {
   const runner = useLocalServiceActionRunner({
@@ -85,7 +86,7 @@ export function WorktreeServiceStartControl({
             }),
             serviceName: service.title,
             observeNativeStart: true,
-            action: () => start(service),
+            action: async () => start(service),
           })
         }
       />}

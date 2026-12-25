@@ -27,9 +27,11 @@ export type MachinePoolSelectionStatus =
     | Readonly<{ kind: 'start_preset'; serverId: string; accountId: string; poolId: string; presetId: string }>
     | Readonly<{ kind: 'error'; serverId: string; accountId: string; poolId: string }>;
 
-type PoolSelectionPurpose = Readonly<{ purpose?: 'session'; repository?: ScmHostingRepositoryIdentityV1 | null }> | Readonly<Pick<
-    Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>, 'purpose' | 'workspace' | 'memoryDemand'
->>;
+type WorkPoolResolveInput = Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>;
+
+type PoolSelectionPurpose = Readonly<{ purpose?: 'session'; repository?: ScmHostingRepositoryIdentityV1 | null }> | {
+    [TPurpose in WorkPoolResolveInput['purpose']]: Readonly<{ purpose: TPurpose } & Pick<WorkPoolResolveInput, 'workspace' | 'memoryDemand'>>;
+}[WorkPoolResolveInput['purpose']];
 
 export function useMachinePoolSelection(params: Readonly<{
     requestKey: string;

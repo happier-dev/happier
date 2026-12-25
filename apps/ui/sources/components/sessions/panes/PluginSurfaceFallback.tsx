@@ -159,7 +159,7 @@ export function PluginSurfaceFallback(props: Readonly<{
             recoveryAction: presentation.recoveryAction, onRetry: props.onRetry, manageAction: props.action,
         });
     const commands = useCurrentUiContextLocalCommands(action ? [{ key: 'recovery', title: action.label,
-        invoke: action.onPress }] : [], { contextKey: props.testID, unbound: 'local' });
+        invoke: async () => { await action.onPress(); } }] : [], { contextKey: props.testID, unbound: 'local' });
     if (props.statePresentation === 'control') {
         return <View>
             <SurfaceStateCard testID={props.testID} size="line" kind={card.kind}

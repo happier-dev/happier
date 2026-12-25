@@ -191,7 +191,7 @@ export function KeepOrLetGoAllSet(props: Readonly<{ summary: string; onDone: () 
 }
 
 /** How both walks (the cloud's and local history's) open: a flow sheet, from the bottom edge on a phone. */
-export const KEEP_OR_LET_GO_CHROME: CustomModalChromeCardConfig = Object.freeze({
+export const KEEP_OR_LET_GO_CHROME: CustomModalChromeCardConfig = Object.freeze<CustomModalChromeCardConfig>({
     kind: 'card',
     phonePresentation: 'sheet',
     scrollHost: 'bounded',

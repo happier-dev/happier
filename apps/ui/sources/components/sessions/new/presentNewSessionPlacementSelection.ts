@@ -30,15 +30,17 @@ export function presentNewSessionPlacementSelection(
     };
     const close = () => settle(null);
     // A repository with no checkout yet is cloned here, and the new checkout answers the picker.
-    const cloneRepository = 'query' in source && source.query.kind === 'repository' ? () => {
-        const { deployment, repository } = source.query.repository;
+    const projectSource = 'query' in source ? source : null;
+    const repositoryQuery = projectSource?.query.kind === 'repository' ? projectSource.query : null;
+    const cloneRepository = projectSource && repositoryQuery ? () => {
+        const { deployment, repository } = repositoryQuery.repository;
         openProjectCloneDraft(
             route => showProjectOpenDialog(route, ({ workspace }) => settle({
                 projectKey: { id: workspace.workspaceId }, serverId: workspace.serverId,
                 machineId: 'machineId' in workspace ? workspace.machineId : workspace.controller.machineId,
                 rootPath: workspace.rootPath, reachable: true, worktrees: [],
             })),
-            source.lifetime.scope.serverId, `${deployment}/${repository}`, source.lifetime,
+            projectSource.lifetime.scope.serverId, `${deployment}/${repository}`, projectSource.lifetime,
         );
     } : undefined;
     modalId = Modal.show({

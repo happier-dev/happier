@@ -242,9 +242,8 @@ function selectSessionListRowContextInputWithResolver(
     // A Folder tree re-keys a Project group's rows; they still stand in that Project group.
     const groupKey = String((item.groupKind === 'folder' ? item.folderProjectGroupKey : item.groupKey) ?? '').trim();
     const groupProject = context.groupProjectByGroupKey.get(groupKey) ?? null;
-    const projectDisplay = item.projectKey
-        ? context.projectDisplayByKey.get(resolveProjectKey(item.projectKey))
-        : item.fallbackGroupDisplay;
+    const projectDisplay = item.projectKey ? context.projectDisplayByKey.get(resolveProjectKey(item.projectKey)) : undefined;
+    const projectTitle = item.projectKey ? projectDisplay?.title : item.fallbackGroupDisplay?.title;
     const projectBaseline = context.faviconsEnabled === false ? undefined : projectDisplay?.baseline;
     return {
         rowContextEnabled: context.enabled,
@@ -253,7 +252,7 @@ function selectSessionListRowContextInputWithResolver(
         rowContextGroupProjectKey: groupProject?.projectKey ?? null,
         rowContextGroupFallbackKey: item.groupKind === 'project' || item.groupKind === 'folder' ? groupKey : null,
         rowContextBaseline: groupProject ? context.projectDisplayByKey.get(resolveProjectKey(groupProject))?.baseline ?? null : null,
-        rowContextProjectTitle: projectDisplay?.title ?? null,
+        rowContextProjectTitle: projectTitle ?? null,
         rowContextProjectFaviconServerId: projectBaseline?.serverId ?? null,
         rowContextProjectFaviconMachineId: projectBaseline?.machineId ?? null,
         rowContextProjectFaviconWorkspacePath: projectBaseline?.rootPath ?? null,

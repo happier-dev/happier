@@ -36,15 +36,15 @@ export function useSessionProjectCheckout(
   );
   const ref = useWorkspaceRefsSelector(selectRef);
   return React.useMemo(
-    () => (ref && scopeServerId
+    () => (ref && scopeServerId && machineId
       ? {
           serverId: scopeServerId,
           workspaceId: ref.id,
-          machineId: ref.machineId,
+          machineId,
           rootPath: ref.rootPath,
         }
       : null),
-    [ref, scopeServerId],
+    [machineId, ref, scopeServerId],
   );
 }
 

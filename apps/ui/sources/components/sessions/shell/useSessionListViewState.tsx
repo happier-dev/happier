@@ -597,7 +597,7 @@ export function useSessionListViewStateFromPaneState(
     useWorkspaceFocusedPathnameEffect(React.useCallback(() => {
         attentionInteraction?.releaseKeyboard();
     }, [attentionInteraction]));
-    const workspaceRouteIdentity = useWorkspaceFocusedPathnameSelector(
+    const workspaceRouteIdentity = useWorkspaceFocusedPathnameSelector<string | typeof EXPLICIT_PATHNAME_SENTINEL | null>(
         options.pathname !== undefined ? SELECT_EXPLICIT_PATHNAME : selectSessionListRouteIdentity,
     );
     // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for the mounted list.

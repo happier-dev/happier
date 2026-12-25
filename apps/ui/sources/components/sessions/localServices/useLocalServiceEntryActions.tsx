@@ -45,7 +45,7 @@ export type LocalServiceEntryActionsInput = Readonly<{
   /** Defaults to the single front door, so ActionsSettings enablement and approval routing apply. */
   runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   /** The surface's feeds: an approved Action re-reads them, and Start/Clear apply their snapshot. */
-  onRefresh?: LocalServiceLiveFeeds['refresh'];
+  onRefresh?: () => void | Promise<void>;
   applyLauncherSnapshot?: LocalServiceLiveFeeds['applyLauncherSnapshot'];
   testID: string;
 }>;

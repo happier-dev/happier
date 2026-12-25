@@ -179,7 +179,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
             ) : undefined}
             titleControl={titleControl}
             metaLeading={props.badges?.length || props.subtitle || props.subtitleState || props.lineage || props.sandbox || props.taskSession || props.titleAccessory ? (
-                <SessionScreenTestIdView dataSet={themeSurfaceDataSet('chat-header', 'facts', 'default')}
+                <SessionScreenTestIdView {...{ dataSet: themeSurfaceDataSet('chat-header', 'facts', 'default') }}
                     style={[styles.metadataRow, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'facts' } : undefined)]} sessionScreenTestId="session-header-metadata">
                     {props.subtitle || props.subtitleState ? (
                         <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} roomPx={columnPx} />
@@ -206,7 +206,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     );
     return (
         // The covered main column withdraws its header from focus and assistive technology with the body.
-        <PaneMainBody dataSet={themeSurfaceDataSet('chat-header', 'root', 'default')}
+        <PaneMainBody {...{ dataSet: themeSurfaceDataSet('chat-header', 'root', 'default') }}
             style={[styles.container, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'root' } : undefined)]}>
             {pullable ? (
                 <SessionHeaderPullHost onOpen={props.onPullAllTabs!} hintTop={0} testID="session-header-band">{header}</SessionHeaderPullHost>

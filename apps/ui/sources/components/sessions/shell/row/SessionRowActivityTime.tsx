@@ -23,7 +23,7 @@ export const SessionRowActivityTime = React.memo(function SessionRowActivityTime
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const age = useSessionRowActivityAge(props.activityAt);
     return (
-        <Text dataSet={themeSurfaceDataSet('session-row', 'meta', props.selected ? 'selected' : 'default')}
+        <Text {...{ dataSet: themeSurfaceDataSet('session-row', 'meta', props.selected ? 'selected' : 'default') }}
             style={[props.style, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'meta', state: props.selected ? 'selected' : 'default' } : undefined)]} numberOfLines={1}>
             {props.format ? props.format(age) : age}
         </Text>

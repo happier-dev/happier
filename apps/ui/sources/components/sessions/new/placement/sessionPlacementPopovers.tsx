@@ -499,9 +499,9 @@ export function useSessionMachineChoicePopover(
     onResolved: params.selectMachinePoolTarget ?? IGNORE_POOL_TARGET,
     repository: params.repository,
   });
-  const selectedPoolOrigin = executionTarget?.kind === 'machine'
-    && executionTarget.selectionOrigin?.kind === 'machine_pool' ? executionTarget.selectionOrigin : null;
-  const selectedPoolGroup = selectedPoolOrigin ? machinePoolGroups.find(group => group.serverId === executionTarget.target.serverId
+  const selectedMachineTarget = executionTarget?.kind === 'machine' ? executionTarget : null;
+  const selectedPoolOrigin = selectedMachineTarget?.selectionOrigin?.kind === 'machine_pool' ? selectedMachineTarget.selectionOrigin : null;
+  const selectedPoolGroup = selectedPoolOrigin ? machinePoolGroups.find(group => group.serverId === selectedMachineTarget?.target.serverId
     && group.accountId && group.pools.some(pool => pool.pool.id === selectedPoolOrigin.poolId)) : undefined;
   const selectedPool = selectedPoolGroup?.pools.find(pool => pool.pool.id === selectedPoolOrigin?.poolId);
   const repositoryRequestKey = params.repository && selectedPoolOrigin

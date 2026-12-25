@@ -19,7 +19,10 @@ import type {
     PaneDetailsStateView,
 } from './detailsWorkspaceTypes';
 
-function getFocusedGroupId(details: PaneDetailsState): string | null {
+/** What a view of the groups reads; opening order counters are the writer's own. */
+type DetailsWorkspaceSource = Omit<PaneDetailsState, 'nextGroupOrdinal'>;
+
+function getFocusedGroupId(details: DetailsWorkspaceSource): string | null {
     if (
         details.focusedGroupId
         && getOwnDetailsWorkspaceRecordEntry(details.groupsById, details.focusedGroupId)
@@ -51,10 +54,10 @@ export function readDetailsWorkspaceActiveTabKey(details: PaneDetailsState): str
     return group ? readGroupActiveTabKey(details, group) : null;
 }
 
-const detailsWorkspaceStateViewCache = new WeakMap<PaneDetailsState, PaneDetailsStateView>();
+const detailsWorkspaceStateViewCache = new WeakMap<DetailsWorkspaceSource, PaneDetailsStateView>();
 
 function buildGroupView(
-    details: PaneDetailsState,
+    details: DetailsWorkspaceSource,
     groupId: string,
     focusedGroupId: string | null,
 ): DetailsWorkspaceGroupView | null {
@@ -85,7 +88,7 @@ function buildGroupView(
     };
 }
 
-export function buildDetailsWorkspaceStateView(details: PaneDetailsState): PaneDetailsStateView {
+export function buildDetailsWorkspaceStateView(details: DetailsWorkspaceSource): PaneDetailsStateView {
     const cached = detailsWorkspaceStateViewCache.get(details);
     if (cached !== undefined) return cached;
     const focusedGroupId = getFocusedGroupId(details);

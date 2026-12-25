@@ -20,7 +20,7 @@ export function createUiSessionPresenterCommand(command: CurrentUiContextLocalCo
 
 export function buildSessionMenuCommands(params: Readonly<{
     items: readonly DropdownMenuItem[];
-    select: (actionId: string) => void | Promise<void>;
+    select: (actionId: string) => ReturnType<CurrentUiContextLocalCommand['invoke']>;
     keyPrefix?: 'session.action:' | 'session.list.action:';
     setCommandPalettePresented?: CurrentUiContextLocalCommand['setCommandPalettePresented'];
 }>): CurrentUiContextLocalCommand[] {

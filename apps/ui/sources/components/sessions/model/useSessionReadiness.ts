@@ -65,7 +65,7 @@ export function useSessionReadiness(input: Readonly<{
                 flight.acquireInventory = false;
                 setState(previous => ({ key, readiness: previous.key === key ? previous.readiness : null,
                     loading: true, unavailableReason: null }));
-                let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
+                const captured: { account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null } = { account: null };
                 try {
                     const { executeBeforeDefaultActionCapture } = await import('@/sync/ops/actions/defaultActionExecutor');
                     const input = { sessionId, serverId: accountLifetime.scope.serverId, readiness: true, operation,
@@ -77,7 +77,8 @@ export function useSessionReadiness(input: Readonly<{
                             expectedAccountId: accountLifetime.scope.accountId, signal: controller.signal,
                         }, outcome => outcome.ok ? SessionStatusActionResultV1Schema.parse(outcome.result)
                             : { ok: false, code: outcome.errorCode ?? 'unavailable' }, async () => {
-                            account = await captureLazyActionAccountContext(input.serverId, controller.signal);
+                            const account = await captureLazyActionAccountContext(input.serverId, controller.signal);
+                            captured.account = account;
                             if (!current() || !areServerAccountScopesEqual(account.accountLifetime.scope, accountLifetime.scope)) {
                                 throw new Error('action_account_scope_changed');
                             }
@@ -95,7 +96,7 @@ export function useSessionReadiness(input: Readonly<{
                 } catch {
                     if (current()) setState({ key, readiness: null, loading: false, unavailableReason: 'unavailable' });
                 } finally {
-                    account?.dispose();
+                    captured.account?.dispose();
                 }
             }
         } finally {

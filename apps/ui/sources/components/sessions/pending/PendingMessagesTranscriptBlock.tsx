@@ -809,7 +809,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
 	        // One ordered list feeds the menu and the row's inline actions, so both read alike: the way forward after Copy,
 	        // Remove last.
-	        const rowActions = (() => {
+	        const rowActions = ((): PendingRowAction[] => {
 	            const items: PendingRowAction[] = [];
                 if (!presentation.canMutate) return items;
                 if (reactionWake) return reactionUndo ? [{ id: 'undoReaction', title: t('common.undo'),
