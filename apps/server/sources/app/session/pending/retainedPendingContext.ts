@@ -2,9 +2,10 @@ import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPub
 import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionInputAdmissionReceiptV1, SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inTx, transactionResult, type Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import type { SessionPublisherBinding } from '@/app/presence/sessionPublisherPresence';
+import { resolveSessionAccountChangePublications } from '@/app/session/changeTracking/markAccountChangesForSessionAccounts';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { Prisma } from '@prisma/client';
@@ -88,7 +89,8 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
         const blocked = await tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId: null,
             status: 'queued', deliveryState: 'delivering' } });
         if (await blockUnprovenPendingClaimsInTx(tx, sessionId) === 0) return null;
-        return await applyPendingSessionStateChange({ tx, sessionId, pendingBlockedCountDelta: blocked });
+        const change = await applyPendingSessionStateChange({ tx, sessionId, pendingBlockedCountDelta: blocked });
+        return transactionResult(() => ({ ...change, recipientCursors: resolveSessionAccountChangePublications(change.recipientCursors) }));
     });
     if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
 }

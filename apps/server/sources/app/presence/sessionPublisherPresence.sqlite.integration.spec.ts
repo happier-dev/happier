@@ -1892,6 +1892,9 @@ describe("session publisher presence on SQLite", () => {
             ] });
             await vi.waitFor(() => expect(updates.mock.calls.map(([event]) => event.payload.body)).toContainEqual(
                 expect.objectContaining({ t: 'pending-changed', sessionId: binding.sessionId, pendingCount: 2, pendingBlockedCount: 1 })));
+            // Each reader's page needs the change's place in that person's own feed.
+            const told = updates.mock.calls.flatMap(([event]) => event.payload.body.t === 'pending-changed' ? [{ id: event.userId, seq: event.payload.seq }] : []);
+            expect(told).toEqual(await Promise.all(told.map(({ id }) => db.account.findUniqueOrThrow({ where: { id }, select: { id: true, seq: true } }))));
         } finally { updates.mockRestore(); }
     });
 
