@@ -1390,7 +1390,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         expect(reads.mock.calls.some(([url]) => String(url).endsWith('/v1/machines/guest'))).toBe(true);
     });
     it('reads one authoritative row per Delete deadline wake and settles a pushed absence without native IO', async () => {
-        vi.useFakeTimers();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         const observation: ProviderObservationV1 = { observedAt: 123, availability: 'present' };
         const test = setup(undefined, { kind: 'accepted', nativeOperationRef: {
             contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {},
@@ -1402,17 +1402,17 @@ describe('unused Stop through guest drain and controller operation custody', () 
         const reads = () => test.post.mock.calls.filter(([url, body]) => String(url).endsWith('/current')
             && ManagedControllerCurrentInputV1Schema.parse(body).nativeRole === 'inspect').length;
         try {
-            await vi.advanceTimersByTimeAsync(0);
+            // The observer's next look is a timer; nothing before it moves the clock.
+            await untilTurns(() => test.effects.length > 0 && vi.getTimerCount() > 0);
             expect(test.effects).toEqual(['destroy']);
             const initialReads = reads();
             await vi.advanceTimersToNextTimerAsync();
-            console.log('CF_LIFE_DELETE_WAKE_READS', reads() - initialReads);
+            await untilTurns(() => test.effects.length > 1 && vi.getTimerCount() > 0);
             expect(test.effects).toEqual(['destroy', 'destroy']);
             expect(reads() - initialReads).toBe(1);
             observation.availability = 'absent';
             await test.driver.execute('machines.managed.inspect', { homeId: test.readMachine().homeId,
                 managedId: test.readMachine().id }, test.options);
-            await vi.advanceTimersByTimeAsync(0);
             await expect(work).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed' });
             expect(test.readMachine()).toMatchObject({ allocation: 'confirmed-absent' });
             expect(test.effects).toEqual(['destroy', 'destroy']);
@@ -3857,15 +3857,18 @@ describe('managed native intent through the accepted Action', () => {
             for (let index = 0; index < 60; index++) {
                 publish?.({ kind: 'machines', machineIds: [machine.controller!.machineId] });
                 publish?.({ kind: 'currentness' });
-                publish?.(undefined);
                 await new Promise<void>(resolve => setImmediate(resolve));
             }
             expect(currentReads() - before).toBe(0);
             expect(activityReads).toBe(1);
+            // A reset says nothing about what changed, so it may hide this computer's news: ask its guest once.
+            publish?.(undefined);
+            await vi.waitFor(() => expect(activityReads).toBe(2));
+            const afterReset = currentReads();
             test.setMachine({ intentRevision: machine.intentRevision + 1 });
             publish?.({ kind: 'managed', managedIds: [machine.id] });
             expect(await work).toMatchObject({ code: 'intent_changed' });
-            expect(currentReads() - before).toBe(1);
+            expect(currentReads() - afterReset).toBe(1);
         } finally {
             lifetime.abort();
             await work;
@@ -4149,7 +4152,7 @@ describe('managed native intent through the accepted Action', () => {
         expect(test.readMachine().observation).toMatchObject({ power: 'running' });
     });
     it('keeps the selected unused interval in waiting until native preparation is due', async () => {
-        vi.useFakeTimers({ now: 60_000 });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: 60_000 });
         const test = setup();
         test.setMachine({ desiredWhen: 'after-idle', desiredAfterMs: 3_600_000 });
         const machine = test.readMachine();
@@ -4167,7 +4170,7 @@ describe('managed native intent through the accepted Action', () => {
                 afterMs: 3_600_000, reviewedDependencies: true,
             }, { requestId: 'control', context, signal: context.signal }) }) });
         try {
-            await vi.advanceTimersByTimeAsync(0);
+            await untilTurns(() => test.waitForChange.mock.calls.length > 0 && vi.getTimerCount() > 0);
             expect(test.effects).toEqual([]);
             expect(await operations.handlers.getV2({ operationId: 'unused-interval' })).toMatchObject({ kind: 'found', operation: {
                 state: 'running', progress: { kind: 'phase', phase: 'managed.intent.waiting-idle' },
@@ -4175,6 +4178,7 @@ describe('managed native intent through the accepted Action', () => {
             // The guest's short probe is not a stopping state in the UI.
             expect(phases).not.toContain('managed.intent.draining');
             await vi.advanceTimersByTimeAsync(3_540_000);
+            await untilTurns(() => test.effects.length > 0);
             await observed;
             expect(test.effects).toEqual(['destroy']);
             expect(phases).toContain('managed.intent.draining');
@@ -4200,7 +4204,7 @@ describe('managed native intent through the accepted Action', () => {
         await expect(work).rejects.toMatchObject({ code: 'cancelled' });
     });
     it('does not postpone already confirmed guest idle when the controller clock is behind', async () => {
-        vi.useFakeTimers({ now: 0 });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: 0 });
         const test = setup({ kind: 'idle', since: 100_000 });
         test.setMachine({ desiredWhen: 'after-idle', desiredAfterMs: 2 });
         const fresh = { kind: 'idle' as const, since: 100_000, evidence: signedIdle(test.readMachine(), 100_000, 200_000) };
@@ -4209,7 +4213,8 @@ describe('managed native intent through the accepted Action', () => {
         const cancellation = new AbortController();
         const work = test.run(cancellation.signal);
         try {
-            await vi.advanceTimersByTimeAsync(0);
+            // The clock stands still: whatever waits for it would never end.
+            await untilTurns(() => test.effects.length > 0);
             expect(test.effects).toEqual(['destroy']);
             await work;
         } finally {
