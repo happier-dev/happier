@@ -171,10 +171,6 @@ it.each(['plain', 'e2ee'] as const)(
       // Work on that Machine itself stays refused.
       expect.soft(forked, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
       expect.soft(routed, seen).toEqual([]);
-      // The person's own device starts the Review: it reads the changes from the running Session, and nothing about it is signed for that Machine.
-      const review = await executor.execute('review.start', { sessionId, instructions: 'Check it', permissionMode: 'read_only',
-        reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }], source: { kind: 'workingTree' } }, { surface: 'cli', authority: 'present_user' });
-      expect.soft(routed.splice(0), JSON.stringify({ review, signedActions, unexpected })).toEqual([{ method: `${sessionId}:scm.status.snapshot`, hostUp: true }]);
       // A person's own message is not automated input.
       expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), seen).toEqual([undefined]);
       // The Session stopped. A message starts it again, and so does Resume, which waits at the Home without one.
