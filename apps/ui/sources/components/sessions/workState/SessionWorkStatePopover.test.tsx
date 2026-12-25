@@ -2,6 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
 import { SessionWorkStatePopover } from './SessionWorkStatePopover';
@@ -13,9 +14,10 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 
 const confirm = vi.hoisted(() => vi.fn());
 const alert = vi.hoisted(() => vi.fn());
+const show = vi.hoisted(() => vi.fn(() => 'modal'));
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-    spies: { alert, confirm },
+    spies: { alert, confirm, show },
 }).module);
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).installTextModuleMock({
@@ -154,6 +156,42 @@ describe('SessionWorkStatePopover', () => {
         expect(tree?.root.findAllByProps({ testID: 'session-work-state-bot-header' })).toHaveLength(0);
         await act(async () => running.findByProps({ testID: 'session-work-row:session:shots' }).props.onPress());
         expect(openWork).toHaveBeenCalledOnce();
+        await act(async () => tree?.unmount());
+    });
+
+    it('leads to a running setup and its output', async () => {
+        const openWork = vi.fn();
+        const close = vi.fn();
+        show.mockClear();
+        const snapshot: ActionOperationSnapshotV1 = {
+            version: 1, operationId: 'start', revision: 1, actionId: 'session.spawn_new', state: 'running',
+            scope: { accountId: 'account', machineId: 'machine' }, title: 'Create Session', createdAt: 1, startedAt: 1, cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace',
+                cwd: '/repo', destinationSessionId: 'lead', terminalId: 'terminal' },
+        };
+        const projection = projectWork({
+            sessionId: 'lead', serverId: 'home', accountId: 'account',
+            reportSessions: [], agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            actionOperations: [{ serverId: 'home', snapshot, observation: 'available', unseen: false }],
+            describeAgentStatus: () => 'Running',
+            describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+        });
+        // The line that opens this popover counts the setup.
+        expect(projection.summary.outstanding).toBe(1);
+        const groups = groupWorkByState(projection);
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={close}
+                work={{ needsYou: groups.needsYou, running: groups.working, onOpenWork: openWork }} />);
+        });
+        const row = tree!.root.findByProps({ testID: `session-work-row:${projection.projectCommands[0]!.key}` });
+        await act(async () => row.props.onPress());
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ serverId: 'home', operationId: 'start' }),
+        }));
+        expect(close).toHaveBeenCalledOnce();
+        expect(openWork).not.toHaveBeenCalled();
         await act(async () => tree?.unmount());
     });
 

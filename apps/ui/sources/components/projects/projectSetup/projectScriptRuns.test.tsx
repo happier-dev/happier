@@ -625,6 +625,12 @@ describe('Scripts canonical operation subscriptions', () => {
                 return useProjectSetupRun({ ...workspace, serverId: connection.home.id }, binding?.isCurrent() ? binding.accountId : null);
             });
             await vi.waitFor(() => expect(hook.getCurrent()?.snapshot.operationId).toBe('standalone'));
+            // A Session start runs the same setup. Once that start ends, its result is the Session's, not the setup's.
+            const starting: ActionOperationSnapshotV1 = { ...setup, operationId: 'session-start', actionId: 'session.spawn_new', state: 'running', createdAt: 400, startedAt: 400 };
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [starting] }); });
+            expect(hook.getCurrent()?.snapshot.operationId).toBe('session-start');
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{ ...starting, revision: 2, state: 'failed', settledAt: 500 }] }); });
+            expect(hook.getCurrent()?.snapshot.operationId).toBe('standalone');
             await hook.unmount();
         } finally { await connection.dispose(); }
     });

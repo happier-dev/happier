@@ -275,10 +275,6 @@ const NO_WORK_WORKERS: Readonly<{ needsYou: readonly WorkItem[]; running: readon
     running: Object.freeze([]) as readonly WorkItem[],
 });
 
-/** A running worker is a Session or an agent inside one; a running Workflow is listed by the Workflows section. */
-function isRunningWorker(item: WorkItem): boolean {
-    return item.kind === 'session' || item.kind === 'agent';
-}
 import { describeWorkPaneLine } from "@/components/sessions/work/workPaneLine";
 import { joinHappierFacts } from "@happier-dev/plugin-ui/presentation";
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -2035,11 +2031,11 @@ export function useSessionComposerController({
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
     const workSummary = workProjection?.summary;
-    // The popover names the workers as Work groups them; Workflows keep their own section there.
+    // The popover names the workers as Work groups them.
     const workWorkers = React.useMemo(() => {
         if (!workProjection) return NO_WORK_WORKERS;
         const groups = groupWorkByState(workProjection);
-        return { needsYou: groups.needsYou, running: groups.working.filter(isRunningWorker) };
+        return { needsYou: groups.needsYou, running: groups.working };
     }, [workProjection]);
     const workScheduleAddress = React.useMemo(
         () => showAutomations ? normalizeSessionAddress(sessionRouteServerId, sessionId) ?? undefined : undefined,

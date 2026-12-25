@@ -10,6 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
+import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
@@ -48,7 +49,8 @@ export function SessionWorkStatePopover(props: Readonly<{
     snapshot: SessionWorkStateSnapshot | null;
     /**
      * The workers this Session leads, by state (Work's own `groupWorkByState`): the popover names each one that
-     * needs you and each one still running, as Work does, and a row opens Work (lab S2).
+     * needs you and each one still running, as Work does, and a row opens Work (lab S2). A running Project command
+     * opens its own details with the output. Running Workflows keep their own section here.
      */
     work?: Readonly<{
         needsYou: readonly WorkItem[];
@@ -102,13 +104,24 @@ export function SessionWorkStatePopover(props: Readonly<{
         </>
     ) : null;
     const { bot, work } = props;
-    const workersSection = work && (work.needsYou.length > 0 || work.running.length > 0) ? (
+    const running = work?.running.filter((item) => item.kind !== 'workflow_run') ?? [];
+    const { onRequestClose } = props;
+    const onOpenWork = work?.onOpenWork;
+    const openItem = React.useCallback((item: WorkItem) => {
+        if (item.open.kind !== 'action_operation') {
+            onOpenWork?.();
+            return;
+        }
+        onRequestClose();
+        openActionOperationDetail(item.open);
+    }, [onOpenWork, onRequestClose]);
+    const workersSection = work && (work.needsYou.length > 0 || running.length > 0) ? (
         <>
             {/* Named as Work names its state sections, so the popover and the pane read the same words. */}
             <SessionWorkStateWorkers testID="session-work-state-needs-you" title={describeWorkStatusBucket('needs_you')}
-                items={work.needsYou} onOpenWork={work.onOpenWork} />
+                items={work.needsYou} onOpen={openItem} />
             <SessionWorkStateWorkers testID="session-work-state-running-workers" title={describeWorkStatusBucket('working')}
-                items={work.running} onOpenWork={work.onOpenWork} />
+                items={running} onOpen={openItem} />
         </>
     ) : null;
     const { content, guardedRequestClose } = useSessionWorkStateGoalController({
@@ -172,14 +185,12 @@ function SessionWorkStateWorkers(props: Readonly<{
     testID: string;
     title: string;
     items: readonly WorkItem[];
-    onOpenWork: () => void;
+    onOpen: (item: WorkItem) => void;
 }>) {
-    const { onOpenWork } = props;
-    const openWork = React.useCallback(() => onOpenWork(), [onOpenWork]);
     if (props.items.length === 0) return null;
     return (
         <WorkSection testID={props.testID} title={props.title} count={props.items.length}>
-            {props.items.map((item) => <WorkItemRow key={item.key} item={item} onOpen={openWork} />)}
+            {props.items.map((item) => <WorkItemRow key={item.key} item={item} onOpen={props.onOpen} />)}
         </WorkSection>
     );
 }

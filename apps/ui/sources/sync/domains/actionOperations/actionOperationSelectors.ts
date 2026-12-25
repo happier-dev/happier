@@ -595,8 +595,9 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
 
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
-        snapshot.actionId === 'projects.prepare' && snapshot.domainRef?.kind === 'projectCommand'
-        && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
+        // Other operations, such as a Session start, run the same setup. Once they end, their result isn't the setup's.
+        (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state))
+        && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
     ));
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */

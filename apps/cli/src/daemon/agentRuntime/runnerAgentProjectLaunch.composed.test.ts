@@ -1017,6 +1017,8 @@ it("lets the person whose start it is, and nobody else, read the setup's output"
   await expect.poll(() => h.operation()?.domainRef).toMatchObject({ kind: 'projectCommand', terminalId: expect.any(String) });
   const target = h.operation()!.domainRef;
   if (target?.kind !== 'projectCommand') throw new Error('Expected the running setup');
+  // The Project's Scripts find their running setup by the checkout it belongs to.
+  expect(target.sourceWorkspace).toMatchObject({ workspaceId: target.workspaceRefId, machineId: target.machineId, rootPath: target.cwd });
   expect({ requester: h.mayReadTerminal(target.terminalId!, 'requester'), custodian: h.mayReadTerminal(target.terminalId!, 'custodian') })
     .toEqual({ requester: true, custodian: false });
   h.spawned[0]!.exit(0);

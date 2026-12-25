@@ -172,8 +172,9 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                         ? fail(prepared.outcome.code, pending(prepared.outcome)) : fail('project_setup_operation_unavailable');
                 }
                 const operationId = operation.operationAcceptance?.operationId ?? operation.actionRequestId;
+                const sourceWorkspace = workspaceAddressFromRefV1(baseline.workspace);
                 const publish = () => publishProjectFiniteAdmission({ workspace: baseline.workspace, purpose: 'setup',
-                    sourceWorkspace: workspaceAddressFromRefV1(baseline.workspace), requesterAccountId: runtime.accountId, operation });
+                    sourceWorkspace, requesterAccountId: runtime.accountId, operation });
                 publish();
                 pendingPhase = 'worker_admission';
                 const setupState: { outcome?: ProjectSetupExecutionOutcome } = {};
@@ -207,7 +208,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                             const native = await member?.();
                             // The setup's terminal runs on this installation, for the person whose start this is.
                             const installationId = readInstallationIdentityIfExistsSync()?.installationId;
-                            const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId,
+                            const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId, sourceWorkspace,
                                 ...(installationId ? { terminalCustody: projectTerminalCustody(baseline.workspace, { serverId: runtime.serverId,
                                     requesterAccountId: runtime.accountId, machineId: runtime.machineId, installationId }) } : {}),
                                 operation, terminalSessions: runtime.terminalSessions, environmentIo: runtime.environmentIo,
