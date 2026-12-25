@@ -9,6 +9,7 @@ import { upsertStreamSegmentSnapshotMessage } from "../helpers/upsertStreamSegme
 import { restoreSubagentToolFromSyntheticInterruption } from "../helpers/subagentInterruption.js";
 import { normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
+import { createEventRow, isUserStoppedAnswer } from "./modeSwitchEvents.js";
 import { toToolResultUpdate, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
 import { updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology } from "../helpers/sidechainChronology.js";
@@ -81,6 +82,13 @@ export function runSidechainsPhase(params: Readonly<{
             state.messageIds.set(msg.id, mid);
             insertChild(userMsg);
             setSidechainThinkingMergeCursor(state, sidechainId, null, 'sidechain-root');
+        } else if (msg.role === 'event') {
+            if (isUserStoppedAnswer(msg)) {
+                const stopped = createEventRow(allocateId(), msg);
+                state.messages.set(stopped.id, stopped);
+                insertChild(stopped);
+                setSidechainThinkingMergeCursor(state, sidechainId, null, 'sidechain-event');
+            }
         } else if (msg.role === 'agent') {
             // Process agent content in sidechain
             for (const c of msg.content) {

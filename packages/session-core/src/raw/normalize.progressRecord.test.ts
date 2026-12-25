@@ -24,6 +24,32 @@ describe('typesRaw progress record handling', () => {
     expect(result.messages).toMatchObject([{ kind: 'agent-event', event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } }]);
   });
 
+  it.each([['user', true], ['sessionDispose', false]] as const)('shows in a Run\'s own transcript that its answer ended by %s: %s', (cause, shown) => {
+    const read = (id: string, seq: number, data: Record<string, unknown>) => normalizeRawMessage(id, null, 1000 + seq, {
+      role: 'agent', content: { type: 'acp', agentId: 'opencode', data },
+    }, { seq })!;
+    const state = createReducer();
+    const messages = [
+      read('run', 1, { type: 'tool-call', callId: 'run', name: 'SubAgentRun', input: {}, id: 'run' }),
+      read('half', 2, { type: 'message', message: 'The first half', sidechainId: 'run' }),
+      read('stop', 3, { type: 'turn_cancelled', id: 'turn', cause, sidechainId: 'run' }),
+    ];
+    const [run, ...others] = reducer(state, messages).messages;
+
+    expect(others).toEqual([]);
+    expect(run).toMatchObject({ kind: 'tool-call', children: [
+      { kind: 'agent-text', text: 'The first half' },
+      ...(shown ? [{ kind: 'agent-event', event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } }] : []),
+    ] });
+    // A Stop before the first word leaves its row too, and none of it reaches the Session's own rows.
+    const early = reducer(createReducer(), [messages[0]!, messages[2]!]).messages;
+    expect(early).toHaveLength(1);
+    expect(early[0]).toMatchObject({ children: shown ? [{ kind: 'agent-event' }] : [] });
+    // The same page read again adds nothing.
+    reducer(state, messages);
+    expect(state.sidechains.get('run')).toHaveLength(shown ? 2 : 1);
+  });
+
   it('accepts Codex question tool records without an event id', () => {
     const call = normalizeRawMessage('call-message', null, 1000, {
       role: 'agent', content: { type: 'codex', data: {
