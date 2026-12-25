@@ -349,7 +349,7 @@ describe('SessionParticipantComposer auth send surface', () => {
         });
 
         await vi.waitFor(() => {
-            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Authentication required');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', createNotAuthenticatedError().message);
         });
         expect(submittedSessionIds).toContain(sessionId);
         expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);

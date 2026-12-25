@@ -2,7 +2,8 @@ import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
+import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
+import { t } from '@/text';
 import { fetchSessionByIdWithServerScope, createOperationAccountCurrentnessSource, type SessionOwnerDisplayMaintenanceResult } from './fetchSessionByIdWithServerScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from './createServerRequestWithServerScope';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -43,7 +44,8 @@ export class SessionSnapshotReadError extends Error {
         readonly errorCode: string,
         readonly httpStatus?: number,
     ) {
-        super('Session snapshot unavailable');
+        // A Send that fails on this read shows its message to the person.
+        super(errorCode === 'unauthorized' ? createNotAuthenticatedError().message : t('externalSessions.browseContentPreviewFailed'));
         this.name = 'SessionSnapshotReadError';
     }
 }

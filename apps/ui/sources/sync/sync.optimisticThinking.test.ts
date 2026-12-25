@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
+import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1906,7 +1907,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         try {
             await expect(sync.sendMessage(sessionId, 'stale auth send')).rejects.toMatchObject({
                 code: 'not_authenticated',
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
 
             expect(send).not.toHaveBeenCalled();
@@ -1915,7 +1916,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect(storage.getState().syncError).toMatchObject({
                 kind: 'auth',
                 retryable: false,
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
         } finally {
             sync.setActiveEndpointSupervisor(null);
@@ -2006,7 +2007,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect(storage.getState().syncError).toMatchObject({
                 kind: 'auth',
                 retryable: false,
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
         } finally {
             sync.setActiveEndpointSupervisor(null);
@@ -2082,7 +2083,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect(storage.getState().syncError).toMatchObject({
                 kind: 'auth',
                 retryable: false,
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
         } finally {
             await lease.release({ immediate: true });
@@ -2156,7 +2157,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect(storage.getState().syncError).toMatchObject({
                 kind: 'auth',
                 retryable: false,
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
         } finally {
             await resetEndpointSupervisorPoolForTests();
@@ -2248,7 +2249,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect(storage.getState().syncError).toMatchObject({
                 kind: 'auth',
                 retryable: false,
-                message: 'Authentication required',
+                message: createNotAuthenticatedError().message,
             });
         } finally {
             const { sync } = await import('./sync');

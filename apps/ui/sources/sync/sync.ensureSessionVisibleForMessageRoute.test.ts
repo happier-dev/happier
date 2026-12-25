@@ -114,6 +114,7 @@ import type { Session } from './domains/state/storageTypes';
 import { createReducer } from "@happier-dev/session-core/reducer";
 import type { Message } from "@happier-dev/session-core/messages";
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
+import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { countTransportRequests } from '@/dev/testkit/performance/counts';
 import {
     markSessionSurfaceHidden,
@@ -4331,7 +4332,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(storage.getState().syncError).toMatchObject({
             kind: 'auth',
             retryable: false,
-            message: 'Authentication required',
+            message: createNotAuthenticatedError().message,
         });
         expectRuntimeFetchWithBearer(`${home.serverUrl}/v2/sessions/${sessionId}`, credentials.token);
         expect(requestMock).not.toHaveBeenCalled();

@@ -2541,7 +2541,7 @@ class Sync {
         const appliedServerId = String(this.getAppliedTransportTarget()?.serverId ?? '').trim();
         const serverId = scopedServerId || appliedServerId;
         storage.getState().setSyncError({
-            message: error instanceof Error ? error.message : 'Authentication required',
+            message: error instanceof Error ? error.message : createNotAuthenticatedError().message,
             retryable: false,
             kind: 'auth',
             at: Date.now(),

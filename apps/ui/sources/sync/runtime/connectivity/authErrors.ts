@@ -1,7 +1,8 @@
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 export function createNotAuthenticatedError(status?: 401 | 403): HappyError {
-    return new HappyError('Authentication required', false, {
+    return new HappyError(t('session.accountSignedOut.detail'), false, {
         status,
         kind: 'auth',
         code: 'not_authenticated',
