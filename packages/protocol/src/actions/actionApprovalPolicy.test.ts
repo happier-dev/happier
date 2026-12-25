@@ -6164,8 +6164,8 @@ it('asks before the owner\u2019s press on another person\u2019s button where tha
   const asks = (actionId: ActionId, input: unknown, context: ActionExecutorContext, settings = EMPTY_SETTINGS, reviewAdmitted = false) =>
     resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input, settings, context, reviewAdmitted }).uiConfirmationRequired === true;
   const fromAnother = { ...press, contentFromAnotherPerson: true } as const;
-  // Their Agent would be asked for the first, is refused the next two and can't call the last at all.
-  for (const [actionId, input] of [['projects.script.run', {}], ['providers.connections.secrets.bind', {}], ['scm.commit.create', { message: 'Fix' }],
+  // Their Agent would be asked for the first, is refused the second and can't call the last at all.
+  for (const [actionId, input] of [['projects.script.run', {}], ['scm.commit.create', { message: 'Fix' }],
     ['homes.clientCertificate.replace', {}]] as [ActionId, unknown][]) {
     expect(asks(actionId, input, press), actionId).toBe(false);
     expect(asks(actionId, input, fromAnother), actionId).toBe(true);

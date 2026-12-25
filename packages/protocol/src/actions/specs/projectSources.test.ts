@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec, listActionSpecsForSurface } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { normalizeActionsSettingsV1 } from '../actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { updatePersonalProjectContextV1 } from '../../projects/projectContextV1.js';
 import { ProjectAccountOrganizationV1Schema } from '../../projects/projectAccountRowsV1.js';
@@ -47,7 +48,9 @@ describe('Project Source Action admission', () => {
     });
     const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: 'home', runtimeAccountId: 'alice', actionRequestId: 'create-source' } as const;
-    expect(await executor.execute('projects.sources.create', input, context)).toMatchObject({ ok: true,
+    expect(await executor.execute('projects.sources.create', input, { ...context,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'projects.sources.create': { approvalRequiredSurfaces: ['cli'] } } }),
+    })).toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', artifactId: 'source-approval' } });
     expect(sources).toEqual([]);
     const decision = await executor.execute('approval.request.decide', { artifactId: 'source-approval', decision: 'approve' }, context);

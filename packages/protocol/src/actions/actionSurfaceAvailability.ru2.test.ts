@@ -24,7 +24,7 @@ describe('RU2 external MCP parity', () => {
         const context = { surface, authority: 'account_automation' } as const;
         expect(resolveActionSurfaceAvailability({ actionId, surface })).toMatchObject({ available: true });
         expect(resolveActionApprovalRouting({ actionId, spec, context,
-          settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(surface === 'agent' || actionId === 'computer.clipboard.read');
+          settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
         expect(resolveActionApprovalRouting({ actionId, spec, context,
           settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) }).required).toBe(false);
       }

@@ -19,7 +19,7 @@ describe('session.spawn_new dev adaptation', () => {
     },
     directory: { kind: 'path', path: '/workspace/project' },
     organizationPlacement: {
-      folderId: 'folder-1',
+      sectionId: 'folder-1',
       tagIds: ['tag-1'],
     },
     agentTarget: {
@@ -82,9 +82,11 @@ describe('session.spawn_new dev adaptation', () => {
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
       instructions: 'Inspect the workspace.',
     }).success).toBe(true);
-    const definition = { version: 1, defaults: { engine: { agentTarget, modelSelection, effort: 'low' } },
+    const definition = { version: 1, defaults: { agentTarget, modelSelection,
+      sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'low', updatedAt: 1 } } } },
       blocks: [{ kind: 'step', id: 'inspect', document: { text: 'Inspect the workspace.', references: [], attachments: [] } }] };
-    expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: true });
+    const validated = validateWorkflowDefinition(definition);
+    expect(validated.valid, JSON.stringify(validated.issues)).toBe(true);
     expect(getActionSpec('workflow.run.start').inputSchema.safeParse({
       runId: '22222222-2222-4222-8222-222222222222', source: { kind: 'inline', definition },
     }).success).toBe(true);
@@ -95,8 +97,9 @@ describe('session.spawn_new dev adaptation', () => {
 
     expect(spec.surfaces.rpc).toBe(true);
     expect(spec.bindings?.rpcMethod).toBe('session.spawnNew');
-    expect(spec.surfaceBindings?.rpc?.inputSchema.safeParse(canonicalInput).success).toBe(true);
-    const { creationKey: _creationKey, ...missingCreationKey } = canonicalInput;
+    const rpcInput = { ...canonicalInput, organizationPlacement: { folderId: 'folder-1', tagIds: ['tag-1'] } };
+    expect(spec.surfaceBindings?.rpc?.inputSchema.safeParse(rpcInput).success).toBe(true);
+    const { creationKey: _creationKey, ...missingCreationKey } = rpcInput;
     expect(spec.surfaceBindings?.rpc?.inputSchema.safeParse(missingCreationKey).success).toBe(false);
   });
 
@@ -134,12 +137,11 @@ describe('session.spawn_new dev adaptation', () => {
     expect(spec.inputSchema.safeParse(input).success).toBe(false);
   });
 
-  it('requires exact target, directory, and Agent identity', () => {
+  it('accepts a request for Project defaults and requires exact launch fields at the RPC boundary', () => {
     const spec = getActionSpec('session.spawn_new');
-
-    expect(spec.inputSchema.safeParse({
-      creationKey: canonicalInput.creationKey,
-    }).success).toBe(false);
+    const draft = { creationKey: canonicalInput.creationKey };
+    expect(spec.inputSchema.safeParse(draft).success).toBe(true);
+    expect(spec.surfaceBindings?.rpc?.inputSchema.safeParse(draft).success).toBe(false);
   });
 
   it('publishes only the strict canonical creation outcome', () => {
@@ -153,7 +155,7 @@ describe('session.spawn_new dev adaptation', () => {
         machineId: 'machine-1',
       },
       organizationPlacement: {
-        folderId: null,
+        sectionId: null,
         tagIds: [],
       },
       initialInput: {
@@ -170,9 +172,10 @@ describe('session.spawn_new dev adaptation', () => {
       ...result,
       initialInput: { status: 'accepted' },
     }).success).toBe(false);
-    expect(spec.surfaceBindings?.rpc?.outputSchema.safeParse(result).success).toBe(true);
+    const rpcResult = { ...result, organizationPlacement: { folderId: null, tagIds: [] } };
+    expect(spec.surfaceBindings?.rpc?.outputSchema.safeParse(rpcResult).success).toBe(true);
     expect(spec.surfaceBindings?.rpc?.outputSchema.safeParse({
-      ...result,
+      ...rpcResult,
       created: true,
     }).success).toBe(false);
   });

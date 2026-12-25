@@ -103,13 +103,13 @@ it('asks before an Agent or MCP caller writes or enables the personal stylesheet
   }
 });
 
-it('asks Agent and MCP for theme deletion, uninstall and sharing while trusted plugins and user presses stay Direct', () => {
+it('asks Agents for theme deletion, uninstall and sharing, and allows a connected assistant to uninstall', () => {
   for (const actionId of [THEME_ACTION_IDS.delete, THEME_ACTION_IDS.uninstall, THEME_ACTION_IDS.sharePlugin]) {
     for (const surface of ['agent', 'mcp', 'ui', 'plugin'] as const) {
       expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
         context: { surface, authority: 'present_user', actionCaller: surface === 'plugin'
           ? { kind: 'plugin', pluginId: 'trusted.theme-tools' } : { kind: 'host' } } }).required,
-      `${actionId}:${surface}`).toBe(surface === 'agent' || surface === 'mcp');
+      `${actionId}:${surface}`).toBe(surface === 'agent' || (surface === 'mcp' && actionId !== THEME_ACTION_IDS.uninstall));
     }
   }
 });

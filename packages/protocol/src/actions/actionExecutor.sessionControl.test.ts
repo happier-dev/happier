@@ -2964,7 +2964,10 @@ describe('createActionExecutor (session control)', () => {
       ok: true,
       result: { ok: true, sessionId: 's1', idle: true, observedAt: 42 },
     });
-    expect(sessionWaitIdle).toHaveBeenCalledWith({ sessionId: 's1', timeoutSeconds: 42, serverId: 'server-a' });
+    expect(sessionWaitIdle).toHaveBeenCalledWith({
+      sessionId: 's1', timeoutSeconds: 42, serverId: 'server-a',
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
+    });
   });
 
   it('executes session work-state and goal actions through protocol deps', async () => {

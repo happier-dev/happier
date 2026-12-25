@@ -122,6 +122,8 @@ describe('ActionIdSchema', () => {
       'account.apiTokens.create',
       'account.apiTokens.list',
       'account.apiTokens.update',
+      'account.apiTokens.approvalProfile.bind',
+      'account.apiTokens.approvalProfile.retry',
       'account.apiTokens.revoke',
       'account.apiTokens.revokeAll',
     ]);
