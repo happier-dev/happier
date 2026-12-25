@@ -321,6 +321,13 @@ describe('plugins surface routes', () => {
         expect(readStoreDirectoryRoute(params)).toEqual({ query: '', filters });
         expect(buildPluginsHomeRoute('app', { view: 'installed', filters: {} })).toBe('/plugins?view=installed');
     });
+    it('opens Installed on one kind as a condition the page reads back and the person can clear', () => {
+        const machine = { include: ['srv:acct:machine:a'], exclude: [] };
+        const params = Object.fromEntries(new URL(
+            buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset', filters: { machine } }), 'https://happier.test').searchParams);
+        expect(readStoreDirectoryRoute(params)).toEqual({ query: '', filters: { machine, kind: { include: ['asset'], exclude: [] } } });
+        expect(params).not.toHaveProperty('kind');
+    });
     it('retains the directory query and qualified editorial selection in the existing app destination', () => {
         expect(buildPluginsHomeRoute('app', { view: 'job', job: 'browser', catalogSourceId: 'catalog:team', query: 'docs' }))
             .toBe('/plugins?view=job&q=docs&job=browser&catalogSource=catalog%3Ateam');

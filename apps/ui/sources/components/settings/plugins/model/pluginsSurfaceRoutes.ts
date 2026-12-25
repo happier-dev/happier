@@ -214,11 +214,14 @@ export function buildPluginsHomeRoute(host: PluginsSurfaceHost, options?: Readon
     const base = host === 'settings' ? SETTINGS_ROUTES.plugins : PLUGINS_APP_ROUTE;
     const open = pluginsOpenItemParams(options?.open ?? null);
     const sourceId = open.source ?? (options?.open ? undefined : options?.sourceId);
+    // Installed keeps its kind among the conditions it shows and clears; the Store pages take theirs as `kind`.
+    const installedKind = options?.view === 'installed' ? options.kind : undefined;
+    const filters = installedKind ? { ...options?.filters, kind: { include: [installedKind], exclude: [] } } : options?.filters;
     const query = [
         options?.view ? `view=${options.view}` : null,
         options?.query ? `q=${encodeURIComponent(options.query)}` : null,
-        options?.filters && Object.keys(options.filters).length ? `filters=${encodeURIComponent(JSON.stringify(options.filters))}` : null,
-        options?.kind ? `kind=${encodeURIComponent(options.kind)}` : null,
+        filters && Object.keys(filters).length ? `filters=${encodeURIComponent(JSON.stringify(filters))}` : null,
+        options?.kind && !installedKind ? `kind=${encodeURIComponent(options.kind)}` : null,
         options?.job ? `job=${encodeURIComponent(options.job)}` : null,
         options?.category ? `category=${encodeURIComponent(options.category)}` : null,
         options?.catalogSourceId ? `catalogSource=${encodeURIComponent(options.catalogSourceId)}` : null,
