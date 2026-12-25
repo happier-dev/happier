@@ -11,8 +11,8 @@ import { useCrewCatalogMachineId } from './useCrewBrowse';
 import { useCrewRecipientSetup } from './useCrewRecipientSetup';
 
 /** What a saved Crew still misses for this reader: their own accounts and tools, and the software on their Machine. */
-export function CrewFinishSetup({ crewId, needs, scope, testID }: Readonly<{
-    crewId: string; needs: SetupNeedsV1; scope: ServerAccountScope; testID: string;
+export function CrewFinishSetup({ crewId, needs, scope, agentIds, testID }: Readonly<{
+    crewId: string; needs: SetupNeedsV1; scope: ServerAccountScope; agentIds: readonly (string | null)[]; testID: string;
 }>) {
     const machineId = useCrewCatalogMachineId(scope.serverId) ?? null;
     const { reachability } = useMachinePresenceSummary(scope.serverId, machineId);
@@ -23,7 +23,7 @@ export function CrewFinishSetup({ crewId, needs, scope, testID }: Readonly<{
     const skipped = setup.softwareChoices?.filter(choice => choice.action === 'skip').map(choice => choice.key) ?? [];
     const software = reachability === 'reachable' ? needs.software.filter(need => !skipped.includes(need.key)) : [];
     return <CrewSetupNeeds needs={{ ...needs, software }}
-        scope={scope} connect title={t('botTemplates.finishSetup')} testID={testID}
+        scope={scope} connect agentIds={agentIds} title={t('botTemplates.finishSetup')} testID={testID}
         missing={{ readiness: setup.readiness, installing, retryAccounts: setup.retryAccounts,
             onSetUp: (kind, key) => showCrewNeedSetupSheet({ crewId, scope, machineId,
                 needs: { connectedAccounts: [], software: [], mcpServers: [], [kind]: needs[kind].filter(need => need.key === key) },

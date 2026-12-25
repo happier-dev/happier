@@ -367,8 +367,8 @@ export function CrewEditor(props: CrewEditorProps) {
         </View>
         {/* A copied crew says what it works best with (lab share:got); saved, only what is still missing (share:saved). */}
         {!crew.needs || defaultSubagents ? null : creating ? needsLater ? null : <CrewSetupNeeds needs={crew.needs} scope={props.scope ?? null}
-            testID="crew.needs" connect onLater={() => setNeedsLater(true)} title={t('crews.worksBestWith')} description={t('crews.worksBestDraftHint')} />
-            : props.scope ? <CrewFinishSetup crewId={saved.crewId} needs={crew.needs} scope={props.scope} testID="crew.needs" /> : null}
+            testID="crew.needs" connect agentIds={agentIds} onLater={() => setNeedsLater(true)} title={t('crews.worksBestWith')} description={t('crews.worksBestDraftHint')} />
+            : props.scope ? <CrewFinishSetup crewId={saved.crewId} needs={crew.needs} scope={props.scope} agentIds={agentIds} testID="crew.needs" /> : null}
         {defaultSubagents ? null : renderSection('session')}
         {renderSection('subagent')}
         {creating || defaultSubagents ? null : props.usedBy}

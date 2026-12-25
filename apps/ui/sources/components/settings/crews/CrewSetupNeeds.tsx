@@ -4,7 +4,9 @@ import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setup
 
 import { botTemplateNeedLine, SETUP_NEED_KINDS } from '@/components/sessions/bots/templates/BotTemplatePreview';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import type { ConnectedAccountSetupCompletion } from '@/components/settings/connectedServices/account/useConnectedAccountSetupCompletion';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { ServiceAccountSettled } from '@/components/settings/connectedServices/setup/ServiceAccountSettled';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -21,13 +23,15 @@ import type { CrewNeedReadinessByKind } from './crewRecipientSetup';
  * What a Crew works best with. It never blocks saving or starting. Whether an account is connected is read from the
  * reader's own Home and nothing here is remembered, so what is left to do is always what is really missing.
  */
-export function CrewSetupNeeds({ needs, scope, title, description, connect = false, missing, onLater, testID }: Readonly<{
+export function CrewSetupNeeds({ needs, scope, title, description, connect = false, agentIds, missing, onLater, testID }: Readonly<{
     needs: SetupNeedsV1;
     scope: ServerAccountScope | null;
     title: string;
     description?: string;
     /** Offers Connect on an account that is not connected yet. */
     connect?: boolean;
+    /** The Agents of the Crew's rows. A start uses the account an Agent defaults to, so a new one is offered to them. */
+    agentIds?: readonly (string | null)[];
     /** A saved Crew: only what this reader really misses, each with its own way to set it up. */
     missing?: Readonly<{
         readiness: CrewNeedReadinessByKind;
@@ -40,13 +44,16 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
     testID: string;
 }>) {
     const accounts = useScopedConnectedAccounts(scope, !missing && needs.connectedAccounts.length > 0);
+    const [settled, setSettled] = React.useState<Readonly<{ key: string; completion: ConnectedAccountSetupCompletion }> | null>(null);
     const rows = SETUP_NEED_KINDS.flatMap(({ kind, icon }) => needs[kind].map(need => {
         const service = 'serviceId' in need
             ? parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey(need.serviceId)) : null;
-        const connected = missing ? false : service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
+        const connected = missing ? settled?.key === `${kind}.${need.key}` : service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
             status === 'connected' && ref.service.pluginId === service.pluginId && ref.service.localId === service.localId) : null;
         return { key: `${kind}.${need.key}`, kind, icon, need, service, connected };
-    })).filter(({ kind, need }) => {
+    })).filter(({ key, kind, need }) => {
+        // What was just connected stays until the person has answered what it is for.
+        if (settled?.key === key) return true;
         const readiness = missing?.readiness[kind][need.key];
         // A computer only reports software Happier installed there; Set up checks the rest.
         return !missing || readiness === 'missing' || (kind === 'software' && readiness === 'unknown');
@@ -57,7 +64,7 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
         {rows.map(({ key, kind, icon, need, service, connected }) => {
             const offer = connect && connected === false;
             const installing = kind === 'software' && missing?.installing.has(need.key);
-            return <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
+            const row = <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
                 title={need.name} subtitle={botTemplateNeedLine(need)} subtitleLines={0}
                 icon={'serviceId' in need ? <ConnectedServiceMark legacyServiceId={need.serviceId} service={service} size="card" />
                     : <Icon name={icon} />}
@@ -65,11 +72,15 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
                 rightElement={offer && service ? <RoundButton testID={`${testID}.${key}.connect`} size="small" display="secondary"
                     title={t('botTemplateRecipient.connect')} onPress={() => {
                         void presentConnectSheet({ scope, service, intent: 'link' }).then(result => {
-                            if (result.kind !== 'dismissed') (missing?.retryAccounts ?? accounts.retry)();
+                            if (result.kind === 'dismissed') return;
+                            setSettled({ key, completion: result });
+                            (missing?.retryAccounts ?? accounts.retry)();
                         });
                     }} /> : missing && kind !== 'connectedAccounts' && !installing ? <RoundButton testID={`${testID}.${key}.setUp`}
                         size="small" display="secondary" title={t('machineAgents.setUp')}
                         accessibilityLabel={`${t('machineAgents.setUp')}: ${need.name}`} onPress={() => missing.onSetUp(kind, need.key)} /> : undefined} />;
+            return settled?.key === key ? <React.Fragment key={key}>{row}<ServiceAccountSettled account={settled.completion.account}
+                completion={settled.completion} agentIds={agentIds} onDismiss={() => setSettled(null)} /></React.Fragment> : row;
         })}
     </ItemGroup>;
 }

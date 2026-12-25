@@ -14,9 +14,8 @@ import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServ
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
-import { ConnectedAccountSettled } from '../setup/ConnectedAccountSettled';
-import type { ConnectedAccountSetupCompletion, ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
-import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
+import { ServiceAccountSettled } from '../setup/ServiceAccountSettled';
+import type { ConnectedAccountSetupCompletion } from '../account/useConnectedAccountSetupCompletion';
 import { useConnectedServicesAgents } from '../model/useConnectedServicesAgents';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getQualifiedConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -139,7 +138,7 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
             {...props}
             poolSettings={poolSettings}
             turnEndSwitchAgents={turnEndSwitchAgents}
-            settled={settled ? <PoolConnectedAccountSettled account={settled.account} completion={settled} onDismiss={() => setSettled(null)} /> : null}
+            settled={settled ? <ServiceAccountSettled account={settled.account} completion={settled} onDismiss={() => setSettled(null)} /> : null}
             memberQuotaByAccountId={memberQuotaByAccountId}
             presentIdentity={present}
             agentDefaults={agentDefaults}
@@ -163,9 +162,3 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
         </>
     );
 });
-
-function PoolConnectedAccountSettled(props: Readonly<{ account: QualifiedConnectedAccountRef; completion?: ConnectedAccountSetupFacts; onDismiss: () => void }>) {
-    const index = useConnectedServicesIndex({ agents: 'cached', serviceKey: buildQualifiedPluginContributionKey(props.account.service) });
-    return <ConnectedAccountSettled {...props} model={index.indexModel} agents={index.agentEntries}
-        machineId={index.appShellProjection.machineId ?? undefined} />;
-}

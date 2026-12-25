@@ -1009,6 +1009,35 @@ describe('ConnectedServicesSettingsView', () => {
         expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
     });
 
+    it('offers an account connected for a Crew to the Crew\'s own Agent and saves it as that Agent\'s default', async () => {
+        const { CrewSetupNeeds } = await import('@/components/settings/crews/CrewSetupNeeds');
+        const { SetupNeedsV1Schema } = await import('@happier-dev/protocol/sessions/creation/setupNeedsV1');
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        // Codex signs in through the same service, but it isn't in this Crew.
+        daemonAgentProjectionState.mergedProviderProjectionById.opencode = {
+            agentId: 'opencode', title: 'OpenCode', qualifiedId: 'happier.agent.opencode/opencode',
+            identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, catalogAgentId: 'opencode', isBuiltIn: true,
+            connectedAccounts: [{ purpose: 'primary', service, required: false }],
+        };
+        await prepareAccountFixture();
+        const needs = SetupNeedsV1Schema.parse({ software: [], mcpServers: [], connectedAccounts: [{
+            key: 'codex', name: 'OpenAI', requirement: 'optional', purpose: 'Write the release notes', skipConsequence: '', serviceId: 'openai-codex' }] });
+        const screen = await renderScreen(<><ConnectedServicesAgentSignInView /><CrewSetupNeeds needs={needs} connect title="Works best with"
+            testID="crew.needs" scope={storage.getState().profileScope} agentIds={['opencode']} /></>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('crew.needs.connectedAccounts.codex.connect')).toBeTruthy());
+        expect(screen.findByTestId('connected-services-settle')).toBeNull();
+        await screen.pressByTestIdAsync('crew.needs.connectedAccounts.codex.connect');
+        const before = purposeBoundary?.writes.length ?? 0;
+        await act(async () => { modalShowSpy.mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: { service, accountId: 'bram' } }); });
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('connected-services-settle:use')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('connectedServicesSettings.settleUseFor OpenCode');
+        await screen.pressByTestIdAsync('connected-services-settle:use');
+        await waitForHomeGovernance(() => expect(purposeBoundary?.writes.length ?? 0).toBe(before + 1));
+        expect(JSON.stringify(purposeBoundary?.writes.at(-1))).toContain('"bram"');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('connected-services-settle')).toBeNull());
+    });
+
     it('opens released legacy Connect through its generated exact identity', async () => {
         connectedServiceRegistryState.entries = [];
         profileState.connectedServicesV2 = [];
