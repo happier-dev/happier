@@ -54,8 +54,9 @@ export async function openEnrolledStepSession(input: StepSession) {
   const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
   const session = await openRestrictedDaemonSession({ sessionId, binding: start.binding, authority: signed.authority, token: credentials.token,
     sessionKeyDigest: kept.scopedSessionRequester.sessionKeyDigest });
-  const crypto = session && resolveSessionTransportContextFromMaterial(session);
-  if (!crypto?.ok) return unavailable;
+  if (!session) return unavailable;
+  const crypto = resolveSessionTransportContextFromMaterial(session);
+  if (!crypto.ok) return unavailable;
   return { ok: true as const, session, authorization: signed.authorization,
     target: { ...crypto, sessionId, rawSession: session.rawSession, accountEncryptionCurrentness: null } };
 }

@@ -3699,7 +3699,7 @@ export class ApiSessionClient extends EventEmitter {
             && readSidechainId(body.sidechainId) === null
             && typeof metadata.runtimeTurnId === 'string' && metadata.runtimeTurnId.trim().length > 0;
         const turn = nativeForegroundAssistant && metadata.runtimeTurnId === this.hostTurnAnswer?.turnId ? this.hostTurnAnswer : null;
-        const answer = turn?.describe?.(body.message);
+        const answer = body.type === 'message' ? turn?.describe?.(body.message) : undefined;
         const sourceOptions = { ...opts, meta: { ...metadata, ...(answer ? { happier: answer } : {}),
             ...(turn ? this.readWorkflowAnswerMeta(turn.turnId) : {}),
             ...(evidence ? { [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: projectSessionFollowRuleSharedSourceEvidenceV1(evidence) } : {}) },

@@ -5,7 +5,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
 /** The one Session a step of an encrypted guest's Run can have. Its id comes from the Run key, so the Home can't name another. */

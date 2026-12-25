@@ -588,7 +588,7 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
   });
   const observe = () => waitForSessionInputResult({ credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId, localId,
     observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {}, serverId: 'home', observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 5_000 },
-    resolvedSessionTarget: { ok: true, mode, ctx, sessionId, accountEncryptionCurrentness: null,
+    resolvedSessionTarget: { ok: true, ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx }), sessionId, accountEncryptionCurrentness: null,
       rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadata: '{}', active: true }) } });
   const right = answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
   for (const [content, result] of [

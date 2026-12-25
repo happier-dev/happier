@@ -387,7 +387,7 @@ describe('Session reply publication through the real Action and publisher', () =
         localId: `native-${turnId}`, provenance: { kind: 'non_dependent', source: 'external' }, meta: { runtimeTurnId: turnId } });
       expect(publications.at(-1)).toMatchObject({ content: { v: { content: { data: { message: turnId } } } } });
       const answers = SessionTranscriptObservationInputSchema.parse(publications.at(-1)).content;
-      if (answers.t !== 'plain') throw new Error('Expected a readable answer');
+      if (typeof answers === 'string' || answers.t !== 'plain') throw new Error('Expected a readable answer');
       expect(answers.v).toMatchObject({ meta: expected ? { [WORKFLOW_ANSWER_META_KEY_V1]: expected } : expect.not.objectContaining({ [WORKFLOW_ANSWER_META_KEY_V1]: expect.anything() }) });
     }
   });
