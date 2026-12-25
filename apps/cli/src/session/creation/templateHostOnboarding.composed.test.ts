@@ -15,6 +15,7 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import '@/session/services/createSpawnedSession';
 import { prepareSessionFollowSourceKey } from '@/agent/runtime/session/follow/prepareSessionFollowSourceKey';
 import { createApiSessionSocketStub, bindApiSessionSocketMock } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -46,10 +47,15 @@ it.each([
   ...(testCase.protocolVersion === 4 && !testCase.active && !testCase.path
     ? [{ ...testCase, localMachineId: 'another-local-machine', differentRoot: false, admitted: true },
       { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: true },
-      { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: false }] : []),
-]).map(testCase => ({ ...testCase, permissionMode: testCase.localMachineId === 'machine-1' ? 'read-only' as const : 'default' as const })))('uses the admitted requester for committed birth ($active, v$protocolVersion, path=$path, checkout=$checkout, local=$localMachineId, differentRoot=$differentRoot, admitted=$admitted, permission=$permissionMode)', async ({ active, protocolVersion, path: authoredPath, checkout, localMachineId, differentRoot, admitted, permissionMode }) => {
+      { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: false },
+      // An Agent of the Account's own Session, and one of a guest's Session on somebody else's Machine.
+      ...['requester', 'session-machine-owner'].flatMap(sessionMachineOwner => [
+        { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: true, sessionMachineOwner },
+        { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: true, sessionMachineOwner, ownMachineOnly: true },
+      ])] : []),
+]).map(testCase => ({ sessionMachineOwner: undefined, ownMachineOnly: false, ...testCase })).map(testCase => ({ ...testCase, permissionMode: testCase.localMachineId === 'machine-1' ? 'read-only' as const : 'default' as const })))('uses the admitted requester for committed birth ($active, v$protocolVersion, path=$path, checkout=$checkout, local=$localMachineId, differentRoot=$differentRoot, admitted=$admitted, Agent Session on $sessionMachineOwner, ownMachineOnly=$ownMachineOnly, permission=$permissionMode)', async ({ active, protocolVersion, path: authoredPath, checkout, localMachineId, differentRoot, admitted, permissionMode, sessionMachineOwner, ownMachineOnly }) => {
   const accountId = 'requester';
-  const sessionId = `requester-session-${active ? 'active' : 'offline'}-v${protocolVersion}-${authoredPath ? 'path' : 'managed'}-${checkout ? 'checkout' : 'plain'}-${localMachineId ?? 'remote'}`;
+  const sessionId = `requester-session-${active ? 'active' : 'offline'}-v${protocolVersion}-${authoredPath ? 'path' : 'managed'}-${checkout ? 'checkout' : 'plain'}-${localMachineId ?? 'remote'}-${sessionMachineOwner ?? 'person'}`;
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null };
   const rootMachineId = differentRoot ? 'parent-machine' : 'machine-1';
@@ -65,14 +71,17 @@ it.each([
     connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
     ...(checkoutCreationDraft ? { checkoutCreationDraft } : {}),
   });
+  const agentCaller = { kind: 'session' as const, sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 };
   const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'finite-template-birth',
     target: { kind: 'machine', machineId: rootMachineId }, input: { creation: input } });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
     accountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
-    custodianAccountId: accountId, serverIdentityId: 'home-a', machineId: rootMachineId, installationId: 'installation-1',
+    custodianAccountId: sessionMachineOwner ?? accountId, serverIdentityId: 'home-a', machineId: rootMachineId, installationId: 'installation-1',
     admittedMachineRole: 'manage',
     actionId: 'template.instantiate', requestId: envelope.requestId, target: envelope.target,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    ...(sessionMachineOwner ? { sessionActionSource: { machineId: rootMachineId, installationId: 'installation-1' },
+      sessionActionOrigin: { v: 1, caller: agentCaller, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: envelope.requestId } } : {}),
   } });
   const events: string[] = [];
   const posts: string[] = [];
@@ -151,8 +160,22 @@ it.each([
     if (request.method?.toLowerCase() === 'post') return axios.post(request.url, request.data, request);
     throw new Error(`Unexpected HTTP method ${request.method}`);
   });
+  const targetMachine = { id: 'machine-1', active,
+    installationId: targetInstallationId, installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64'),
+    kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    // Home's opaque projection need not provide the daemon's opened metadata.
+    // Target admission remains readable; native spawn uses its held publication.
+    metadata: exactDaemon ? null : encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
+      host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
+    })), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+    revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: { sessionSpawn: { protocolVersions: protocolVersion === 4 ? [1, 2, 3, 4] : [1, 2, 3] }, sessionSpawnPlacementOrigin: { protocolVersions: [1] } } };
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+    if (path === '/v2/sessions/asking-session') return { status: 200, data: { session: createSessionRecordFixture({ id: 'asking-session',
+      encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', host: 'parent', machineId: rootMachineId }) }) } };
+    if (path === '/v1/artifacts') return { status: 200, data: [] };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v2/session-organization') return { status: 200, data: { snapshot: {
       schemaVersion: 1, version: 0, pins: [], folders: [], tags: [], folderAssignments: [], tagAssignments: [], orderEntries: [], labels: [],
@@ -161,16 +184,7 @@ it.each([
       data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/machines/machine-1') return { status: 200, data: { machine: { id: 'machine-1', active,
-      installationId: targetInstallationId, installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64'),
-      kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      // Home's opaque projection need not provide the daemon's opened metadata.
-      // Target admission remains readable; native spawn uses its held publication.
-      metadata: exactDaemon ? null : encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
-        host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
-      })), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
-      revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
-      operationProtocolCapabilities: { sessionSpawn: { protocolVersions: protocolVersion === 4 ? [1, 2, 3, 4] : [1, 2, 3] }, sessionSpawnPlacementOrigin: { protocolVersions: [1] } } } } };
+    if (path === '/v1/machines/machine-1') return { status: 200, data: { machine: targetMachine } };
     if (path === `/v1/access-keys/${sessionId}/machine-1`) return { status: 200,
       data: { accessKey: machineBound ? { data: 'bound-key' } : null } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: bornSession } };
@@ -182,6 +196,7 @@ it.each([
     try {
       const path = new URL(String(url)).pathname;
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: bornSession ? [bornSession] : [] } };
+      if (path === '/v1/machines/read-batch') return { status: 200, data: { results: [{ machineId: 'machine-1', status: 'found', machine: targetMachine }] } };
       posts.push(path);
       if (path === '/v1/sessions') {
         events.push('birth');
@@ -280,8 +295,9 @@ it.each([
   // The Account-placement root executes on its controller. Its approved child
   // selects another Machine; retain the real admitted custody/sealing owner.
   const projectedAccount = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: 'home-a',
-    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: differentRoot ? 'account_automation' : 'present_user' },
+    invocation: { caller: sessionMachineOwner ? agentCaller : { kind: 'host' }, surface: sessionMachineOwner ? 'agent' : 'cli', authority: differentRoot ? 'account_automation' : 'present_user' },
     bootstrap: { credentials, serverHttpBaseUrl: 'https://home-a.example.test', isCurrent: async () => true,
+      ...(sessionMachineOwner ? { getBoundSessionId: () => agentCaller.sessionId } : {}),
       attribution: { serverId: 'home-a', accountId, machineId: rootMachineId, installationId: 'installation-1' } } });
   const projected = projectedAccount && await projectExternalActionRequesterHttpAuthorization({
     authorization: projectedAccount, serverId: 'home-a', serverIdentityId: 'home-a',
@@ -295,15 +311,24 @@ it.each([
     runtimeAccountId: accountId, serverId: 'home-a', serverIdentityId: 'home-a', actionRequestId: envelope.requestId,
   } : { surface: 'cli', authority: differentRoot ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
     runtimeAccountId: accountId, serverId: 'home-a', serverIdentityId: 'home-a', actionRequestId: envelope.requestId,
-    externalActionExecutionAuthorization: projected!, externalActionTarget: authorization.binding.target, originalActionEnvelope: envelope };
+    externalActionExecutionAuthorization: projected!, externalActionTarget: authorization.binding.target, originalActionEnvelope: envelope,
+    ...(sessionMachineOwner ? { surface: 'agent', actionCaller: agentCaller, defaultSessionId: agentCaller.sessionId,
+      defaultSessionMachineId: rootMachineId, callerPermissionMode: 'default', machineDriveReach: { kind: ownMachineOnly ? 'own_machine' : 'any' },
+      agentStartContext: { caller: agentCaller, baseline: { machineId: rootMachineId, directory: '/repo' }, ledSubtreeSessionIds: [],
+        workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' } } satisfies Partial<ActionExecutorContext> : {}) };
   const result = await invokeHostReviewedChildV1({ parent: { actionId: 'template.instantiate', input: { creation: input } }, context,
     child: { action: 'session.spawn_new', role: 'create_bot', input },
-    admittedReview: { action: 'session.spawn_new', role: 'create_bot', surface: 'cli' },
+    admittedReview: { action: 'session.spawn_new', role: 'create_bot', surface: context.surface },
     invocationServices: { sessionCreation: { beforeLaunch: async () => { events.push('content'); },
       hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } } },
     execute: (childInput, childContext, actionId) => executor.execute(actionId, childInput, admitted ? childContext : context),
   });
   expect(boundaryFailure).toBeUndefined();
+  if (ownMachineOnly) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    expect(posts).toEqual([]);
+    return;
+  }
   if (!admitted) {
     expect(result).toMatchObject({ ok: false });
     expect(events).toEqual([]);
