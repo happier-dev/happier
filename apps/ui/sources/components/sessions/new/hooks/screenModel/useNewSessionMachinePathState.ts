@@ -28,6 +28,7 @@ import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsola
 import { useNewSessionDirectoryPreflight, type NewSessionDirectoryPreflight } from './useNewSessionDirectoryPreflight';
 import { useNewSessionIntent } from './useNewSessionIntent';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { readRecentSessionMachineIds } from '@/utils/sessions/recentPaths';
 import { useStableRecentPathsResolver, type RecentPathSessionsInput } from '@/utils/sessions/useStableRecentPathsForMachine';
 import { useNewSessionPlacementSessions } from './useNewSessionPlacementSessions';
 import { useNewSessionMachineDisplay } from './useNewSessionMachineDisplay';
@@ -92,20 +93,23 @@ function readLastUsedSharedMachineId(
 
 /**
  * Someone without an own computer starts on the cloud computer they used last: on, or asleep and woken by Send.
- * One they never used, and one that ended, is not chosen for them.
+ * One they never used, and one that ended, is not chosen for them. Their Sessions say it, also those without a
+ * folder; the remembered folders say it while no Session does.
  */
 function readLastUsedCloudMachineId(
     scope: MachineReachabilityScope | null | undefined,
     machines: ReadonlyArray<Machine>,
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string }>>,
+    sessions: RecentPathSessionsInput,
 ): string | null {
-    if (machines.some(isOwnComputerDefaultCandidate)) return null;
-    return recentMachinePaths.find(({ machineId }) => {
+    if (machines.some(isOwnComputerDefaultCandidate) || !machines.some(machine => machine.managedMachineRef)) return null;
+    const used = readRecentSessionMachineIds((typeof sessions === 'function' ? sessions() : sessions) ?? []);
+    return [...used, ...recentMachinePaths.map(entry => entry.machineId)].find(machineId => {
         const machine = machines.find(row => row.id === machineId);
         if (!machine?.managedMachineRef || machine.isShared === true) return false;
         const destination = resolveMachineDestinationPurposeEligibility('session', undefined, machine, scope);
         return destination.eligible && (destination.managedWake !== undefined || isMachineSelectableForFleet(scope, machine));
-    })?.machineId ?? null;
+    }) ?? null;
 }
 
 function isMachineHomeFolder(path: string, homeDir: string | null | undefined): boolean {
@@ -139,6 +143,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
     serverId: string | null;
     machines: ReadonlyArray<Machine>;
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;
+    sessions?: RecentPathSessionsInput;
     resolveRecentPathsForMachine: (machineId: string | null) => ReadonlyArray<string>;
     machineIdParam?: unknown;
     pathParam?: unknown;
@@ -160,7 +165,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
                 machines: input.machines,
                 recentMachinePaths: input.recentMachinePaths,
                 preferredMachineId: readLastUsedSharedMachineId(input.machines, input.recentMachinePaths),
-            }) ?? readLastUsedCloudMachineId(input.scope, input.machines, input.recentMachinePaths))
+            }) ?? readLastUsedCloudMachineId(input.scope, input.machines, input.recentMachinePaths, input.sessions))
             : null;
 
     const requestedPath = normalizePathParam(input.pathParam);
@@ -309,8 +314,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
             machines,
             preferredMachineId: preferredMachineId ?? readLastUsedSharedMachineId(machines, recentMachinePaths),
             recentMachinePaths,
-        }) ?? readLastUsedCloudMachineId(scope, inventory, recentMachinePaths);
-    }, [readMachines, scope, recentMachinePaths]);
+        }) ?? readLastUsedCloudMachineId(scope, inventory, recentMachinePaths, params.sessions);
+    }, [readMachines, scope, recentMachinePaths, params.sessions]);
     /** Keeps the current default, except a cloud computer once the person's own computer is there. */
     const resolveCurrentDefaultMachineId = React.useCallback((machineId: string | null): string | null => {
         const machines = readMachines();
@@ -367,6 +372,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         serverId: params.serverId,
         machines: readMachines(),
         recentMachinePaths,
+        sessions: params.sessions,
         resolveRecentPathsForMachine,
         machineIdParam: params.machineIdParam,
         pathParam: params.pathParam,
@@ -556,12 +562,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
         && formatPathRelativeToHome(normalizePathParam(params.persistedPath),
             readMachines().find(machine => machine.id === (initialPlacement.machineId
                 ?? readManagedMachineSelectionReceipt(managedMachineSelection)?.controller?.machineId))?.metadata?.homeDir) !== '~'));
-    // A not-yet-resolved default must observe the first history arrival. Once a
-    // folder is committed, later history is read only when another is chosen.
-    const unresolvedPlacementHistory = useNewSessionPlacementSessions(
-        typeof params.sessions === 'function' && !fixedDirectoryIntent && selectedMachineId !== null
-        && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam),
-    );
+    // A not-yet-resolved default, computer or folder, must observe the first history arrival. Once
+    // both are committed, later history is read only when another is chosen.
+    const unresolvedPlacementHistory = useNewSessionPlacementSessions(typeof params.sessions === 'function' && (selectedMachineId === null
+        ? executionTarget === null && managedMachineSelection === null && !managedPlacementPreset
+        : !fixedDirectoryIntent && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)));
     const lastAppliedMachineParamRef = React.useRef<Readonly<{ machineId: string; scopeKey: string | null }> | null>(null);
     const lastAppliedPathParamRef = React.useRef<string>('');
     const applyCommittedSelectedPath = React.useCallback((nextPath: string) => {
@@ -907,7 +912,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setSelectedMachineIdState(machineIdToUse);
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
-    }, [applyCommittedSelectedPath, executionTarget, managedMachineSelection, managedPlacementPreset, getBestPathForMachine, getPersistedPathForMachine, readMachines, params.pathParam, params.persistedExecutionTarget, params.serverId, preferredMachineId, resolveMachineId, setSelectedMachineIdState]);
+    }, [applyCommittedSelectedPath, executionTarget, managedMachineSelection, managedPlacementPreset, getBestPathForMachine, getPersistedPathForMachine, readMachines, params.pathParam, params.persistedExecutionTarget, params.serverId, preferredMachineId, resolveMachineId, setSelectedMachineIdState, unresolvedPlacementHistory]);
 
     // Keep selection valid when machine snapshots change (server/account switch, revoke, reconnect).
     React.useEffect(() => {

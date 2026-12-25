@@ -5,10 +5,12 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
-import { readRecentSessionFolderFacts } from '@/utils/sessions/recentPaths';
+import { readRecentSessionFolderFacts, readRecentSessionMachineIds } from '@/utils/sessions/recentPaths';
 
-function selectFolderHistory(state: StorageState) {
-    return state.isDataReady ? readRecentSessionFolderFacts(Object.values(state.sessions)) : null;
+function selectPlacementHistory(state: StorageState) {
+    if (!state.isDataReady) return null;
+    const sessions = Object.values(state.sessions);
+    return [...readRecentSessionFolderFacts(sessions), ...readRecentSessionMachineIds(sessions)];
 }
 
 const noHistory = () => null;
@@ -21,9 +23,9 @@ const noHistory = () => null;
 export function useNewSessionPlacementSessions(subscribeToHistory = false): () => Session[] | null {
     const presented = useLayoutPresentationActive();
     const ready = useStorage(state => state.isDataReady);
-    const folderFacts = useStorage(subscribeToHistory && presented ? selectFolderHistory : noHistory, undefined, shallow);
+    const history = useStorage(subscribeToHistory && presented ? selectPlacementHistory : noHistory, undefined, shallow);
     return React.useCallback(() => {
         const state = storage.getState();
         return state.isDataReady ? Object.values(state.sessions) : null;
-    }, [ready, folderFacts]);
+    }, [ready, history]);
 }

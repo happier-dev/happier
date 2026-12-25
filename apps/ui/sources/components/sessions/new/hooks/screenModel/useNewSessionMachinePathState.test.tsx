@@ -1713,6 +1713,37 @@ describe('useNewSessionMachinePathState', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { name: 'the one of the newest Session, which loads later', started: [{ on: 'a', at: 1 }, { on: 'b', at: 2 }], folders: ['deleted'], selected: 'b' },
+        { name: 'the one of the newest Session before that of an older folder', loaded: true, started: [{ on: 'b', at: 2 }], folders: ['a'], selected: 'b' },
+        { name: 'the one of the last folder when the newest Session\'s is gone', loaded: true, started: [{ on: 'deleted', at: 3 }], folders: ['a'], selected: 'a' },
+        { name: 'none for a Session somebody else started there', started: [{ on: 'b', at: 2, by: 'other' }], folders: [], selected: null },
+    ])('starts on a cloud computer the person used without a folder: $name', async ({ loaded, started, folders, selected }) => {
+        const previous = storage.getState();
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const machines = toMachines(cloud('a'), cloud('b', 'asleep'));
+        publishMachineActivityForTest(machines);
+        const sessions = Object.fromEntries(started.map(({ on, at, ...row }) => [`on-${on}`, createSessionFixture({
+            id: `on-${on}`, createdAt: at, ...('by' in row ? { accessLevel: 'view' as const } : {}), metadata: {
+                machineId: on, host: on, path: `/home/${on}/private`, homeDir: `/home/${on}`, sessionDirectoryV1: { v: 1, kind: 'managed' },
+            } })]));
+        publishMachinePathSnapshot({ sessions: loaded ? sessions : {}, isDataReady: true,
+            machines: Object.fromEntries(machines.map(machine => [machine.id, machine])) });
+        const recentMachinePaths = folders.map(machineId => ({ machineId, path: `/work/${machineId}` }));
+        const hook = await renderHook(() => useNewSessionMachinePathState({ serverId: resolveServerProfileScopeId(home), machines, recentMachinePaths,
+            sessions: useNewSessionPlacementSessions(), machineIdParam: null, pathParam: null }));
+        try {
+            await act(async () => publishMachinePathSnapshot({ sessions }));
+            expect(hook.getCurrent().selectedMachineId).toBe(selected);
+            // The Session's own folder is Happier's, so it is never offered as the folder.
+            expect(hook.getCurrent().selectedPath).not.toContain('private');
+        } finally {
+            await hook.unmount();
+            publishMachinePathSnapshot({ sessions: previous.sessions, machines: previous.machines, isDataReady: previous.isDataReady });
+        }
+    });
+
     it('gives a preselected cloud computer up for the own computer that loads after it', async () => {
         const home = await network.addHome('https://server-a', 'account-a');
         const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');

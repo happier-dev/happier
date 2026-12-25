@@ -8,6 +8,7 @@ import {
     readMachineTargetForSession,
 } from '@/sync/ops/sessionMachineTarget';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
 type RecentPathSessionSource = (Pick<
     Session,
@@ -16,16 +17,34 @@ type RecentPathSessionSource = (Pick<
     | Pick<
         SessionListRenderableSession,
         'id' | 'createdAt' | 'updatedAt' | 'metadata' | 'metadataLayoutVersion'
-    >) & Readonly<{ serverId?: string }>;
+    >) & Readonly<{ serverId?: string }> & Pick<Session, 'access' | 'accessLevel'>;
 
-/** The folder one Session ran in (its Machine and path), or null for a Happier-private folder or an unresolved one. */
-export function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata?: boolean):
-    Readonly<{ machineId: string; path: string; timestamp: number }> | null {
-    const metadata = readSessionOwnerMetadataView({
+function readRecentSessionMetadata(session: RecentPathSessionSource) {
+    return readSessionOwnerMetadataView({
         metadataLayoutVersion: 'metadataLayoutVersion' in session ? session.metadataLayoutVersion : undefined,
         metadata: session.metadata ?? null,
         ownerMetadataView: 'ownerMetadataView' in session ? session.ownerMetadataView : undefined,
     });
+}
+
+/**
+ * The Machines this person started Sessions on, the newest Session's first, with or without a folder. A Session
+ * somebody else started is not this person's use of its Machine.
+ */
+export function readRecentSessionMachineIds(sessions: ReadonlyArray<RecentPathSessionSource | string>): string[] {
+    const startedAt = new Map<string, number>();
+    for (const session of sessions) {
+        if (typeof session === 'string' || !isSessionAccessOwner(session.access, session.accessLevel)) continue;
+        const machineId = readRecentSessionMetadata(session)?.machineId;
+        if (machineId) startedAt.set(machineId, Math.max(session.createdAt, startedAt.get(machineId) ?? 0));
+    }
+    return orderNewestFirst(startedAt);
+}
+
+/** The folder one Session ran in (its Machine and path), or null for a Happier-private folder or an unresolved one. */
+export function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata?: boolean):
+    Readonly<{ machineId: string; path: string; timestamp: number }> | null {
+    const metadata = readRecentSessionMetadata(session);
     // A private folder is never a recent folder (it is Happier's, not one the person chose).
     if (!metadata || readSessionDirectoryKind(metadata) === 'managed') return null;
     const reachableTarget = preferProvidedSessionMetadata ? null : readMachineTargetForSession(session.id);
@@ -78,8 +97,8 @@ function collectRecentFolderTimes(
     return foldersByMachine;
 }
 
-function orderRecentPaths(timestamps: Map<string, number>): string[] {
-    return [...timestamps].sort((left, right) => right[1] - left[1]).map(([path]) => path);
+function orderNewestFirst(timestamps: Map<string, number>): string[] {
+    return [...timestamps].sort((left, right) => right[1] - left[1]).map(([value]) => value);
 }
 
 /** Ordered folder choices per Machine. Timestamps are only relevant when they change the order. */
@@ -87,7 +106,7 @@ export function readRecentSessionFolderFacts(sessions: readonly RecentPathSessio
     const foldersByMachine = collectRecentFolderTimes(sessions);
     const facts: (string | number)[] = [];
     for (const [machineId, timestamps] of [...foldersByMachine].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
-        const paths = orderRecentPaths(timestamps);
+        const paths = orderNewestFirst(timestamps);
         facts.push(machineId, paths.length, ...paths);
     }
     return facts;
@@ -130,7 +149,7 @@ export function getRecentPathsForMachine(params: {
     if (params.sessions) {
         const timestamps = collectRecentFolderTimes(params.sessions, params).get(params.machineId);
         if (timestamps) {
-            for (const path of orderRecentPaths(timestamps)) {
+            for (const path of orderNewestFirst(timestamps)) {
                 if (!pathSet.has(path)) paths.push(path);
             }
         }
