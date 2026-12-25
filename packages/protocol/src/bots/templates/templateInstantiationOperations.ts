@@ -158,7 +158,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     ];
     return { input: { ...input, ...(resolved.revision ? { expectedRevision: resolved.revision } : {}),
       ...(input.savedSetup ? { savedSetup: { roleId, presetId } } : {}) },
-      children, approvalPreview: projectNativeJsonValueForTransport({ ...resolved, ...(softwarePlan ? { softwarePlan } : {}) }),
+      children, ...(spawnInput.sessionPlacement?.kind === 'preset' ? { newComputerRole: 'acquire-session-sandbox' } : {}),
+      approvalPreview: projectNativeJsonValueForTransport({ ...resolved, ...(softwarePlan ? { softwarePlan } : {}) }),
       executeAdmittedAction: async ({ context }) => {
         const execute = async (context: ActionExecutorContext): Promise<ActionExecuteResult> => {
         let knownSessionId: string | undefined;

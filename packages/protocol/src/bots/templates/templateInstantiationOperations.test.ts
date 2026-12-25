@@ -4,6 +4,7 @@ import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
 import type { ProfileRecordV1 } from '../../profiles/profileRecordV1.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { ACTION_IDS } from '../../actions/actionIds.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../actions/actionIdsPetsV1.js';
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '../../pets/constants.js';
 import { describe, expect, it } from 'vitest';
@@ -55,7 +56,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   executionContext: Partial<ActionExecutorContext> = {},
   copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
   softwareAuthorizationUnavailable = false,
-  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting' | 'prepareSessionSpawnNewInput'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
+  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting' | 'prepareSessionSpawnNewInput' | 'resolveAgentStartContext'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
   const instanceBaseId = copy?.baseId ?? baseId;
   const instanceSessionId = copy?.sessionId ?? sessionId;
   let selectedRelease: BotTemplateReleaseV1 = carried ? { ...release, content: { ...release.content,
@@ -467,6 +468,37 @@ describe('template instantiation through ordinary creation', () => {
       executionTarget: { serverId: 'home', machineId: 'machine' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     } } });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    await f.approve();
+    expect(f.approval(), JSON.stringify(f.approval()?.execution)).toMatchObject({ execution: { ok: true } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it.each([true, false])('asks once before an agent Copy that makes a new computer unless making computers is Allowed (allowed=%s)', async allowed => {
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const agentStartContext: NonNullable<ActionExecutorContext['agentStartContext']> = { caller, baseline: { machineId: 'machine', directory: '~', configuration: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' };
+    const f: ReturnType<typeof fixture> = fixture(false, false, false, false, false, false, false, {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: 'parent',
+      callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' }, agentStartContext,
+      // Everything else this Copy does is Allowed for Agents.
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: Object.fromEntries(ACTION_IDS
+        .filter(id => allowed || id !== 'machines.managed.acquire').map(id => [id, ['agent']])) }),
+    }, undefined, false, {
+      // The host reads the Roles again; this Copy has saved its own by then.
+      resolveAgentStartContext: async () => ({ ...agentStartContext, roles: { [f.roleArtifactId]: { ...release.content.startsAs.role, roleId: f.roleArtifactId } } }),
+    });
+    Object.assign(f.input.creation, { sessionPlacement: { kind: 'preset', homeId: 'portable-home', presetId: 'cloud' } });
+    const result = await f.run(false);
+    if (allowed) {
+      expect(f.approval()).toBeNull();
+      expect(f.counts(), JSON.stringify(result)).toEqual({ births: 1, launches: 1 });
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'template.instantiate' } });
     expect(f.counts()).toEqual({ births: 0, launches: 0 });
     await f.approve();
     expect(f.approval(), JSON.stringify(f.approval()?.execution)).toMatchObject({ execution: { ok: true } });
