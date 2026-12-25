@@ -264,6 +264,8 @@ describe('buildNewSessionAgentPickerOptionInteractions', () => {
             refresh: vi.fn(async () => {}),
             refreshWithResult: vi.fn(async () => null),
             refreshFailures: [],
+            combinedProjectionRequested: false,
+            shownData: null,
         };
 
         const { buildNewSessionAgentPickerOptionInteractions } = await import('./buildNewSessionAgentPickerOptionInteractions');

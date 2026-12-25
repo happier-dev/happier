@@ -2139,7 +2139,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
             hostname: 'source', time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] },
             verification: { kind: 'verified', backupOperationId: 'source-capture', configRevision: 1 } } ] });
       } });
-    const saved: NonNullable<Detail['content']['previewTemplate']>[] = [];
+    const saved: Readonly<{ data?: unknown }>[] = [];
     await answerExternalActionAccountForHome(homes, serverId, { machineId, installationId: sourceLink.members[0]!.installationId,
       actionId: 'deployments.environments.update', tokenEpoch: 0,
       execute: raw => {

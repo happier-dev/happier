@@ -937,7 +937,7 @@ describe('saved Session spaces through the mounted query transport', () => {
     });
 });
 
-const PROBE_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const PROBE_LABELS = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
 let probedFilter: CollectionFilter | null = null;
 afterEach(() => { probedFilter = null; });
 

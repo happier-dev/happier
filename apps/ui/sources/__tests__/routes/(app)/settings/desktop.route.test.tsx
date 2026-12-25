@@ -132,7 +132,6 @@ describe('/settings/desktop route', () => {
             desktopOverlayVisibilityMode: 'attention_only',
             desktopOverlayAlwaysOnTop: true,
             settingsNavSidebarEnabled: true,
-            settingsNavSidebarWidthPx: 240,
             devModeEnabled: false,
             uiFontScale: 1,
         } });

@@ -19,6 +19,7 @@ function useNewSessionAgentPickerControls(params: Omit<Parameters<typeof useActu
 }
 import { useNewSessionAgentAuthoringOptionsState } from './useNewSessionAgentAuthoringOptionsState';
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
@@ -596,7 +597,7 @@ describe('useNewSessionAgentPickerControls', () => {
             const [selectedTeam, setSelectedTeam] = React.useState<typeof teamSelection | null>(teamSelection);
             const source = React.useRef(selectedTeam);
             source.current = selectedTeam;
-            const [remembered, setRemembered] = React.useState<typeof nativeSelection | null>(null);
+            const [remembered, setRemembered] = React.useState<SessionAgentPickerSelection['modelSelection']>(null);
             const [backendTarget, setBackendTarget] = React.useState<PersistedBackendTargetRefV2>(codex.backendTarget);
             const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: 'codex', backendTargetKey: codex.backendTargetKey,
                 hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,

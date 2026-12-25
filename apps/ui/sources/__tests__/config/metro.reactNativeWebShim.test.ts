@@ -112,7 +112,7 @@ describe('metro.config.js (web)', () => {
                 resolveAsset: () => null,
                 resolveHasteModule: () => null,
                 resolveHastePackage: () => null,
-                redirectModulePath: (modulePath) => modulePath,
+                redirectModulePath: (modulePath: string) => modulePath,
                 unstable_logWarning: (message) => { throw new Error(message); },
             };
             const appRequire = createRequire(join(uiDir, 'package.json'));

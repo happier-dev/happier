@@ -61,7 +61,7 @@ import { buildSessionListConditionLabels } from './SessionListFilterControl';
 const labels = {
     search: 'Search filters', show: 'Kinds', myWork: 'My work', assignedToMe: 'Assigned to me',
     scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
-    startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
+    startedByYou: 'You', startedByOtherAccount: 'Another person', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     runsNeedingYouAlwaysShow: 'Runs that need you always show',
     onlyCoordinators: 'Only coordinators', onlyCoordinatorsDescription: 'Sessions coordinating other work',
     status: 'Status', statusWorking: 'Working', statusNeedsYou: 'Needs you', statusFailed: 'Failed', statusIdle: 'Idle', statusOffline: 'Offline',
@@ -77,7 +77,7 @@ const labels = {
     conditions: buildSessionListConditionLabels(),
 } as const;
 
-const MENU_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const MENU_LABELS = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
 const SHARED_WITH = `collection-filter:${JSON.stringify(['field', 'audiences'])}`;
 
 /**

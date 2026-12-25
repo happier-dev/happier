@@ -485,7 +485,7 @@ describe('W34-C Native Mobile Pass 6 — Gestures, Voice Chrome, Phone Tab Bar, 
 
         const screen = await renderScreen(
             <SessionInstrumentStrip
-                connectionStatus={{ text: 'Connected 0', color: '#0a0' }}
+                connectionStatus={{ text: 'Connected 0', color: '#0a0', dotColor: '#0a0' }}
                 statusBadges={badges}
             />,
         );
@@ -494,7 +494,7 @@ describe('W34-C Native Mobile Pass 6 — Gestures, Voice Chrome, Phone Tab Bar, 
         for (let i = 1; i <= 4; i += 1) {
             await screen.update(
                 <SessionInstrumentStrip
-                    connectionStatus={{ text: `Connected ${i}`, color: '#0a0' }}
+                    connectionStatus={{ text: `Connected ${i}`, color: '#0a0', dotColor: '#0a0' }}
                     statusBadges={badges}
                 />,
             );

@@ -109,7 +109,7 @@ describe('seedAndOpenNewSession', () => {
         expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
             postCreateAction: { intent: postCreateAction, pluginId, authoringScope: scope },
         });
-        owner.clear();
+        owner.clear('discarded');
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toBeUndefined();
     });
 

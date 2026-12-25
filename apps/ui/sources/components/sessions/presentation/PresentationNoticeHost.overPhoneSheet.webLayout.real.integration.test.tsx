@@ -10,8 +10,9 @@ const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
 vi.mock('react-native', async () => {
     const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
     const dimensions = () => ({ ...windowSize, scale: 1, fontScale: 1 });
+    const { Dimensions } = native as Pick<typeof import('react-native'), 'Dimensions'>;
     return { ...native, Dimensions: { get: dimensions,
-        addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions) }, useWindowDimensions: dimensions };
+        addEventListener: Dimensions.addEventListener.bind(Dimensions) }, useWindowDimensions: dimensions };
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);

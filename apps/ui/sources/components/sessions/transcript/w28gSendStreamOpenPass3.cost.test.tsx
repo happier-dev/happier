@@ -68,7 +68,7 @@ describe('W28-G Pass 3 UI Hop cost contracts (send, stream, open)', () => {
             });
             expect(segments.length).toBeGreaterThan(0);
             // Option check must not split every prose block into lines when no <option> tag exists.
-            const newlineSplits = splitSpy.mock.calls.filter(([sep]) => sep === '\n').length;
+            const newlineSplits = splitSpy.mock.calls.filter(([sep]) => String(sep) === '\n').length;
             expect(newlineSplits).toBe(0);
         } finally {
             splitSpy.mockRestore();
@@ -295,7 +295,7 @@ describe('W28-G Pass 3 UI Hop cost contracts (send, stream, open)', () => {
             const writeTool: ToolCall = makeCompletedTool('Write', { file_path: '/tmp/big.ts', content: largeContent }, {});
             await renderScreen(React.createElement(WriteView, makeToolViewProps(writeTool, { detailLevel: 'summary' })));
 
-            const newlineSplits = splitSpy.mock.calls.filter(([sep]) => sep === '\n').length;
+            const newlineSplits = splitSpy.mock.calls.filter(([sep]) => String(sep) === '\n').length;
             expect(newlineSplits).toBe(0);
         } finally {
             splitSpy.mockRestore();

@@ -15,15 +15,15 @@ const request = {
 
 describe('mounted plugin Cloud Terms consent', () => {
     it('replays a refused move only after the person accepts the versioned Terms', async () => {
-        const execute = vi.fn(async (next: typeof request) =>
-            'termsAcceptance' in next.payload.input ? { placement: { kind: 'cloud' } }
+        const execute = vi.fn<Parameters<typeof executeWithHostedTermsConsent>[2]>(async next =>
+            JSON.stringify(next).includes('termsAcceptance') ? { placement: { kind: 'cloud' } }
                 : createPluginSurfaceHostApiError('terms_acceptance_required'));
         const ask = vi.fn(async () => true);
         const result = await executeWithHostedTermsConsent(request, { activeMountedUi: true }, execute, ask);
         expect(result).toEqual({ placement: { kind: 'cloud' } });
         expect(ask).toHaveBeenCalledOnce();
         expect(execute).toHaveBeenCalledTimes(2);
-        expect(execute.mock.calls[1]![0].payload.input).toEqual({ siteId: 'site-1',
+        expect(execute.mock.calls[1]![0]).toHaveProperty('payload.input', { siteId: 'site-1',
             destination: { kind: 'cloud' }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
     });
 

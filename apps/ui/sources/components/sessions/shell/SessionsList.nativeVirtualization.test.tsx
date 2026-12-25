@@ -472,7 +472,7 @@ async function selectHeaderTagFilter(
     const chrome = screen.root.find((node) => typeof node.props.filterButton?.menu?.props?.build === 'function');
     const { buildCollectionConditionEditorLabels, resolveCollectionConditionMenuSelection } = await import('@happier-dev/plugin-ui/components');
     const filter = (chrome.props.filterButton.menu.props.build as (labels: unknown) => import('@happier-dev/plugin-ui/components').CollectionFilter)(
-        buildCollectionConditionEditorLabels((_key, fallback) => fallback));
+        buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key));
     const tags = expectPresent(filter.model.availableFields.find((field) => field.id === 'tagIds'), 'expected the Tags property');
     const tag = expectPresent(tags.valueOptions.find((option) => option.label === label), 'expected qualified tag filter option');
     const edit = expectPresent(resolveCollectionConditionMenuSelection(filter,
@@ -1184,7 +1184,7 @@ describe('SessionsList (native virtualization)', () => {
     it('folds a Folder and its Session from the sidebar disclosure', async () => {
         const { buildSessionFolderCollapseKey } = await import('@/sync/domains/session/folders/collapseKeys');
         const serverId = 'srv_server_a';
-        const workspace = { t: 'managedSessions' } as const;
+        const workspace = { t: 'managedSessions', serverId, machineId: 'machine-a' } as const;
         const folderId = 'sidebar-fold-regression';
         const groupKey = buildSessionFolderCollapseKey({ serverId, workspace, folderId });
         mockVisibleSessionListViewData = [
@@ -1224,7 +1224,7 @@ describe('SessionsList (native virtualization)', () => {
         await act(async () => {
             realStorage.getState().applySessionOrganizationSnapshot(serverId, snapshot, { includeAllFolderAssignments: true });
         });
-        const sectionCount = () => screen.findByTestId('session-folder-header-section-a')
+        const sectionCount = () => screen.findByTestId('session-folder-header-section-a')!
             .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'number')
             .map(node => node.props.children);
         expect(sectionCount()).toEqual([1]);
@@ -3004,7 +3004,7 @@ describe('SessionsList (native virtualization)', () => {
         await waitForHomeGovernance(() => {
             for (const kind of ['discussions', 'reviews']) {
                 const state = screen.findByTestId(`my-work-source:${kind}:srv_server_a`);
-                expect(state.findAll(node => typeof node.type === 'string'
+                expect(state!.findAll(node => typeof node.type === 'string'
                     && node.props.testID === 'session-list-query-action:load_more')).toHaveLength(1);
             }
         });

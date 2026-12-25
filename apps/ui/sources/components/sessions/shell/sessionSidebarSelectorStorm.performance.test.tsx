@@ -190,7 +190,18 @@ describe('Session sidebar selector isolation cost contract', () => {
                         showPinnedServerBadge={false}
                         showServerBadge={false}
                         tagsEnabled={false}
-                        treeRowId={props.item.id}
+                        treeRowId={`session:${SERVER_ID}:${props.item.sessionId}`}
+                        rowContextEnabled={false}
+                        rowContextIdentityDisplay="none"
+                        rowContextGroupServerId={null}
+                        rowContextGroupProjectKey={null}
+                        rowContextGroupFallbackKey={null}
+                        rowContextBaseline={null}
+                        rowContextProjectTitle={null}
+                        rowContextProjectFaviconServerId={null}
+                        rowContextProjectFaviconMachineId={null}
+                        rowContextProjectFaviconWorkspacePath={null}
+                        rowContextStatusWords={false}
                         rowDetailChanges={true}
                     />
                 </React.Profiler>

@@ -140,7 +140,7 @@ it('lets a scrolling page under the open dock scroll its last row clear of the d
   try {
     await React.act(async () =>
       root.render(
-        <NavigationContext.Provider value={createNavigationPropMock()}>
+        <NavigationContext.Provider value={createNavigationPropMock() as unknown as React.ContextType<typeof NavigationContext>}>
           <HeaderHeightContext.Provider value={0}>
             <KeyboardShortcutProvider handlers={{}}>
               <NewSessionShellHostProvider>
@@ -200,7 +200,7 @@ async function renderDockedPage(page: React.ReactNode) {
   document.body.appendChild(host);
   const root = createRoot(host);
   const render = (body: React.ReactNode) => React.act(async () => root.render(
-    <NavigationContext.Provider value={createNavigationPropMock()}>
+    <NavigationContext.Provider value={createNavigationPropMock() as unknown as React.ContextType<typeof NavigationContext>}>
       <HeaderHeightContext.Provider value={0}>
         <KeyboardShortcutProvider handlers={{}}>
           <NewSessionShellHostProvider>

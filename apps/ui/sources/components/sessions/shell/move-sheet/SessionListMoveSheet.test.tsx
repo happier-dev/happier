@@ -87,7 +87,7 @@ describe('SessionListMoveSheet runtime destinations', () => {
             expect(screen.getTextContent()).toContain('Release');
             expect(screen.getTextContent()).not.toContain('Follow-ups');
             measureSheet(120);
-            await act(async () => vi.runOnlyPendingTimers());
+            await act(async () => { vi.runOnlyPendingTimers(); });
             expect(flattenTestStyle(sheet()?.props.style).minHeight).toBe(240);
 
             await act(async () => screen.changeTextByTestId(input, ''));

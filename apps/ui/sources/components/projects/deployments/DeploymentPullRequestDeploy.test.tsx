@@ -131,7 +131,7 @@ it.each(['matched', 'needs_git_access'] as const)('opens the exact SCM head prev
   });
   const controller = createDeploymentReadControllerV1({
     scope: { serverId: 'home-a', accountId: 'account-1', projectSourceId: 'source-1' },
-    transport: { listEnvironments } as DeploymentReadTransportV1,
+    transport: { listEnvironments: listEnvironments as DeploymentReadTransportV1['listEnvironments'] } as DeploymentReadTransportV1,
   });
   const onCheckGitAccess = vi.fn();
   try {

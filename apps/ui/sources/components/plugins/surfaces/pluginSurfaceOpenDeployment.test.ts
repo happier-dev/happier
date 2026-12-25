@@ -19,7 +19,7 @@ const lifetime = {
   isCurrent: () => true,
   onRetire: () => ({ dispose() {} }),
 };
-const readResult = DeploymentEnvironmentGetResultV1Schema.parse({
+const parsedReadResult = DeploymentEnvironmentGetResultV1Schema.parse({
   ok: true,
   environment: createDeploymentEnvironmentHeaderV1({
     id: 'env-preview-142',
@@ -29,6 +29,8 @@ const readResult = DeploymentEnvironmentGetResultV1Schema.parse({
   }),
   targetLinks: [],
 });
+if (!parsedReadResult.ok || !('environment' in parsedReadResult)) throw new Error('Expected a readable Environment');
+const readResult = parsedReadResult;
 
 /** The Home's Action transport is the boundary; the front door, parsing and route owner stay real. */
 function harness(

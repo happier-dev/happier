@@ -92,21 +92,23 @@ async function initializeRun(triggerId?: string) {
         occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } }) : null;
     const summary = createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'succeeded', revision: 3,
         origin: cause ? { kind: 'automation', automationId: 'auto-1', cause } : { kind: 'direct' } });
+    const machineId = summary.machineId;
+    if (!machineId) throw new Error('Expected a Run on a Machine');
     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary, null)]);
     const definition = createWorkflowDefinitionFixture({
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
         blocks: ['first-session', 'second-session'].map((sessionId, index) => ({
             kind: 'step' as const, id: `writer-${index}`,
             document: { text: 'Write here', references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
-            execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId: summary.machineId } },
+            execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId } },
         })),
     });
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
         context: { source: cause ? { kind: 'automation', automationId: 'auto-1', definitionId: 'saved-workflow',
                 revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'account-1' } } : { kind: 'inline' },
-            inputs: {}, machineId: summary.machineId, executionTarget: { kind: 'session' },
-            workspaceTarget: { project: { machineId: summary.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             ...(cause ? { actionCaller: { kind: 'automationRun' as const, runId: summary.id, automationId: 'auto-1', cause } }
                 : { origin: { kind: 'direct' as const } }), authorization: { principal: { kind: 'host' } } },
     });
@@ -226,7 +228,7 @@ describe('opened habit History result', () => {
             triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', nextRunAt: null,
                 createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
                 schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }] });
-        const read = { sets: [set], status: 'ready' as const, retry: () => {}, acknowledge: () => {} };
+        const read = { sets: [set], attachedPage: undefined, status: 'ready' as const, retry: () => {}, acknowledge: () => {} };
         function InlineAccountWorkflow() {
             const anchorRef = React.useRef<View>(null);
             const editor = useAccountWorkflowEditor({ read });

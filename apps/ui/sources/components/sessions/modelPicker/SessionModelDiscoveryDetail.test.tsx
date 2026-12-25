@@ -20,7 +20,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const discovery = {
     backendTarget: { kind: 'backend' as const, backendId: 'codex' },
     selectedMachineId: 'machine-session', capabilityServerId: 'server-session', cwd: '/session',
-    probeContext: { cacheKeySuffixParts: ['session-runtime'], capabilityParams: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } }, profileId: 'profile-session' } },
+    probeContext: { cacheKeySuffixParts: ['session-runtime'], capabilityParams: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex' as const, agent: { backendMode: 'appServer' as const } }, profileId: 'profile-session' } },
 
 };
 const result = (id: string) => ({ ok: true, result: { runtimeDescriptorV1Accepted: true, availableModels: [{ id, name: id }], supportsFreeform: false } });

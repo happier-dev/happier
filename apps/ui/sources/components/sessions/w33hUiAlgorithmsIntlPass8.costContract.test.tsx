@@ -183,7 +183,7 @@ describe('W33-H UI Pass 8 — O(N^2)/O(N^3) Projections & Guarded Intl Allocatio
                 done: 'Done',
                 more: 'More',
             } as any,
-            scopesAvailable: { all: true, mine: true, shared: true, needs_my_attention: true },
+            scopesAvailable: { all_accessible: true, assigned_to_me: true, following: true, involving_me: true, my_work: true },
             homes: [{ serverId: 'srv-1', label: 'Home 1' }],
             audiences: audiences as any,
             tags: [],
@@ -191,7 +191,7 @@ describe('W33-H UI Pass 8 — O(N^2)/O(N^3) Projections & Guarded Intl Allocatio
             audiencePresentation: 'team_drilldown',
         });
 
-        const audienceOptions = model.rootStep.sections.find((section) => section.id === 'audiences')?.options ?? [];
+        const audienceOptions = model.rootStep.sections.flatMap((section) => section.kind === 'static' && section.id === 'audiences' ? section.options : []);
         expect(audienceOptions).toHaveLength(teamCount);
         expect(audienceOptions[0]?.openStep?.sections[0]?.options).toHaveLength(1 + groupsPerTeam);
         // BEFORE: 120 teams * 360 group candidates = 43,200+ teamId reads
@@ -394,11 +394,11 @@ describe('W33-H UI Pass 8 — O(N^2)/O(N^3) Projections & Guarded Intl Allocatio
             ] as any;
 
             const screen = await renderScreen(
-                <BrowserPerformancePanel testID="perf" events={events} active={true} emptyTitle="empty" />,
+                <BrowserPerformancePanel testID="perf" events={events} family={{ family: 'performance', status: 'available', fidelity: 'injectedPage', trusted: true }} />,
             );
             for (let i = 0; i < 20; i += 1) {
                 await screen.update(
-                    <BrowserPerformancePanel testID="perf" events={events} active={true} emptyTitle={`empty-${i}`} />,
+                    <BrowserPerformancePanel testID="perf" events={events} family={{ family: 'performance', status: 'available', fidelity: 'injectedPage', trusted: true, reasonCode: `reading-${i}` }} />,
                 );
             }
             // BEFORE: 21 Intl.NumberFormat constructions + 21 distinct `items` arrays

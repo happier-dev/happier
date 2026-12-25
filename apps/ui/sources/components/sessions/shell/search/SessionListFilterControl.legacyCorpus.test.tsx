@@ -38,6 +38,7 @@ function controller(
         setIncludeInactive: vi.fn(),
         setSource: vi.fn(),
         queryEnabled: false,
+        identityConflictHomeIds: [],
         corpusPresentation: 'legacy_owner_or_direct',
         queryHomes: [],
         pagingHomes: undefined,
@@ -58,7 +59,7 @@ function controller(
 // Prepare the real filter-control graph outside the behavioral budget.
 const { SessionListFilterControl } = await import('./SessionListFilterControl');
 
-const MENU_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const MENU_LABELS = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
 
 /** The column's one filter, as its funnel menu builds it from the space chrome. */
 async function columnFilter(input: Readonly<{ controller: SessionListViewFilterController; onOpenArchived?: () => void }>) {

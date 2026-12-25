@@ -58,7 +58,7 @@ describe('useChatListRootState machine subscription scope cost contract', () => 
             serverUrl: 'https://chatlist-machine-scope-a.test',
             accountId: 'chatlist-owner-a',
         });
-        let accountB: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+        let accountB = null as Awaited<ReturnType<typeof restoreServerAccountForTest>> | null;
         const serverIdA = accountA.home.id;
         const now = Date.now();
         const baseDaemonStateA = {
@@ -122,7 +122,7 @@ describe('useChatListRootState machine subscription scope cost contract', () => 
         storage.getState().applySessions([sessionA]);
 
         let commits = 0;
-        let latestState: ReturnType<typeof useChatListRootState> | null = null;
+        let latestState = null as ReturnType<typeof useChatListRootState> | null;
         const renderTree = (session: Session, serverId: string, surfaceKey: string) => (
             <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId} navigation="none">
                 <PluginContextualResourceStoreProvider>

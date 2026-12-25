@@ -142,11 +142,11 @@ describe('Machine isolation page', () => {
         const { MachineIsolationPageView } = await import('./MachineIsolationPageView');
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
         const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
-        const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page' },
+        const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page', children:
             React.createElement(MachineIsolationPageView, {
                 machineName: 'devbox', status: 'ready', policy: CONFIGURED, entries: ENTRIES, readOnlyReason: null, busy: false,
                 saveFailure: null, checkFailure, onChooseTarget: vi.fn(), onChooseLifecycle: vi.fn(), onToggleNative: vi.fn(), onRemove: vi.fn(),
-            } as never)));
+            } as never) }));
         const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
             ? Object.assign({}, ...style.map(flatten)) : style !== null && typeof style === 'object' ? style as Record<string, unknown> : {};
         // A rounded, edged box at the page sheet's radius: a section's sheet or a table's own.

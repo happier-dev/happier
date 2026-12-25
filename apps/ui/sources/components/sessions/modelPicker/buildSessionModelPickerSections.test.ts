@@ -94,7 +94,7 @@ describe('buildSessionModelPickerSections', () => {
         const native = { ...row.ref, providerConnectionId: null };
         const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' },
             agentTargetKey: row.ref.agentTargetKey, nativeModels: [], providerProtocols: [],
-            providerGroups: [group, { ...group, connectionId: 'connected-source:native-codex', rows: [{ ...row, ref: native }] }],
+            providerGroups: [group, { ...group, connectionId: ProviderConnectionIdSchema.parse('connected-source:native-codex'), rows: [{ ...row, ref: native }] }],
             hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true });
         expect(sections.flatMap(section => section.options).map(option => option.value)).toEqual([native]);
     });

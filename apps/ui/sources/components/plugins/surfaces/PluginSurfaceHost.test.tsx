@@ -2377,7 +2377,7 @@ const bundledHostedWebFixture = createHostedWebFixturePackage({ pluginId: 'happi
     bundleMarker: 'verified-release-less-bundled-hosted-fixture' });
 afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWebFixture.pluginId,
     pluginVersion: bundledHostedWebFixture.version, packageName: '@happier-dev/plugins-hosted-fixture',
-    displayName: bundledHostedWebFixture.releaseManifest.displayName,
+    displayName: 'Hosted fixture',
     normalizedManifest: bundledHostedWebFixture.releaseManifest, artifactGraphs: [bundledHostedWebFixture.graph],
     entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) }]));
 
@@ -2819,8 +2819,9 @@ async function startHostedArtifactSdkGuest(
     // SDK itself produces ready sequence 1 and consumes the host's bootstrap.
     const realm: import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore').HostedWebPluginUiClientRealm = {
         MessageChannel: class {
-            readonly port1 = channel.port1;
-            readonly port2 = channel.port2;
+            // The browser's port accepts any event listener type; the client reads only `data`.
+            readonly port1 = channel.port1 as InstanceType<typeof realm.MessageChannel>['port1'];
+            readonly port2 = channel.port2 as InstanceType<typeof realm.MessageChannel>['port2'];
         },
         parent: { postMessage(message, _origin, transfer) {
             parentMessages.push(message);
@@ -3538,7 +3539,7 @@ const hostedFixtureDaemonProjectionOwners = {
         createPluginRuntimeOccurrenceId(pluginId: string): string;
     }),
     ...(await import(new URL('../../../../../cli/src/plugins/manifest/normalize.ts', import.meta.url).href) as {
-        normalizePluginManifestV2(input: unknown): unknown;
+        normalizePluginManifestV2(input: unknown): ReturnType<typeof import('@happier-dev/protocol/plugins/manifest').PluginManifestV2Schema.parse>;
     }),
     ...(await import(new URL('../../../../../cli/src/plugins/projection/registry/fullProjection.ts', import.meta.url).href) as {
         projectLoadedPluginContributes(input: unknown): Readonly<Record<string, unknown>>;
@@ -3917,7 +3918,7 @@ describe('PluginSurfacePlacementHost', () => {
                 <PluginPageContent appChrome pluginId="acme.browser" localId="notes" page={page} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first"
                     projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
                         machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
-                        reloadConnectedAccountProjection: reload, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
+                        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
             </PluginSurfaceDestinationNavigationBindingProvider>
         </CurrentUiContextBridge>);
         const tabTitle = () => screen.root.findAll(node => typeof node.props.options?.title === 'string').at(-1)?.props.options.title;
@@ -8421,8 +8422,8 @@ describe('PluginSurfacePlacementHost', () => {
                 expect(paneRenders.mock.calls.length).toBeGreaterThan(0);
                 for (const [pane] of paneRenders.mock.calls) {
                     expect(pane.pluginUiProjection).not.toBeNull();
-                    expect(pane.pluginUiProjection?.translationsByPluginId[fixture.pluginId]?.bundles?.en)
-                        .toMatchObject({ 'continuity.title': 'Continuity Work' });
+                    expect(pane.pluginUiProjection?.translationsByPluginId[fixture.pluginId])
+                        .toMatchObject({ bundles: { en: { 'continuity.title': 'Continuity Work' } } });
                 }
                 expect(guest.bootstrapMessages()).toHaveLength(1);
                 expect(mounts).toHaveBeenCalledTimes(1);
@@ -8512,7 +8513,7 @@ describe('PluginSurfacePlacementHost', () => {
                 expect(mounts).toHaveBeenCalledTimes(1);
                 expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([identity.mountNonce]);
                 expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
-                expect(adoption.isCurrent()).toBe(true);
+                expect(adoption!.isCurrent()).toBe(true);
             } finally { await screen.unmount(); mounts.mockRestore(); }
         });
 
@@ -15805,10 +15806,6 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             const mountedTarget = targetFor(occurrenceId);
             return withMountedTargetPackage(createGeneratedProjection(), {
                 mountedTarget,
-                targetedContributions: Object.freeze({
-                    target: mountedTarget,
-                    points: Object.freeze([]),
-                }),
             }, {
                 displayName: 'Browser Inspector',
                 version: '3.2.1',
@@ -18417,7 +18414,7 @@ describe('Composer physical surface mount', () => {
                 composerPluginProjection: { machineId: 'machine-compose', serverId: scope.serverId, phase: 'ready', inputs: projectionInputs },
             });
             const chip = presentation.extraActionChips.find(chip => chip.key === 'plugin-composer-control:acme.browser/entries');
-            return <>{chip?.render({ chipStyle: () => ({}), iconColor: '#fff', showLabel: true, textStyle: {} })}</>;
+            return <>{chip?.render({ chipStyle: () => ({}), iconColor: '#fff', showLabel: true, textStyle: {}, countTextStyle: {}, popoverAnchorRef: { current: null } })}</>;
         }
         function CompactComposer() {
             return <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
@@ -20946,6 +20943,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 presentation: { title: 'Allow for this project' } }, {
                 prepare: () => ({ input: { workspace: { serverId: scope.serverId, refId: 'workspace-a' },
                     expectedRevision: 'absent', expected: { kind: 'absent' }, next } }),
+                onSettled() {},
             }); });
             const button = screen.root.findAll(node => node.props.title === 'Allow for this project'
                 && typeof node.props.onPress === 'function')[0]!;

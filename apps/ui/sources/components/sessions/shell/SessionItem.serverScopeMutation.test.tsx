@@ -293,7 +293,7 @@ describe('SessionItem server-scoped mutations', () => {
         const details = modalAlertSpy.mock.lastCall?.[2]?.find(button => button.quiet === true);
         details?.onPress?.();
         expect(modalAlertSpy).toHaveBeenLastCalledWith(details?.text, expect.stringContaining('forbidden'));
-        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId])?.work?.statusReason).toBe('Check Session rows');
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId])).toHaveProperty('work.statusReason', 'Check Session rows');
     });
 
     it('deletes an archived row through its native menu, confirmation and exact-Home Action transport', async () => {

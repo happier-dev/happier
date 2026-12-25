@@ -31,7 +31,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { t } from '@/text';
 import { encodeBase64 } from '@/encryption/base64';
-import { sessionModelSelectionKey } from './sessionModelSelectionKey';
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from './sessionModelSelectionKey';
 import type { SessionModelSourceBrowseHandoff } from './SessionModelSourceBrowseHandoff';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 
@@ -563,8 +564,9 @@ describe('SessionModelPicker source browsing', () => {
       const engine = useNewSessionAgentPickerEngineSelectionState({ selectedBackendEntry: selectedEntry,
         selectedBackendTargetKey: targetKey, setBackendTarget, ...authoring,
         modelSelectionIsExplicit: authoring.modelSelectionForPersistence !== undefined });
+      const currentSelection = sessionModelPickerValueFromRef(authoring.modelSelection?.ref);
       const projection = useProviderModelProjection({ enabled: true, machineId: CUSTOM_PROVIDER_MACHINE,
-        serverId, agentTargetKey: targetKey, ...(authoring.modelSelection ? { currentSelection: authoring.modelSelection.ref } : {}) });
+        serverId, agentTargetKey: targetKey, ...(currentSelection ? { currentSelection } : {}) });
       const options = entries.map(entry => ({ id: entry.backendTargetKey, label: entry.title,
         ...buildNewSessionAgentPickerOptionInteractions({ entry, disabled: false,
           selectedMachineId: CUSTOM_PROVIDER_MACHINE, capabilityServerId: serverId, selectedPath: null,
@@ -613,11 +615,11 @@ describe('SessionModelPicker source browsing', () => {
       current = authoring;
       const [open, setOpen] = React.useState(true);
       return open ? <SessionModelPicker agentTargetKey={AGENT} nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
-        providerGroups={[]} providerProjectionAuthoritative selected={authoring.modelSelection?.ref ?? null}
+        providerGroups={[]} providerProjectionAuthoritative selected={sessionModelPickerValueFromRef(authoring.modelSelection?.ref)}
         hiddenSources={[{ connectionId: GATEWAY, providerName: 'CLIProxyAPI', connectionName: 'Main gateway',
           connectionRole: 'default', connectionDisplayNameMode: 'automatic', modelCount: 1 }]}
         sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} onSelect={ref => {
-          authoring.setModelSelection(ref ? { v: 1, updatedAt: 1, ref } : null);
+          authoring.setModelSelection(ref ? createPersonalSessionModelSelection(ref, 1) : null);
           setOpen(false);
         }} /> : null;
     }

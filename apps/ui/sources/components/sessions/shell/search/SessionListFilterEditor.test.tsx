@@ -56,7 +56,7 @@ const labels = {
     moreTags: (count: number) => `+ ${count} more`,
     conditions: buildSessionListConditionLabels(),
     scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
-    startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
+    startedByYou: 'You', startedByOtherAccount: 'Another person', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     runsNeedingYouAlwaysShow: 'Runs that need you always show',
     onlyCoordinators: 'Only coordinators', onlyCoordinatorsDescription: 'Sessions coordinating other work',
     status: 'Status', statusWorking: 'Working', statusNeedsYou: 'Needs you', statusFailed: 'Failed', statusIdle: 'Idle', statusOffline: 'Offline',
@@ -348,7 +348,7 @@ describe('the Sessions filter menu', () => {
 });
 
 const valueOption = (optionId: string) => `session-list-filter-editor:session-list-filters:option:${optionId}`;
-const LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const LABELS = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
 const fieldId = (id: string) => `collection-filter:${JSON.stringify(['field', id])}`;
 
 type Owner = ReturnType<typeof useSessionListViewFilters>;

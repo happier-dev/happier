@@ -71,7 +71,7 @@ describe('W30-N session, profile, collection, and tab-badge lightness cost contr
         const childSession = createSessionFixture({
             id: childId,
             serverId,
-            metadata: { path: '/repo', host: 'devbox', forkV1: { version: 1, parentSessionId: parentId, parentCutoffSeqInclusive: 5 } },
+            metadata: { path: '/repo', host: 'devbox', forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: 5, createdAtMs: 1, strategy: 'provider_native' } },
         });
         storage.setState((state) => ({
             ...state,

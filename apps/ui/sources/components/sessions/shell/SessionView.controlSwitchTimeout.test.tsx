@@ -943,7 +943,7 @@ describe('SessionView (control switch timeout)', () => {
 
     const screen = await renderSessionView();
     await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
-      usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' },
+      usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait', promptMode: 'standard', resumePromptMode: 'standard' },
     } }));
     if (disabled) {
       await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,

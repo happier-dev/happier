@@ -236,7 +236,7 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
                 computeExternalActionRequestEnvelopeDigestV1(issued.envelope),
               // Home binds the SOURCE checkout a Move reads from (projectWorkspaceSyncAdmissionInputV1).
               workspaceSyncAdmission: {
-                relationshipId: deriveWorkspaceSyncRelationshipId(issued.envelope.requestId),
+                relationshipId: deriveWorkspaceSyncRelationshipId(issued.envelope.requestId!),
                 sourceWorkspaceRefId: key.id,
                 source: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: source.id,
                   installationId: source.installationId, role: 'manage', encryptionMode: 'plain' },
@@ -278,6 +278,7 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
               caller: { kind: 'host' as const },
             };
         if (!invocation) throw new Error('missing requester invocation');
+        if (!('input' in relayed.envelope)) throw new Error('missing readable request input');
         const confirmation =
           'presentUserConfirmation' in invocation
             ? invocation.presentUserConfirmation
