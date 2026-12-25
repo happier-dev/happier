@@ -42,7 +42,7 @@ import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/n
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
-import { canCreateSessionWithInitialAccess, useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
@@ -251,7 +251,7 @@ import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBe
 import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgentScopedPluginSettingsSnapshot';
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
 import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
@@ -5155,8 +5155,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: poolMaySupplyLaunchRoute || effectiveCurrentAuthoringDraft.executionTarget?.kind === 'temporary_computer'
             || agentLaunchBlockedReason === null,
             reason: agentLaunchBlockedReason ?? '' },
-        { ready: collaborationAvailability !== 'loading' && canCreateSessionWithInitialAccess(currentAuthoringDraft.access, collaborationAvailability),
-            reason: collaborationAvailability === 'loading' ? t('common.loading') : t('session.access.homeUnsupported') },
+        resolveNewSessionInitialAccessRequirement({ access: currentAuthoringDraft.access, availability: collaborationAvailability,
+            loadingReason: t('common.loading'), unsupportedReason: t('session.access.homeUnsupported') }),
         { ready: targetServerId !== null, reason: t('newSession.notConnectedToServer') },
         resolveNewSessionAgentSettingsRequirement({ readiness: selectedAgentScopedPluginSettings.readiness,
             unavailableReason: `${agentLabel} · ${t('settingsAgents.configuration')} · ${t('common.unavailable')}` }),

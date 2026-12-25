@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
 
 describe('resolveNewSessionCreateAdmission', () => {
     it('explains the first blocking requirement and advances the reason as it becomes ready', () => {
@@ -82,6 +82,18 @@ describe('resolveNewSessionTargetRequirement', () => {
             .toEqual({ ready: false, reason: 'session.machineNoLongerAvailable' });
         expect(resolveNewSessionTargetRequirement({ ready: true, hasTarget: true, hasMachine: true, needsFolder: false, translate }).ready)
             .toBe(true);
+    });
+});
+
+describe('resolveNewSessionInitialAccessRequirement', () => {
+    const reasons = { loadingReason: 'Loading', unsupportedReason: 'Not supported' };
+    const shared = { grants: [{ subject: { kind: 'account' as const, accountId: 'person' }, accessLevel: 'view' as const, canApprovePermissions: false }] };
+    it('lets a private Session start while the Home is still asked whether it shares, and holds a shared one', () => {
+        expect(resolveNewSessionInitialAccessRequirement({ access: undefined, availability: 'loading', ...reasons }).ready).toBe(true);
+        expect(resolveNewSessionInitialAccessRequirement({ access: { grants: [] }, availability: 'loading', ...reasons }).ready).toBe(true);
+        expect(resolveNewSessionInitialAccessRequirement({ access: shared, availability: 'loading', ...reasons })).toEqual({ ready: false, reason: 'Loading' });
+        expect(resolveNewSessionInitialAccessRequirement({ access: shared, availability: 'unavailable', ...reasons })).toEqual({ ready: false, reason: 'Not supported' });
+        expect(resolveNewSessionInitialAccessRequirement({ access: shared, availability: 'available', ...reasons }).ready).toBe(true);
     });
 });
 

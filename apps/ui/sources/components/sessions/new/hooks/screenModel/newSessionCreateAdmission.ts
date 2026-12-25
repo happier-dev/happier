@@ -1,5 +1,7 @@
 import type { AgentPluginSettingsReadiness } from '@/agents/registry/registryUiBehavior';
 import type { NewSessionAttachmentReadiness } from './useNewSessionComposerDocument';
+import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { canCreateSessionWithInitialAccess, type SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 
 export type NewSessionCreateRequirement = Readonly<{
     ready: boolean;
@@ -71,6 +73,20 @@ export function resolveNewSessionCredentialDefaultsRequirement(input: Readonly<{
     unavailableReason: string;
 }>): NewSessionCreateRequirement {
     return { ready: input.status === 'ready', reason: input.status === 'unavailable' ? input.unavailableReason : null };
+}
+
+/** Only a Session shared from the start needs to know whether this Home shares; a private one never waits for it. */
+export function resolveNewSessionInitialAccessRequirement(input: Readonly<{
+    access: SessionInitialAccessDraftV1 | null | undefined;
+    availability: SessionCollaborationAvailabilityState;
+    loadingReason: string;
+    unsupportedReason: string;
+}>): NewSessionCreateRequirement {
+    const { availability } = input;
+    return {
+        ready: canCreateSessionWithInitialAccess(input.access, availability === 'loading' ? 'unavailable' : availability),
+        reason: availability === 'loading' ? input.loadingReason : input.unsupportedReason,
+    };
 }
 
 /**
