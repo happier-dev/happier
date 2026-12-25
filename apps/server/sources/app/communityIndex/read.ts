@@ -174,7 +174,7 @@ export async function readCommunityIndexVersion(
                 ...(includeListingDetails ? { markdownDescription: true, tags: true } : {}),
                 versions: {
                     where: { ...publishedVersionWhere, version },
-                    select: eagerPayload ? { ...versionFields, payloadBytes: true } : versionFields,
+                    select: { ...versionFields, payloadBytes: eagerPayload },
                     orderBy: versionOrder,
                     take: 1,
                 } },
@@ -197,7 +197,7 @@ export async function readCommunityIndexVersion(
         if (listingDetails) projection.push(JSON.stringify(listingDetails));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
-        const payloadBytes = 'payloadBytes' in exact
+        const payloadBytes = eagerPayload
             ? exact.payloadBytes
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
         return { status: 'ready', etag, value: {
@@ -286,9 +286,7 @@ export async function readPublishedCommunityAssetMemberInTx(
             id: true, slug: true, kind: true, status: true, restrictionReason: true,
             versions: {
                 where: { ...publishedVersionWhere, version: input.version },
-                select: eagerPayload
-                    ? { id: true, version: true, payloadBytes: true }
-                    : { id: true, version: true },
+                select: { id: true, version: true, payloadBytes: eagerPayload },
                 take: 1,
             },
         },
@@ -308,7 +306,7 @@ export async function readPublishedCommunityAssetMemberInTx(
             }
         }
     }
-    const payloadBytes = 'payloadBytes' in version
+    const payloadBytes = eagerPayload
         ? version.payloadBytes
         : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: version.id }, select: { payloadBytes: true } })).payloadBytes;
     const payload = decodeVersionPayload(payloadBytes);

@@ -3,6 +3,7 @@ import {
     AutomationActionTriggerStructuralV1Schema,
     type AutomationActionConsentTrigger,
 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationValidationError } from './automationValidation';
 
@@ -46,7 +47,7 @@ export function readAutomationDefinitionConsentFor(
     for (const trigger of triggers) {
         if ('consentFor' in trigger) return trigger.consentFor;
         if ('consentForAutomationId' in trigger && trigger.consentForAutomationId && trigger.consentForTriggerId) {
-            return { automationId: trigger.consentForAutomationId, triggerId: trigger.consentForTriggerId };
+            return { automationId: trigger.consentForAutomationId, triggerId: AutomationTriggerIdSchema.parse(trigger.consentForTriggerId) };
         }
     }
     return null;

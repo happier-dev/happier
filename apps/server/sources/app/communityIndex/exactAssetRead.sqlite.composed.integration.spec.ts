@@ -591,7 +591,7 @@ describe('exact pack assets through the server API', () => {
                 let payloadByteReads = 0;
                 const stop = observeSqliteRequests({
                     before: ({ args }) => {
-                        if (JSON.stringify(args).includes('payloadBytes')) payloadByteReads += 1;
+                        if (JSON.stringify(args).includes('"payloadBytes":true')) payloadByteReads += 1;
                     },
                 });
                 const parseSpy = vi.spyOn(JSON, 'parse');

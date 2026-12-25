@@ -5,6 +5,7 @@ import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDi
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     resolveCommunityIndexGalleryCoverV1,
+    CommunityIndexMineV1Schema,
     CommunityIndexVersionV1Schema,
     projectRegistryAssetPackListingV1,
     type CommunityIndexGalleryMediaV1,
@@ -89,7 +90,7 @@ function nextWorkflowVersion(version: string): string | null {
     return next.success ? next.data : null;
 }
 
-function versionPayloadBytes(payload: CommunityIndexVersionInputV1['payload'], version: string): Buffer {
+function versionPayloadBytes(payload: CommunityIndexVersionInputV1['payload'], version: string): Buffer<ArrayBuffer> {
     return Buffer.from(JSON.stringify({ ...payload, version }), 'utf8');
 }
 
@@ -347,9 +348,9 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
                 _count: { select: { reports: true } },
             },
         });
-        return { listings: listings.map(({ _count, versions, galleryKeys, cover, media, ...listing }) => ({
+        return CommunityIndexMineV1Schema.parse({ listings: listings.map(({ _count, versions, galleryKeys, cover, media, ...listing }) => ({
             ...listing, ...readListingGallerySelection({ galleryKeys, cover, media }), reportCount: _count.reports,
             versions: versions.map(version => ({ ...version, createdAt: version.createdAt.getTime() })),
-        })) };
+        })) });
     });
 }
