@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type {
     ManagedProviderRuntime,
     ManagedProviderRuntimeContext } from '@happier-dev/plugin-sdk/providers';
@@ -74,6 +74,27 @@ describe('external Agent and managed Provider archive generations', () => {
         }
     });
 
+    beforeAll(async () => {
+        // This contract covers independent public archives and immutable
+        // generations, not concurrent cold publication of their shared host SDK.
+        // Keep its real source/currentness owner, before the parallel packs.
+        // The repository JavaScript publisher is an untyped tooling boundary.
+        const publisher: unknown = await import(new URL('../../../scripts/buildSharedDeps.mjs', import.meta.url).href);
+        if (typeof publisher !== 'object' || publisher === null
+            || !('syncSharedDepsForSourceDev' in publisher)
+            || typeof publisher.syncSharedDepsForSourceDev !== 'function') {
+            throw new Error('The source shared-dependency publisher is unavailable');
+        }
+        const { syncSharedDepsForSourceDev } = publisher;
+        await syncSharedDepsForSourceDev({
+            repoRoot: fileURLToPath(new URL('../../../../../', import.meta.url)),
+            workspaceNames: ['plugin-sdk'],
+            publishBundledPluginArtifacts: false,
+            prepareBundledPluginCompilerInputs: false,
+        });
+        // A fresh checkout builds six packages here: about 393 s measured.
+    }, 1_200_000);
+
     it('packs and commits separate G/P then H/Q definePlugin packages through the immutable store', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-public-handoff-archives-'));
         roots.push(root);
@@ -99,23 +120,6 @@ describe('external Agent and managed Provider archive generations', () => {
             pluginRoot: providerRoot,
             version: '1.0.0',
             generation: 'P',
-        });
-        // This contract covers independent public archives and immutable
-        // generations, not concurrent cold publication of their shared host SDK.
-        // Keep its real source/currentness owner, before the parallel packs.
-        // The repository JavaScript publisher is an untyped tooling boundary.
-        const publisher: unknown = await import(new URL('../../../scripts/buildSharedDeps.mjs', import.meta.url).href);
-        if (typeof publisher !== 'object' || publisher === null
-            || !('syncSharedDepsForSourceDev' in publisher)
-            || typeof publisher.syncSharedDepsForSourceDev !== 'function') {
-            throw new Error('The source shared-dependency publisher is unavailable');
-        }
-        const { syncSharedDepsForSourceDev } = publisher;
-        await syncSharedDepsForSourceDev({
-            repoRoot: fileURLToPath(new URL('../../../../../', import.meta.url)),
-            workspaceNames: ['plugin-sdk'],
-            publishBundledPluginArtifacts: false,
-            prepareBundledPluginCompilerInputs: false,
         });
         const [agentGArchive, providerPArchive] = await Promise.all([
             packPublicHandoffFixture({
@@ -411,5 +415,7 @@ describe('external Agent and managed Provider archive generations', () => {
             endpointTemplateId: PUBLIC_HANDOFF_PROVIDER_ENDPOINT_ID,
             endpoint: { kind: 'servicePath', path: '/v1' },
         }]);
-    }, 120_000);
+        // Four real packs in two rounds, each installing its own copy of the
+        // Plugin SDK: 255 to 308 s measured on a shared test computer.
+    }, 600_000);
 });
