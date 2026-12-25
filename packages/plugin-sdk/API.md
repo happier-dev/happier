@@ -2359,6 +2359,10 @@
 | `./database` | `readTelemetryVisitBounceRateV1` | value | any |
 | `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |
 | `./database` | `toDatabaseValueDraft` | value | any |
+| `./database/value-draft` | `DatabaseValueDraft` | type | any |
+| `./database/value-draft` | `DatabaseValueV1Schema` | value | any |
+| `./database/value-draft` | `readDatabaseValueDraft` | value | any |
+| `./database/value-draft` | `toDatabaseValueDraft` | value | any |
 | `./deployment-targets` | `DeploymentTargetOwnedVariableV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |
