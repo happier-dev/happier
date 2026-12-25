@@ -148,10 +148,10 @@ describe('native primary-display and macOS contract', () => {
       const selection = ComputerSelectedTargetResponseV1Schema.parse(await routes.dispatch('computer.target.select',
         { machineId: 'machine', target: { kind: 'display', displayId: ':73' }, access: 'see' },
         { authority: 'present_user', defaultSessionId: 'session' }));
-      expect(selection.approvalDisplay.target).toEqual({ kind: 'display', title: 'primary' });
+      expect(selection.approvalDisplay.target).toEqual({ kind: 'display', title: 'Main display' });
       expect(await routes.dispatch('computer.target.get', { machineId: 'machine' },
         { authority: 'present_user', defaultSessionId: 'session' }))
-        .toMatchObject({ approvalDisplay: { target: { kind: 'display', title: 'primary' } } });
+        .toMatchObject({ approvalDisplay: { target: { kind: 'display', title: 'Main display' } } });
     } finally { await routes.dispose(); }
   });
 
@@ -256,7 +256,7 @@ describe('native primary-display and macOS contract', () => {
       expect(await driver.checkPermissions()).toEqual({ capture: 'granted', input: 'denied' });
       expect(await driver.listTargets()).toEqual(expect.arrayContaining([
         expect.objectContaining({ target: { kind: 'window', displayId: 'primary', pid: 42, windowId: 123 } }),
-        expect.objectContaining({ target: { kind: 'display', displayId: 'primary' }, label: 'primary', title: 'primary' }),
+        expect.objectContaining({ target: { kind: 'display', displayId: 'primary' }, label: 'Main display', title: 'Main display' }),
       ]));
       const capture = await driver.capture({ kind: 'display', displayId: 'primary' });
       expect(capture.geometry).toMatchObject({ captureWidth: 200, captureHeight: 100, nativeWidth: 100,

@@ -398,7 +398,8 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       const screen = await readScreenSize();
       const size = screenSizeSchema.safeParse(screen.structuredContent);
       if (!screen.isError && size.success) {
-        const label = 'primary';
+        // Read by a person in the picker, the status line and an approval; the native id stays in the target.
+        const label = 'Main display';
         targets.push({ target: { kind: 'display', displayId: params.displayId },
           label, title: label, width: size.data.width, height: size.data.height });
       }

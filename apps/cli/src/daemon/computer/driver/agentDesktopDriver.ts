@@ -261,7 +261,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       const displays = displaysSchema.parse(await read(['list-displays']));
       const primary = displays.find(display => display.is_primary) ?? displays[0];
       const targets: Awaited<ReturnType<ManagedComputerDriver['listTargets']>>[number][] = [...entries,
-        ...(primary ? [{ target: { kind: 'display' as const, displayId: params.displayId }, title: 'primary', label: 'primary',
+        ...(primary ? [{ target: { kind: 'display' as const, displayId: params.displayId }, title: 'Main display', label: 'Main display',
           width: primary.bounds.width, height: primary.bounds.height }] : [])];
       if (!options?.includeThumbnails) return targets;
       return await Promise.all(targets.map(async (entry, index) => {
