@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { getMachineSetupDesiredV1, type MachineSetupPlanInputV1 } from '@happier-dev/protocol';
+import { getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { resolveMachineRecipeStepInputsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { BACKUP_RECEIVER_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/backupReceiver';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -9,7 +9,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
-import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+import { prepareMachineSetupPlanV1, type MachineSetupLocalPlanInputV1 } from './prepareMachineSetupPlan';
 
 // Native file observations model a Linux /etc directory, including on macOS.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -37,7 +37,7 @@ describe('restricted receiver declaration through receiving Plan', () => {
       connection: { host: 'receiver', address: '192.0.2.2' }, administrator: { username: 'root', host: 'receiver', address: '192.0.2.3' },
       sshServiceUnit: 'ssh.service',
     };
-    const input = (inputs: typeof reviewed): MachineSetupPlanInputV1 => ({ homeId: 'home', machineId: 'receiving-machine', sources: [
+    const input = (inputs: typeof reviewed): MachineSetupLocalPlanInputV1 => ({ homeId: 'home', machineId: 'receiving-machine', sources: [
       { kind: 'direct', setup: { items: [{ kind: 'setupRecipe', selection: {
         ref: { pluginId, recipeId: 'backup-receiver', revision: '1' }, inputs,
       } }] } },

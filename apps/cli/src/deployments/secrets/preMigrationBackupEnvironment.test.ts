@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineSecretGrant } from './machineSecretGrant';
@@ -14,10 +16,10 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
         const installationXWingPublicKey = (await machineSecretGrantTestKeys(seed)).xWingPublicKey;
         const subject = { v: 1 as const, environmentId: 'environment', machineId: 'machine', installationId: 'installed' };
         const database: Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }> = {
-            purpose: 'variable', phase: 'runtime', name: databaseName, source: { kind: 'value', value: 'reviewed database' },
+            purpose: 'variable', phase: 'runtime', name: databaseName, grantRef: randomUUID(), source: { kind: 'value', value: 'reviewed database' },
         };
         const secondDatabase: typeof database = {
-            purpose: 'variable', phase: 'runtime', name: 'SECOND_DATABASE', source: { kind: 'value', value: 'second reviewed database' },
+            purpose: 'variable', phase: 'runtime', name: 'SECOND_DATABASE', grantRef: randomUUID(), source: { kind: 'value', value: 'second reviewed database' },
         };
         const databases = [database, secondDatabase];
         const unselectedVariables = ['APP_SECRET', 'DATABASE_ADMIN_TOKEN'].map((name): typeof database => ({
@@ -29,11 +31,14 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
             purpose: 'backupDestination', configKey: 'destination', role,
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
         }));
-        const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'secret', resourceId: role,
+        const grants: MachineSecretGrantV1[] = await Promise.all(roles.map(async role => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'secret', resourceId: role,
             resourceRevision: 1 }, installationXWingPublicKey, content: { kind: 'secret', value: `credential-${role}` } })));
-        for (const selected of databases) grants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'environmentValues',
-            binding: { purpose: 'variable', phase: 'runtime', name: selected.name } }, installationXWingPublicKey,
-            content: { kind: 'environmentValues', definition: selected.source } }));
+        for (const { name, grantRef, source } of databases) {
+            if (!grantRef || source.kind !== 'value') throw new Error('Expected a granted plain database value');
+            grants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { ...subject, kind: 'environmentValues',
+                binding: { purpose: 'variable', phase: 'runtime', grantRef } }, installationXWingPublicKey,
+                content: { kind: 'environmentValues', binding: { purpose: 'variable', phase: 'runtime', name, grantRef }, definition: source } }));
+        }
         const preparation = { ...subject, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, bindings: [...uses, ...databases, ...unselectedVariables], grants,
             backupDestinationUses: uses, backupConfigBaseDir: root, assertCurrent: async () => {} };
         const prepare = Reflect.get(backupEnvironment, 'prepareDeploymentBackupEnvironmentForHost');

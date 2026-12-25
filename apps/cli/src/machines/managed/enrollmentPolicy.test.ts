@@ -2,7 +2,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { updateSettings } from '@/persistence';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import type { ManagedMachineAcquisitionDriverInput } from './acquire';
@@ -29,7 +29,7 @@ const memberRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
     accountEncryptionMode: 'e2ee',
   },
 });
-const machine = ManagedMachineV1Schema.parse({
+const machine = ManagedMachineFullV1Schema.parse({
   id: 'managed',
   homeId: 'srv_home',
   custodianAccountId: 'company',
