@@ -137,6 +137,25 @@ describe('Automation definition projection', () => {
             .toBe('available');
     });
 
+    it.each([
+        { kind: 'sessionLifecycle', sourceSessionId: 'session-1', events: ['parentTurnFailed'], policy: { kind: 'nextMatches', count: 3 }, remainingOccurrences: 2,
+            status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'opaque-session-definition' },
+        { kind: 'prComment', sourceSessionId: 'session-1', triggerDefinitionEnvelope: 'opaque-comment-definition' },
+        { kind: 'ciFailed', sourceSessionId: 'session-1', triggerDefinitionEnvelope: 'opaque-check-definition' },
+        { kind: 'runLifecycle', source: { kind: 'workflow_run', runId: 'run-1' }, condition: 'terminal', remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null },
+        { kind: 'action', phase: 'after', actionIds: ['session.stop'], triggerDefinitionEnvelope: 'opaque-action-definition' },
+        { kind: 'action', consentFor: { automationId: 'automation-2', triggerId: '44444444-4444-4444-8444-444444444444' },
+            consentedWorkflowRevision: 1, triggerDefinitionEnvelope: null },
+    ])('keeps the opened details of a $kind start when the list is read again', (configuration) => {
+        const current = detail({ triggers: [AutomationTriggerDetailSchema.parse({
+            id: '11111111-1111-4111-8111-111111111111', revision: 2, enabled: true, createdAt: timestamp, updatedAt: timestamp,
+            ...configuration,
+        })] });
+
+        expect(attachAutomationDefinitionDetail(createAutomationDefinitionSummary(summary(current)), current)?.detail)
+            .toEqual({ kind: 'available', templateVersion: 4, value: current });
+    });
+
     it('accepts zero triggers as a complete current definition', () => {
         const manualOnly = detail({ triggers: [] });
         const projected = createAutomationDefinitionFromDetail(manualOnly);

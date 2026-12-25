@@ -124,7 +124,17 @@ export function attachAutomationDefinitionDetail(
         } else if (detailTrigger.kind === 'schedule' && summaryTrigger.kind === 'schedule') {
             triggers.push({ ...detailTrigger, ...summaryTrigger, triggerDefinitionEnvelope: null });
         } else if (detailTrigger.kind === 'sessionLifecycle' && summaryTrigger.kind === 'sessionLifecycle') {
-            triggers.push({ ...detailTrigger, ...summaryTrigger, triggerDefinitionEnvelope: null });
+            triggers.push({ ...detailTrigger, ...summaryTrigger });
+        } else if (detailTrigger.kind === 'runLifecycle' && summaryTrigger.kind === 'runLifecycle') {
+            triggers.push({ ...detailTrigger, ...summaryTrigger });
+        } else if (detailTrigger.kind === 'prComment' && summaryTrigger.kind === 'prComment') {
+            triggers.push({ ...detailTrigger, ...summaryTrigger });
+        } else if (detailTrigger.kind === 'ciFailed' && summaryTrigger.kind === 'ciFailed') {
+            triggers.push({ ...detailTrigger, ...summaryTrigger });
+        } else if (detailTrigger.kind === 'action' && summaryTrigger.kind === 'action') {
+            if ('consentFor' in detailTrigger && 'consentFor' in summaryTrigger) triggers.push({ ...detailTrigger, ...summaryTrigger });
+            else if ('phase' in detailTrigger && 'phase' in summaryTrigger) triggers.push({ ...detailTrigger, ...summaryTrigger });
+            else return null;
         } else {
             return null;
         }
