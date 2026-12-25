@@ -364,7 +364,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
     if (!textOnly) outputs.set(item_id, { id, message, segments });
     const output = { type: 'message', id: item_id, role: 'assistant', content: [{ type: textOnly ? 'output_text' : 'output_audio' }] };
-    const toolResultsIndex = history.push(message);
+    // Words said while a tool runs stand before its call: the results follow the call, and the request must end with them.
+    if (pendingTools) history.splice(pendingTools.historyIndex++ - 1, 0, message);
+    else history.push(message);
+    const toolResultsIndex = history.length;
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {

@@ -1249,8 +1249,10 @@ it('says exact words while a tool still runs, and the model answers with its res
   });
   client.send(create);
   await vi.waitFor(() => expect(f.requests).toHaveLength(2));
-  expect(f.requests[1]?.messages.slice(-3)).toMatchObject([
-    { role: 'tool', content: 'ok-a' }, { role: 'tool', content: 'ok-b' }, { role: 'assistant', content: 'This deletes the Session.' },
+  // The model refuses a request that ends with Voice's own words, so what was said meanwhile stands before the calls.
+  expect(f.requests[1]?.messages.slice(-5)).toMatchObject([
+    { role: 'user' }, { role: 'assistant', content: 'This deletes the Session.' }, { role: 'assistant', tool_calls: [{ id: 'a' }, { id: 'b' }] },
+    { role: 'tool', content: 'ok-a' }, { role: 'tool', content: 'ok-b' },
   ]);
   f.release();
 });

@@ -224,7 +224,9 @@ function geminiContents(messages: Message[], useImageResolution: boolean) {
         if (text || Object.keys(part).length > 1) parts.push({ ...part, text });
       }
       if (offset < emittedText.length) parts.push({ text: emittedText.slice(offset) });
-      contents.push({ role: 'model', parts });
+      const model = contents.at(-1);
+      if (model?.role === 'model') model.parts.push(...parts);
+      else contents.push({ role: 'model', parts });
       continue;
     }
     let user = contents.at(-1);

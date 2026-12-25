@@ -656,6 +656,7 @@ it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part bou
   ] : heardParts;
   const signedUnspokenText = { text: ` ${unspoken} `, thoughtSignature: 'dW5zcG9rZW4=' };
   const functionCall = { id: 'check-run', name: 'getExecutionRun', args: { runId: 'run-1' } };
+  const saidMeanwhile = 'Checking the run.';
   const thoughtSignature = 'b3BhcXVlLWNvbnRpbnVhdGlvbg==';
   const usageMetadata = { promptTokenCount: 12, candidatesTokenCount: 5 };
   const leaseId = `native-speech-abort-${first}`;
@@ -674,7 +675,7 @@ it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part bou
     }
     if (url.hostname === 'api.openai.com' && url.pathname.endsWith('/audio/speech')) {
       speechInputs.push(JSON.parse(String(init?.body)).input);
-      if (speechInputs.length <= spoken.length) return new Response(Buffer.from([1, 0]));
+      if (speechInputs.length <= spoken.length || speechInputs.at(-1) === saidMeanwhile) return new Response(Buffer.from([1, 0]));
       return new Response(new ReadableStream({
         start(controller) {
           init?.signal?.addEventListener('abort', () => {
@@ -743,15 +744,22 @@ it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part bou
     ] });
 
     connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      id: 'said-meanwhile', type: 'force_message', content: [{ type: 'output_text', text: saidMeanwhile }],
+    } }));
+    await vi.waitFor(() => expect(completions).toHaveLength(2));
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
       type: 'function_call_output', call_id: functionCall.id, output: JSON.stringify({ state: 'ready' }),
     } }));
     connection.send(JSON.stringify({ type: 'response.create', response: { output_modalities: ['text'] } }));
-    await vi.waitFor(() => expect(completions).toHaveLength(2));
-    expect(completions[1]).toMatchObject({ status: 'completed' });
-    expect(requests[1]).toMatchObject({ contents: expect.arrayContaining([
-      { role: 'model', parts: [signedEmptyText, ...heardParts, { ...signedUnspokenText, text: '' }, { functionCall, thoughtSignature }] },
+    await vi.waitFor(() => expect(completions).toHaveLength(3));
+    expect(completions[2]).toMatchObject({ status: 'completed' });
+    // The result follows its call and ends the request; what Voice said meanwhile belongs to the turn of the call.
+    expect((requests[1] as { contents: unknown[] }).contents.slice(1)).toEqual([
+      { role: 'model', parts: [
+        { text: saidMeanwhile }, signedEmptyText, ...heardParts, { ...signedUnspokenText, text: '' }, { functionCall, thoughtSignature },
+      ] },
       { role: 'user', parts: [{ functionResponse: { id: functionCall.id, name: functionCall.name, response: { output: { state: 'ready' } } } }] },
-    ]) });
+    ]);
 
     const closed = once(connection, 'close');
     connection.close();
