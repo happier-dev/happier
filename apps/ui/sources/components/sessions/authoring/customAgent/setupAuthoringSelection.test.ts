@@ -14,7 +14,7 @@ describe('Setup authoring selection', () => {
         expect(readSetupEngine(reopened)).toEqual(codex);
     });
 
-    it('leaves permission, accounts and effort behind when the Agent changes, and keeps what any Agent shares', () => {
+    it('keeps the chosen permission when the Agent changes, and leaves accounts and effort behind', () => {
         const codexSetup = {
             ...applySetupAuthoringSelection(withCodex(), { permissionMode: 'read-only' }, 6),
             connectedAccounts: null, placement: 'automatic' as const,
@@ -25,7 +25,7 @@ describe('Setup authoring selection', () => {
         }, 7);
         expect(claudeSetup).toEqual({
             preferredAgentTargetKey: claude.agentTargetKey, placement: 'automatic',
-            defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+            defaultPermissionModeByTargetKey: { [claude.agentTargetKey]: 'read-only' }, defaultPersistenceModeByTargetKey: {},
         });
     });
 

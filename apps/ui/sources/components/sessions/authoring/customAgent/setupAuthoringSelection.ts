@@ -1,3 +1,4 @@
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readRoleEffortFromSessionConfigOptionOverridesV1, roleEngineModelFieldsV1, type RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -66,9 +67,15 @@ export function writeSetupConfiguration(
     };
 }
 
+/** The permission after the Agent changed: the chosen one stays, unless the Setup already holds a stricter one for the new Agent. */
+function carryPermissionToAgent<Mode extends string>(chosen: Mode | undefined, kept: Mode | undefined): Mode | undefined {
+    if (chosen === undefined || kept === undefined) return chosen ?? kept;
+    return (resolvePermissionPrivilegeOrdinal(kept) ?? 0) < (resolvePermissionPrivilegeOrdinal(chosen) ?? 0) ? kept : chosen;
+}
+
 /**
  * The Setup after one authored change from the shared controls. What belongs to an Agent (model, mode, effort,
- * permission, accounts) stays with it: another Agent starts without them.
+ * accounts) stays with it: another Agent starts without them. The permission stays chosen, as in the composer.
  */
 export function applySetupAuthoringSelection(
     setup: SessionSetupBodyV1,
@@ -81,7 +88,9 @@ export function applySetupAuthoringSelection(
     const targetKey = agentTarget && buildBackendTargetKeyV2(agentTarget);
     const sameAgent = targetKey !== undefined && previousTarget !== undefined && targetKey === buildBackendTargetKeyV2(previousTarget);
     const model = agentTarget ? readAuthoredSessionModelSelection(selection) : undefined;
-    const permissionMode = sameAgent || 'permissionMode' in fields ? selection.permissionMode ?? undefined : undefined;
+    const chosenPermission = selection.permissionMode ?? undefined;
+    const permissionMode = sameAgent || 'permissionMode' in fields || targetKey === undefined ? chosenPermission
+        : carryPermissionToAgent(chosenPermission, setup.defaultPermissionModeByTargetKey[targetKey]);
     const configuration = agentTarget ? writeSetupConfiguration(sameAgent ? setup.configuration : undefined, selection, now) : undefined;
     const { preferredAgentTargetKey: _agent, preferredModelSelection: _model, configuration: _configuration,
         connectedAccounts, approvalProfileId: _approval, ...kept } = setup;

@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
-import { buildSlimProfileSave, presetSetupDraft, readPresetSetup, rebaseSlimProfileDraft } from './slimProfileDraft';
+import { roleEngineToSessionSelectionV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { applyPresetSetupSelection, buildSlimProfileSave, presetSetupDraft, readPresetSetup, rebaseSlimProfileDraft } from './slimProfileDraft';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/registry/registryCore';
 
@@ -240,6 +241,23 @@ describe('buildSlimProfileSave', () => {
 });
 
 describe('a Preset and the Setup inside it', () => {
+    it.each([
+        { shown: 'read-only', kept: undefined, expected: 'read-only' },
+        { shown: 'read-only', kept: 'yolo', expected: 'read-only' },
+        { shown: 'yolo', kept: 'read-only', expected: 'read-only' },
+        { shown: undefined, kept: 'read-only', expected: 'read-only' },
+        { shown: undefined, kept: undefined, expected: undefined },
+    ] as const)('never loosens the permission when the Agent changes: $shown here, $kept kept for the new Agent', ({ shown, kept, expected }) => {
+        const codex = 'agent:happier.agent.codex/codex';
+        const claude = 'agent:happier.agent.claude/claude';
+        const setup = readPresetSetup({ ...base, preferredAgentTargetKey: codex,
+            defaultPermissionModeByTargetKey: { ...(shown ? { [codex]: shown } : {}), ...(kept ? { [claude]: kept } : {}) } });
+        const changed = applyPresetSetupSelection(setup, { agentTarget: roleEngineToSessionSelectionV1({ agentTargetKey: claude }).agentTarget }, 7);
+        expect(changed.preferredAgentTargetKey).toBe(claude);
+        expect(changed.defaultPermissionModeByTargetKey).toEqual({
+            ...(shown ? { [codex]: shown } : {}), ...(expected ? { [claude]: expected } : {}) });
+    });
+
     it('saves only what the person changed onto a version changed elsewhere, an Agent together with its model', () => {
         const codex = 'agent:happier.agent.codex/codex';
         const claude = 'agent:happier.agent.claude/claude';
