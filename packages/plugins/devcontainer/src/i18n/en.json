@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Install the container runtime on this computer?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Install Dev Containers CLI on this computer?",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Any image this computer can pull, for example ubuntu:24.04.",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "This computer couldn’t get this image. Check its name and tag, that Docker or Podman runs there, and its registry sign-in for a private image.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Runs inside the container when it is created, before Happier joins.",
   "plugins.devcontainer.text.containerRuntime": "Container runtime",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "Configuration folder on this computer",

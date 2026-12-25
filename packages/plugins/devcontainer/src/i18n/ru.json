@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Установить среду выполнения контейнеров на этот компьютер?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Установить Dev Containers CLI на этот компьютер?",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Любой образ, который этот компьютер может загрузить, например ubuntu:24.04.",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Этот компьютер не смог получить этот образ. Проверьте имя и тег, работает ли на нём Docker или Podman, а для закрытого образа — вход в реестр.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Выполняется внутри контейнера после его создания, до подключения Happier.",
   "plugins.devcontainer.text.containerRuntime": "Среда контейнера",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "Папка конфигурации на этом компьютере",

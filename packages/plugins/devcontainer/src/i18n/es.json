@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "¿Instalar el entorno de ejecución de contenedores en este ordenador?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "¿Instalar la CLI de Dev Containers en este ordenador?",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Cualquier imagen que este ordenador pueda descargar, por ejemplo ubuntu:24.04.",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Este ordenador no pudo obtener esta imagen. Comprueba su nombre y etiqueta, que Docker o Podman esté en marcha allí y, si la imagen es privada, el inicio de sesión en el registro.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Se ejecuta dentro del contenedor al crearlo, antes de que Happier se una.",
   "plugins.devcontainer.text.containerRuntime": "Motor de contenedores",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "Carpeta de configuración en este ordenador",

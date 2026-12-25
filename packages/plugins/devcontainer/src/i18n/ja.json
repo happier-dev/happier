@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "このコンピューターにコンテナランタイムをインストールしますか？",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "このコンピューターにDev Containers CLIをインストールしますか？",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "このコンピューターがプルできるイメージなら何でも指定できます（例：ubuntu:24.04）。",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "このコンピューターはこのイメージを取得できませんでした。名前とタグ、DockerまたはPodmanが動作しているか、非公開イメージの場合はレジストリへのサインインを確認してください。",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "コンテナの作成時、Happierが参加する前に、コンテナ内で実行されます。",
   "plugins.devcontainer.text.containerRuntime": "コンテナランタイム",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "このコンピューター上の設定フォルダー",

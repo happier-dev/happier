@@ -217,6 +217,11 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
             ...(image ? { nativeFacts: { image: { id: image, title: image },
               ...('preparationGuest' in reviewed && reviewed.preparationGuest ? { preparationGuest: reviewed.preparationGuest } : {}) } } : {}) }, dimensions };
         } catch (error) {
+          if (code(error) === 'image_unavailable' && input.configuration?.kind === 'image') {
+            return { base: { launch: input, available: false, prerequisites: [], guestPlatform: 'linux' as const,
+              unavailableReason: { code: 'image_unavailable', fieldPath: 'configuration.image', status: { key: 'plugins.devcontainer.text.thisComputerCouldntGetThisImage',
+                fallback: 'This computer couldn’t get this image. Check its name and tag, that Docker or Podman runs there, and its registry sign-in for a private image.' } } }, dimensions };
+          }
           if (!(error instanceof DependencyUnavailable)) throw error;
           return { base: { launch: input, available: false,
             prerequisites: unavailable(error).prerequisites, guestPlatform: 'linux' as const,

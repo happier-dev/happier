@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Vols instal·lar l’entorn d’execució de contenidors en aquest ordinador?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Vols instal·lar la CLI de Dev Containers en aquest ordinador?",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Qualsevol imatge que aquest ordinador pugui baixar, per exemple ubuntu:24.04.",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Aquest ordinador no ha pogut obtenir aquesta imatge. Comprova’n el nom i l’etiqueta, que Docker o Podman hi funcioni i, si la imatge és privada, l’inici de sessió al registre.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "S’executa dins del contenidor quan es crea, abans que Happier s’hi uneixi.",
   "plugins.devcontainer.text.containerRuntime": "Motor de contenidors",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "Carpeta de configuració en aquest ordinador",

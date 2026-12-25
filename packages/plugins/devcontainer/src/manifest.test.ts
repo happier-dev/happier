@@ -41,6 +41,19 @@ describe('Devcontainer public-author declaration', () => {
         .toMatchObject({ base: { nativeFacts: { preparationGuest: { target: { os: 'linux', arch }, remoteHomeDir: '/opt/happier' } } } });
     } finally { await kit.dispose(); }
   });
+  it('names the image as the reason when this computer cannot get it', async () => {
+    const services = { exec: { run: async () => ({ stdout: Buffer.from('[]'), stderr: Buffer.from('pull access denied'),
+      stdoutTruncated: false, stderrTruncated: false, termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 1 } } }) },
+      managedServices: { dependencies: { status: async () => ({ state: 'ready', executable: {
+        kind: 'managedDependency', id: { pluginId: 'happier.devcontainer', localId: 'docker' },
+      } }) } } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
+    try {
+      expect(await kit.invokeAction('options', { configuration: { kind: 'image', image: 'no-such-image:1' } }, { surface: 'plugin' }))
+        .toMatchObject({ base: { available: false, prerequisites: [],
+          unavailableReason: { code: 'image_unavailable', fieldPath: 'configuration.image' } } });
+    } finally { await kit.dispose(); }
+  });
   it('offers controller-local isolation without promising nested Agent sandbox support', () => {
     // P-DEV r3: arbitrary images and authored configs do not establish the
     // privileges required by an Agent's native sandbox.

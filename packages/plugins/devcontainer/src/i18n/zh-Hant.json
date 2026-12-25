@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "在這台電腦上安裝容器執行階段？",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "在這台電腦上安裝 Dev Containers CLI？",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "這台電腦能夠提取的任何映像檔，例如 ubuntu:24.04。",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "這台電腦無法取得此映像檔。請檢查名稱和標籤、Docker 或 Podman 是否正在執行，私人映像檔還需檢查映像檔儲存庫的登入狀態。",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "在容器建立時、Happier 加入之前，於容器內執行。",
   "plugins.devcontainer.text.containerRuntime": "容器執行階段",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "這台電腦上的設定資料夾",

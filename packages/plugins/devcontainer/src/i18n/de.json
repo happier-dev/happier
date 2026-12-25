@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "Die Container-Laufzeitumgebung auf diesem Computer installieren?",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "Dev Containers CLI auf diesem Computer installieren?",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "Ein beliebiges Image, das dieser Computer abrufen kann, zum Beispiel ubuntu:24.04.",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "Dieser Computer konnte dieses Image nicht abrufen. Prüfe Namen und Tag, ob Docker oder Podman dort läuft, und bei einem privaten Image die Anmeldung bei der Registry.",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "Wird beim Erstellen des Containers darin ausgeführt, bevor Happier dazukommt.",
   "plugins.devcontainer.text.containerRuntime": "Container-Laufzeit",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "Konfigurationsordner auf diesem Computer",

@@ -139,7 +139,7 @@ async function inspectImage(input: NativeReviewInput, imageRef: string, environm
       fail(MANAGED_PREPARED_INPUT_UNAVAILABLE_V1);
     }
     const pulled = await run(['pull', imageRef]);
-    if (pulled.termination.requestedBy.kind !== 'none' || pulled.termination.observed.kind !== 'exit' || pulled.termination.observed.exitCode !== 0) fail('native_observation_unavailable');
+    if (pulled.termination.requestedBy.kind !== 'none' || pulled.termination.observed.kind !== 'exit' || pulled.termination.observed.exitCode !== 0) fail('image_unavailable');
     inspection = await run(['image', 'inspect', imageRef]);
   }
   const inspected = nativeJson(inspection);

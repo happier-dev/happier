@@ -29,6 +29,7 @@
   "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion": "在这台电脑上安装容器运行时？",
   "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion": "在这台电脑上安装 Dev Containers CLI？",
   "plugins.devcontainer.text.anyImageThisComputerCanPullFor": "这台电脑能够拉取的任何镜像，例如 ubuntu:24.04。",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage": "这台电脑无法获取此镜像。请检查名称和标签、Docker 或 Podman 是否正在运行，私有镜像还需检查镜像仓库的登录状态。",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs": "在容器创建时、Happier 加入之前，于容器内运行。",
   "plugins.devcontainer.text.containerRuntime": "容器运行时",
   "plugins.devcontainer.text.configurationFolderOnThisComputer": "这台电脑上的配置文件夹",
