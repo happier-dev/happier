@@ -229,11 +229,12 @@ describe("a guest with full access moves a Session on somebody else's computer",
     }
   });
 
+  // An attached server gets the same 30 seconds to answer as one this computer starts.
   it('names the server when the owner\'s conversation is on one this computer can\'t reach', async () => {
     const serverBaseUrl = 'http://127.0.0.1:9';
     expect(await importAs('owner', openCodeBundle('owner words', { backendMode: 'server', serverBaseUrl, serverBaseUrlExplicit: true })))
       .toMatchObject({ status: 'awaiting_recovery', error: expect.stringContaining(serverBaseUrl) });
-  });
+  }, 60_000);
 });
 
 it('refuses an Agent that declares no home of its own, in both directions', async () => {

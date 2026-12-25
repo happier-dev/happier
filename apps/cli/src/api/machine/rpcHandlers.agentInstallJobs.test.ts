@@ -21,7 +21,7 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/snapshot';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
+import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -29,7 +29,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each(['plain', 'e2ee'] as const)('follows one admitted member install and pushes only changed facts over %s RPC', async mode => {
+it.each(['plain', 'e2ee'] as const)('follows one admitted member install and pushes only the newest facts over %s RPC', async mode => {
   const owner = createAgentInstallJobOwner({ accountId: 'custodian', readTrackedSessions: () => [],
     readRegistry: () => ({ agents: [{ id: 'fixture', runtimeSpec: { id: 'fixture', title: 'Fixture', binaryName: 'fixture',
       sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'none',
@@ -105,7 +105,7 @@ it.each(['plain', 'e2ee'] as const)('follows one admitted member install and pus
     const terminal = await read('member', started.jobId);
     expect(frames).toEqual([
       { events: [], nextCursor: 0 },
-      { events: [progress], nextCursor: 1 },
+      // One turn's updates of the same step travel as its newest value.
       { events: [{ ...progress, bytesDone: 2 }], nextCursor: 2 },
     ]);
     expect(terminal).toMatchObject({ ok: true, done: true, events: [], nextCursor: 2, outcome: { kind: 'succeeded' } });
@@ -277,7 +277,8 @@ it('admits qualified bundled Codex installs through the published Home carrier a
     readTrackedSessions: () => [], env: { HOME: home, HAPPIER_HOME_DIR: home, PATH: '' },
     // Account/GitHub HTTP and stored credentials are boundary fixtures; bundled
     // admission, identity projection, installer, settlement and RPC stay real.
-    installerDeps: { fetchGitHubReleaseByTag: params => fetchGitHubReleaseByTag({ ...params,
+    // Codex follows its latest release; nothing is downloaded here.
+    installerDeps: { fetchGitHubLatestRelease: params => fetchGitHubLatestRelease({ ...params,
       fetchImpl: async () => response,
     }) },
   });
