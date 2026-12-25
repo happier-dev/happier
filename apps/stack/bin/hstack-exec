@@ -10,6 +10,7 @@
 # A run here, and one on a worker that names its tests or runs a patch, gets 8 GB of memory, any other 16.
 # --large gives it 16 too.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
+# --required-tools=docker leaves out the workers without Docker. It knows no other tool.
 # --queue-first takes the next place on a worker before all runs of its size that wait without it.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
@@ -20,7 +21,7 @@
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
@@ -51,7 +52,9 @@ parse() {
         [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$root" ] || cwd=${cwd:-.} ;;
       --script=?*) script=${1#--script=}; shift; [ "${1-}" != -- ] || shift; break ;;
       --local|--local-reason=*) local=1 ;;
-      --allow-target|--required-tools=*) ;;
+      --required-tools=docker) docker=docker ;;
+      --required-tools=*) say "$1: only docker can be asked for"; exit 64 ;;
+      --allow-target) ;;
       -*) say "unknown option $1; the command goes after --"; exit 64 ;;
       *) break ;;
     esac
@@ -310,18 +313,23 @@ gives_way() { # size
   [ -n "$(find "$mark" -mmin -0.5 2>/dev/null)" ]
 }
 
+# Says what this worker lacks of what a run needs: docker, a type of computer, or both.
+lacks() {
+  case "$1" in -|docker|*",$(uname -m)") ;; *) echo "its type is $(uname -m), needs ${1##*,}"; return ;; esac
+  case "$1" in *docker*) docker info >/dev/null 2>&1 ;; esac || echo 'Docker does not answer, this run needs it'
+}
+
 # Prints how much room this worker has when it can take a run now: a place, enough memory, 20 GB of disk. The worker with
 # the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
 # a run takes about 4 GB of disk where it takes 16 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
-probe_worker() { # caller size needs(docker, a type of computer, or both) places
+probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
   disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs 20"; return; }
   free_memory; [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB $what, needs $(needed_memory "$2")"; return; }
-  case "$3" in -|docker|*",$(uname -m)") ;; *) echo "its type is $(uname -m), needs ${3##*,}"; return ;; esac
-  case "$3" in *docker*) docker info >/dev/null 2>&1 ;; esac || { echo 'Docker does not answer, a journey test needs it'; return; }
+  why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   if gives_way "$2"; then echo 'a run with --queue-first is next'; return; fi
   for place in $(seq "${4:-$(default_places "$2")}"); do
@@ -346,8 +354,9 @@ build_native() {
 }
 
 # Runs on the worker. Standard input is the line to the caller: file list, then "go", then open until the caller ends.
-serve() { # checkout-id folder wait size places command...
-  id=$1 folder=$2 wait=$3 size=$4 places=$5; shift 5
+serve() { # checkout-id folder wait size places needs command...
+  id=$1 folder=$2 wait=$3 size=$4 places=$5 why=$(lacks "$6"); shift 6
+  [ -z "$why" ] || { say "$(hostname): $why"; exit 1; }
   command -v pnpm >/dev/null || { say "$(hostname) has no pnpm"; exit 1; }
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$mirror/src" && cd "$base" || exit 1
@@ -529,12 +538,14 @@ run_there() {
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
-  needs=$needs${arch:+,$arch}
+  needs=${docker:-$needs}${arch:+,$arch}
+  # A worker chosen by name was not asked before; a file name alone does not make it refuse.
+  insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
@@ -613,7 +624,7 @@ connect() {
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
-    printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$@"; echo
+    printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$insist" "$@"; echo
   } >&3
   read -r answer <&4 || { wait "$session"; status=$?; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi

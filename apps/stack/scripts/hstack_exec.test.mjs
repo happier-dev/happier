@@ -421,11 +421,12 @@ test('of several workers that fit, the one with the most room for runs is taken,
     writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
     return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), dirname(process.execPath)] };
   };
-  const order = (names, command = [], options = []) => {
+  const launch = (names, command = [], options = []) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
       targets: [fake(names[0], 500, 1, 'aarch64'), fake(names[1], 21, 0, 'x86_64')] }));
-    return run('--worker', ...options, '--', 'true', ...command).stderr.match(/running on (\w+)/)?.[1];
+    return run('--worker', ...options, '--', 'true', ...command);
   };
+  const order = (...args) => launch(...args).stderr.match(/running on (\w+)/)?.[1];
   // Both have the same memory. The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
@@ -434,6 +435,20 @@ test('of several workers that fit, the one with the most room for runs is taken,
   // What is compiled for one type of computer is no use when the other type made it.
   assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
   assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
+  // A run can say itself that it needs Docker. A worker chosen by name refuses what it cannot do.
+  assert.equal(order(['k', 'l'], [], ['--required-tools=docker']), 'l');
+  assert.equal(order(['m', 'n'], [], ['--required-tools=docker', '--arch=x64']), 'n');
+  for (const [names, options, why] of [
+    [['o', 'p'], ['--target=o'], /Docker does not answer/],
+    [['q', 'r'], ['--target=r', '--arch=arm64'], /its type is x86_64, needs aarch64/],
+    [['s', 't'], ['--required-tools=docker,go'], /only docker/],
+  ]) {
+    const { status, stderr } = launch(names, [], ['--required-tools=docker', ...options]);
+    assert.ok(status > 0, stderr);
+    assert.match(stderr, why);
+    assert.doesNotMatch(stderr, /running on/);
+  }
+  assert.equal(order(['u', 'v'], [], ['--required-tools=docker', '--target=v']), 'v');
 });
 
 test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
