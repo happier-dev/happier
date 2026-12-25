@@ -225,10 +225,11 @@ describe('private Account Action origination', () => {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'delivered' } } } });
             expect({ accepted, deferred }).toEqual({ accepted: 1, deferred: 0 });
         } else {
-            expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
             expect({ accepted, deferred }).toEqual({ accepted: 0, deferred: 0 });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } });
         }
         const retained = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!));
+        expect(retained.status, JSON.stringify(retained.execution)).toBe(signer === 'installed' ? 'executed' : 'failed');
         expect(retained.executionOriginV1).toEqual(original.executionOriginV1);
     });
     it.each([
