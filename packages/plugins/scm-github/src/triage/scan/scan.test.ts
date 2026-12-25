@@ -453,7 +453,7 @@ describe('GitHub triage scan', () => {
   it('fills one Refresh across short initial lanes', async () => {
     const { result, transport } = await runScan({
       limit: 60,
-      respond: (request) => {
+      respond: (request): StubHttpResponse | undefined => {
         const lane = laneOf(request);
         if (lane === null) return undefined;
         const url = new URL(request.url);
@@ -517,7 +517,7 @@ describe('GitHub triage scan', () => {
 
   it('returns a continuation while any GitHub lane is still open and completes only when all five ended', async () => {
     const { pages, settled } = await runWalk({
-      respond: (request) => {
+      respond: (request): StubHttpResponse | undefined => {
         const url = new URL(request.url);
         const page = Number(url.searchParams.get('page') ?? '1');
         const perPage = Number(url.searchParams.get('per_page'));
@@ -552,7 +552,7 @@ describe('GitHub triage scan', () => {
 
   it('reaches the fifth GitHub lane within one refresh at limit 64', async () => {
     const { transport, observations } = await runWalk({
-      respond: (request) => {
+      respond: (request): StubHttpResponse | undefined => {
         const url = new URL(request.url);
         const page = Number(url.searchParams.get('page') ?? '1');
         const perPage = Number(url.searchParams.get('per_page'));
@@ -706,7 +706,7 @@ describe('GitHub triage scan', () => {
 
   it('still reports result-ceiling on the GitHub page that settles a multi-page walk', async () => {
     const { settled, pages } = await runWalk({
-      respond: (request) => {
+      respond: (request): StubHttpResponse | undefined => {
         const url = new URL(request.url);
         const page = Number(url.searchParams.get('page') ?? '1');
         const perPage = Number(url.searchParams.get('per_page'));

@@ -62,7 +62,7 @@ const RENAMED_ISSUE_RESPONSE = Object.freeze({
 async function runGet(input: Readonly<{
   localRef: GithubTriageEntryLocalRefV1;
   routingToken?: unknown;
-  respond: (request: RecordedGithubRequest) => StubHttpResponse | undefined;
+  respond: Parameters<typeof createStubGithubTransport>[0]['respond'];
 }>) {
   const transport = createStubGithubTransport({ respond: input.respond });
   const client = await createTestGithubApiClient(transport);
@@ -741,7 +741,7 @@ describe('GitHub triage get', () => {
         if (pathname.endsWith('/parent')) return { status: 404, body: {} };
         if (pathname.endsWith('/blocked_by')) return { status: 200, body: [] };
         if (pathname.endsWith('/sub_issues')) {
-          return new Promise((resolve) => {
+          return new Promise<StubHttpResponse>((resolve) => {
             setTimeout(() => {
               subIssuesResolved = true;
               resolve({
@@ -775,7 +775,7 @@ describe('GitHub triage get', () => {
           return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
         }
         if (pathname === '/repos/octo-org/repo-a') {
-          return new Promise((resolve) => {
+          return new Promise<StubHttpResponse>((resolve) => {
             setTimeout(() => {
               repoAResolved = true;
               resolve({
@@ -820,7 +820,7 @@ describe('GitHub triage get', () => {
         if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284` || pathname === '/graphql' || pathname === `/repos/${ROUTING_TOKEN}`) {
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
-          return new Promise((resolve) => {
+          return new Promise<StubHttpResponse>((resolve) => {
             setTimeout(() => {
               inFlight -= 1;
               if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284`) {
@@ -851,7 +851,7 @@ describe('GitHub triage get', () => {
         if (pathname === '/repositories/4210' || pathname === '/repositories/4210/pulls/1284') {
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
-          return new Promise((resolve) => {
+          return new Promise<StubHttpResponse>((resolve) => {
             setTimeout(() => {
               inFlight -= 1;
               resolve({
