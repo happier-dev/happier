@@ -73,6 +73,8 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
     sessionSeq?: number;
     scopeId?: string | ((scope: Readonly<{ sessionId: string; serverId: string }>) => string);
     features?: () => ReturnType<typeof createRootLayoutFeaturesResponse>;
+    /** Other Homes this case adds; they answer like the pane's own Home. */
+    additionalRequestOrigins?: readonly string[];
     accountCurrentness?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture>;
     /** Current signed provenance when a journey exercises the ordinary Home Action front door. */
     credentials?: AuthCredentials;
@@ -171,6 +173,7 @@ export function installSessionPaneRuntimeTestHarness(params: Readonly<{
             serverUrl: realm.serverUrl ?? 'https://session-pane.test',
             serverIdentityId: realmIdentityId,
             accountId: realm.accountId,
+            ...(params.additionalRequestOrigins ? { additionalRequestOrigins: params.additionalRequestOrigins } : {}),
             ...(params.credentials && realm.accountId === accountId ? { credentials: params.credentials } : {}),
             request: async (url, init) => {
                 params.onHttpRequest?.(url, init);
