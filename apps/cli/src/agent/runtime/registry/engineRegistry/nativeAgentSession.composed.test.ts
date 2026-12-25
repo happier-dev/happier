@@ -215,6 +215,7 @@ import { configuration as happierConfiguration } from '@/configuration';
 import * as providerBindingRuntimeDiagnosticRedaction from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
 import * as persistence from '@/persistence';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { PermissionRequestAbortError } from '@/agent/permissions/permissionRequestCoordinator';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createNativeAgentSessionHostServiceOwners as createRealNativeHostOwners } from './nativeAgentSessionHostServiceOwners';
 import { resolveBackendExecutionSurfacesFromNativeAgentRuntime } from '../backendEngineSurfaceBindings';
@@ -11326,28 +11327,43 @@ describe('native Agent session host adapter', () => {
         expect(sessionDispose).toHaveBeenCalledWith('runtime_recovery');
     });
 
-    it('keeps detached native questions pending across turn completion and cancels them when the Session retires', async () => {
+    it.each(['available', 'unavailable'] as const)('keeps native questions recoverable and retires approvals when the turn ends with Home %s', async (home) => {
         let capturedContext: AgentSessionRuntimeContext | null = null;
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+        const dispose = vi.fn(async () => undefined);
+        const endedTurns: string[] = [];
         const runtime: AgentRuntime = { sessions: { open: async (_request, context) => {
             capturedContext = context;
             return {
                 send: async () => ({ status: 'admitted' as const }),
                 watch: (listener) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
-                dispose: async () => undefined,
+                dispose,
             };
         } } };
         const contributions = createExternalContributionFixtures('acme-detached-question');
-        const sessionClient = createNativeSessionClientTestPort('session-1', {
-            rpcHandlerManager: new ServerBoundPermissionRpcHandlerManager('session-1'),
+        const rpc = new ServerBoundPermissionRpcHandlerManager('session-1');
+        const sessionClient = createNativeSessionClientTestPort('session-1', { rpcHandlerManager: rpc });
+        let failNextStateWrite = false;
+        for (const method of ['updateAgentState', 'updateAgentStateRequestSettlement'] as const) {
+            const write = sessionClient[method];
+            vi.spyOn(sessionClient, method).mockImplementation(async (update) => {
+                if (failNextStateWrite) {
+                    failNextStateWrite = false;
+                    throw new Error('Home unavailable');
+                }
+                await write(update);
+            });
+        }
+        const permissions = new ProviderEnforcedPermissionHandler(sessionClient as never, {
+            logPrefix: '[DetachedQuestionTest]', getWorkspaceWrites: () => 'allow',
         });
-        const permissions = new ProviderEnforcedPermissionHandler(sessionClient as never, { logPrefix: '[DetachedQuestionTest]' });
         const retirement = new AbortController();
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime, lease: createLease('acme-detached-question'), backend: contributions.backend, agent: contributions.agent,
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
             sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/tmp/acme-detached-question' }),
             generationSignal: retirement.signal,
+            endTurn: async (turnId) => { endedTurns.push(turnId); },
         });
         if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
         const created = await plan.config.createSessionRuntime({
@@ -11387,21 +11403,61 @@ describe('native Agent session host adapter', () => {
             id: 'async-question-1', type: 'agentMessage', delivery: 'async', text: 'What next?',
             questions: [{ title: 'What next?' }],
         } })).toBe(true);
+        const requestApproval = (id: string, turnId: string) => permissions.handleToolCall(
+            id, 'Edit', { file_path: 'src/alpha.txt', old_string: 'old', new_string: 'new' },
+            { turnId, owner: { kind: 'plugin', pluginId: contributions.backend.pluginId }, requireExplicitApproval: true },
+        );
+        const readRequests = () => Object.entries((sessionClient.getAgentStateSnapshot().requests ?? {}) as Record<
+            string, { tool?: string; turnId?: string; lifetime?: string }
+        >);
+        const oldApproval = requestApproval('old-approval', 'turn-1').catch((error: unknown) => error);
+        const respond = rpc.handlers.get('permission');
+        if (!respond) throw new Error('expected permission response RPC');
         try {
-            await vi.waitFor(() => expect(Object.keys(sessionClient.getAgentStateSnapshot().requests ?? {})).toHaveLength(2));
+            await vi.waitFor(() => expect(readRequests()).toHaveLength(3));
+            const oldId = 'old-approval';
+            expect(readRequests().map(([id]) => id)).toContain(oldId);
+            failNextStateWrite = home === 'unavailable';
             for (const listener of listeners) listener({ sequence: 3, sessionId: 'session-1', emittedAtMs: 3,
                 kind: 'turn-complete', turnId: 'turn-1' });
             await vi.waitFor(() => expect(boundResult).toMatchObject({ kind: 'questions', status: 'unavailable' }));
             // The bound waiter ends with its turn, but structured questions are retained
             // independently of turn cleanup: both rows stay answerable after completion.
-            const readRequests = () => Object.values((sessionClient.getAgentStateSnapshot().requests ?? {}) as Record<string, { turnId?: string; lifetime?: string }>);
             // The wire owner omits the default turn lifetime; occurrence is explicit.
-            await vi.waitFor(() => expect(readRequests().map(request => request.lifetime).sort()).toEqual(['occurrence', undefined]));
-            expect(readRequests().every(request => request.turnId === 'turn-1')).toBe(true);
+            await vi.waitFor(() => expect(endedTurns).toEqual(['turn-1']));
+            expect(dispose).not.toHaveBeenCalled();
+            expect(await oldApproval).toBeInstanceOf(PermissionRequestAbortError);
+            const readQuestions = () => readRequests().filter(([id, request]) => id !== oldId && request.turnId === 'turn-1')
+                .map(([, request]) => request);
+            expect(readQuestions().map(request => request.lifetime).sort()).toEqual(['occurrence', undefined]);
+            if (home === 'unavailable') {
+                created.nativeRuntime.beginTurnLifecycle();
+                await created.nativeRuntime.sendTurnPrompt('next', {
+                    localId: 'local-2', turnId: 'turn-2',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                });
+                for (const listener of listeners) {
+                    listener({ sequence: 4, sessionId: 'session-1', emittedAtMs: 4,
+                        kind: 'input-accepted', inputIds: ['local-2'], delivery: { kind: 'newTurn', turnId: 'turn-2' } });
+                    listener({ sequence: 5, sessionId: 'session-1', emittedAtMs: 5,
+                        kind: 'turn-start', turnId: 'turn-2', startedBy: 'host' });
+                }
+                const nextApproval = requestApproval('next-approval', 'turn-2');
+                void nextApproval.catch(() => undefined);
+                const readNextApproval = () => readRequests().find(([, request]) => request.tool === 'Edit' && request.turnId === 'turn-2');
+                await vi.waitFor(() => expect(readNextApproval()).toBeDefined());
+                const nextId = readNextApproval()?.[0];
+                await expect(respond({ id: oldId, turnId: 'turn-1', approved: true, decision: 'approved' }))
+                    .resolves.toMatchObject({ ok: false });
+                expect(readNextApproval()).toBeDefined();
+                await respond({ id: nextId, turnId: 'turn-2', approved: true, decision: 'approved' });
+                await expect(nextApproval).resolves.toMatchObject({ decision: 'approved' });
+            }
+            if (home === 'available') expect(readRequests().some(([id]) => id === oldId)).toBe(false);
             retirement.abort();
             // Session retirement ends the native-owned occurrence question; the durable one remains answerable.
-            await vi.waitFor(() => expect(readRequests()).toEqual([expect.objectContaining({ turnId: 'turn-1' })]));
-            expect(readRequests()[0]?.lifetime).toBeUndefined();
+            await vi.waitFor(() => expect(readQuestions()).toEqual([expect.objectContaining({ turnId: 'turn-1' })]));
+            expect(readQuestions()[0]?.lifetime).toBeUndefined();
             expect(sendUserMessage).not.toHaveBeenCalled();
         } finally {
             retirement.abort();

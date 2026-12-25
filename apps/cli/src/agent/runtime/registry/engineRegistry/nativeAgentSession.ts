@@ -4080,9 +4080,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 event.turnId,
                                 `agent_${event.kind}`,
                             );
-                        } catch (error) {
-                            ownedAbortController.abort(error);
-                            throw error;
+                        } catch {
+                            logger.warn('[NativeAgentSession] Could not record expired turn requests', {
+                                sessionId, turnId: event.turnId,
+                            });
                         }
                         await params.endTurn?.(event.turnId);
                     },

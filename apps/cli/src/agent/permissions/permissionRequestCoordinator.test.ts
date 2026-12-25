@@ -169,6 +169,30 @@ describe('PermissionRequestCoordinator', () => {
             .toMatchObject({ status: 'canceled', reason: 'agent_turn-completed' });
     });
 
+    it('refuses late answers to stored-only approvals after turn retirement cannot be saved', async () => {
+        const session = new RejectingUpdateSession();
+        const { coordinator, store } = createHarness(session);
+        const owner = { kind: 'plugin' as const, pluginId: 'plugin-a' };
+        const old = { ...bashRequest, requestId: 'old-approval', turnId: 'turn-1', owner };
+        store.publishRequest(old);
+        store.publishRequest({ ...old, requestId: 'retained-question', toolName: 'AskUserQuestion' });
+        await vi.waitFor(() => expect(coordinator.getResponseContext(old.requestId)).toBeDefined());
+
+        session.rejectNextUpdate();
+        await expect(coordinator.cancelByPluginTurn(owner.pluginId, old.turnId, 'turn ended'))
+            .rejects.toThrow('agent state persistence failed');
+
+        expect(session.agentState.requests?.[old.requestId]).toBeDefined();
+        await expect(coordinator.handleResponse({
+            requestId: old.requestId,
+            buildCompletion: () => ({
+                result: approve(old.requestId),
+                completedRequest: { status: 'approved', decision: 'approved' },
+            }),
+        })).resolves.toBe(false);
+        expect(coordinator.getResponseContext('retained-question')).toMatchObject({ turnId: old.turnId });
+    });
+
     it.each(['dispose', 'reset', 'plugin', 'turn', 'signal'] as const)(
         'retains durable questions through %s and occurrence questions only while their occurrence remains live', async (lifecycle) => {
             const { coordinator, session, store } = createHarness();

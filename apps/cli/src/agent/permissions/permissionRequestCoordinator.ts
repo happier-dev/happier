@@ -1003,26 +1003,33 @@ export class PermissionRequestCoordinator<TResult> {
     async cancelByPluginTurn(pluginId: string, turnId: string, reason: string): Promise<void> {
         const normalizedPluginId = pluginId.trim();
         if (!normalizedPluginId || !turnId.trim()) return;
-        const entries = [...this.pendingRequests.values()]
-            .filter((entry) => !isAgentStructuredQuestionRequest(entry)
-                && isPermissionRequestOwnedByPluginTurn(entry, normalizedPluginId, turnId));
-        if (entries.length > 0 || this.store.listOutstandingRequests().some(
-            entry => !isAgentStructuredQuestionRequest(entry)
-                && isPermissionRequestOwnedByPluginTurn(entry, normalizedPluginId, turnId),
-        )) {
-            await this.cancelEntries({ entries, reason,
-                persist: async requestIds => await this.store.cancelRequestsByOwner?.({
-                    owner: { kind: 'plugin', pluginId: normalizedPluginId }, turnId,
-                    preserveQuestions: true, reason, decision: 'abort', requestIds,
-                    ...(entries.length === 0 ? { observedRetirement: true } : {}),
-                }),
-            });
-        }
+        const entries: PendingPermissionRequest<TResult>[] = [];
         for (const entry of this.pendingRequests.values()) {
-            if (isDurableAgentStructuredQuestionRequest(entry)
-                && isPermissionRequestOwnedByPlugin(entry.owner, normalizedPluginId)
-                && (entry.turnId === undefined || entry.turnId === turnId)) this.cancelRequest(entry.requestId, reason);
+            if (isDurableAgentStructuredQuestionRequest(entry)) {
+                if (isPermissionRequestOwnedByPlugin(entry.owner, normalizedPluginId)
+                    && (entry.turnId === undefined || entry.turnId === turnId)) this.cancelRequest(entry.requestId, reason);
+            } else if (!isAgentStructuredQuestionRequest(entry)
+                && isPermissionRequestOwnedByPluginTurn(entry, normalizedPluginId, turnId)) {
+                entries.push(entry);
+            }
         }
+        const localRequestIds = new Set(entries.map(entry => entry.requestId));
+        for (const request of this.store.listOutstandingRequests()) {
+            if (this.pendingRequests.has(request.requestId) || isAgentStructuredQuestionRequest(request)
+                || !isPermissionRequestOwnedByPluginTurn(request, normalizedPluginId, turnId)) continue;
+            const entry = createPendingRequestFromOutstanding<TResult>(request);
+            this.pendingRequests.set(entry.requestId, entry);
+            entries.push(entry);
+        }
+        if (entries.length === 0) return;
+        await this.cancelEntries({ entries, reason, observedRetirement: true,
+            persist: async requestIds => await this.store.cancelRequestsByOwner?.({
+                owner: { kind: 'plugin', pluginId: normalizedPluginId }, turnId,
+                preserveQuestions: true, reason, decision: 'abort',
+                requestIds: requestIds.filter(id => localRequestIds.has(id)),
+                observedRetirement: true,
+            }),
+        });
     }
 
     async cancelByPlugin(pluginId: string, reason: string): Promise<void> {
@@ -1056,6 +1063,7 @@ export class PermissionRequestCoordinator<TResult> {
     private async cancelEntries(params: Readonly<{
         entries: readonly PendingPermissionRequest<TResult>[];
         reason: string;
+        observedRetirement?: true;
         persist: (requestIds: readonly string[]) => Promise<readonly AgentStateRequestCancellation[] | void>;
     }>): Promise<void> {
         const entriesToRetire = new Set(params.entries);
@@ -1075,7 +1083,7 @@ export class PermissionRequestCoordinator<TResult> {
             if (inFlightPersistence.length > 0) {
                 const outcomes = await Promise.allSettled(inFlightPersistence);
                 const failure = outcomes.find((outcome) => outcome.status === 'rejected');
-                if (failure && failure.status === 'rejected') throw failure.reason;
+                if (!params.observedRetirement && failure?.status === 'rejected') throw failure.reason;
             }
             const canceled = await params.persist(markedEntries.map((entry) => entry.requestId));
             // Whole-Session/plugin selection belongs to the store. It may have
@@ -1089,15 +1097,26 @@ export class PermissionRequestCoordinator<TResult> {
                 }))) entriesToRetire.add(entry);
             }
         } catch (error) {
-            for (const entry of markedEntries) {
-                if (
-                    this.pendingRequests.get(entry.requestId) === entry
-                    && entry.cancelReason === params.reason
-                ) {
-                    entry.cancelReason = null;
+            if (!params.observedRetirement) {
+                for (const entry of markedEntries) {
+                    if (
+                        this.pendingRequests.get(entry.requestId) === entry
+                        && entry.cancelReason === params.reason
+                    ) {
+                        entry.cancelReason = null;
+                    }
                 }
             }
             throw error;
+        } finally {
+            if (params.observedRetirement) {
+                // A finished turn has already withdrawn these approvals. Keep the
+                // exact row fenced until Home applies the retirement.
+                for (const entry of markedEntries) {
+                    this.retireCanceledEntry(entry, params.reason);
+                    entriesToRetire.delete(entry);
+                }
+            }
         }
 
         for (const entry of entriesToRetire) {
@@ -1107,12 +1126,18 @@ export class PermissionRequestCoordinator<TResult> {
                 entry.status = entry.waiters.size > 0 ? 'live' : 'detached';
                 continue;
             }
-            for (const waiter of entry.waiters.values()) {
-                rejectWaiter(waiter, createPermissionRequestAbortError(params.reason));
-            }
-            entry.waiters.clear();
-            this.pendingRequests.delete(entry.requestId);
+            this.retireCanceledEntry(entry, params.reason, false);
         }
+    }
+
+    private retireCanceledEntry(entry: PendingPermissionRequest<TResult>, reason: string, retainOutstanding = true): void {
+        if (this.pendingRequests.get(entry.requestId) !== entry) return;
+        for (const waiter of entry.waiters.values()) {
+            rejectWaiter(waiter, createPermissionRequestAbortError(reason));
+        }
+        entry.waiters.clear();
+        if (retainOutstanding && this.store.hasOutstandingRequest(entry.requestId)) entry.status = 'detached';
+        else this.pendingRequests.delete(entry.requestId);
     }
 
     async reset(): Promise<void> {
