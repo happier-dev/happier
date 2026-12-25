@@ -283,11 +283,15 @@ export async function insertLayout1SessionRowInTx(
     // A step Session another person's computer starts for an encrypted Run: only the owner's public key is known there.
     const scopedStepBirth = prepared.restrictedSpawnBirth === true && prepared.originKind === "run_step";
     if (ownerRecipientFingerprint !== undefined && !signedBirth && !scopedStepBirth) throw new SessionCreationOriginError();
+    const restrictedBirthInstallation = prepared.restrictedSpawnBirth && authorization && !("binding" in authorization)
+        ? authorization : undefined;
     const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, {
         accountId: prepared.accountId,
         birth: prepared.managedCreation,
         ...(inPlace ? { inPlace: signedBirth, executionMachineId: authorizedMachineId } : {}),
-        ...(ownerRecipientFingerprint !== undefined && signedBirth ? { signedCommitter: signedBirth } : {}),
+        ...(restrictedBirthInstallation
+            ? { executionMachineId: restrictedBirthInstallation.machineId, signedCommitter: restrictedBirthInstallation }
+            : ownerRecipientFingerprint !== undefined && signedBirth ? { signedCommitter: signedBirth } : {}),
     }) : undefined;
     if (managedBirth === false) throw new SessionCreationOriginError();
     const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);

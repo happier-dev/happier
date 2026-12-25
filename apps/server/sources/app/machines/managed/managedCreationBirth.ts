@@ -179,7 +179,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     await lockManagedCreationResourceInTx(tx, input.managedId);
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (!row || row.creationState !== 'active' || row.archivedAt !== null) return;
-    const admission = readManagedAdmissionState(row.admittedInput);
+    const { resourceBoundSessionEnded, ...admission } = readManagedAdmissionState(row.admittedInput);
     if (admission.enrollmentAccountId !== input.accountId) return;
     // A Broker's computer goes when the Run it was made for has ended.
     if (admission.privateProvisionBroker && input.source.kind === 'run' && row.enrolledMachineId !== null) {
@@ -189,19 +189,20 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     const scope = admission.creationScopeRetention;
     const release = input.source.kind === 'session' && input.endedAt !== null
         && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId
-        && !admission.resourceBoundSessionEnded
+        && !resourceBoundSessionEnded
         && !await tx.session.findFirst({ where: { id: { not: input.source.sessionId },
             accountId: input.accountId, managedCreationId: row.id, archivedAt: null },
             select: { id: true } });
+    const reopen = input.source.kind === 'session' && input.endedAt === null && resourceBoundSessionEnded;
     const endsCreationScope = !input.sessionDeleted || admission.acquisitionMode === 'resource-bound';
     const changedScope = endsCreationScope && scope && sameManagedInput(scope.source, input.source)
         && (input.endedAt === null ? scope.endedAt !== undefined : scope.endedAt === undefined)
         ? scope : undefined;
-    if (!release && !changedScope) return;
+    if (!release && !reopen && !changedScope) return;
     const { endedAt: _previousEnd, ...retainedScope } = changedScope ?? {};
     await tx.managedMachine.update({ where: { id: row.id }, data: {
         ...(changedScope ? { intentRevision: { increment: 1 } } : {}),
-        admittedInput: { ...admission, ...(release ? { resourceBoundSessionEnded: true } : {}),
+        admittedInput: { ...admission, ...(!reopen && (release || resourceBoundSessionEnded) ? { resourceBoundSessionEnded: true } : {}),
             ...(changedScope ? { creationScopeRetention: { ...retainedScope,
                 ...(input.endedAt === null ? {} : { endedAt: input.endedAt }) } } : {}) },
     }, select: { id: true } });

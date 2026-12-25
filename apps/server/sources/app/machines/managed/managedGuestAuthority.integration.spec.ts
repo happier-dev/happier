@@ -18,7 +18,8 @@ import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, resolveMa
     resolveMachinePrincipalAccessForMachinesInTx, listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerManagedMachineRoutes } from './managedRoutes';
-import { applyManagedCreationScopeEndInTx, validateManagedCreationBirthInTx } from './managedCreationBirth';
+import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
+import { validateManagedCreationBirthInTx } from './managedCreationBirth';
 import { readManagedMachinePolicyPublicationAudienceInTx, storeOpaquePresetLaunch } from './managedRows';
 import { publishManagedGuestActivityAvailable } from './managedGuestActivity';
 import { ManagedListOutputV1Schema, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -146,14 +147,24 @@ describe('managed guest grants and controller Manage', () => {
             const foreign = await read({ ...use, committedSessionId: randomUUID() });
             expect(foreign.json().targetAdmitted).toBe(false);
             expect(foreign.json()).not.toHaveProperty('targetPresetContent');
-            await inTx(tx => applyManagedCreationScopeEndInTx(tx, { managedId: row.id, accountId: creator.id,
-                source: { kind: 'session', sessionId: session.id }, endedAt: 1 }));
+            await inTx(tx => transitionSessionArchiveStateInTx({
+                tx, sessionId: session.id, wasArchived: false, archivedAt: new Date(),
+            }));
             expect(await db.accountChange.findMany({ where: { entityId: row.id, accountId: custodian.id },
                 select: { hint: true } })).toContainEqual({ hint: { managedMachinePolicy: true, machineId: controller.id } });
             const ended = await read(use);
             expect(ended.json().targetAdmitted).toBe(false);
             expect(ended.json()).not.toHaveProperty('targetPresetContent');
             expect(ended.json().machines).toMatchObject([{ id: row.id }]);
+
+            await inTx(tx => transitionSessionArchiveStateInTx({
+                tx, sessionId: session.id, wasArchived: true, archivedAt: null,
+            }));
+            const reopened = await read(use);
+            expect(reopened.json()).toMatchObject({
+                targetAdmitted: true, targetPresetContent: presetContent, machines: [{ id: row.id }],
+            });
+            expect((await read({ ...use, requesterAccountId: stranger.id })).json().targetAdmitted).toBe(false);
         } finally { await app.close(); }
     });
 

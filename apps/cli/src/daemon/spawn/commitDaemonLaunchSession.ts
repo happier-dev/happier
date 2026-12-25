@@ -193,7 +193,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata, keptOutsideHome: direct,
+      metadata: launchMetadata, keptOutsideHome: direct, managedCreation: options.managedCreation,
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };

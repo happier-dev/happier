@@ -295,6 +295,7 @@ describe('commitDaemonLaunchSession', () => {
   it.each(['Restricted bearer', 'Full Team installation'] as const)(
     'offers the durable foreign Restricted birth before grant publication on the %s', async receivingInstallation => {
     const homeId = 'srv_cliFixture';
+    const managedCreation = { homeId, managedId: 'guest-workspace' };
     const machineId = 'installed-machine';
     const installationId = 'installed-instance';
     const custodianAccountId = 'machine-owner';
@@ -342,7 +343,7 @@ describe('commitDaemonLaunchSession', () => {
           created.push(birth.sessionId);
           return directoryBinding;
         },
-        options: { directory: '/repo', projectSetupOperation: operation,
+        options: { directory: '/repo', projectSetupOperation: operation, managedCreation,
           spawnActionContext: { externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection } } } });
       if (!result.ok) {
         const { errorCode, errorDetail } = result.result;
@@ -361,7 +362,7 @@ describe('commitDaemonLaunchSession', () => {
       expect(createRequestHeaders).toHaveBeenCalledWith(expect.objectContaining({
         effectActionId: 'session.spawn_new', method: 'POST', path: '/v1/sessions',
         body: expect.objectContaining({ tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding),
-          metadataLayoutVersion: 1, encryptionMode: 'plain', dataEncryptionKey: null }),
+          metadataLayoutVersion: 1, encryptionMode: 'plain', dataEncryptionKey: null, managedCreation }),
       }));
       expect(readHome).not.toHaveBeenCalled();
       const { observeSessionCommit: _observer, ...terminalInput } = input;

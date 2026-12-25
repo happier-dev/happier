@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -41,6 +42,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
   metadata: SessionMetadata;
+  managedCreation?: SessionManagedCreationV1;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;
 }>) {
@@ -72,7 +74,9 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   // Keep the original randomized ciphertext together with the opened key wrap.
   // Retrying this admitted frame must not manufacture a new opaque birth body.
   const workflowStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
-  const preparedBody = { ...fields, encryptionMode: mode, ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}), ...(workflowStep
+  const preparedBody = { ...fields, encryptionMode: mode,
+    ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
+    ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}), ...(workflowStep
     ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
       ownerRecipientContentPublicKeyFingerprint: workflowStep.recipientFingerprint }
     : { originKind: 'none', workDepth: 0 }) };
