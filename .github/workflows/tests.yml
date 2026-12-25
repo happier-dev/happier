@@ -2539,6 +2539,21 @@ jobs:
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
+      - name: Restore the Iroh addons
+        id: iroh-addons
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/iroh-native/native/*.node
+            packages/iroh-native/native-test/*.node
+          key: cli-tests-iroh-addons-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('packages/iroh-native/rust/**', 'packages/iroh-native/rust-toolchain.toml', 'packages/iroh-native/scripts/*.mjs', '!packages/iroh-native/rust/target/**') }}
+
+      - name: Build the Iroh addons the tests connect computers with
+        if: ${{ steps.iroh-addons.outputs.cache-hit != 'true' }}
+        run: |
+          node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
+          node packages/iroh-native/scripts/build-node-addon.mjs --test-relay-fixture
+
       - name: Run unit tests
         # Some parts lost their hosted machine without a reason in the log, so it says what used the memory.
         # A healthy part needs about an hour. One test process once hung for five and took the integration tests with it.
@@ -2559,12 +2574,15 @@ jobs:
           HAPPIER_HOME_DIR: ${{ runner.temp }}/browser-home
         run: |
           sudo apt-get install -y acl
+          # Ubuntu's AppArmor stops the managed browser's own sandbox; this machine is thrown away afterwards.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs -e "const { installChromiumForTesting } = await import('./src/packagedRuntime/installables/sourceAdapters/chromiumForTesting.ts'); const r = await installChromiumForTesting(); if (!r.ok) { console.error(JSON.stringify(r)); process.exit(1); } process.exit(0)"
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
         env:
           HAPPIER_TEST_BROWSER_RUNTIME_HOME: ${{ runner.temp }}/browser-home
+          HAPPIER_TEST_IROH_NODE_ADDON_PATH: ${{ github.workspace }}/packages/iroh-native/native-test/happier-iroh-native-lifecycle-test.linux-x64.node
         run: |
           (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB free, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,args= --sort=-rss | head -3 | cut -c1-160; done) &
           trap "kill $!" EXIT
