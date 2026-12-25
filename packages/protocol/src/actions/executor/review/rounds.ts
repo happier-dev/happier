@@ -14,6 +14,8 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
+import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
+import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
@@ -184,6 +186,9 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
       comparisonTarget,
       startedAt: Date.now(), signal: inv.ctx.signal,
+      // Names are copy: a Session that can't be read any more never stops a round.
+      readReviewerIdentities: reviewInput => readReviewReviewerIdentitiesV1(reviewInput, inv.ctx, inv.executeHostChild)
+        .catch(() => reviewReviewerIdentitiesForStartV1(reviewInput)),
       captureComparison: request => captureReviewComparisonV1(inv, request),
       captureRange: request => captureReviewRange(inv, request, inv.ctx),
       readPullRequestHead: request => readReviewPullRequestHead(inv, request, inv.ctx),

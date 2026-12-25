@@ -251,6 +251,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   readPullRequestHead?: ReadRoundPullRequestHead;
   readHistory?: ReadRoundHistory;
   captureRange?: CaptureRoundRange;
+  /** The names a later round shows; without it the round keeps the names admitted before. */
+  readReviewerIdentities?: (input: ReviewStartInput) => Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>>;
   cwd?: string;
   comparisonTarget?: ReviewRoundComparisonCaptureV1['target'];
   sourceKind?: ReviewSourceKindV1;
@@ -332,7 +334,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster,
     ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
-    ...reviewReviewerIdentitiesForStartV1(input.reviewInput),
+    ...(await deps.readReviewerIdentities?.(input.reviewInput) ?? reviewReviewerIdentitiesForStartV1(input.reviewInput)),
     ...(comparison ? { comparisonId: comparison.id } : {}),
     ...(comparison && comparisonCapture && deps.comparisonTarget ? { comparisonCapture: {
       target: deps.comparisonTarget, input: { ...retainedCaptureInput,

@@ -11,6 +11,7 @@ import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { createScmCapabilities } from '../scm/index.js';
 import { buildReviewStepsWorkflowV1 } from '../workflows/builtins/reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readWorkflowActionFieldTextEncodingV1 } from '../workflows/workflowActionTextV1.js';
 import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListAccess.js';
@@ -703,6 +704,21 @@ describe('Review round preparation', () => {
         resolveWorkspace: async () => { throw new Error('No workspace reference'); } })];
     }));
     expect(runs).toEqual([['branch-step-1-reviewer-1', false], ['branch-step-1-reviewer-2', true]]);
+  });
+
+  it('names a reviewer by its Role in a new round, also when the round before had no name for it', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await records.start({ reviewId: 'role-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], reviewerEngineIds: { 'step-1-reviewer-1': 'claude' }, startedAt: 1 });
+    await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [],
+      reviewerOutcomes: [{ key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } }] });
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      roleActionExecute: async () => ({ roleId: 'inspector', role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release inspector' },
+        shared: false, viewOnly: false, migratedFromV0_2: false }) });
+    await expect(executor.execute('review.prepare_round', { reviewRound, previousRoundContext: { runId: 'previous-workflow', state: 'succeeded', outcomes: [] },
+      reviewInput: { reviewers: [{ kind: 'engine', engineId: 'opencode', roleId: 'inspector' }], instructions: 'Find bugs.', scope: 'repository' } },
+    { surface: 'ui' })).resolves.toMatchObject({ ok: true });
+    expect((await records.read(reviewRound.reviewId))?.rounds[1]?.reviewerDisplayNames).toEqual({ 'step-1-reviewer-1': 'Release inspector' });
   });
 
   it('consumes initial admission and captures current evidence for later rounds of the same Review', async () => {

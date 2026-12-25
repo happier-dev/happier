@@ -324,9 +324,17 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         // the retained roster when a later round includes them again.
         const admittedDisplayNames: Record<string, string> = {};
         const admittedAgentIds: Record<string, string> = {};
+        const admittedEngineIds: Record<string, string> = {};
         for (const round of previous?.rounds ?? []) {
           Object.assign(admittedDisplayNames, round.reviewerDisplayNames);
           Object.assign(admittedAgentIds, round.reviewerAgentIds);
+          Object.assign(admittedEngineIds, round.reviewerEngineIds);
+        }
+        // Another engine in a slot doesn't take over the name and mark of the reviewer it replaces.
+        for (const id of input.reviewerIds) {
+          if (!input.reviewerEngineIds?.[id] || input.reviewerEngineIds[id] === admittedEngineIds[id]) continue;
+          delete admittedDisplayNames[id];
+          delete admittedAgentIds[id];
         }
         Object.assign(admittedDisplayNames, input.reviewerDisplayNames);
         Object.assign(admittedAgentIds, input.reviewerAgentIds);

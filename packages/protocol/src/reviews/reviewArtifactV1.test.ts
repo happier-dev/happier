@@ -308,6 +308,21 @@ describe('durable Review rounds', () => {
     expect((await f.records.read(start.reviewId))?.rounds[2]?.reviewerAgentIds)
       .toEqual({ 'reviewer-1': 'other.plugin/reviewer', 'reviewer-2': 'happier.agent.claude/claude' });
   });
+  it('drops the name of a reviewer another engine replaced', async () => {
+    const f = fixture();
+    const start = { reviewId: 'changed-reviewer-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'workflow' as const, reviewerIds: ['reviewer-1', 'reviewer-2'], startedAt: 1 };
+    const { reviewRound } = await f.records.start({ ...start, reviewerDisplayNames: { 'reviewer-1': 'Fix the sign-in', 'reviewer-2': 'Claude' },
+      reviewerAgentIds: { 'reviewer-1': 'happier.agent.claude/claude', 'reviewer-2': 'happier.agent.claude/claude' },
+      reviewerEngineIds: { 'reviewer-2': 'claude' } });
+    await f.records.settle({ ...reviewRound, outcome: 'cancelled', finishedAt: 2, runs: [] });
+    // The Session's place goes to Claude itself, Claude's place to a tool that is no Agent.
+    await f.records.start({ ...start, startedAt: 3, newRound: true, reviewerAgentIds: { 'reviewer-1': 'happier.agent.claude/claude' },
+      reviewerEngineIds: { 'reviewer-1': 'claude', 'reviewer-2': 'coderabbit' } });
+    const round = (await f.records.read(start.reviewId))?.rounds[1];
+    expect(round?.reviewerDisplayNames).toBeUndefined();
+    expect(round?.reviewerAgentIds).toEqual({ 'reviewer-1': 'happier.agent.claude/claude' });
+  });
   it('retains the pinned capture address for each round independently of execution history', async () => {
     const f = fixture();
     const comparisonCapture = { target: { kind: 'machine' as const, machineId: 'source-machine' }, input: {
