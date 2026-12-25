@@ -21,7 +21,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
 import { invokeOpenWorkbench } from '../../../../../../packages/plugins/database-workbench/src/ui/surface/openWorkbench';
 import { decodeWorkbenchSubPath } from '../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath';
@@ -164,7 +164,7 @@ it('lists saved and linked databases under Databases with their engine and origi
             });
             await type('ord');
             await act(async () => { reply.resolve({ supported: true, result: { ok: true,
-                result: projectNativeJsonValueForTransport({ targets: [...linked, ...otherLinked, saved], completeness: { complete: true } }),
+                result: PluginJsonValueV2Schema.parse({ targets: [...linked, ...otherLinked, saved], completeness: { complete: true } }),
             } }); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('South Project · Second Environment'));
             expect(screen.getTextContent()).toContain('North Project · First Environment');

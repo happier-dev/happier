@@ -115,7 +115,10 @@ function createTrackedMap<T extends Record<string, unknown>>(
     });
 }
 
-function createAccountPetFixture(accountPetId: string, spriteVersionNumber = 1): AccountPetMetadata {
+function createAccountPetFixture(
+    accountPetId: string,
+    spriteVersionNumber: NonNullable<AccountPetMetadata['manifest']['spriteVersionNumber']> = 1,
+): AccountPetMetadata {
     return {
         accountPetId,
         packageFormat: 'codex-compatible-atlas-v1',
@@ -143,7 +146,7 @@ function createAccountPetFixture(accountPetId: string, spriteVersionNumber = 1):
 function createLocalPetSourceFixture(
     sourceKey: string,
     serverId: string,
-    spriteVersionNumber = 1,
+    spriteVersionNumber: NonNullable<LocalPetSourceMetadata['spriteVersionNumber']> = 1,
 ): LocalPetSourceMetadata {
     return {
         kind: 'happierManagedLocal',
@@ -250,8 +253,9 @@ describe('Unscoped useStorage sweep Wave 2 cost contracts', () => {
         for (let tick = 1; tick <= 20; tick += 1) {
             await act(async () => {
                 const prev = storage.getState();
-                plainAccountPets = { ...plainAccountPets, [OTHER_ACCOUNT_PET]: createAccountPetFixture(OTHER_ACCOUNT_PET, tick) };
-                plainLocalSources = { ...plainLocalSources, [OTHER_LOCAL_KEY]: createLocalPetSourceFixture(OTHER_LOCAL_KEY, home.id, tick) };
+                const spriteVersionNumber = tick % 2 === 0 ? 1 : 2;
+                plainAccountPets = { ...plainAccountPets, [OTHER_ACCOUNT_PET]: createAccountPetFixture(OTHER_ACCOUNT_PET, spriteVersionNumber) };
+                plainLocalSources = { ...plainLocalSources, [OTHER_LOCAL_KEY]: createLocalPetSourceFixture(OTHER_LOCAL_KEY, home.id, spriteVersionNumber) };
                 storage.setState({
                     accountPetsById: markChangedStorageKeys(
                         createTrackedMap(
@@ -287,12 +291,12 @@ describe('Unscoped useStorage sweep Wave 2 cost contracts', () => {
 
         // Real store writer parity for owned local pet source update.
         await act(async () => {
-            storage.getState().upsertLocalPetSources([createLocalPetSourceFixture(TARGET_LOCAL_KEY, home.id, 9)]);
+            storage.getState().upsertLocalPetSources([createLocalPetSourceFixture(TARGET_LOCAL_KEY, home.id, 2)]);
         });
         expect(hook.getCurrent().source).toMatchObject({
             kind: 'happierManagedLocal',
             sourceKey: TARGET_LOCAL_KEY,
-            spriteVersionNumber: 9,
+            spriteVersionNumber: 2,
         });
 
         // Switch override to inherit so accountPet is active, then verify owned accountPet write propagates.
@@ -312,12 +316,12 @@ describe('Unscoped useStorage sweep Wave 2 cost contracts', () => {
         });
 
         await act(async () => {
-            storage.getState().upsertAccountPet(createAccountPetFixture(TARGET_ACCOUNT_PET, 7));
+            storage.getState().upsertAccountPet(createAccountPetFixture(TARGET_ACCOUNT_PET, 2));
         });
         expect(hook.getCurrent().source).toMatchObject({
             kind: 'accountPet',
             accountPetId: TARGET_ACCOUNT_PET,
-            spriteVersionNumber: 7,
+            spriteVersionNumber: 2,
         });
 
         await hook.unmount();
@@ -585,7 +589,7 @@ describe('Unscoped useStorage sweep Wave 2 cost contracts', () => {
         await vi.waitFor(() => {
             expect(mcpViewOfHook.getCurrent()('linear')?.state).toBe('not_connected');
         });
-        expect(mcpSignInHook.getCurrent().view.state).toBe('not_connected');
+        expect(mcpSignInHook.getCurrent().view?.state).toBe('not_connected');
         expect(preflightHook.getCurrent().uiAccountId).toBe(scope.accountId);
 
         reads.id = 0;

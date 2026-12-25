@@ -1,3 +1,4 @@
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_TEAM_CAPABILITIES_V1, type TeamSummaryV1 } from '@happier-dev/protocol/teams';
@@ -144,7 +145,7 @@ async function mountedSurface() {
 describe('mounted plugin surface, Home family Actions', () => {
     it('follows the Environment database Resource and reads its Home without a Machine grant', async () => {
         installBundledPluginUiDeclarationsForTest([{
-            pluginId: databaseManifest.id, pluginVersion: databaseManifest.version, displayName: databaseManifest.displayName,
+            pluginId: databaseManifest.id, pluginVersion: databaseManifest.version, displayName: resolvePluginLocalizedStringV2Text(databaseManifest.displayName),
             packageName: '@happier-dev/plugins-database-workbench', normalizedManifest: databaseManifest, entriesById: {},
         }]);
         const { facts, serverId } = await mountedSurface();
@@ -162,7 +163,7 @@ describe('mounted plugin surface, Home family Actions', () => {
         const target = { kind: 'deployment_service', environment, deploymentId: 'deployment',
             targetLinkId: 'link', serviceId: 'database', database: 'app' };
         const digest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
-        const initialContent = { contentType: 'application/json', digest, bytesBase64: 'e30=' };
+        const initialContent = { contentType: 'application/json', digest, bytesBase64: 'e30=' } as const;
         const followed: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1][] = [];
         const rejectOrdinaryTransport = async (): Promise<never> => { throw new Error('Expected the Home Resource follow'); };
         const controller = createBoundPluginSurfaceController({

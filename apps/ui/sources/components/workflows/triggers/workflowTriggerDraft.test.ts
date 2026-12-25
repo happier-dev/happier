@@ -138,7 +138,7 @@ describe('workflow trigger draft', () => {
         const created = recordingWriter();
         const withAdd = editWorkflowTriggerDraft(restored, { kind: 'add', clientId: 'nightly', trigger: { ...schedule('0 2 * * *'), enabled: false } });
         await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set: null, draft: withAdd,
-            writer: { ...created.writer, add: async request => created.writer.add(WorkflowTriggerAddRequestV1Schema.parse(request)) } });
+            writer: { ...created.writer, add: async (request, clientId) => created.writer.add(WorkflowTriggerAddRequestV1Schema.parse(request), clientId) } });
         expect(created.calls).toEqual([['add', { workflow, project: PROJECT, trigger: { ...schedule('0 2 * * *'), enabled: false }, ...context }]]);
         const saved = { ...triggerSet(8, []), context: { executionTarget: { kind: 'detached_run' as const }, workspace: { directory: PROJECT.directory }, ...context } };
         expect(restoreWorkflowTriggerSnapshot(saved, snapshot)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
@@ -163,7 +163,7 @@ describe('workflow trigger draft', () => {
         const created = recordingWriter();
         const withAdd = editWorkflowTriggerDraft(restored, { kind: 'add', clientId: 'nightly', trigger: { ...schedule('0 2 * * *'), enabled: true } });
         await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set: null, draft: withAdd,
-            writer: { ...created.writer, add: async request => created.writer.add(WorkflowTriggerAddRequestV1Schema.parse(request)) } });
+            writer: { ...created.writer, add: async (request, clientId) => created.writer.add(WorkflowTriggerAddRequestV1Schema.parse(request), clientId) } });
         expect(created.calls).toEqual([['add', { workflow, project: PROJECT, trigger: { ...schedule('0 2 * * *'), enabled: true }, ...dispatch }]]);
 
         // A saved capped High set: the same values restore to no edit; clearing the cap sends null, Normal sends normal.
@@ -256,7 +256,7 @@ describe('workflow trigger draft', () => {
         const { writer, calls } = recordingWriter();
 
         const saved = await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set: null, draft,
-            writer: { ...writer, add: async request => writer.add(WorkflowTriggerAddRequestV1Schema.parse(request)) } });
+            writer: { ...writer, add: async (request, clientId) => writer.add(WorkflowTriggerAddRequestV1Schema.parse(request), clientId) } });
 
         expect(saved.kind).toBe('saved');
         expect(calls).toEqual([['add', { workflow, project: PROJECT, trigger,

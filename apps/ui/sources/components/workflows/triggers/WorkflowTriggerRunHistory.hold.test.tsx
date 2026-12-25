@@ -1,3 +1,5 @@
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationEventSourceStatusV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { t } from '@/text';
@@ -315,7 +317,7 @@ it.each(['provider_unavailable', 'resource_absent_under_current_key', 'credentia
 it('uses the exact scheduled occurrence when a newer Run belongs to another revision', async () => {
   const occurrence = (id: string, revision: number, state: 'missed' | 'succeeded') => createWorkflowRunSummaryFixture({
     id, ownerAccountId: 'account-a', state, origin: { kind: 'automation', automationId: 'once', cause: {
-      kind: 'trigger', triggerId, triggerRevision: revision, triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43),
+      kind: 'trigger', triggerId, triggerRevision: revision, triggerKind: 'schedule', occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: onceAt } }),
       occurredAt: onceAt, evidence: { scheduledFor: onceAt },
     } },
   });
@@ -357,11 +359,11 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   } }, 1);
   if (trigger.kind !== 'pluginEvent') throw new Error('Expected the Folder Watch source');
   const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [{
-    ...trigger, sourceStatus: { automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
+    ...trigger, sourceStatus: AutomationEventSourceStatusV1Schema.parse({ automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
       sourceSelectorId: trigger.sourceSelectorId, reporterMaterializationRef: watcher,
       reporterSourceCustody: { kind: 'managed' as const, immutableGenerationId: 'folder-installation', installSource: 'archive' as const },
       state: 'backingOff' as const, code: 'watcher_error', lastObservedAt: null, lastDispositionAt: null,
-      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 },
+      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 }),
   }] };
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
@@ -391,11 +393,11 @@ it.each(['turned off there', 'deleted'])('says when the server of an MCP event i
   if (trigger.kind !== 'pluginEvent') throw new Error('Expected the MCP event');
   const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [{ ...trigger,
     // The last word of a computer that has since stopped watching.
-    sourceStatus: { automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
+    sourceStatus: AutomationEventSourceStatusV1Schema.parse({ automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
       sourceSelectorId: trigger.sourceSelectorId, reporterMaterializationRef: watcher,
       reporterSourceCustody: { kind: 'managed' as const, immutableGenerationId: 'mcp-events', installSource: 'archive' as const },
       state: 'observing' as const, code: null, lastObservedAt: null, lastDispositionAt: null,
-      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 } }] };
+      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 }) }] };
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
   const rule = (id: string, target: object, enabled: boolean) => ({ id, serverId: 'shop', target, enabled, createdAt: 1, updatedAt: 1 });

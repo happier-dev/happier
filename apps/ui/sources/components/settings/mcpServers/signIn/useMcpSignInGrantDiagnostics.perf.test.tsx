@@ -259,7 +259,7 @@ describe('CM2-U1: useMcpSignInGrantDiagnostics cache, lifetime retirement & stor
             }),
         );
         const findSpy = vi.spyOn(servers, 'find');
-        const settings: McpServersSettingsV1 = { v: 1, servers, bindings: [] };
+        const settings: McpServersSettingsV1 = { v: 1, strictMode: false, servers, bindings: [] };
         const hook = await renderHook(() => useMcpSignInViewOf(settings, scope));
         const signInOf = hook.getCurrent();
 

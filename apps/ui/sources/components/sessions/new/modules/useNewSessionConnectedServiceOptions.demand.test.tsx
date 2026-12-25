@@ -54,7 +54,7 @@ describe('useNewSessionConnectedServiceOptions metadata demand', () => {
                     metadataPaths.push(parsed.pathname);
                     return Response.json({ status: 'absent' });
                 }
-                return undefined;
+                return null;
             },
         });
         const scope = { serverId: restored.home.id, accountId: 'acc-empty-metadata-demand' };
@@ -78,8 +78,9 @@ describe('useNewSessionConnectedServiceOptions metadata demand', () => {
                     connectedAccountsV4: [{
                         ref: { service: TEST_SERVICE, accountId: 'work' },
                         status: 'connected',
-                        kind: 'oauth',
-                        accountEmail: 'work@example.test',
+                        displayName: 'Work', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+                        revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv', scopes: [],
+                        providerIdentity: { email: 'work@example.test' },
                     }],
                 },
             });

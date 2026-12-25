@@ -31,7 +31,9 @@ import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
+    PluginUiJsonValueV1Schema,
     PluginUiSelectActionInputResultV1Schema,
+    type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
     type PluginUiTargetedContributionsV1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -400,7 +402,7 @@ describe('mounted host Resource admission', () => {
         };
         const watchResource: PluginSurfaceResourceWatchTransport = {
             open: async (_machineId, request) => {
-                if (request.context?.kind !== 'global') {
+                if (!('context' in request) || request.context?.kind !== 'global') {
                     return { supported: true, result: { ok: false, code: 'plugin_resource_context_unavailable', reason: 'unavailable' } };
                 }
                 return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId,
@@ -568,7 +570,7 @@ function createTargetedSurfaceResourceContext(
     });
 }
 
-function request(method: string, payload?: unknown) {
+function request(method: PluginUiHostApiRequestEnvelopeV1['method'], payload?: unknown): PluginUiHostApiRequestEnvelopeV1 {
     return {
         version: 1,
         requestId: `req:${method}`,
@@ -583,8 +585,8 @@ function request(method: string, payload?: unknown) {
             diagnostics: [],
         },
         method,
-        ...(payload === undefined ? {} : { payload }),
-    } as never;
+        ...(payload === undefined ? {} : { payload: PluginUiJsonValueV1Schema.parse(payload) }),
+    };
 }
 
 describe('mounted checkout file picker', () => {
@@ -842,9 +844,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             ...ready, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
             daemonInteractionEnabled: false, resolveContributedAction: () => null, isDaemonConnectionPending: () => true,
         };
-        const hook = await renderHook(
-            (facts: BoundPluginSurfaceFacts & { actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey }) =>
-                useBoundPluginSurfaceController({ facts, binding: { executeHostAction } }),
+        const hook = await renderHook<ReturnType<typeof useBoundPluginSurfaceController>, BoundPluginSurfaceFacts & {
+            actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey;
+        }>(
+            facts => useBoundPluginSurfaceController({ facts, binding: { executeHostAction } }),
             { initialProps: connecting },
         );
         const mounted = hook.getCurrent();
@@ -4600,9 +4603,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // advertised in `version().methods`; without watch ownership it is not
         // installed behind that transport path either.
         expect(controller.installedMethods).not.toContain('unsubscribeResource');
-        expect(controller.hostApi.handleRequest(request('unsubscribeResource', {
-            subscriptionId: 'static-resource',
-        }))).toEqual({
+        const unsupportedRequest = {
+            ...request('disposeHostResource', { subscriptionId: 'static-resource' }),
+            method: 'unsubscribeResource',
+        };
+        expect(Reflect.apply(controller.hostApi.handleRequest, controller.hostApi, [unsupportedRequest])).toEqual({
             code: 'unsupported_method',
             diagnostics: ['host_api_method_not_installed:unsubscribeResource'],
         });

@@ -1,3 +1,5 @@
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -336,7 +338,7 @@ it('saves a Folder Watch switch and a new folder on the press of Save, without a
     }) });
     await publishMachineInventoryForTest(lifetime.scope, [machine]);
     const automationId = '00000000-0000-4000-8000-000000000311';
-    const triggerId = '00000000-0000-4000-8000-000000000312';
+    const triggerId = AutomationTriggerIdSchema.parse('00000000-0000-4000-8000-000000000312');
     const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
     const trigger = { kind: 'pluginEvent', enabled: false, eventRef,
         sourceInstanceId: 'selected-inbox', sourceContractVersion: 1,
@@ -351,9 +353,9 @@ it('saves a Folder Watch switch and a new folder on the press of Save, without a
     if (initial.executionRecipe?.v !== 2 || initial.executionRecipe.workflow.t !== 'plain') throw new Error('Expected a plain Workflow fixture');
     const retained = AutomationDefinitionDetailSchema.parse({ ...initial,
         executionRecipe: { ...initial.executionRecipe, workflow: { t: 'plain', v: {
-            ...initial.executionRecipe.workflow.v, workspace: { directory: project.directory }, inputs: { topic: 'folder' },
+            ...AutomationStoredWorkflowDefinitionV2Schema.parse(initial.executionRecipe.workflow.v), workspace: { directory: project.directory }, inputs: { topic: 'folder' },
         } } },
-        triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, { kind: 'new', triggerId, trigger })],
+        triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, { triggerId, trigger })],
     });
     automation.rows.set(automationId, retained);
     // Seed only the persistent HTTP boundary; admission, codecs, editor and approval remain real.
@@ -627,19 +629,21 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const catalog = sourceKind === 'builtin' ? resolveBuiltinWorkflowDefinitionV1('fresh-opinions')! : plugin;
         const ref = sourceKind === 'builtin' ? 'builtin:fresh-opinions' : plugin.workflow;
         const run = createWorkflowRunSummaryFixture({ id: 'captured-run', ownerAccountId: 'account-a', origin: { kind: 'direct' } });
+        const machineId = run.machineId;
+        if (!machineId) throw new Error('Expected the Run fixture to address a Machine');
         const discussionId = await answerCaptureDiscussion(run.id);
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('missing_account_scope');
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: catalog.definition, admission: { kind: 'user' },
             context: { source: { kind: 'catalog', ref, version: catalog.version }, inputs: { question: 'Compare', participants },
-                machineId: run.machineId, executionTarget: { kind: 'session' },
-                workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                machineId, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct', discussion: { discussion: { serverId, discussionId }, messageId: 'question', throughSeq: 3 } },
                 authorization: { principal: { kind: 'host' } } },
             effects: { resolveTargetAvailability: async () => true,
                 resolveSessionTarget: async value => typeof value === 'object' && value !== null && !Array.isArray(value)
                     && 'sessionId' in value && typeof value.sessionId === 'string'
-                    ? { address: { serverId, sessionId: value.sessionId }, machineId: run.machineId } : null,
+                    ? { address: { serverId, sessionId: value.sessionId }, machineId } : null,
                 readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id as Parameters<typeof getActionSpec>[0]))),
             } });
         if (!accepted.ok) throw new Error(`fixture_materialization_failed:${accepted.error.code}`);

@@ -18,7 +18,7 @@ function projection(): PluginUiProjectionModel {
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'External', enabled: true, source: { kind: 'path', locator: '/fixture' } } },
         familiesById: {} }), 'web');
     return { ...base, installedPackagesById: { ...base.installedPackagesById, [pluginId]: { ...base.installedPackagesById[pluginId]!,
-        actionPresentationsById: { 'turn/restore': { title: 'Restore an earlier version' } } } } } as PluginUiProjectionModel;
+        actionPresentationsById: { 'turn/restore': { title: 'Restore an earlier version', dangerLevel: 'safe' } } } } };
 }
 
 describe('a tool call that runs a plugin Action', () => {

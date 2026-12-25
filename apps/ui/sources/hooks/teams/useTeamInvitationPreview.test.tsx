@@ -23,7 +23,7 @@ describe('useTeamInvitationPreview', () => {
             v: 1, homeServerIdentityId: 'srv_acme', canonicalServerUrl: 'https://acme.example.test', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://acme.example.test' }],
         }} satisfies HomeTargetInput;
-        const hook = await renderHook(useTeamInvitationPreview, { initialProps: { target, token: 'a'.repeat(43) } });
+        const hook = await renderHook<ReturnType<typeof useTeamInvitationPreview>, Parameters<typeof useTeamInvitationPreview>[0]>(useTeamInvitationPreview, { initialProps: { target, token: 'a'.repeat(43) } });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ kind: 'unavailable', reason: 'expired' }));
     });
     afterEach(async () => {
@@ -47,7 +47,7 @@ describe('useTeamInvitationPreview', () => {
                 endpoints: [{ kind: 'https', url: 'https://acme.example.test' }],
             },
         } satisfies HomeTargetInput;
-        const hook = await renderHook(useTeamInvitationPreview, {
+        const hook = await renderHook<ReturnType<typeof useTeamInvitationPreview>, Parameters<typeof useTeamInvitationPreview>[0]>(useTeamInvitationPreview, {
             initialProps: { target, token: 'a'.repeat(43), revision: 0 },
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ kind: 'ready', preview }));

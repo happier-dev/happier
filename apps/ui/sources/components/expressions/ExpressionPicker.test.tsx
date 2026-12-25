@@ -82,7 +82,7 @@ const pack = {
       },
     ],
   },
-} as const;
+} satisfies ExpressionInstalledPack;
 const stickers = {
   packId: 'crew-stickers',
   title: 'Crew stickers',
@@ -99,7 +99,7 @@ const stickers = {
       },
     ],
   },
-} as const;
+} satisfies ExpressionInstalledPack;
 
 function hostTestIds(
   screen: Awaited<ReturnType<typeof renderScreen>>,
@@ -404,8 +404,8 @@ describe('ExpressionPicker', () => {
     const doodles = {
       packId: 'doodles',
       title: 'Studio Doodles',
-      pack: { ...stickers.pack, items: [{ ...stickers.pack.items[0], id: 'heart', label: 'Heart' }] },
-    } as const;
+      pack: { ...stickers.pack, items: [{ ...stickers.pack.items[0]!, id: 'heart', label: 'Heart' }] },
+    } satisfies ExpressionInstalledPack;
     const screen = await renderScreen(
       <ExpressionPickerView
         recentsScope={null}
@@ -547,7 +547,7 @@ describe('expression search', () => {
     );
     const bar = screen.findByTestId('expression-picker-categories');
     expect(bar).not.toBeNull();
-    const textNodes = bar!.findAll((node) => node.type === 'Text');
+    const textNodes = bar!.findAll((node) => Object.is(node.type, 'Text'));
     expect(textNodes).toHaveLength(0);
   });
 });
@@ -599,7 +599,7 @@ describe('installed pack members', () => {
         { id: 'blank', label: '   ', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
       ],
     },
-  } as const;
+  } satisfies ExpressionInstalledPack;
   const ship = { kind: 'pack_asset', packId: 'padded', assetId: 'ship', version: '3', label: 'ship' } as const;
 
   it('shows, searches and remembers only exact references from the Store installed-member projection', () => {

@@ -45,8 +45,10 @@ it.each([
                 mediaSource: { id: 'visuals', kinds: ['gif', 'sticker'], search: 'search', acquire: 'acquire' } },
         } } },
     }));
-    let current = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: serverId,
+    const initial = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: serverId,
         projection: daemon, phase: 'current', interactionEnabled: true }], new Map([[pluginId, executionOrigin]])).pluginUiProjection;
+    if (!initial) throw new Error('Expected the fixture contribution projection');
+    let current = initial;
     const execute = vi.fn<PluginSurfaceContributedActionTransport>()
         .mockResolvedValueOnce({ supported: true, result: { ok: true, result: { kind: 'results', items: [{ itemRef: 'cat', label: 'Cat' }] } } })
         .mockResolvedValueOnce({ supported: true, result: { ok: true, result: { kind: 'bytes', mediaType: 'image/gif',

@@ -98,7 +98,7 @@ describe('workflow definition Action client through Account Artifact storage', (
             input: [], result: { kind: 'text' } }] });
         const project = { machineId: 'machine-1', directory: '/repo' };
         const schedule = { kind: 'cron' as const, everyMs: null, scheduleExpr: '0 9 * * 1-5', timezone: 'UTC' };
-        const triggerId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+        const triggerId = AutomationTriggerIdSchema.parse('c0cc39e1-a511-4168-a533-ff1f4f28a473');
 
         const authorityReads = () => home.requests.filter(({ method, path }) => method === 'GET'
             && /^\/v1\/account\/encryption(?:\/currentness)?$/u.test(path)).length;

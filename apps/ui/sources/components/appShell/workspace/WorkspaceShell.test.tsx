@@ -97,7 +97,7 @@ let bodyUnmounts = 0;
 const bodyRenders = new Map<string | null, number>();
 /** Tab bodies whose layout effects are connected: a page's bridge to its frame lives in one. */
 const connectedBodies = new Set<string | null>();
-function StatefulRouteBody(props: Readonly<{ plugin?: true }> = {}) {
+function StatefulRouteBody(props: Readonly<{ plugin?: true }>) {
     const tabId = useDestinationInstanceKey();
     bodyRenders.set(tabId, (bodyRenders.get(tabId) ?? 0) + 1);
     const focused = useDestinationFocus();
@@ -113,7 +113,7 @@ function StatefulRouteBody(props: Readonly<{ plugin?: true }> = {}) {
     return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible, plugin: props.plugin === true });
 }
 // The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
-vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody) }));
+vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody, {}) }));
 // Match the existing route-module loader boundary while keeping the retained shell and instance host real.
 vi.mock('@/components/appShell/plugins/PluginAppPageScreen', async importOriginal => {
     const actual = await importOriginal<typeof import('@/components/appShell/plugins/PluginAppPageScreen')>();
@@ -876,6 +876,7 @@ describe('WorkspaceShell', () => {
         function Shell() {
             const navigation = useOptionalWorkspaceNavigation();
             if (!navigation?.active) return null;
+            if (!navigation.catalog) throw new Error('Expected the active workspace catalog');
             return <><WorkspaceShell catalog={navigation.catalog} />
                 {React.createElement('ActiveWorkspace', { state: navigation.state })}</>;
         }

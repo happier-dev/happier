@@ -759,7 +759,7 @@ describe('Account Action targeted-contribution services', () => {
             expect(result.resourceDeclarationsByPluginId?.[target.manifest.id]).toEqual(resources);
             const controller = createBoundPluginSurfaceController({ facts: {
                 pluginId: target.manifest.id, contributionId: 'settings', surfaceId: 'account-settings',
-                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [],
                 accountLifetime: lifetime, machineId: 'machine-1', serverId: lifetime.scope.serverId,
                 occurrenceId: selected.custodyId, daemonOccurrenceId: declarations[0]!.occurrenceId,
                 accountExecutionOrigin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },

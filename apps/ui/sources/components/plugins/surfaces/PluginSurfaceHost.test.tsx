@@ -4825,6 +4825,7 @@ describe('PluginSurfacePlacementHost', () => {
             values: { endpoint: 'https://address.example.test' },
         });
         const answer = realResourceTransport.request;
+        if (!answer) throw new Error('Expected the mounted Settings request transport');
         const asked: unknown[] = [];
         realResourceTransport.request = async (method, payload) => {
             if (method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET || method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET) {

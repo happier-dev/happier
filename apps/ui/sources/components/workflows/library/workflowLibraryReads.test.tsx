@@ -251,7 +251,7 @@ it('lists a fired Once Run while its accepted snapshot is pending, then opens in
     expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
     expect(screen.getTextContent()).not.toContain(t('workflows.readState.historyTitle'));
     home.answer(serverId, route, { body: await runPage([{ ...pending, state: 'running', revision: 2 }], undefined, undefined, 'Initialized work') });
-    await act(async () => refreshRunWindow('trigger:once-trigger', true));
+    await act(async () => { await refreshRunWindow('trigger:once-trigger', true); });
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Initialized work'));
 });
 

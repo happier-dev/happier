@@ -600,7 +600,8 @@ describe('MCP servers collection and tools', () => {
         let lastError: string | null | undefined;
         function Tools() {
             const tools = useMcpServerTools(server.id, catalogRevision);
-            return <McpServerToolsSection testID="tools" status={tools.status} list={tools.list}
+            return <McpServerToolsSection testID="tools" status={tools.status} list={tools.list} loading={tools.loading}
+                settledTokensPerTurn={tools.settledTokensPerTurn} onLoadingChange={tools.setLoading}
                 agentNames={ids => ids} installedAgentIds={[]} onChange={async patch => { lastError = await tools.set(patch); return lastError; }} />;
         }
         const screen = await renderSettingsView(<Tools />);
@@ -979,7 +980,7 @@ describe('MCP servers collection and tools', () => {
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const editor = () => readMountedCollectionFilter(collection.root, 'settings.mcpServers.page-filter-open');
-        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
+        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status')?.valueOptions)
             .toContainEqual(expect.objectContaining({ value: 'cantrun' }));
         await act(async () => editor().onChange({ type: 'add', condition: { fieldId: 'status', operator: 'is', values: ['cantrun'] } }));
         expect(row()).toBeDefined();

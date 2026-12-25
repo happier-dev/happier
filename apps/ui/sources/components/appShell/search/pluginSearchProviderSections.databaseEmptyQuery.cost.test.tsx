@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
 import { buildUniversalSearchSections } from './buildUniversalSearchSections';
 import { buildPluginSearchProviderSections } from './pluginSearchProviderSections';
@@ -186,7 +186,7 @@ describe('Command Palette database catalogue empty-query gate', () => {
                     supported: true,
                     result: {
                         ok: true,
-                        result: projectNativeJsonValueForTransport({
+                        result: PluginJsonValueV2Schema.parse({
                             targets: page1Targets,
                             completeness: { complete: false, reason: 'page' },
                             nextCursor: 'page-2',
@@ -198,7 +198,7 @@ describe('Command Palette database catalogue empty-query gate', () => {
                 supported: true,
                 result: {
                     ok: true,
-                    result: projectNativeJsonValueForTransport({
+                    result: PluginJsonValueV2Schema.parse({
                         targets: page2Targets,
                         completeness: { complete: true },
                     }),
@@ -380,7 +380,7 @@ describe('Command Palette database catalogue empty-query gate', () => {
                     supported: true,
                     result: {
                         ok: true,
-                        result: projectNativeJsonValueForTransport({
+                        result: PluginJsonValueV2Schema.parse({
                             targets: [savedTarget(placement, 'conn-stale', 'stale-prod-db')],
                             completeness: { complete: true },
                         }),
@@ -398,7 +398,7 @@ describe('Command Palette database catalogue empty-query gate', () => {
                     supported: true,
                     result: {
                         ok: true,
-                        result: projectNativeJsonValueForTransport({
+                        result: PluginJsonValueV2Schema.parse({
                             targets: [savedTarget(placement, 'conn-fresh', 'fresh-prod-db')],
                             completeness: { complete: true },
                         }),
@@ -423,7 +423,7 @@ describe('Command Palette database catalogue empty-query gate', () => {
                     supported: true,
                     result: {
                         ok: true,
-                        result: projectNativeJsonValueForTransport({
+                        result: PluginJsonValueV2Schema.parse({
                             targets: [savedTarget(placement, 'conn-rotated', 'rotated-prod-db')],
                             completeness: { complete: true },
                         }),

@@ -103,7 +103,7 @@ describe('WorkflowSaveStatus Compare width', () => {
       schedule: { kind: 'cron' as const, scheduleExpr: '0 15 * * 1-5', everyMs: null, timezone } }] });
     const memberId = 'cda7fbaa-46e6-41f0-81d1-e54284cac59a';
     const comparison: NonNullable<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']> = {
-        basis: 'storeCopy', localDraft: draft, currentDraft: draft, currentRevision: null, savedBy: null,
+        basis: 'storeCopy', localDraft: draft, currentDraft: draft, currentRevision: null,
         bundle: { automations: { local: [], current: [] }, members: [{
         key: 'bab76a8d-4c54-4b79-9af0-ef328db3498c', definitionId: memberId,
         local: { title: 'Release checklist', definition: { ...definition, blocks: [...definition.blocks, unchanged, notify('Preview')] }, automations: [

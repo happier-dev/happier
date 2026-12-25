@@ -22,6 +22,7 @@ const navigation = vi.hoisted(() => ({
     segments: [] as string[],
     params: {} as Record<string, string>,
     redirect: null as string | null,
+    resetParams: (): void => { throw new Error('Expected the initialized router fixture'); },
 }));
 const RouteOutlet = React.createContext<React.ReactNode>(null);
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
@@ -48,10 +49,10 @@ vi.mock('expo-router', async () => {
             replace: href => { navigation.redirect = resolveHref(href as RedirectProps['href']); },
         },
     });
+    navigation.resetParams = harness.resetParams;
     const Outlet = () => React.useContext(RouteOutlet);
     return {
         ...harness.module,
-        resetTestRouteParams: harness.resetParams,
         Stack: Object.assign(Outlet, { Screen: harness.module.Stack.Screen }),
         Slot: Outlet,
         Redirect({ href }: RedirectProps) {
@@ -149,7 +150,6 @@ const { EmbedSessionRuntimeProvider } = await import('@/embed/runtime/EmbedSessi
 const { t } = await import('@/text');
 const { resolveSettingsRouteTitleKey } = await import('@/components/settings/navigation/settingsRouteRegistry');
 const { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } = await import('@/components/settings/catalog/pageCatalog');
-const { resetTestRouteParams } = await import('expo-router') as typeof import('expo-router') & { resetTestRouteParams(): void };
 const artifacts = Object.values(storage.getState().artifacts);
 const settingsPages = flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG);
 
@@ -616,7 +616,7 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
     // The suite's per-test reset restores the platform fetch: the Demo's own backend answers every route, not only the first.
     setRuntimeFetch(backend.fetch);
     Object.assign(navigation, location);
-    resetTestRouteParams();
+    navigation.resetParams();
     // A signed-in link carries its key in the URL fragment, which the opening surface captures and removes.
     if (routeKey(file) === 'share/artifact/[lookupId]') {
         window.history.replaceState(null, '', `${location.pathname}${story.signedInLink.fragment}`);
@@ -737,7 +737,7 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
             // The test router exposes the next URL through shared getters.
             await React.act(async () => root.render(null));
             Object.assign(navigation, { pathname, params: { ...Object.fromEntries(url.searchParams), ...match.params } });
-            resetTestRouteParams();
+            navigation.resetParams();
             route = routeModules.get(match.routeKey)!;
         }
     } finally {

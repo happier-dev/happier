@@ -610,7 +610,8 @@ describe('session trigger form', () => {
             filter: { v: 1, all: [{ field: '/costUsd', op: 'gte', value: 5 }] } });
         const summary = (events: 'contextNearLimit' | 'costThresholdReached') => {
             const when = createDefaultWhen(events);
-            return formatTriggerSummary({ kind: 'sessionLifecycle', events: [events], ...('filter' in when ? { filter: when.filter } : {}) });
+            if (!('filter' in when) || !when.filter) throw new Error('Expected a default level filter');
+            return formatTriggerSummary({ kind: 'sessionLifecycle', events: [events], filter: when.filter });
         };
         expect(summary('contextNearLimit')).toBe(`${t('workflows.triggers.kind.contextNearLimit')} · 80%`);
         expect(summary('costThresholdReached')).toBe(`${t('workflows.triggers.kind.costThresholdReached')} · $5`);

@@ -54,7 +54,8 @@ describe('bound Collection consumer cost', () => {
         function Consumer({ items }: { items: readonly Row[] }) {
             useRenderCommitCounter(collection);
             const model = useHappierCollection({ items, keyOf, openKey: null, onOpenChange: noop });
-            return <Collection model={model} anatomy={anatomy} presentation="table" detail="none" accessibilityLabel="Relations" />;
+            return <Collection model={model} anatomy={anatomy} presentation="table" detail="none" minListWidth={300}
+                minDetailWidth={300} preferredListRatio={0.5} accessibilityLabel="Relations" />;
         }
         function BoundSurface() {
             const [items, setItems] = React.useState(current);

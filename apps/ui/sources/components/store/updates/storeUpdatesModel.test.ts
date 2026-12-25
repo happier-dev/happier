@@ -78,7 +78,9 @@ describe('buildStoreUpdates', () => {
     expect(view.sections).toMatchObject([{ kind: 'theme', entries: [{ key: rows[0]!.key,
       state: 'available', from: '1.0.0', to: '2.0.0' }] }]);
     const dark = faces[0]!;
-    if (dark.source.kind !== 'store') throw new Error('Expected installed Store fixture');
+    if (dark.source.kind !== 'store' || dark.source.provenance.format !== 'git') {
+      throw new Error('Expected the installed Git-backed Store fixture');
+    }
     const partialRows = projectInstalledStoreThemeRows([{ ...dark, source: { ...dark.source,
       provenance: { ...dark.source.provenance, ref: { kind: 'version', version: '2.0.0' } } } }, faces[1]!], scope);
     const partialResults = [{ ...results[0]!, upstream: { state: 'current' as const } }, results[1]!];

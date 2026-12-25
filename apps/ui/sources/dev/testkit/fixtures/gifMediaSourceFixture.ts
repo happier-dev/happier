@@ -1,3 +1,4 @@
+import type { MachinePluginStructuredMessageActionResult } from '@/sync/ops/machineContributionRegistryProjection';
 import { vi } from 'vitest';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -111,7 +112,7 @@ export function createGifMediaSourceFixture(
     new Map([[pluginId, executionOrigin]]),
   ).pluginUiProjection;
   const execute = vi.fn<PluginSurfaceContributedActionTransport>(
-    async (_machineId, request) => {
+    async (_machineId, request): Promise<MachinePluginStructuredMessageActionResult> => {
       const input = request.input as { itemRef?: string };
       if (request.qualifiedActionId.endsWith('/acquire')) {
         return {

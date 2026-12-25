@@ -54,8 +54,7 @@ it('filters by the admitted verification fact rather than creator name or listin
 });
 
 const fields = Object.fromEntries(['kind', 'source', 'category', 'job', 'verified'].map(id =>
-    [id, { label: id, icon: 'circle-half' as const, valueLabel: (value: string) => value }])) as Record<
-        'kind' | 'source' | 'category' | 'job' | 'verified', { label: string; icon: 'circle-half'; valueLabel: (value: string) => string }>;
+    [id, { label: id, icon: 'list' as const, valueLabel: (value: string) => value }])) as React.ComponentProps<typeof StoreSearch>['fields'];
 
 it('aborts superseded Open VSX searches and renders only the newest Store query', async () => {
     const serverUrl = 'https://store-theme-demand.test';

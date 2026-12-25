@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -141,10 +142,10 @@ describe('More settings', () => {
     const draft: WorkflowEditorDraft = {
       ...createWorkflowEditorDraft({ draftId: 'd2' }),
       roles: [
-        { roleId: 'judge', name: 'Judge', instructions: 'Decide.' },
-        { roleId: 'second', name: 'Second opinion', instructions: 'Disagree.' },
+        { roleId: 'judge', name: 'Judge', instructions: roleInstructionsFromTextV1('Decide.'), runsAs: { kind: 'session' } },
+        { roleId: 'second', name: 'Second opinion', instructions: roleInstructionsFromTextV1('Disagree.'), runsAs: { kind: 'session' } },
       ],
-    } as WorkflowEditorDraft;
+    };
     const store = createWorkflowEditorReadable(draft);
     const screen = await renderScreen(
       <WorkflowMoreSettings
@@ -176,8 +177,8 @@ describe('More settings', () => {
     await act(async () => {
       store.set({
         ...store.get(),
-        roles: [{ roleId: 'judge', name: 'Judge', instructions: 'Decide.' }],
-      } as WorkflowEditorDraft);
+        roles: [{ roleId: 'judge', name: 'Judge', instructions: roleInstructionsFromTextV1('Decide.'), runsAs: { kind: 'session' } }],
+      });
     });
     await screen.pressByTestIdAsync('wf-more-settings-toggle');
     expect(screen.getTextContent()).toContain(
@@ -247,7 +248,7 @@ describe('Workflow observation fingerprint authoring', () => {
     const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
     const reference = { kind: 'literal' as const, value: 'imported-check' };
     const initial = { ...createWorkflowEditorDraft({ draftId: 'imported', blocks: [] }), observationFingerprint: reference };
-    const store = createWorkflowEditorReadable(initial);
+    const store = createWorkflowEditorReadable<WorkflowEditorDraft>(initial);
     const screen = await renderScreen(<WorkflowMoreSettings draftStore={store} onChange={next => store.set(next)}
       documentEditable={false} authoringFacts={undefined} testIDPrefix="wf" />);
     await screen.pressByTestIdAsync('wf-more-settings-toggle');
@@ -261,7 +262,7 @@ describe('Workflow observation fingerprint authoring', () => {
   it('chooses, replaces and clears a typed binding through the definition draft owner', async () => {
     const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
     const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
-    const store = createWorkflowEditorReadable({ ...createWorkflowEditorDraft({ draftId: 'fingerprint', blocks: [] }), inputs: [
+    const store = createWorkflowEditorReadable<WorkflowEditorDraft>({ ...createWorkflowEditorDraft({ draftId: 'fingerprint', blocks: [] }), inputs: [
       { name: 'revision', valueType: 'string' as const, required: true },
       { name: 'head', valueType: 'string' as const, required: true },
     ] });

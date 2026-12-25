@@ -2682,7 +2682,8 @@ describe('DocumentShareSheet', () => {
             return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1"
                 updatePreview={async () => ({ ok: false, code: 'database_transaction_timeout', reason: 'database_transaction_timeout',
                     requestId: 'preview-update-request', effectAttempted: false,
-                    failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 } })} />;
+                    failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+                        errorCode: 'database_transaction_timeout', httpStatus: 503 } })} />;
         }
         const screen = await renderScreen(<PreviewLink />);
         await settle();

@@ -195,8 +195,8 @@ describe('workflow canvas authoring', () => {
       });
       const { screen } = await renderCanvas(null, runId, undefined, 'Run 2 in history');
       const { runStates } = screen.root.findByType(WorkflowFlowView).props;
-      expect(runStates.get('fetch')?.[0]?.lifecycle).toBe('running');
-      expect(runStates.get('post')?.[0]?.lifecycle).toBe('completed');
+      expect(runStates?.get('fetch')?.[0]?.lifecycle).toBe('running');
+      expect(runStates?.get('post')?.[0]?.lifecycle).toBe('completed');
       const waitCard = screen.findByTestId('canvas-node-post');
       const kindMarks = waitCard?.findAllByType(Icon).filter(mark => mark.props.name === WORKFLOW_BLOCK_KIND_GLYPH.wait);
       expect(kindMarks).toHaveLength(1);

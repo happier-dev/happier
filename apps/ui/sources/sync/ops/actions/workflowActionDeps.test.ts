@@ -3373,7 +3373,7 @@ describe('UI Workflow Action front door', () => {
             // A key somebody else shared can't go to that computer: saving says which one, and nothing is sent.
             key.ownerAccountId = 'account-lender';
             const refused = await callWorkflowAction({ actionId: 'workflow.trigger.add', input: add, parseResult: value => value,
-                execute: (actionId, input) => h.execute(actionId, input, h.context) }).then(() => null, formatWorkflowProblemMessage);
+                execute: h.execute, context: h.context }).then(() => null, formatWorkflowProblemMessage);
             expect(refused).toBe(t('newSession.startSecretNotShareable', { name: 'API_KEY' }));
             expect(machineRpc).not.toHaveBeenCalled();
             // The owner of that computer shared this one, so it goes along like a key of the person's own.
