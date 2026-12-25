@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -25,7 +25,7 @@ it.each(['available', 'agent', 'metadata absent', 'empty', 'wrong Home', 'wrong 
   const apiPrincipal = { accountId: 'account', principalId: 'principal', credentialId: 'credential',
     grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
   const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
-    caller: { kind: 'session', sessionId: 'source', starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn',
+    caller: { kind: 'session', sessionId: 'source-session', starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn',
     callerPermissionMode: 'read-only', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
     workspaceWrites: 'deny', requestId: 'software-options' });
   const principal = scenario === 'agent' ? { accountId: apiPrincipal.accountId, authority: apiPrincipal.authority,
@@ -59,6 +59,10 @@ it.each(['available', 'agent', 'metadata absent', 'empty', 'wrong Home', 'wrong 
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    // The calling Session's own approval choices are read before its Agent's Action runs.
+    if (path === '/v2/sessions/source-session') return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: {
+      id: 'source-session', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryptionMode: 'plain', metadataVersion: 1,
+      metadata: JSON.stringify({ machineId: 'source-machine' }), dataEncryptionKey: null, agentState: null, agentStateVersion: 1 } }) };
     throw new Error(`Unexpected software HTTP read: ${path}`);
   });
   vi.spyOn(axios, 'post').mockImplementation(async url => {

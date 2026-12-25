@@ -9,6 +9,8 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -62,17 +64,23 @@ it.each(['plain', 'e2ee'] as const)('places only retained host-image Archive on 
     const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
     const select = () => resolveManagedControlControllerTarget({ actionId: 'machines.presets.archive',
         rawInput: { homeId: preset.homeId, id: preset.id, expectedRevision: 5 }, credentials, serverHttpBaseUrl });
-    const encodeMode = () => {
+    const encodeMode = async () => {
         if (mode === 'plain') return;
-        const sealed = transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
+        const targetContentPublicKey = libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(crypto.material));
+        const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId: preset.homeId, accountId,
+            recoverySecret: secret, randomBytes });
+        const targetAccountRecipient = await resolveVerifiedResourceRecipientV1({ homeId: preset.homeId, accountId, signedXWingRecipient,
+            recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk });
+        if (!targetAccountRecipient) throw new Error('Expected fixture recipient');
+        const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
             source: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: accountId }), accountId,
-            targetContentPublicKey: libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(crypto.material)), randomBytes });
+            targetContentPublicKey, targetAccountRecipient, randomBytes });
         if (!sealed) throw new Error('Expected fixture encryption');
         preset = { ...preset, ...sealed, contentEncryptionMode: 'e2ee' };
     };
     try {
         const plain = preset;
-        encodeMode();
+        await encodeMode();
         const target = await select();
         expect(target).toEqual({ kind: 'machine', machineId: 'original-prepare-host' });
         expect(requiresManagedMachineDaemonIngress('machines.presets.archive', 'account', target)).toBe(true);

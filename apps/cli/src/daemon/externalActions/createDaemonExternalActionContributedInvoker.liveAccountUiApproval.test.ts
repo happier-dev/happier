@@ -6,17 +6,19 @@ import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/appro
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createDaemonExternalActionContributedInvoker, createDaemonExternalActionContributedApprovalReplay } from './createDaemonExternalActionContributedInvoker';
 
 // Artifact persistence is the boundary; admission, production, live custody and effects stay real.
-it.each(['action', 'contributed', 'daemon-cli', 'standalone'] as const)('keeps Account-target approval custody at its live owner (%s entry)', async entry => {
+it.each(['action', 'contributed', 'daemon-cli', 'standalone'] as const)('keeps an Account-target approval with live-only input at its live owner (%s entry)', async entry => {
   const artifactId = `ui-account-live-approval-${entry}`;
   let stored: TargetActionApprovalRequestV1 | null = null;
   let effects = 0;
   const runtime = createExternalActionRuntime('global', 'acme.account-ui', () => { effects++; }, undefined,
     () => ({ serverId: 'home', serverIdentityId: 'srv_home', machineId: 'daemon-own-machine' }),
-    undefined, undefined, 'writesRemote', undefined, { surfaces: ['ui', 'cli'], placementBindings: [], executionTarget: 'account' });
+    undefined, undefined, 'writesRemote', undefined, { surfaces: ['ui', 'cli'], placementBindings: [], executionTarget: 'account', approvalInputCustody: 'live_only' });
   const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };
   const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
     if (!stored) throw new Error('Missing approval');
@@ -30,15 +32,18 @@ it.each(['action', 'contributed', 'daemon-cli', 'standalone'] as const)('keeps A
     requestCurrentIntent: createTargetActionCurrentIntentAdapter({
       create: async request => { stored = request; return { artifactId }; }, read: async () => stored, update,
     }) });
-  const executor = createActionExecutor({ invokeContributedAction: invoke });
   const action = { pluginId: 'acme.account-ui', localId: 'inspect' };
   const input = { machineId: 'request-machine' };
-  const context = {
+  // The person chose Ask for this Action.
+  const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+    [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['ui', 'cli'] } } });
+  const context = { actionsSettings,
     surface: entry === 'standalone' || entry === 'daemon-cli' ? 'cli' as const : 'ui' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
     serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice', actionRequestId: 'save-source',
     signal: controller.signal,
     ...(entry === 'daemon-cli' ? { executionRunTargetMachineId: 'daemon-own-machine' } : {}),
   };
+  const executor = createActionExecutor({ invokeContributedAction: invoke, readActionsSettings: () => actionsSettings });
   const pending = entry !== 'contributed'
     ? executor.execute('action.invoke', { action, input }, context)
     : invoke({ action, input, context, signal: controller.signal });

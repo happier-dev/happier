@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, type ActionExecuteResult } from '@happier-dev/protocol';
 
 import type { DaemonPatVerifier } from './auth/daemonPatVerifier';
 import type {
@@ -24,6 +24,7 @@ type ExternalActionApi = Readonly<{
   verifyPat: DaemonPatVerifier;
   executor: ExternalActionExecutor;
   resolveTarget: ResolveExternalActionTarget;
+  executeOriginalAccountAction?: (request: unknown) => Promise<ActionExecuteResult>;
 }>;
 
 function createApp(
@@ -109,65 +110,26 @@ describe('createDaemonControlApp external Action ingress', () => {
       expect(featureRequestObserved).toBe(true);
     } finally { await app.close(); get.mockRestore(); fetch.mockRestore(); resetServerFeaturesClientForTests(); }
   });
-  it.each(['account-local', undefined])('binds narrowed terminal creation to the daemon Account without granting human authority (%s)', async (currentAccountId) => {
-    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-local' })).toString('base64url')}.signature`, encryption: null };
-    const preparedTags: Array<string | undefined> = [];
-    // Real Home HTTP is unavailable in this fixture; no credential leaves it.
-    const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Fixture Home is offline'));
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Fixture Home is offline'));
-    const app = createApp({
-      currentServerId: 'server-local', currentAccountId,
-      verifyPat: vi.fn(),
-      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
-      // Only HTTP and daemon process transports are substituted. Both Action
-      // owners and target/creation identity preparation remain real.
-      executor: createActionExecutor(createCliActionDeps({
-        token: credentials.token, credentials, serverId: 'server-local',
-        serverHttpBaseUrl: 'http://server-local.test',
-        sessionId: '', mode: 'plain', ctx: null,
-        sessionSpawnDirectTargetTransport: {
-          machineId: 'machine-local',
-          prepare: async (input) => {
-            preparedTags.push(input.sessionCreationTag);
-            return { ok: true, directory: '/fixture/managed', directoryKind: 'managed',
-              directoryCreationRequired: false, checkout: null };
-          },
-          spawnedSession: {
-            spawn: async () => { throw new Error('Fixture daemon cannot spawn processes'); },
-            resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
-          },
-        },
-      })),
-    });
-    const headers = { 'x-happier-daemon-token': 'private-control-token',
-      'x-happier-authority-ceiling': 'account_automation' };
+  it('sends a narrowed terminal creation to Home without granting human authority', async () => {
+    // Home admits the person's Session start and hands it to a computer; only that dispatch is substituted.
+    const executeOriginalAccountAction = vi.fn(async () => ({ ok: true as const,
+      result: { type: 'error', code: 'spawn_failed', retryable: true } }));
+    const execute = vi.fn(async () => { throw new Error('A Session start needs Home first'); });
+    const app = createApp({ currentServerId: 'server-local', currentAccountId: 'account-local', verifyPat: vi.fn(),
+      executor: { execute }, resolveTarget: vi.fn(), executeOriginalAccountAction });
+    const input = { creationKey: 'narrowed-terminal-create',
+      executionTarget: { serverId: 'server-local', machineId: 'machine-local' }, directory: { kind: 'managed' },
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
     try {
-      const response = await app.inject({ method: 'POST', url: '/actions/root/execute', headers,
-        payload: { actionId: 'session.spawn_new', input: {
-          creationKey: 'narrowed-terminal-create',
-          executionTarget: { serverId: 'server-local', machineId: 'machine-local' },
-          directory: { kind: 'managed' },
-          connectedServices: { v: 2, bindingsByServiceId: {} },
-          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        } },
-      });
-      if (currentAccountId) {
-        expect(response.json().errorCode).toBeUndefined();
-        expect(response.json()).toMatchObject({ ok: true,
-          result: { type: 'error', code: 'spawn_failed', retryable: true } });
-        expect(preparedTags).toContain(deriveSessionCreationTagV1({
-          callerCreationNamespace: JSON.stringify(['cli', 'server-local', currentAccountId]),
-          creationKey: 'narrowed-terminal-create',
-        }));
-      } else {
-        expect(response.json()).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-        expect(preparedTags.every(tag => tag === undefined)).toBe(true);
-      }
-      const approval = await app.inject({ method: 'POST', url: '/actions/root/execute', headers,
-        payload: { actionId: 'approval.request.decide', input: { artifactId: 'missing', decision: 'approve' } },
-      });
-      expect(approval.json()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    } finally { get.mockRestore(); post.mockRestore(); await app.close(); }
+      const response = await app.inject({ method: 'POST', url: '/actions/root/execute',
+        headers: { 'x-happier-daemon-token': 'private-control-token', 'x-happier-authority-ceiling': 'account_automation' },
+        payload: { actionId: 'session.spawn_new', input } });
+      expect(response.json()).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true } });
+      expect(executeOriginalAccountAction).toHaveBeenCalledWith(expect.objectContaining({
+        actionId: 'session.spawn_new', input, surface: 'cli', authority: 'account_automation' }));
+      expect(execute).not.toHaveBeenCalled();
+    } finally { await app.close(); }
   });
   it('admits root approval decisions from the terminal as the person and keeps the agent attribution ceiling', async () => {
     const app = createApp({
@@ -555,6 +517,8 @@ describe('createDaemonControlApp external Action ingress', () => {
         ok: false,
         errorCode: 'target_not_local',
         error: 'target_not_local',
+        effectAttempted: false,
+        details: { phase: 'target_machine_locality' },
       });
       expect(resolveTarget).toHaveBeenCalledWith(expect.objectContaining({
         target: { kind: 'machine', machineId: 'machine-elsewhere' },
@@ -595,6 +559,8 @@ describe('createDaemonControlApp external Action ingress', () => {
         ok: false,
         errorCode: 'target_not_local',
         error: 'target_not_local',
+        effectAttempted: false,
+        details: { phase: 'target_machine_locality' },
       });
       expect(resolveTarget).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();

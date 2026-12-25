@@ -20,6 +20,9 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveRunnerSkills, type ResolveRunnerSkillsInput } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SkillArtifactStore } from '@/prompts/skills/library/readSkillLibraryContent';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { ensureSkillSessionDirHttp } from './controlClient';
@@ -289,8 +292,8 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
         const target = { pid: process.pid, httpPort: forwardingAddress.port, controlToken: 'secret' };
         writeDaemonState({ ...target, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion });
         const input: ResolveRunnerSkillsInput = {
-            ownerKey: 'late-parent/runs/live-run', agentId: 'test', machineId: 'machine-one', directory: happyHomeDir, home: happyHomeDir,
-            credentials: { token: 'token', encryption: null }, sessionMetadata: metadata, agentHasActionChannel: true,
+            ownerKey: 'late-parent', agentId: 'test', machineId: 'machine-one', directory: happyHomeDir, home: happyHomeDir,
+            credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null }, sessionMetadata: metadata, agentHasActionChannel: true,
             contributes: { catalogEntriesById: { test: { skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported' } } } },
             isCurrent: () => child.exitCode === null && child.signalCode === null && trackedSessionForSingleSessionProcess(sessions, pid)?.reportMarkerCustody?.retiring !== true,
             accountSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -301,14 +304,22 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
                     { id: 'core-off', skillId: 'happier:happier', target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 1 },
                 ] } } }], tombstones: [], diagnostics: [] } },
         };
-        const parentIndex = await resolveRunnerSkills({ ...input, ownerKey: 'late-parent', contributes: { catalogEntriesById: {} } }, { artifacts });
+        const parentIndex = await resolveRunnerSkills({ ...input, contributes: { catalogEntriesById: {} } }, { artifacts });
         expect(parentIndex.plan.plan).toBe('index');
         expect(sessions.size).toBe(0);
         if (parentMode === 'registered') {
             await ensureSkillSessionDirHttp({ ownerKey: 'late-parent', items: [], nativeDisables: [] }, { target }, { pid, metadata });
         }
         const transports = { artifacts };
-        const live = await resolveRunnerSkills(input, transports);
+        // A Run takes its Skills from the Account of the person who asked for it.
+        const { credentials: runCredentials, accountSnapshot, operationContext: _context, ...runInput } = input;
+        if (!runCredentials || !accountSnapshot) throw new Error('Missing fixture Account');
+        const serverHttpBaseUrl = `http://127.0.0.1:${forwardingAddress.port}`;
+        const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
+            credentials: runCredentials, serverHttpBaseUrl, isCurrent: async () => true,
+            snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(runCredentials.token) } }));
+        const resolveRun = (ownerKey: string) => resolveRunnerSkills({ ...runInput, ownerKey, run: { kind: 'requester', operationContext } }, transports);
+        const live = await resolveRun('late-parent/runs/live-run');
         expect(live.unavailable).toBeUndefined();
         expect(live.delivery?.items).toEqual(expect.arrayContaining([expect.objectContaining({ skillId: 'library', name: 'guide' })]));
         expect(await readFile(join(live.delivery!.skillsRoot, 'guide', 'references', 'note.md'), 'utf8')).toBe('Run supporting file');
@@ -320,7 +331,7 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
         await ordinaryReport('late-parent', metadata);
         await tracked.sessionMarkerPersistence;
         expect(trackedSessionForSingleSessionProcess(sessions, pid)).toBe(tracked);
-        pending = resolveRunnerSkills({ ...input, ownerKey: 'late-parent/runs/pending-run' }, transports);
+        pending = resolveRun('late-parent/runs/pending-run');
         await issued;
         expect(parentWasLiveWhenIssued).toBe(true);
         const exited = createOnChildExited({ trackedSessionsByKey: sessions,

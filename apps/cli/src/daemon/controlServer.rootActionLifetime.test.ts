@@ -272,7 +272,7 @@ describe('signed root Action lifetime', () => {
           payload: { actionId: 'workflow.trigger.run_now', surface, actionRequestId,
             input: { automationId: 'habit-one', idempotencyKey: 'same-user-intent' } } });
         expect(response.statusCode).toBe(200);
-        expect(response.json(), JSON.stringify(requestedPaths)).toEqual({ ok: true, result: receipt });
+        expect(response.json(), JSON.stringify(requestedPaths)).toMatchObject({ ok: true, result: receipt });
       }
       expect(submittedKeys).toEqual(['same-user-intent', 'same-user-intent', 'same-user-intent']);
       const malformed = await app.inject({ method: 'POST', url: '/actions/root/execute',
@@ -352,7 +352,9 @@ describe('signed root Action lifetime', () => {
       token: credentials.token, credentials, serverId: 'server-local', serverIdentityId: 'srv_home', serverHttpBaseUrl,
       sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: createActionSettingsProvider({
-        scopeKey: 'root-pool-approval-boundary', accountSettings: accountSettingsParse({}),
+        // A typed command is the person's yes; this person chose to be asked.
+        scopeKey: 'root-pool-approval-boundary', accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1,
+          actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } }),
       }),
     });
     const app = createDaemonControlApp({
@@ -425,7 +427,7 @@ describe('signed root Action lifetime', () => {
       void response.then(reply => { result = reply.json(); });
       const notice = { ok: true,
         result: { kind: 'approval_request_created', artifactId, actionId } };
-      await expect.poll(() => streamsApproval ? frames[0] : result).toEqual(notice);
+      await expect.poll(() => streamsApproval ? frames[0] : result).toMatchObject(notice);
       if (streamsApproval) {
         expect(result).toBeUndefined();
         expect(frames).toEqual([notice]);

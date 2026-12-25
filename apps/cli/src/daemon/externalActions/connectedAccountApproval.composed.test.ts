@@ -2,11 +2,14 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { dirname, join } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { ConnectedAccountAttemptResponseSchema, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, normalizeActionsSettingsV1, accountSettingsParse, type ActionExecuteResult } from '@happier-dev/protocol';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
 import { ApiClient } from '@/api/api';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -53,7 +56,7 @@ it('delivers public and private authentication completions through CLI, Home and
     earlyPrompt: boolean; artifactId?: string; writes: Array<{ writer: string; transition?: string; expectedHeader?: number;
       expectedBody?: number; currentHeader: number; currentBody: number; response?: unknown }>;
   } | undefined;
-  const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', configureApp: async app => {
+  const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true, configureApp: async app => {
     await registerConnectedAccountAttemptTransactionRoutes(app);
     registerAutomationActionIndexRoutes(app);
     app.addHook('preHandler', async request => {
@@ -105,8 +108,15 @@ it('delivers public and private authentication completions through CLI, Home and
   vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', 'connect-custody');
   reloadConfiguration();
   cleanup.push(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
-  const token = await auth.createToken(home.accountId, undefined, { kind: 'terminal', authority: 'account_automation',
-    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+  // The computer belongs to the sign-in of its daemon, and the Account confirmed the computer's keys when it was added.
+  const token = home.daemonToken;
+  const { contentRoot } = home.encryption;
+  const ownMachine = await db.machine.findUniqueOrThrow({ where: { id: home.machineId } });
+  if (!contentRoot || !ownMachine.installationXWingPublicKey) throw new Error('Missing encrypted fixture material');
+  await db.machine.update({ where: { id: home.machineId }, data: { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
+    contentRoot, randomBytes: length => new Uint8Array(randomBytes(length)), target: { homeId: home.serverId, accountId: home.accountId,
+      machineId: home.machineId, installationId: home.installationId, installationPublicKey: home.keys.publicKey,
+      installationXWingPublicKey: new Uint8Array(ownMachine.installationXWingPublicKey) } }), 'base64')) } });
   const credentials: StoredCredentials = { token, encryption: home.encryption, credentialProvenance: 'stored_session' };
   const unpublish = publishServerHttpRuntimeOrigin(home.baseUrl, 'https');
   cleanup.push(() => unpublish());
@@ -123,10 +133,14 @@ it('delivers public and private authentication completions through CLI, Home and
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
     installationId: home.installationId, createdAt: 1,
     publicKey: Buffer.from(home.keys.publicKey).toString('base64url'), privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+  await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId: home.accountId,
+    machineId: home.machineId, key: home.machineEncryptionKey });
   const actionId = 'connectedServices.authentication.beginConnect';
   const rootActionId = 'usage.sources.root.set';
-  const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] },
-    [rootActionId]: { approvalRequiredSurfaces: ['cli'] }, [consentActionId]: { approvalRequiredSurfaces: ['cli'] } } });
+  // A typed command is the person's yes; this person chose to be asked.
+  const settings = normalizeActionsSettingsV1({ v: 1, actions: Object.fromEntries([actionId, rootActionId, consentActionId,
+    'connectedServices.authentication.submitManual', 'connectedServices.authentication.completeOAuth',
+  ].map(id => [id, { approvalRequiredSurfaces: ['cli'] }])) });
   const policy = { getActionsSettings: () => settings, getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: settings }) };
   const content = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: { actionsSettingsV1: settings }, envelopeKind: 'encrypted' });
   await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: 0, content },
@@ -194,10 +208,9 @@ it('delivers public and private authentication completions through CLI, Home and
   machine.connect();
   await expect.poll(() => connectionPhase, { timeout: 10_000 }).toBe('online');
   // This fixture serves finite Actions, without Session-start capabilities.
-  // Wait for the actual RPC registrations used by this journey.
-  rpc.replayUnacknowledgedHandlerRegistrations();
-  expect(await rpc.waitForRegisteredHandlers([CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
-    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, rootActionId, consentActionId], { timeoutMs: 10_000 })).toEqual({ status: 'ready' });
+  // The computer registers them after it has checked its content; wait for the ones used by this journey.
+  await expect.poll(() => rpc.waitForRegisteredHandlers([CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, rootActionId, consentActionId], { timeoutMs: 10_000 }), { timeout: 15_000 }).toEqual({ status: 'ready' });
   const daemonState = { pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test', httpPort: runtime.controlPort,
     controlToken: runtime.controlToken, machineId: home.machineId, accountId: home.accountId };
   writeDaemonState(daemonState);
@@ -246,29 +259,33 @@ it('delivers public and private authentication completions through CLI, Home and
   const nativeService = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
   const nativeBegin = { machineId: home.machineId, service: nativeService, modeId: 'fine-grained-pat' };
   const nativeRequestId = randomUUID();
-  const nativeExecutor = createCliActionExecutorFromCredentials({ credentials, machineId: home.machineId, onApprovalRequested });
+  // The App, a process of its own, answers while the command still waits at its own prompt.
+  const inApp = AsyncLocalStorage.snapshot();
+  const nativeExecutor = createCliActionExecutorFromCredentials({ credentials, machineId: home.machineId,
+    onApprovalRequested: async (artifactId, signal, decide) => {
+      await inApp(() => onApprovalRequested(artifactId, signal, decide));
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    } });
   const nativeExecution = await nativeExecutor.execute(actionId, nativeBegin, { surface: 'cli', authority: 'account_automation',
     actionCaller: { kind: 'host' }, actionRequestId: nativeRequestId });
-  expect(nativeExecution).toMatchObject({ ok: true, result: { status: 'awaitingManual', attemptId: expect.any(String) } });
-  if (!nativeExecution.ok) throw new Error('Native begin failed');
-  const nativeBeginResult = ConnectedAccountAttemptResponseSchema.parse(nativeExecution.result);
+  expect(nativeExecution).toMatchObject({ ok: false, errorCode: 'approval_result_held' });
   expect(approvalId).not.toBe(personApprovalId);
   const automatedReceipt = await createCliActionExecutorFromCredentials({ credentials, machineId: home.machineId })
     .execute('approval.request.get', { artifactId: approvalId }, { surface: 'cli', actionCaller: { kind: 'host' } });
   if (!automatedReceipt.ok) throw new Error('Missing automation approval receipt');
   const automatedRequest = ApprovalRequestGetResultV1Schema.parse(automatedReceipt.result).request;
   expect(automatedRequest).toMatchObject({ status: 'executed', approval: { flow: 'deferred' },
-    actionArgs: nativeBegin,
+    actionArgs: null, // A finished request keeps who and what it was about, not its input.
     executionOriginV1: { authority: 'account_automation', surface: 'cli', requestId: nativeRequestId } });
-  expect(decision).toMatchObject({ ok: true, result: { status: 'executed',
-    liveExecution: { ok: true, result: nativeBeginResult } } });
+  await expect.poll(() => decision).toMatchObject({ ok: true, result: { status: 'executed',
+    liveExecution: { ok: true, result: { status: 'awaitingManual', attemptId: expect.any(String) } } } });
   expect(buildActionExecuteResultFromRecordedApprovalExecution(automatedRequest))
     .toMatchObject({ ok: false, errorCode: 'approval_result_held' });
   // GitHub's portable producer executes its real begin, rather than the
   // substituted legacy Machine authentication RPC used for private operands.
   expect(effects).toBe(1);
   const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user',
+  const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new',
     authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
   const inaccessible = await createCliActionExecutorFromCredentials({
     credentials: { token: outsiderToken, encryption: null, credentialProvenance: 'stored_session' },

@@ -438,7 +438,7 @@ it.each([
         captureElevation: unused });
       await expect(reboot({ input: { serverId: target.serverId, machineId, expectedInstallationId: target.installationId },
         context: { ...replay.context, authority: 'account_automation' } }))
-        .resolves.toEqual(roleNow === 'manage' ? { kind: 'unavailable', reason: 'daemon_draining' } : { ok: false, errorCode: 'plan_changed', error: 'plan_changed' });
+        .resolves.toEqual(roleNow === 'manage' ? { ok: false, errorCode: 'daemon_draining', error: 'daemon_draining', details: { kind: 'unavailable', reason: 'daemon_draining' } } : { ok: false, errorCode: 'plan_changed', error: 'plan_changed' });
       // A Run started by this approval keeps the guest's access after the approval ends, and gives it up when it ends.
       const requester = replay.context.requesterSessionBootstrap;
       const endRun = requester.retain?.();

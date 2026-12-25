@@ -33,6 +33,8 @@ it.each(['teams.invitations.create', 'teams.invitations.reissue', 'connectedServ
     // router, transitions, live waiter and deciding Action remain real.
     homeDomainAction: async () => output,
     connectedServiceAction: async () => output,
+    // A typed command is the person's yes; this person chose to be asked.
+    readActionsSettings: () => ({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
     approvalsCreate: async ({ request }) => {
       stored = ApprovalRequestV2Schema.parse(request);
       persisted.push(stored);

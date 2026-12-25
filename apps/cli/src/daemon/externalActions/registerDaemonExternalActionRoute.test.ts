@@ -29,7 +29,7 @@ import {
   ExternalActionRequestEnvelopeSchema,
 } from '@happier-dev/protocol/actions';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createUnavailableActionTransportDeps, createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 
 import { handleActionsCommand } from '@/cli/commands/actions';
@@ -227,7 +227,8 @@ describe('registerDaemonExternalActionRoute', () => {
       minted = true;
       const targetRefusal = await dispatch();
       expect(targetRefusal.statusCode).toBe(400);
-      expect(targetRefusal.json()).toEqual({ error: 'invalid_request', code, requestId: envelope.requestId });
+      expect(targetRefusal.json()).toEqual({ error: 'invalid_request', code, requestId: envelope.requestId,
+        failureCause: { phase: 'home.authorization.signed_request', errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: status } });
       expect(post).toHaveBeenCalled();
       expect(targetRefusal.body).not.toMatch(/private-requester-token|Private title|home-proof/);
     } finally { post.mockRestore(); await app.close(); }
@@ -277,12 +278,14 @@ describe('registerDaemonExternalActionRoute', () => {
       serverIdentityId: 'home', accountId: 'account-1', custodianAccountId: 'account-1',
       principalId: 'principal-1', credentialId: 'credential-1', grant: API_TOKEN_FULL_GRANT_V1,
       machineId: target.machineId, installationId: 'installation-1', actionId: 'session.spawn_new',
+      accountEncryptionMode: 'plain' as const,
       requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } };
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
     let current = false;
     const app = await createApp({
-      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew }),
+      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew,
+        actionAutomations: createEmptyActionAutomationPort('account-1') }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'daemon-token', encryption: null } }),
       mintExecutionAuthorization: async () => ({ ok: true, authorization }),
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,

@@ -160,7 +160,9 @@ describe('Account relay consent at a contributed child admission', () => {
     let approvals = 0;
     let stored: TargetActionApprovalRequestV1 | null = null;
     const runtime = createExternalActionRuntime('global', 'acme.child', () => { effects++; },
-      () => null, () => null, undefined, undefined, dangerLevel, undefined, { surfaces: ['plugin'], executionTarget: 'account',
+      () => null, () => null, undefined, undefined, dangerLevel, undefined, {
+        // An Action that only plugins can call is a hidden step without a setting of its own; Agents can call this one too.
+        surfaces: ['plugin', 'agent'], executionTarget: 'account', approvalInputCustody: 'live_only',
         sourceCustody: { kind: 'account_release', pluginId: 'acme.child', version: '1.0.0', archiveDigestSha256: `sha256:${'a'.repeat(64)}` } });
     const published = await publishAccountExternalActionRuntime(runtime);
     const parentRuntime = createExternalActionRuntime('global', 'acme.parent', undefined, undefined, undefined, undefined, undefined, 'safe', undefined, { localId: 'assign' });

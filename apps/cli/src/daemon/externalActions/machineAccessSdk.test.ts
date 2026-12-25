@@ -4,19 +4,20 @@ import nacl from 'tweetnacl';
 import { connect } from '@happier-dev/sdk';
 import { createActionExecutor, ExternalActionRequestEnvelopeV1Schema,  type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { MachineRecipientKeyEnvelopeCommitInputV1Schema, type MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { type MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { reconcileExternalActionTarget, resolveExternalActionMachineTarget } from './reconcileExternalActionTarget';
 
 // Inline Home HTTP is the genuine boundary; this source test needs no compiled CLI or external service.
-describe('advertised SDK key preparation on a distinct trusted key holder', () => {
-  it('executes on Bob while preparing Alice current-Manage resource and seals the real recipient key', async () => {
+describe('advertised SDK key preparation by somebody who can manage the computer', () => {
+  // Only the owner hands out the key of an encrypted computer (09eaa620195).
+  it('waits for a device of the owner and hands out nothing', async () => {
     const sdkToken = 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const manager = nacl.box.keyPair();
@@ -41,7 +42,7 @@ describe('advertised SDK key preparation on a distinct trusted key holder', () =
       }, contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
     };
     const app = fastify();
-    let delivered: Uint8Array | null = null;
+    let delivered = false;
     let origin = '';
     app.get('/v1/machines/alice-resource', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
@@ -55,17 +56,10 @@ describe('advertised SDK key preparation on a distinct trusted key holder', () =
       // The network fixture stands in for current server Manage admission.
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       expect(request.query).toEqual({ state: 'action_required' });
-      return { ...page, recipients: delivered ? [] : page.recipients };
+      return page;
     });
-    app.patch('/v1/machines/alice-resource/data-key-envelopes', async request => {
-      expect(request.headers.authorization).toBe(`Bearer ${token}`);
-      const body = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse({ ...(request.body as object), machineId: resource.machineId });
-      expect(body.expectedCallerDataEncryptionKey).toBe(callerDataEncryptionKey);
-      expect(body.expectedMachineOwnerEnvelopeFingerprint).toBe(page.machineOwnerEnvelopeFingerprint);
-      const envelope = body.recipientKeyEnvelopes[0]!;
-      expect(envelope.recipientAccountId).toBe('teammate');
-      expect(envelope.recipientContentPublicKeyFingerprint).toBe(fingerprint);
-      delivered = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
+    app.patch('/v1/machines/alice-resource/data-key-envelopes', async () => {
+      delivered = true;
       return { appliedRecipientAccountIds: ['teammate'], skippedRecipientAccountIds: [] };
     });
     app.post('/*', async request => {
@@ -92,8 +86,8 @@ describe('advertised SDK key preparation on a distinct trusted key holder', () =
     origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const client = connect({ endpoint: origin, token: sdkToken });
     try {
-      expect(await client.actions.machines.access.prepareKeys(resource, { target: holder })).toEqual({ kind: 'prepared' });
-      expect(delivered).toEqual(dataKey);
+      expect(await client.actions.machines.access.prepareKeys(resource, { target: holder })).toEqual({ kind: 'pending_holder' });
+      expect(delivered).toBe(false);
     } finally { await client.close(); await app.close(); }
   });
 });

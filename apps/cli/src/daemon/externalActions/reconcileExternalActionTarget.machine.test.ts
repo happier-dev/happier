@@ -41,7 +41,7 @@ it.each([
     .toMatchObject({ kind: 'ready' });
 });
 
-it('routes template creation to its declared runtime Machine and refuses conflicting receiver custody', () => {
+it('sends a new Bot from a template to its chosen Machine and refuses another one; any daemon may run the Account part', () => {
   const request = { actionId: 'template.instantiate' as const,
     rawInput: BotTemplateInstantiateInputV1Schema.parse({
       source: { kind: 'artifact', serverId: 'source-home', artifactId: 'released-template' }, expectedVersion: '1.0.0',
@@ -49,15 +49,13 @@ it('routes template creation to its declared runtime Machine and refuses conflic
         directory: { kind: 'managed' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
     }), target: undefined };
-  expect(resolveSelectedExternalActionMachineTarget(request)).toEqual({ kind: 'ready', machineId: 'worker' });
-  expect(resolveSelectedExternalActionMachineTarget({ ...request, fallbackMachineId: 'ambient' }))
-    .toEqual({ kind: 'ready', machineId: 'worker' });
-  expect(resolveSelectedExternalActionMachineTarget({ ...request, target: { kind: 'machine', machineId: 'ambient' } }))
+  // The terminal names the creation's Machine as its owner (createCliActionExecutorFromCredentials).
+  const ownerMachineId = request.rawInput.creation.executionTarget!.machineId;
+  expect(resolveExternalActionMachineTarget({ ...request, ownerMachineId })).toEqual({ kind: 'ready', machineId: 'worker' });
+  expect(resolveExternalActionMachineTarget({ ...request, ownerMachineId, target: { kind: 'machine', machineId: 'ambient' } }))
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
   expect(reconcileExternalActionTarget({ ...request, currentMachineId: 'ambient' }))
-    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
-  expect(reconcileExternalActionTarget({ ...request, currentMachineId: 'worker' }))
-    .toMatchObject({ kind: 'ready' });
+    .toMatchObject({ kind: 'ready', executionPlacement: 'account' });
 });
 
 it('refuses an execution Run retargeting its authenticated receiver with noRunCreated evidence', () => {
