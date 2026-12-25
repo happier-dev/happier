@@ -193,6 +193,7 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { isPersonMustActStartRefusal } from '@/agent/runtime/session/errors/personMustActStartRefusal';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import {
@@ -5080,6 +5081,7 @@ async function runHostedSessionRuntime(
         if (startupInputRefusal && serveRefusedStartupInputs && !runtimeStopRequested) {
           const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
           const retryable = retireAfterInput && !isAgentSessionContinuationUnreachableError(error)
+            && !isPersonMustActStartRefusal(startupInputRefusal.code)
             && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
           const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable).then(async served => {
             waitingInputsHeld = served === 'held';

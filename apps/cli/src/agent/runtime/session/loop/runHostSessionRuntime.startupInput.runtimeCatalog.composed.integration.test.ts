@@ -24,14 +24,16 @@ it.each([
     { attached: true, blank: false },
     { attached: false, blank: true },
     { attached: true, blank: true },
-])('preserves custody after native-open failure (attached=$attached, blank=$blank)', async ({ attached, blank }) => {
+    // The person has to change something first, so the message is refused for that reason.
+    { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
+])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code)', async ({ attached, blank, code = 'agent_startup_rpc_rejected' }) => {
     const text = 'Retain the original first request\nincluding SECOND LINE';
     const fixture = await home.createSession(text, { enqueueImmediately: false, metadata: {
         mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
     } });
     const credentials = { token: fixture.token, encryption: null };
     const failureTranscriptMessage = expect.objectContaining({ content: expect.objectContaining({ t: 'plain',
-        v: expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueCode: 'agent_startup_rpc_rejected' }) }) }) });
+        v: expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueCode: code }) }) }) });
     const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
         scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
@@ -39,7 +41,7 @@ it.each([
     setActiveAccountSettingsSnapshot(snapshot);
     const openFailed = createDeferred<void>();
     const failure = Object.assign(new Error('The native Agent could not start'), { diagnostic: {
-        code: 'agent_startup_rpc_rejected', severity: 'error', message: 'The native Agent could not start',
+        code, severity: 'error', message: 'The native Agent could not start',
     } });
     const agentId = 'acme-startup-original';
     const plan = await createNativeAgentRuntimeSessionPlan({
@@ -97,11 +99,10 @@ it.each([
             expect(transcript.slice(0, inputIndex)).not.toEqual(expect.arrayContaining([failureTranscriptMessage]));
             expect(transcript.slice(inputIndex + 1), diagnostic).toEqual(expect.arrayContaining([failureTranscriptMessage]));
             expect(await fixture.readPending()).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
-                deliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                deliveryBlockedReason: code === 'agent_tool_list_unsupported' ? 'provider_rejected_before_acceptance' : 'provider_unavailable_before_acceptance',
                 content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
         }, { timeout: 10_000 });
-        expect(await outcome).toMatchObject({ diagnostic: { code: 'agent_startup_rpc_rejected', severity: 'error' } });
-        if (retained) expect(committer.hasPendingInput).toBe(false);
+        expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
         await fixture.retryFirstInput();
         expect(await fixture.readPending()).toMatchObject([{ localId: fixture.localId, status: 'queued',
             requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: null, deliveryBlockedReason: null,

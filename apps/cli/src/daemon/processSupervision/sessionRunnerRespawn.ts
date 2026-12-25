@@ -7,7 +7,7 @@
 
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
-import type { AgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isPersonMustActStartRefusal } from '@/agent/runtime/session/errors/personMustActStartRefusal';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -204,12 +204,6 @@ export function isSessionRunnerColdResumeSupported(input: Readonly<{
   );
 }
 
-/** The Agent won't start until the person changes a setting or does something on the computer; their text says what. */
-const PERSON_MUST_ACT_START_REFUSALS: readonly string[] = [
-  'agent_tool_list_unsupported', 'acp_permission_intent_unsupported', 'role_policy_unenforceable',
-  'cursor_workspace_trust_required', 'gemini_workspace_trust_required',
-] satisfies readonly AgentStartupFailureCode[];
-
 /** Home evidence must belong to this runner occurrence before it can end startup recovery. */
 export function isCurrentDefiniteSessionStartupFailure(
   issue: SessionRuntimeIssueV1 | null | undefined,
@@ -218,7 +212,7 @@ export function isCurrentDefiniteSessionStartupFailure(
 ): issue is SessionRuntimeIssueV1 {
   return issue?.scope === 'primary_session' && issue.status === 'failed'
     && (issue.source === 'dependency_failure'
-      || issue.failureCause?.phase === 'client_start' && PERSON_MUST_ACT_START_REFUSALS.includes(issue.code)
+      || issue.failureCause?.phase === 'client_start' && isPersonMustActStartRefusal(issue.code)
       // Exit 78 is the host's required continuation refusal before native open.
       // A generic Session error alone must not terminalize retained input.
       || runnerExitCode === SESSION_RUNNER_EXIT_CODES.CONTINUATION_UNREACHABLE
