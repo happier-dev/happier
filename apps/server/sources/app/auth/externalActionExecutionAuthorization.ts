@@ -6875,6 +6875,9 @@ export async function verifyExternalActionDomainExecutionRequest(
         // The common signed-child owner binds new admission, then consumes the
         // retained creation's root/input/controller correspondence. The route
         // owns current submission and settlement; preset access is not re-run.
+    } else if (verified.binding.actionId === 'workflow.trigger.run_now' && verified.effectActionId === verified.binding.actionId
+        && isAccountEncryptionCurrentnessHttpRead(proof)) {
+        // The person's own computer reads their Account mode before it starts the saved Workflow.
     } else if (verified.binding.actionId === 'workflow.trigger.run_now') {
         const match = /^\/v3\/automations\/([^/]+)\/run-now$/u.exec(proof.path);
         const selected = AutomationRunNowSocialTargetSchema.safeParse(proof.body);

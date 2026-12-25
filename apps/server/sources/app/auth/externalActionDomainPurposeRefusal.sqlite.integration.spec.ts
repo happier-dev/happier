@@ -558,6 +558,7 @@ it('retains reviewed-purpose refusals and admitted requester reads', async () =>
     ['machines.access.prepareKeys', machineTarget, 'GET', '/v1/elsewhere', undefined,
       { admitted: false, phase: 'machine_access_transport' }],
     ['workflow.trigger.run_now', runNow, 'POST', '/v3/automations/automation_123/run-now', undefined, { admitted: true }],
+    ['workflow.trigger.run_now', runNow, 'GET', '/v1/account/encryption/currentness', undefined, { admitted: true }],
     ['workflow.trigger.run_now', runNow, 'GET', '/v3/automations/automation_123/run-now', undefined,
       { admitted: false, phase: 'automation_run_now_request' }],
     ['workflow.trigger.run_now', runNow, 'POST', '/v3/automations/%E0%A4%A/run-now', undefined,
