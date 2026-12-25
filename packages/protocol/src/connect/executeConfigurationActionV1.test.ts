@@ -141,8 +141,9 @@ describe('connected-service configuration Action owner', () => {
             expect(spec.inputSchema.safeParse({ ...input, machineId: 'native-machine' }).success, operation).toBe(permitsMachine);
             expect(spec.inputHints?.fields.some(field => field.path === 'machineId' && field.required), operation).toBe(false);
             expect(spec.approval.result, operation).toBe('required');
-            // Looking whether the person has finished belongs to the yes that started the sign-in.
-            const requiresApproval = operation !== 'read' && operation !== 'pending.list' && operation !== 'pollDevice';
+            // The steps of a started sign-in belong to the yes that started it.
+            const requiresApproval = operation === 'beginConnect' || operation === 'beginReconnect'
+                || operation === 'submitManual' || operation === 'completeOAuth';
             expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent', authority: 'account_automation' }), operation).toBe(requiresApproval);
             const explicitPolicy = setActionApprovalOverride({ settings, actionId: id, surface: 'agent', approvalRequired: !requiresApproval });
             expect(isApprovalRequiredByActionsSettings(id, explicitPolicy, { surface: 'agent', authority: 'account_automation' }), operation).toBe(!requiresApproval);

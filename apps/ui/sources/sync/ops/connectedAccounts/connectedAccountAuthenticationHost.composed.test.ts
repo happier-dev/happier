@@ -88,7 +88,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
     const { reconcileProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableActivation');
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
-    const { approveAgentRequestAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const { approveAgentRequestAsInbox, wasAsked } = await import('@/dev/testkit/harness/approvalInbox');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
     const accountId = `codex-${mode}`;
@@ -181,10 +181,13 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
         serverId, expectedAccountId: accountId,
         ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const } } : {}) };
     let approvals = 0;
+    let requests = 0;
     const executor = () => createDefaultActionExecutor();
     const execute = async (...[actionId, input]: Parameters<ReturnType<typeof createDefaultActionExecutor>['execute']>) => {
         if (surface !== 'agent') return await executor().execute(actionId, input, context);
-        const result = await executor().execute(actionId, input, { ...context, actionRequestId: `codex-device-agent-${approvals}` });
+        requests += 1;
+        const result = await executor().execute(actionId, input, { ...context, actionRequestId: `codex-device-agent-${requests}` });
+        if (!wasAsked(result)) return result;
         approvals += 1;
         return await approveAgentRequestAsInbox(serverId, result);
     };
@@ -223,8 +226,8 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     expect(vendorPolls).toBe(3);
     expect(exchanges).toBe(1);
     expect(writes).toBe(1);
-    // Every step of an agent's sign-in is the person's to approve.
-    expect(approvals).toBe(surface === 'agent' ? 4 : 0);
+    // The person approves an agent's sign-in once, at its start.
+    expect(approvals).toBe(surface === 'agent' ? 1 : 0);
     expect(machineReads).toBe(0);
     expect(JSON.stringify([begin, outcome, observations])).not.toContain(sentinel);
     expect(saved.current?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');

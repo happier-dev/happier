@@ -261,6 +261,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     let creates = 0;
     let forgetDiscoveredAttempt = false;
     let promotionsFromHome = false;
+    let vendorResults: Readonly<Record<string, unknown>> | undefined;
     let machineReads = 0;
     let machineRpcs = 0;
     const machineRpcMethods: string[] = [];
@@ -335,6 +336,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                         : Response.json({ error: { code: 'forbidden' } }, { status: vercelTeamStatus });
                 }
                 await vendorResponseReady;
+                if (vendorResults) return Response.json({ success: true, result: vendorResults[request.pathname] });
                 return new Response(null, { status: vendorStatus });
             }
             paths.push(request.pathname);
@@ -400,6 +402,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     machineReads = 0;
     return { credentials, serverId, serverIdentityId, transactions, paths, promotions, vendorRequests, vendorCredentialMatches, machineRpcMethods, forgetOnNextDiscovery() { forgetDiscoveredAttempt = true; },
         answerPromotionsFromHome() { promotionsFromHome = true; },
+        answerVendor(results: Readonly<Record<string, unknown>>) { vendorResults = results; },
         get creates() { return creates; },
         get machineReads() { return machineReads; }, get machineRpcs() { return machineRpcs; } };
 }
@@ -1242,6 +1245,47 @@ it('collects Cloudflare token, Account configuration and guide in one draft and 
         expect(fixture.machineReads).toBe(0);
         expect(fixture.machineRpcs).toBe(0);
     } finally { releaseVendorResponse(); await screen.unmount(); }
+});
+
+it('says that a reconnect with another account\'s key belongs to a different account, and saves nothing', async () => {
+    await useNativeAccountHttpHost();
+    const fixture = await restorePortableFixture(cloudflare);
+    const typedAccount = 'b'.repeat(32);
+    fixture.answerVendor({ '/client/v4/user/tokens/verify': { id: 'c'.repeat(32), status: 'active' },
+        [`/client/v4/accounts/${typedAccount}`]: { id: typedAccount, name: 'Another account' } });
+    const ref = { service: cloudflare, accountId: 'work-cloudflare' };
+    const revisions = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'configured-cloudflare' };
+    const providerIdentity = { accountId: 'a'.repeat(32), email: null, organizationId: null };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref, status: 'needs_reauth', authenticationModeId: 'token',
+        revisionSemantics: 'revisioned', ...revisions, configurationReady: true, providerIdentity });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: cloudflare, accounts: [profile] } });
+    // This account still holds its key itself, so a new key is first made a Saved Secret.
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { body: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', ...revisions,
+        content: { t: 'plain', v: { v: 1, values: { token: 'first-token' } } },
+        metadata: { kind: 'token', displayName: 'Work', scopes: [], providerIdentity },
+        health: { v: 1, status: 'needs_reauth', reconnectRequired: true },
+    }) });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/configuration', { body: {
+        target: { kind: 'account', ref }, authenticationModeId: 'token', revisionSemantics: 'revisioned', ...revisions,
+        configurationContent: sealQualifiedConnectedAccountContentEnvelope({ kind: 'configuration', accountMode: 'plain',
+            payload: { values: { accountId: typedAccount, tokenOwner: 'user' }, secretRefs: {} }, randomBytes: size => new Uint8Array(size) }),
+    } });
+    // What the Home answers when it is asked to save this key: it refuses, without saying why.
+    homes.answer(fixture.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']}`,
+        { status: 400, body: { error: 'references_invalid' } });
+    fixture.answerPromotionsFromHome();
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} modeId="token"
+        reconnectAccountId={ref.accountId} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        await act(async () => { screen.changeTextByTestId('connected-account-manual:token', 'other-account-token'); });
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountIdentityMismatch')), { timeout: 10_000 });
+        expect(fixture.vendorRequests).toContain('https://api.cloudflare.com/client/v4/user/tokens/verify');
+        expect(fixture.paths).not.toContain(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']);
+    } finally { await screen.unmount(); }
 });
 
 it('retries a draft removed after discovery with the chosen Cloudflare token form', async () => {

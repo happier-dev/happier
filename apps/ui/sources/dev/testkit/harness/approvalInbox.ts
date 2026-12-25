@@ -123,6 +123,11 @@ export async function decideApprovalAsInbox(
     return result!;
 }
 
+/** Whether an Action left a request for the person instead of running. */
+export function wasAsked(requested: ExecuteResult): boolean {
+    return requested.ok && (requested.result as Readonly<{ kind?: unknown }> | null)?.kind === 'approval_request_created';
+}
+
 /**
  * An agent's changing Action leaves a request; the person who approves it receives the fresh result.
  * Approves that request and answers what the person's approval screen receives.

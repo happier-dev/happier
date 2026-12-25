@@ -260,15 +260,25 @@ it.each([
   }
 });
 
-it('asks once for an Agent\'s device sign-in: at its start, not at each look whether the person has finished', () => {
+it('asks once for an Agent\'s sign-in: at its start, not at the steps of the sign-in it started', () => {
   const context = { surface: 'agent', authority: 'account_automation' } as const;
-  const asks = (actionId: 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.pollDevice') =>
-    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }).required;
+  const asks = (actionId: ActionId, settings = EMPTY_SETTINGS) =>
+    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, context }).required;
+  // Each start names its own service or account, so another one is another question.
   expect(asks('connectedServices.authentication.beginConnect')).toBe(true);
-  expect(asks('connectedServices.authentication.pollDevice')).toBe(false);
-  // Not asking is no read: a Read only profile still refuses the look, because it finishes a connection.
+  expect(asks('connectedServices.authentication.beginReconnect')).toBe(true);
   const readOnly = resolveApprovalProfileActionDefaultV1(getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID)!);
-  expect(isActionAllowedByProfileDefaultV1(readOnly, 'connectedServices.authentication.pollDevice')).toBe(false);
+  for (const actionId of [
+    'connectedServices.authentication.continueConnect', 'connectedServices.authentication.pollDevice',
+    'connectedServices.authentication.resumeDevice', 'connectedServices.authentication.reconcile',
+    'connectedServices.authentication.cancel',
+  ] as const) {
+    expect(asks(actionId), actionId).toBe(false);
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } });
+    expect(asks(actionId, ask), actionId).toBe(true);
+    // Not asking is no read: a Read only profile still refuses these steps, because they change a connection.
+    expect(isActionAllowedByProfileDefaultV1(readOnly, actionId), actionId).toBe(false);
+  }
 });
 
 it('keeps incumbent generic tasks and ordinary Session launches direct on the Agent surface', () => {
@@ -1438,12 +1448,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'machines.agents.install.cancel',
     'connectedServices.authentication.beginConnect',
     'connectedServices.authentication.beginReconnect',
-    'connectedServices.authentication.continueConnect',
     'connectedServices.authentication.submitManual',
     'connectedServices.authentication.completeOAuth',
-    'connectedServices.authentication.resumeDevice',
-    'connectedServices.authentication.reconcile',
-    'connectedServices.authentication.cancel',
     'machines.daemon.stop',
     'machines.replacement.set',
     'machines.replacement.clear',

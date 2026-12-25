@@ -1538,11 +1538,12 @@ it.each(['plain', 'e2ee'] as const)('refuses actual Claude browser OAuth without
     async mode => runPublicManualJourney(mode, false, 'claude-oauth'));
 
 it.each([
-    { mode: 'plain', surface: 'ui' },
-    { mode: 'e2ee', surface: 'ui' },
-    { mode: 'e2ee', surface: 'agent' },
+    { mode: 'plain', surface: 'ui', askEachPoll: false },
+    { mode: 'e2ee', surface: 'ui', askEachPoll: false },
+    { mode: 'e2ee', surface: 'agent', askEachPoll: false },
+    { mode: 'plain', surface: 'agent', askEachPoll: true },
 ] as const)(
-    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface)', async ({ mode, surface }) => {
+    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface, Ask chosen for each check: $askEachPoll)', async ({ mode, surface, askEachPoll }) => {
     const service = inventories.device;
     const { DEVICE_AUTHENTICATION_VENDOR_ORIGIN } = await import('@/dev/testkit/fixtures/connectedAccountDeviceAuthentication');
     const { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -1553,7 +1554,7 @@ it.each([
     const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
-    const { approveAgentRequestAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const { approveAgentRequestAsInbox, wasAsked } = await import('@/dev/testkit/harness/approvalInbox');
     const accountId = `generic-device-${mode}`;
     const recoverySecret = new Uint8Array(32).fill(41);
     const credentials = { token: createAccountTokenForTests(accountId),
@@ -1671,12 +1672,15 @@ it.each([
         serverId, expectedAccountId: accountId,
         ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const } } : {}) };
     let approvals = 0;
+    let requests = 0;
     const executor = () => createDefaultActionExecutor(acceptedUserConfirmation);
     const execute = async (...[actionId, input]: Parameters<ReturnType<typeof createDefaultActionExecutor>['execute']>) => {
         if (surface !== 'agent') return await executor().execute(actionId, input, context);
-        // Every step of an agent's sign-in is a request of its own, which the person approves.
+        // The person approves only the steps that ask.
         const pollsBefore = vendorPolls;
-        const requested = await executor().execute(actionId, input, { ...context, actionRequestId: `generic-device-agent-${approvals}` });
+        requests += 1;
+        const requested = await executor().execute(actionId, input, { ...context, actionRequestId: `generic-device-agent-${requests}` });
+        if (!wasAsked(requested)) return requested;
         approvals += 1;
         expect(vendorPolls).toBe(pollsBefore);
         return await approveAgentRequestAsInbox(serverId, requested);
@@ -1684,6 +1688,7 @@ it.each([
     if (surface === 'agent') {
         // Discovery is allowed by this Account; authentication keeps its declared Ask policy.
         await homes.setActionPolicy(serverId, 'action.spec.get', 'agent', 'allowed');
+        if (askEachPoll) await homes.setActionPolicy(serverId, 'connectedServices.authentication.pollDevice', 'agent', 'ask');
         const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
         for (const id of ['connectedServices.authentication.beginConnect', 'connectedServices.authentication.pollDevice']) {
             const discovery = await executor().execute('action.spec.get', { id }, context);
@@ -1742,11 +1747,23 @@ it.each([
     expect(vendorPolls).toBe(3);
     expect(credentialWrites).toBe(1);
     expect(machineRpcs).toBe(0);
-    expect(approvals).toBe(surface === 'agent' ? 4 : 0);
+    // From start to connected an agent asks once; a chosen Ask on a step is asked on each of them.
+    expect(approvals).toBe(surface === 'agent' ? 1 + (askEachPoll ? 3 : 0) : 0);
     for (const sentinel of [deviceSentinel, credentialSentinel]) expect(JSON.stringify([begin, pending, outcomes, observations])).not.toContain(sentinel);
     expect(saved.current?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
     if (mode === 'e2ee') for (const sentinel of [deviceSentinel, credentialSentinel]) {
         expect(JSON.stringify([saved.current, ...transactions.values()])).not.toContain(sentinel);
+    }
+    if (surface === 'agent') {
+        // Another sign-in is another question; giving it up is none.
+        const another = await execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' });
+        expect(another).toMatchObject({ ok: true, result: { status: 'awaitingDeviceAuthorization' } });
+        expect(approvals).toBe(askEachPoll ? 5 : 2);
+        const anotherId = (another as { result: { attemptId: string } }).result.attemptId;
+        expect(anotherId).not.toBe(attemptId);
+        expect(await execute('connectedServices.authentication.cancel', { attemptId: anotherId }))
+            .toMatchObject({ ok: true, result: { status: 'cancelled' } });
+        expect(approvals).toBe(askEachPoll ? 5 : 2);
     }
     const fresh = await captureLazyActionAccountContext(serverId);
     try {

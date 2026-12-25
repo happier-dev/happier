@@ -81,7 +81,8 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             const record = await readCredential(ref);
             if (!record || record.authenticationModeId === null || record.revisionSemantics !== 'revisioned') return null;
             return { account: record.ref, authenticationModeId: record.authenticationModeId,
-                credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision };
+                credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision,
+                providerIdentity: record.metadata.providerIdentity };
         } },
         async replaceConfiguration(patch: ReturnType<typeof QualifiedConnectedAccountConfigurationPatchV4Schema.parse>) {
             const response = await request('/v4/connect/qualified/configuration', 'PATCH', patch);
