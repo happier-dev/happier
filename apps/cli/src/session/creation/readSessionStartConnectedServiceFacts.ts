@@ -51,12 +51,10 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
   // A full API token stands for its owner on their own computer, whose sign-in then reads the named accounts.
   const tokenOwner = requester === null ? await readTokenOwnerContext(input) : null;
-  // Their own saved default is in their private Settings, which only some Sessions hold, and no token.
-  if (requester === null && !tokenOwner || requester !== undefined && !requester?.readAccountSettings
+  // Their own saved default is in their private Settings, which only some Sessions hold.
+  if (requester === null && !tokenOwner || requester && !requester.readAccountSettings
     && usesRequesterSessionSetupConnectedAccountsV1(choices, readAgentPurposeDefaults({ agentId }), input.overrides)) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
-      error: tokenOwner ? "An API token can't use your saved default account. Name the account in the Preset or in the start."
-        : 'target_unavailable',
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
   }
   const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = input.context;

@@ -6,6 +6,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { writeCredentialsTokenOnly } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
@@ -128,7 +130,8 @@ it('reads the accounts a saved Preset names as the person whose Agent starts it'
 });
 
 /** A start through the API: the root Home signed for an API token of the person whose computer this is. */
-const owner = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+const owner = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner',
+  provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
 function tokenStart(options: Readonly<{ limited?: boolean; person?: string }> = {}): ActionExecutorContext {
   const person = options.person ?? 'owner';
   const token = { accountId: person, principalId: person, credentialId: 'token', grant: options.limited
@@ -140,12 +143,28 @@ function tokenStart(options: Readonly<{ limited?: boolean; person?: string }> = 
     externalActionExecutionAuthorization: root, externalActionTarget: machine };
 }
 
+function musePurpose() {
+  const [purpose] = readAgentPurposeDefaults({ agentId: 'muse' });
+  if (!purpose) throw new Error('The Muse Agent declares no account purpose');
+  return purpose;
+}
+
 /** Home answers for the computer's own sign-in, and says whether the token is still valid. */
 async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean }>, use: (reads: string[]) => Promise<void>) {
   const reads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (!String(url).endsWith('/currentness')) throw new Error(`Unexpected Home request ${String(url)}`);
-    return { status: 200, data: createAccountEncryptionCurrentnessFixture(options.mode ? { mode: options.mode } : {}) };
+    const path = new URL(String(url)).pathname;
+    // Only the owner's private Settings know which account is their saved default.
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+    if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: options.mode ?? 'plain', updatedAt: 1 } };
+    if (path.endsWith('/connected-accounts/purposes')) {
+      const { purpose, service } = musePurpose();
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1,
+        bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'default' } } }] } } } } };
+    }
+    if (!path.endsWith('/currentness')) throw new Error(`Unexpected Home request ${String(url)}`);
+    return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture(options.mode ? { mode: options.mode } : {}), settingsVersion: 1 } };
   });
   vi.spyOn(axios, 'post').mockImplementation(async () => options.revoked
     ? { status: 401, data: { error: 'invalid_token' } } : { status: 200, data: { ok: true } });
@@ -176,12 +195,26 @@ it('lets a full token\'s start name one of its owner\'s own accounts', async () 
   });
 });
 
-it('says that a token cannot use the saved default account', async () => {
+it('uses the saved default account of its owner for a full token\'s start', async () => {
+  await writeCredentialsTokenOnly(owner);
   await withOwnersHome({}, async reads => {
-    await expect(crewRowFacts(tokenStart(), 'own', owner)).rejects.toMatchObject({ errorCode: 'target_unavailable',
-      error: "An API token can't use your saved default account. Name the account in the Preset or in the start.",
+    const facts = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => crewRowFacts(tokenStart(), 'own', owner));
+    const { purpose, service } = musePurpose();
+    expect(facts.purposes.find(entry => entry.purpose.purpose === purpose.purpose)?.target)
+      .toEqual({ kind: 'account', account: { service, accountId: 'default' } });
+    expect(reads).toEqual([]);
+  });
+});
+
+it.each([
+  { name: 'a limited token', start: { limited: true } },
+  { name: 'somebody else\'s token on this computer', start: { person: 'guest' } },
+])('never reads the saved default account for $name', async ({ start }) => {
+  await withOwnersHome({}, async reads => {
+    await expect(crewRowFacts(tokenStart(start), 'own', owner)).rejects.toMatchObject({ errorCode: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' } });
     expect(reads).toEqual([]);
+    expect(vi.mocked(axios.get)).not.toHaveBeenCalled();
   });
 });
 
