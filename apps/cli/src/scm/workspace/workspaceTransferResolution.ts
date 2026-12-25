@@ -360,6 +360,35 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
     });
 }
 
+/**
+ * Whether a folder's transfer rules take in one path. A path that is not on disk (deleted there, or about to be
+ * written) is answered by the same rules; the listing itself only names what exists.
+ */
+export async function isWorkspacePathSelectedForTransfer(input: Readonly<{
+    sourcePath: string;
+    path: string;
+    workspaceTransfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput;
+    registry?: ScmBackendRegistry;
+}>): Promise<boolean> {
+    return runWithScmBackendRegistryLease(input.registry, async (registry) => {
+        const selected = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({
+            sourcePath: input.sourcePath, registry,
+            workspaceTransfer: { ...input.workspaceTransfer, exclusionCandidates: [input.path] },
+        });
+        if (selected.entries.some(entry => entry.relativePath === input.path)) return true;
+        const exists = await currentWorkspaceSource().lstat(join(input.sourcePath, ...input.path.split('/'))).then(() => true, (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+            throw error;
+        });
+        if (exists || isAdministrativeWorkspacePathWithScmWorkspace({ relativePath: input.path, registry })) return false;
+        const matches = (patterns: readonly string[]) => patterns.length > 0
+            && createGitIgnore({ ignorecase: false }).add([...patterns]).ignores(input.path);
+        // What a link takes in explicitly wins over what it or the folder leaves out.
+        return matches(input.workspaceTransfer.ignoredIncludeGlobs)
+            || !selected.excludedPaths?.includes(input.path) && !matches(input.workspaceTransfer.extraIgnorePatterns ?? []);
+    });
+}
+
 async function selectWorkspaceTransferContentEntries(input: Readonly<{
     entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
     sourceRoot: string;

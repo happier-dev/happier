@@ -193,7 +193,7 @@ import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSou
     HandoffTargetReplacementPreflightResultV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
     WorkspaceSyncTargetBootstrapReleaseResultV1Schema,
     type WorkspaceSyncHandoffSourcePhaseRequestV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncResolutionExportPrepareV1Schema, WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncResolutionExportPrepareV1, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext, type RpcActionExecutor, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -5602,13 +5602,14 @@ export class ApiMachineClient {
     /** The installed physical target requests only the active SOURCE operation's finite seed. */
     async callWorkspaceSyncSeedExport(input: Readonly<{
         machineId: string;
-        request: WorkspaceSyncSeedExportPrepareV1;
+        request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
         carrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
         credentials: StoredCredentials;
         context: RpcActionExecutorContext;
         signal?: AbortSignal;
     }>): Promise<unknown> {
-        const request = WorkspaceSyncSeedExportPrepareV1Schema.parse(input.request);
+        const request = input.request.t === 'workspace_sync_resolution_v1'
+            ? WorkspaceSyncResolutionExportPrepareV1Schema.parse(input.request) : WorkspaceSyncSeedExportPrepareV1Schema.parse(input.request);
         const b = input.context.workspaceSyncSourceWriterTargetRouting;
         const target = input.context.workspaceSyncTargetRouting;
         if (!b || !target
@@ -5618,7 +5619,7 @@ export class ApiMachineClient {
         const workspaceSyncSeedRouting = WorkspaceSyncSeedRoutingV1Schema.parse({ v: 1, sourceWriterTarget: b, target });
         if (!input.context.callerInputAuthorization || !doesWorkspaceSyncSeedRootMatchRouting(
             input.context.callerInputAuthorization, workspaceSyncSeedRouting,
-            input.context.workspaceSyncSourceExecution, request.operationId)) {
+            input.context.workspaceSyncSourceExecution, request.t === 'workspace_sync_seed_v1' ? request.operationId : undefined)) {
             throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
         }
         return await this.callWorkspaceSyncPhysicalMachineRpc({ ...input, request,
@@ -5681,7 +5682,7 @@ export class ApiMachineClient {
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
         // A person's own review or retirement of a linked copy, admitted at the target as that person.
         const signedCopyPhase = forwardWork && writerTarget !== undefined && !targetRouting
-            && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase)
+            && writerTarget.target.phase !== 'release'
             && isSignedWorkspaceSyncRequesterPhaseV1(writerTarget, signedAuthorization);
         const retainedWriterCopyPhase = !forwardWork && writerTarget !== undefined
             && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && writerTarget.target.phase !== 'release' && !targetRouting
@@ -5920,6 +5921,8 @@ export class ApiMachineClient {
                 return 'kind' in WorkspaceSyncCommittedCopyInspectV1Schema.parse(input.request)
                     ? WorkspaceSyncCommittedCopyPreviewResultV1Schema.parse(result) : WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
             }
+            // Settling a conflict answers its own owner, like the reads above.
+            if (writerTarget.target.phase === 'resolve') return result;
             const parsed = writerTarget.target.phase === 'preflight'
                 ? HandoffTargetReplacementPreflightResultV1Schema.parse(result)
                 : WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result);

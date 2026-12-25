@@ -150,6 +150,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   allowRelationshipControls?: boolean;
   isolateInstalledProjectRows?: boolean;
   remoteSeed?: boolean;
+  /** A chosen conflict version travels between the two Machines, either way. */
+  resolutionTransfer?: boolean;
   isolationOff?: boolean;
   gitReplica?: 'existing' | 'missing';
   nativeCarrierHome?: Parameters<typeof composeBindChildSourcePhaseTestRuntime>[0]['nativeCarrierHome'];
@@ -276,7 +278,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetRows = createProjectAccountRowsHttpBoundary(targetAccountRows);
   const requesterRoots = new Map<string, NonNullable<RpcHandlerContext['callerInputAuthorization']>>();
   const approvalArtifacts = new Map<string, Readonly<{ id: string }> & Record<string, unknown>>();
-  const secret = installedOwnerE2ee ? targetSecret : tweetnacl.randomBytes(32);
+  const requesterEncryption = options.requesterCredentials?.encryption;
+  const secret = requesterEncryption?.type === 'legacy' ? requesterEncryption.secret
+    : installedOwnerE2ee ? targetSecret : tweetnacl.randomBytes(32);
   const credentials = options.requesterCredentials ?? createRequesterHopAccount({
     accountId: 'member-a',
     ...(options.originalActionHomeHttp ? { tokenEpoch: 0, kind: 'account' as const } : {}),
@@ -543,7 +547,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     sourceAccountIncludesTargetRefs: sourceCustodianAccountId === 'member-a',
     ...(options.remoteTarget ? { separateTargetParent: true, targetCredentials,
       readTargetSessionDirectories: options.readTargetSessionDirectories,
-      ...(options.remoteSeed ? { remoteSeed: true } : {}),
+      ...(options.remoteSeed ? { remoteSeed: true } : {}), ...(options.resolutionTransfer ? { resolutionTransfer: true } : {}),
       ...(targetMachine ? { callWorkspaceSeedExport: async (descriptor, context) => {
         try {
           return await targetMachine.callWorkspaceSyncSeedExport({ ...descriptor, credentials: targetCredentials,
@@ -839,6 +843,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       }, source);
       } });
     registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: targetRpc, service: fixture.targetParent.workspaceSync });
+    if (options.resolutionTransfer) await fixture.registerSeedExport(targetRpc, 'target');
     if (targetContinuationSocket) targetRpc.onSocketConnect(targetContinuationSocket as unknown as Socket);
   }
   if (options.gitReplica !== 'missing') await mkdir(targetPath);

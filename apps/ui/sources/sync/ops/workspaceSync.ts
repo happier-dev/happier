@@ -1,7 +1,8 @@
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncLegacyStateInspectionV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncConflictResolutionV1, type WorkspaceSyncConflictResolutionResultV1, type WorkspaceSyncConflictInspectRpcRequestV1, type WorkspaceSyncConflictInspectRpcResultV1, type ReadWorkspaceSyncFileResultV1, type ReadWorkspaceSyncFileV1, type WorkspaceSyncConflictPageV1, type WorkspaceSyncStatusV1, type WorkspaceSyncLegacyStateInspectionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkspaceSyncRelationshipsListActionOutputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncRelationshipsListRpcRequestV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema,
     type WorkspaceSyncRequesterAvailabilityV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -279,6 +280,25 @@ export async function inspectWorkspaceSyncConflict(
     return parsed.success ? parsed.data : unsupported(method);
 }
 
+/** A computer somebody shared writes the other folder in this person's name, so their signed request goes to it. Null for an own one. */
+async function settleOnSharedController(input: WorkspaceSyncConflictResolutionV1, context: ActionExecutorContext | undefined,
+    signal: AbortSignal | undefined): Promise<Readonly<{ result: unknown }> | null> {
+    const { serverId, runtimeAccountId: accountId } = context ?? {};
+    const { createUiAccountAction, isUiAccountActionForeignMachine } = await import('@/sync/ops/actions/accountActionDeps');
+    if (!context || !serverId || !accountId || !isUiAccountActionForeignMachine({ serverId, accountId }, input.controllerMachineId)) return null;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(serverId, signal);
+    try {
+        const result = await createUiAccountAction({ account })({ actionId: 'workspace.sync.conflict.resolve', input, ...(signal ? { signal } : {}),
+            context: { ...context, externalActionTarget: { kind: 'machine', machineId: input.controllerMachineId } } });
+        const failure = ActionExecuteFailureSchema.safeParse(result);
+        if (failure.success) throw createActionExecuteFailureError(failure.data);
+        return { result };
+    } finally {
+        account.dispose();
+    }
+}
+
 /**
  * Present-user adapter for the workspace conflict resolution Action. The
  * private daemon RPC is subordinate to the confirmed Action receipt.
@@ -295,10 +315,11 @@ export async function resolveWorkspaceSyncConflict(
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     let subordinateRpcFailure: unknown = null;
     const executor = createDefaultActionExecutor({
-        workspaceSyncConflictResolve: async ({ actionReceiptId, input: approvedInput, signal }) => {
+        workspaceSyncConflictResolve: async ({ actionReceiptId, input: approvedInput, context, signal }) => {
             input.onPhase?.('applying');
             try {
-                const raw = await callWorkspaceSync({ ...input, ...(signal ? { signal } : {}) }, method, {
+                const shared = await settleOnSharedController(approvedInput, context, signal);
+                const raw = shared ? shared.result : await callWorkspaceSync({ ...input, ...(signal ? { signal } : {}) }, method, {
                     actionReceiptId,
                     actionInput: approvedInput,
                 });

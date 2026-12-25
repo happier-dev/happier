@@ -12,7 +12,7 @@ import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app
 import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -7954,10 +7954,12 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
 ): Promise<WorkspaceSyncHandoffWriterTargetAdmission | null> {
     const cleanupPhase = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase);
     const signedHandoffRelease = routing.target.phase === 'release' && authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1;
-    // A linked copy's review or retirement names its link itself; a release names the operation that made it.
-    const copyRequest = cleanupPhase && routing.target.phase !== 'release';
-    if (cleanupPhase && (!isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)
-        || targetReceiver || sourceExecution
+    const settlement = routing.target.phase === 'resolve';
+    // A linked copy's review or retirement and a settled conflict name their link itself; a release names the operation that made it.
+    const copyRequest = settlement || cleanupPhase && routing.target.phase !== 'release';
+    // Only a settled conflict lets the target ask for bytes, namely the version the person chose; it has no second hop.
+    if ((cleanupPhase || settlement) && (!isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)
+        || targetReceiver && (!settlement || targetReceiver.machineId !== undefined) || sourceExecution
         || (!copyRequest && routing.target.operationId !== routing.source.operationId
             && routing.target.operationId !== deriveWorkspaceSyncRelationshipId(routing.source.operationId)))) return null;
     const machines = prefetchedMachines ?? await prefetchWorkspaceSyncMachines([
@@ -8026,9 +8028,10 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     } else if (writer.installationId !== routing.source.sourceContext.machineAdmission.installationId) return null;
     // The original request names the folder: another person's Machine is then admitted as for a direct Sync link,
     // by what this person may do there now and not by what the handoff was admitted with.
-    // A review needs what the link itself needed; ending one's own link needs no more than Can use.
-    const review = copyRequest && (isProjectWorkerCopyInspectActionIdV1(verified.binding.actionId)
-        || isWorkspaceSyncConflictInspectActionIdV1(verified.binding.actionId));
+    // A review and settling a conflict need what the link itself needed; ending one's own link needs no more than Can use.
+    const review = settlement || copyRequest && (isProjectWorkerCopyInspectActionIdV1(verified.binding.actionId)
+        || isWorkspaceSyncConflictInspectActionIdV1(verified.binding.actionId)
+        || isWorkspaceSyncConflictResolveActionIdV1(verified.binding.actionId));
     const directLinkTarget = relationshipWrite || review
         || !project && !copyRequest && routing.source.originalActionEnvelope !== undefined && routing.target.phase !== 'release';
     const target = !project && !directLinkTarget && !copyRequest
@@ -8079,8 +8082,8 @@ export async function verifyWorkspaceSyncSeedKeyCustody(input: Readonly<{
     if (method !== `${sourceWriter.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`
         || signer.machineId !== targetAdmission.machineId || signer.installationId !== targetAdmission.installationId
         || signer.custodianAccountId !== targetAdmission.custodianAccountId) return false;
-    // A handoff seed spends the one currentness decision for its writer and chosen TARGET.
-    if (authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1) {
+    // A handoff seed and a settled conflict's version spend the one currentness decision for their writer and chosen TARGET.
+    if (authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1 || routing.target.phase === 'resolve') {
         if (sourceExecution) return false;
         const admitted = await readCurrentWorkspaceSyncSeedAuthorization(authorization, input.routing, undefined, input.prefetchedMachines);
         return !!admitted && admitted.physicalTarget.machineId === signer.machineId
@@ -8112,7 +8115,8 @@ export async function readCurrentWorkspaceSyncSeedAuthorization(
     execution: WorkspaceSyncSourceExecutionV1 | undefined,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<Awaited<ReturnType<typeof readCurrentWorkspaceSyncHandoffWriterTarget>>> {
-    if (!readWorkspaceSyncSeedProofKindV1(authorization.binding.actionId) || routing.target.phase !== 'prepare') return null;
+    if (!readWorkspaceSyncSeedProofKindV1(authorization.binding.actionId)
+        || routing.target.phase !== 'prepare' && routing.target.phase !== 'resolve') return null;
     const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(authorization, routing.sourceWriterTarget,
         { routing: routing.target }, execution, prefetchedMachines);
     if (!admitted) return null;

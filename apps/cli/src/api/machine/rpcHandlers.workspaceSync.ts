@@ -44,6 +44,7 @@ export type WorkspaceSyncRpcController = Readonly<{
     request: WorkspaceSyncConflictResolutionV1,
     signal: AbortSignal | undefined,
     actionReceiptId: string,
+    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncConflictResolutionResultV1>;
   readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<ReadWorkspaceSyncFileResultV1>;
 }>;
@@ -79,8 +80,8 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
       signal?: AbortSignal,
     ): Promise<WorkspaceSyncRelationshipCreateResultV1>;
   }>;
-  stageConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictStageV1, signal?: AbortSignal): Promise<void>;
-  applyStagedConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
+  stageConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictStageV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<void>;
+  applyStagedConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
   discardStagedConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal): Promise<void>;
   releaseConflictResolutionCaptureHere?(request: WorkspaceSyncConflictCaptureReleaseV1): Promise<void>;
   recoverConflictResolutionAtTarget?(request: WorkspaceSyncTargetConflictRecoverV1, signal?: AbortSignal): Promise<WorkspaceSyncTargetConflictRecoverResultV1>;
@@ -117,7 +118,7 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
     targetMachineId: string;
     contentPolicy: WorkspaceContentPolicyV1;
   }>): Promise<Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope }>>;
-  prepareConflictResolutionExport?(request: WorkspaceSyncTargetConflictStageV1): Promise<Readonly<{
+  prepareConflictResolutionExport?(request: WorkspaceSyncTargetConflictStageV1, context?: RpcHandlerContext): Promise<Readonly<{
     payloadSource: TransferPayloadSource;
     onDemandScope: DirectPeerOnDemandTransferScope;
   }>>;
@@ -421,6 +422,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
       actionInput,
       signal(context?.signal),
       actionReceiptId,
+      context,
     );
     return WorkspaceSyncConflictResolutionResultV1Schema.parse(result);
   });
@@ -434,7 +436,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     const request = WorkspaceSyncTargetConflictStageV1Schema.parse(raw);
     const stage = service().stageConflictResolutionAtTarget;
     if (!stage) unavailable();
-    await stage(request, signal(context?.signal));
+    await stage(request, signal(context?.signal), context);
     return { ok: true as const };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY, async (raw, context) => {
@@ -442,7 +444,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     const apply = service().applyStagedConflictResolutionAtTarget;
     if (!apply) unavailable();
     return WorkspaceSyncTargetConflictApplyResultV1Schema.parse(
-      await apply(request, signal(context?.signal)),
+      await apply(request, signal(context?.signal), context),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD, async (raw, context) => {

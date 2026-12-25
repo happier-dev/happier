@@ -164,6 +164,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     targetExpected: WorkspaceSyncEntryExpectationV1;
     path: string;
     signal?: AbortSignal;
+    context?: RpcHandlerContext;
   }>) => Promise<void>;
   applyStagedConflictResolutionAtTarget?: (request: Readonly<{
     actionReceiptId: string;
@@ -175,6 +176,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     targetWorkspaceRefId: string;
     path: string;
     signal?: AbortSignal;
+    context?: RpcHandlerContext;
   }>) => Promise<Readonly<{ status: 'installed' | 'restored' } | { status: 'recovery_needed'; recoveryPath: string }>>;
   discardStagedConflictResolutionAtTarget?: (request: Readonly<{
     actionReceiptId: string;
@@ -186,6 +188,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     targetWorkspaceRefId: string;
     path: string;
     signal?: AbortSignal;
+    context?: RpcHandlerContext;
   }>) => Promise<void>;
   releaseConflictResolutionCaptureAtSource?: (request: Readonly<{
     actionReceiptId: string;
@@ -193,6 +196,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     operationId: string;
     sourceMachineId: string;
     sourceWorkspaceRefId: string;
+    context?: RpcHandlerContext;
   }>) => Promise<void>;
   recoverConflictResolutionAtTarget?: (request: Readonly<{
     relationshipId: string;
@@ -1942,6 +1946,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     request: WorkspaceSyncConflictResolutionV1,
     signal?: AbortSignal,
     actionReceiptId?: string,
+    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncConflictResolutionResultV1> {
     const valid = WorkspaceSyncConflictResolutionV1Schema.parse(request);
     if (!actionReceiptId?.trim()) {
@@ -2099,6 +2104,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         targetWorkspaceRefId: string;
         path: string;
         signal?: AbortSignal;
+        context?: RpcHandlerContext;
       }>;
       applyStarted: boolean;
     };
@@ -2129,6 +2135,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             targetWorkspaceRefId: alternative.destination.workspaceRefId,
             path: alternative.destination.path,
             ...(signal ? { signal } : {}),
+            ...(context ? { context } : {}),
           } as const;
           if (recover) {
             try {
@@ -2204,7 +2211,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           }),
           relationshipId: relationship.relationshipId,
           targetMachineId: executionMachineId(ref), targetWorkspaceRefId: target.workspaceRefId,
-          path: valid.path, ...(signal ? { signal } : {}),
+          path: valid.path, ...(signal ? { signal } : {}), ...(context ? { context } : {}),
         } as const;
         if (recover) {
           try {
@@ -2291,6 +2298,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
                   targetWorkspaceRefId: alternative.destination.workspaceRefId,
                   path: alternative.destination.path,
                   ...(signal ? { signal } : {}),
+                  ...(context ? { context } : {}),
                 }) : null;
             if (!currentAside
               || !areWorkspaceSyncEntryExpectationsEqual(currentAside, alternative.destination.expected)) {
@@ -2516,7 +2524,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         try {
           await this.releaseConflictResolutionCaptureAtSource?.({
             actionReceiptId, actionInput, operationId: actionReceiptId,
-            sourceMachineId, sourceWorkspaceRefId,
+            sourceMachineId, sourceWorkspaceRefId, ...(context ? { context } : {}),
           });
         } catch (error) {
           reportConflictMaterialCleanup(error, actionReceiptId, 'capture');

@@ -483,6 +483,13 @@ person's own signed request, and the receiving computer admits them as when the 
 made. The request doesn't bind the file: while it is valid, the computer that sends it
 chooses the path inside the link. The receiving computer serves only files the link syncs.
 
+Settling that conflict travels the same way and writes. The receiving computer compares the
+file and the chosen version with the signed request where it can read it. It can't read an
+encrypted person's request or one confirmed as an approval; there it takes both from the
+computer that sends. In every case it writes only a file the link syncs, only for this link
+and these two folders, only while the person may manage both computers, and only if its own
+file is still the version the person saw.
+
 The sign-in in those credentials depends on whose Machine receives them. The
 person's own Machine gets the sign-in that started the work. For another person's
 Machine, the App and the CLI first ask the Home for one, at

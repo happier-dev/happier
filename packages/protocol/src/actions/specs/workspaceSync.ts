@@ -93,7 +93,9 @@ function createWorkspaceSyncActionSpecs() {
 
   return Object.freeze([
   {
-    id: 'workspace.sync.conflict.resolve', executionPlacement: 'machine', originalExecution: { accountRoot: 'allowed' },
+    id: 'workspace.sync.conflict.resolve', executionPlacement: 'machine',
+    // It writes one of the linked folders in this person's name, so a controller somebody shared needs what the link needed.
+    originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_manage' },
     machineRuntimeDemandForInput: controllerMachineRuntimeDemandForInput,
     sideEffectClass: 'danger', changesAccount: false, approval: {result: 'required',flow: 'deferred'},
     workspaceWrite: true,

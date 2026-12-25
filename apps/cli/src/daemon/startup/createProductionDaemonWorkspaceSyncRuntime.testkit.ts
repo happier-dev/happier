@@ -593,25 +593,29 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   const seedCarrierKey = tweetnacl.sign.keyPair();
   const seedCarrierTrustRoots = [{ keyId: 'seed-carrier-key', publicKey: Buffer.from(seedCarrierKey.publicKey).toString('base64url') }];
   const seedEndpointId = (machineId: string) => (machineId === sourceRef.machineId ? 'a' : 'b').repeat(64);
-  let sourceAdmissionApp: ReturnType<typeof createPeerMediationLoopbackApp> | undefined;
-  /** The source Machine's own admission route in front of its own transfer lifecycle. */
-  const admitAtSource = async (handshake: IrohMachineHandshakeV1) => {
-    if (!sourceAdmissionApp) {
+  const transferLifecycles = new Map<string, import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle>();
+  const exporterAdmissionApps = new Map<string, ReturnType<typeof createPeerMediationLoopbackApp>>();
+  /** The exporting Machine's own admission route in front of its own transfer lifecycle. */
+  const admitAtExporter = async (exporterMachineId: string, accountId: string, handshake: IrohMachineHandshakeV1) => {
+    let admissionApp = exporterAdmissionApps.get(exporterMachineId);
+    if (!admissionApp) {
       const app = createPeerMediationLoopbackApp({
         nowMs: Date.now, trustRoots: seedCarrierTrustRoots,
-        expected: { accountId: readAccountIdFromToken(credentials.token)!, machineId: sourceRef.machineId,
+        expected: { accountId: exporterMachineId === sourceRef.machineId ? readAccountIdFromToken(credentials.token)! : accountId, machineId: exporterMachineId,
           flowKind: 'bounded_transfer', routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
-        irohMachineAdmission: { localEndpointId: seedEndpointId(sourceRef.machineId), role: 'acceptor', allowedFlows: ['finite_transfer'],
+        irohMachineAdmission: { localEndpointId: seedEndpointId(exporterMachineId), role: 'acceptor', allowedFlows: ['finite_transfer'],
           resolveApplicationTarget: async ({ handshake: admitted, signal }) => {
-            if (!seedTransferLifecycle) throw new Error('The source transfer lifecycle is unavailable');
-            return await seedTransferLifecycle.resolveFiniteTransferApplicationTarget(admitted.grant.payload.grantId, signal,
+            const lifecycle = transferLifecycles.get(exporterMachineId);
+            if (!lifecycle) throw new Error('The exporting transfer lifecycle is unavailable');
+            return await lifecycle.resolveFiniteTransferApplicationTarget(admitted.grant.payload.grantId, signal,
               { homeId: managedHomeId, accountId: admitted.accountId });
           } },
       });
-      sourceAdmissionApp = app;
+      admissionApp = app;
+      exporterAdmissionApps.set(exporterMachineId, app);
       onTestFinished(async () => { await app.close(); });
     }
-    const response = await sourceAdmissionApp.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: handshake,
+    const response = await admissionApp.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: handshake,
       headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: handshake.initiator.endpointId } });
     if (response.statusCode !== 204) throw Object.assign(new Error('Carrier admission refused'), { status: response.statusCode });
     const capability = response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()];
@@ -636,13 +640,14 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
           initiator: { kind: 'machine', machineId: targetRef.machineId, endpointId: seedEndpointId(targetRef.machineId) },
           target: { machineId: sourceRef.machineId, endpointId } } }, readAccountIdFromToken(credentials.token)!) });
   };
-  /** The real opener and the real source admission. Only the native stream between them is replaced. */
+  /** The real opener and the exporter's real admission. Only the native stream between them is replaced. */
   const createSeedCarrier = (machineId: string, accountId: string) => {
     async function openTunnel(request: MachineCarrierTransportOpenInput): Promise<never> {
       if (request.flow !== 'finite_transfer') throw new Error('The seed carrier only moves finite transfers');
-      // Like the native finite tunnel, every local connection asks the source for its own admission.
+      // Like the native finite tunnel, every local connection asks the exporter for its own admission.
       // One object serves both overloads: a finite tunnel has no local capability.
-      return { ...await startAdmittedTransferTcpProxy(() => admitAtSource(request.handshake)), remoteEndpointId: request.remoteEndpointId } as never;
+      return { ...await startAdmittedTransferTcpProxy(() => admitAtExporter(
+        request.remoteEndpointId === seedEndpointId(sourceRef.machineId) ? sourceRef.machineId : targetRef.machineId, accountId, request.handshake)), remoteEndpointId: request.remoteEndpointId } as never;
     }
     return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: machineId,
       runtime: { ...unopenedNativeRuntime(seedEndpointId(machineId)), openTunnel },
@@ -816,6 +821,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       transferLifecycle = lifecycle;
       onTestFinished(async () => { await lifecycle.stop(); });
     }
+    if (transferLifecycle) transferLifecycles.set(machineId, transferLifecycle);
     const openSeedCarrier = createSeedCarrier(machineId, readAccountIdFromToken(machineCredentials.token)!);
     async function openSeedTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
     async function openSeedTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
@@ -923,7 +929,10 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       ...(options.callWorkspacePrepareBetween ? { callWorkspacePrepareBetween: options.callWorkspacePrepareBetween } : {}),
       ...(options.callWorkspaceSeedExport ? { callWorkspaceSeedExport: options.callWorkspaceSeedExport } : {}),
       ...(options.nativeCarrierHome ? { createRequesterMachineCarrierTunnel: ({ accountId }: Readonly<{ accountId: string }>) =>
-        createFixtureTunnel(createFixtureCarrier(accountId)) } : {}),
+        createFixtureTunnel(createFixtureCarrier(accountId)) }
+        // Taking the TARGET's version: the SOURCE opens the way to it as the person who linked them.
+        : options.resolutionTransfer && options.remoteSeed ? {
+          createRequesterMachineCarrierTunnel: ({ accountId }: Readonly<{ accountId: string }>) => createSeedCarrier(machineId, accountId) } : {}),
       ...(machineId === sourceRef.machineId && options.requesterMachineAdmissionBoundary ? { requesterMachineAdmissionBoundary: options.requesterMachineAdmissionBoundary } : {}),
       ...(transferLifecycle ? {
         requestDirectTransferPayloadFile: transferLifecycle.requestPayloadFile,
@@ -948,20 +957,25 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   }
   let parent = await compose(sourceRef.machineId);
   if (!parentManagedWorkspaceSync) throw new Error('The physical source managed Sync runtime is unavailable');
-  const registerSeedExport = async (rpcHandlerManager: RpcHandlerRegistrar) => {
-    const lifecycle = seedTransferLifecycle;
+  const registerSeedExport = async (rpcHandlerManager: RpcHandlerRegistrar, exporter: 'source' | 'target' = 'source') => {
+    const lifecycle = transferLifecycles.get(exporter === 'target' ? targetRef.machineId : sourceRef.machineId);
     if (!lifecycle) return;
-    const prepareSourceSeedExport = parent.workspaceSync.prepareSourceSeedExport;
+    const readService = () => {
+      const production = exporter === 'target' ? targetParent : parent;
+      if (!production) throw new Error('The exporting runtime is unavailable');
+      return production.workspaceSync;
+    };
+    const prepareSourceSeedExport = readService().prepareSourceSeedExport;
     if (!prepareSourceSeedExport) throw new Error('The source seed owner is unavailable');
     const [{ registerMachineDirectTransferExportRpcHandlers }, { prepareWorkspaceSyncSeedExport }] = await Promise.all([
       import('@/api/machine/rpcHandlers.directTransferExports'), import('@/machines/transfer/prepareWorkspaceSyncSeedExport'),
     ]);
-    registerMachineDirectTransferExportRpcHandlers({ rpcHandlerManager, prepareExportSession: async request => {
+    registerMachineDirectTransferExportRpcHandlers({ rpcHandlerManager, prepareExportSession: async (request, _filesystemScope, context) => {
       if (request.t === 'workspace_sync_resolution_v1' && options.resolutionTransfer) {
-        const prepare = parent.workspaceSync.prepareConflictResolutionExport;
+        const prepare = readService().prepareConflictResolutionExport;
         if (!prepare) throw new Error('The source conflict capture owner is unavailable');
         const { t: _kind, ...input } = request;
-        const prepared = await prepare(input);
+        const prepared = await prepare(input, context);
         const published = await lifecycle.publishTransferWhenReady({ transferId: input.operationId,
           payloadSource: prepared.payloadSource, onDemandScope: prepared.onDemandScope });
         return { ...published, sizeBytes: prepared.payloadSource.sizeBytes, manifestHash: prepared.payloadSource.manifestHash };

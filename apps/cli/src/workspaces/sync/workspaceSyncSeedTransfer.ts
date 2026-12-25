@@ -1,7 +1,7 @@
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
-import type { WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { WorkspaceSyncResolutionExportPrepareV1, WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnelOpen } from './workspaceSyncMachineCarrierStream';
 
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -94,7 +94,7 @@ export function assertWorkspaceSyncSeedExportSucceeded(response: unknown): void 
 
 export type CallWorkspaceSyncSeedExport = (descriptor: Readonly<{
   machineId: string;
-  request: WorkspaceSyncSeedExportPrepareV1;
+  request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
   signal?: AbortSignal;
   carrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
 }>, context: RpcHandlerContext) => Promise<unknown>;
@@ -116,7 +116,7 @@ export function projectWorkspaceSyncWriterTargetContext<C extends RpcHandlerCont
 /** The installed TARGET uses its admitted SOURCE export to open the reverse carrier. */
 export async function prepareSignedWorkspaceSyncSeed(input: Readonly<{
   sourceMachineId: string;
-  request: WorkspaceSyncSeedExportPrepareV1;
+  request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
   context: RpcHandlerContext;
   callExport: CallWorkspaceSyncSeedExport;
   openTunnel: WorkspaceSyncMachineTunnelOpen | undefined;

@@ -45,7 +45,7 @@ export type WorkspaceSyncSourceContextV1 = Readonly<z.infer<typeof WorkspaceSync
 /** Target custody has its own phase binding; the moved Session need not live on this child. */
 export const WorkspaceSyncTargetRoutingV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  phase: z.enum(['preflight', 'prepare', 'release', 'inspect', 'dependencies', 'remove']),
+  phase: z.enum(['preflight', 'prepare', 'release', 'inspect', 'dependencies', 'remove', 'resolve']),
   operationId: z.string().check(z.trim(), z.minLength(1)),
   accountServerId: z.string().check(z.trim(), z.minLength(1)),
   targetMachineId: z.string().check(z.trim(), z.minLength(1)),

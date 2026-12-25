@@ -810,9 +810,9 @@ export function createDaemonMachineBootstrapRuntime(
       if (!workspaceSyncService?.prepareSourceSeedExport) throw new Error('Workspace sync source seed is unavailable');
       return await workspaceSyncService.prepareSourceSeedExport(request);
     },
-    prepareWorkspaceSyncResolutionExport: async (request) => {
+    prepareWorkspaceSyncResolutionExport: async (request, context) => {
       if (!workspaceSyncService?.prepareConflictResolutionExport) throw new Error('Reviewed workspace conflict export is unavailable');
-      return await workspaceSyncService.prepareConflictResolutionExport(request);
+      return await workspaceSyncService.prepareConflictResolutionExport(request, context);
     },
     attachTransferRuntimeStatePublisher: async (connectedApiMachine) => {
       if (!params.transferRuntimeStatePublisher) return;

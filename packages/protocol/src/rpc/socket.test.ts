@@ -272,7 +272,7 @@ describe('isHandoffTargetNamedByOriginalRequestV1', () => {
 });
 
 describe('isSignedWorkspaceSyncRequesterPhaseV1', () => {
-  const PHASES = ['preflight', 'prepare', 'release', 'inspect', 'dependencies', 'remove'] as const;
+  const PHASES = ['preflight', 'prepare', 'release', 'inspect', 'dependencies', 'remove', 'resolve'] as const;
   const phasesOf = (actionId: string, options: Readonly<{ accountId?: string; decision?: 'approve' | 'reject' }> = {}) => {
     const authorization = { binding: { actionId, requestId: 'request', accountId: options.accountId ?? 'guest', custodianAccountId: 'owner',
       ...(options.decision ? { approvalDecisionAdmission: { artifactId: 'ask', decision: options.decision } } : {}) } } as
@@ -286,14 +286,15 @@ describe('isSignedWorkspaceSyncRequesterPhaseV1', () => {
     expect(phasesOf('workspace.sync.relationship.replace')).toEqual(['release']);
     expect(phasesOf('projects.worker.copy.inspect')).toEqual(['inspect']);
     expect(phasesOf('workspace.sync.conflict.inspect')).toEqual(['inspect']);
+    expect(phasesOf('workspace.sync.conflict.resolve')).toEqual(['inspect', 'resolve']);
     expect(phasesOf('projects.worker.copy.retire')).toEqual(['inspect', 'dependencies', 'remove']);
-    expect(phasesOf('approval.request.decide', { decision: 'approve' })).toEqual(['inspect', 'dependencies', 'remove']);
+    expect(phasesOf('approval.request.decide', { decision: 'approve' })).toEqual(['inspect', 'dependencies', 'remove', 'resolve']);
     expect(phasesOf('approval.request.decide', { decision: 'reject' })).toEqual([]);
     expect(phasesOf('projects.open')).toEqual([]);
   });
 
   it('leaves the source owner\'s own link requests to the installed writer', () => {
-    for (const actionId of ['workspace.sync.relationship.create', 'projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'projects.worker.copy.retire']) {
+    for (const actionId of ['workspace.sync.relationship.create', 'projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve', 'projects.worker.copy.retire']) {
       expect(phasesOf(actionId, { accountId: 'owner' })).toEqual([]);
     }
     expect(phasesOf('session.handoff', { accountId: 'owner' })).toEqual(['release']);

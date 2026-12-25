@@ -12,7 +12,7 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } fro
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   RPC_ERROR_CODES,
   RPC_ERROR_MESSAGES,
@@ -96,10 +96,16 @@ import {
   type WorkspaceSyncTargetBootstrapPrepareV1,
   type HandoffWorkspaceActionV1,
   WorkspaceSyncTargetBootstrapReleaseV1Schema,
+  WorkspaceSyncConflictCaptureReleaseV1Schema,
+  WorkspaceSyncConflictResolveActionInputV1Schema,
+  type WorkspaceSyncConflictResolveActionInputV1,
+  WorkspaceSyncTargetConflictApplyV1Schema,
   WorkspaceSyncTargetConflictRecoverV1Schema,
+  WorkspaceSyncTargetConflictStageV1Schema,
   WorkspaceSyncTargetEntryObserveV1Schema,
   WorkspaceSyncTargetFileReadV1Schema,
   type WorkspaceSyncTargetConflictRecoverV1,
+  WorkspaceSyncResolutionExportPrepareV1Schema,
   WorkspaceSyncSeedExportPrepareV1Schema,
   WorkspaceSyncRelationshipCreateRpcRequestV1Schema,
   WorkspaceSyncPrepareBetweenRequestV1Schema,
@@ -518,12 +524,14 @@ export function doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
   routing: WorkspaceSyncSourceWriterTargetRoutingV1,
   admission?: SocketRpcMachineAdmissionContextV1,
 ): boolean {
-  if (isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && routing.target.phase !== 'release'
+  if (routing.target.phase !== 'release'
     && isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)) {
     return doesSignedWorkspaceSyncCopyRequestMatchRoutingV1(authorization, routing)
       && (!admission || admission.machineId === routing.target.targetMachineId
         && admission.actorAccountId === authorization.binding.accountId);
   }
+  // Only the person's own settling writes there; no other signed request stands in for it.
+  if (routing.target.phase === 'resolve') return false;
   if ((routing.target.phase === 'inspect' || routing.target.phase === 'remove')
     && doesWorkspaceSyncCopyRetirementRootMatchV1(authorization, routing)) {
     return !admission || admission.machineId === routing.sourceWriter.machineId
@@ -1168,6 +1176,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
       (sourceReceiver && targetReceiver) ||
       (targetRouting &&
         (isWorkspaceSyncSourceWriterCleanupPhaseV1(targetRouting.phase) && targetRouting.phase !== 'release' ||
+          targetRouting.phase === 'resolve' ||
           !targetReceiver ||
           targetRouting.targetMachineId !== context.machineId ||
           input.method !==
@@ -1406,6 +1415,30 @@ export function admitSameMachineWorkspaceSyncTargetPhase(input: Readonly<{
   return { ok: true, machineAdmission: source, callerInputAuthorization: root };
 }
 
+type WorkspaceSyncResolutionBody = Readonly<{ actionInput: WorkspaceSyncConflictResolveActionInputV1 }>;
+
+function readWorkspaceSyncResolutionBody(params: unknown): WorkspaceSyncResolutionBody | null {
+  for (const schema of [WorkspaceSyncTargetConflictStageV1Schema, WorkspaceSyncTargetConflictApplyV1Schema,
+    WorkspaceSyncConflictCaptureReleaseV1Schema]) {
+    const body = schema.safeParse(params);
+    if (body.success) return body.data;
+  }
+  return null;
+}
+
+/** Where the person's own request is readable, it names the path and the version. A sealed request or an approval doesn't show them. */
+function isWorkspaceSyncResolutionOfSignedRequest(
+  body: WorkspaceSyncResolutionBody | null,
+  source: WorkspaceSyncSourceRoutingV1,
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined,
+): boolean {
+  if (!body) return false;
+  const envelope = source.originalActionEnvelope;
+  if (envelope?.v !== 1 || !isWorkspaceSyncConflictResolveActionIdV1(authorization?.binding.actionId)) return true;
+  const signed = WorkspaceSyncConflictResolveActionInputV1Schema.safeParse(envelope.input);
+  return signed.success && sameStrictJsonValue(signed.data, body.actionInput);
+}
+
 /** One strict binding for both the installed child sender and physical receiver. */
 export function doesWorkspaceSyncTargetRequestMatchRouting(
   params: unknown,
@@ -1428,6 +1461,16 @@ export function doesWorkspaceSyncTargetRequestMatchRouting(
     const body = (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ
       ? WorkspaceSyncTargetFileReadV1Schema : WorkspaceSyncTargetEntryObserveV1Schema).safeParse(params);
     return body.success && matchesRelationship(body.data.relationshipId);
+  }
+  if (routing.phase === 'resolve') {
+    if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE) {
+      const body = WorkspaceSyncConflictCaptureReleaseV1Schema.safeParse(params);
+      return body.success && body.data.sourceMachineId === routing.targetMachineId
+        && body.data.actionInput.relationshipIds.some(matchesRelationship);
+    }
+    const body = (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE
+      ? WorkspaceSyncTargetConflictStageV1Schema : WorkspaceSyncTargetConflictApplyV1Schema).safeParse(params);
+    return body.success && body.data.targetMachineId === routing.targetMachineId && matchesRelationship(body.data.relationshipId);
   }
   if (routing.phase === 'dependencies') {
     const body = ProjectWorkerDependencyQueryV1Schema.safeParse(params);
@@ -1883,7 +1926,8 @@ async function authorizeMachineRpcRoute(
       'workspaceSyncSourceExecution',
       WorkspaceSyncSourceExecutionV1Schema,
     );
-    const body = WorkspaceSyncSeedExportPrepareV1Schema.safeParse(
+    const resolution = seed.success && seed.data.target.phase === 'resolve';
+    const body = (resolution ? WorkspaceSyncResolutionExportPrepareV1Schema : WorkspaceSyncSeedExportPrepareV1Schema).safeParse(
       request.params,
     );
     if (
@@ -1908,8 +1952,14 @@ async function authorizeMachineRpcRoute(
         request.callerInputAuthorization,
         seed.data,
         execution.success ? execution.data : undefined,
-        body.data.operationId,
-      )
+        // A settled conflict's operation names one file; its link is matched here instead.
+        resolution ? undefined : body.data.operationId,
+      ) ||
+      'relationshipId' in body.data && (!isWorkspaceSyncResolutionOfSignedRequest(
+        body.data, seed.data.sourceWriterTarget.source, request.callerInputAuthorization)
+        || body.data.relationshipId !== seed.data.target.operationId
+        || body.data.sourceMachineId !== seed.data.sourceWriterTarget.source.sourceMachineId
+        || body.data.targetMachineId !== seed.data.target.targetMachineId)
     )
       return forbidden();
     seedRouting = seed.data;
@@ -1932,6 +1982,8 @@ async function authorizeMachineRpcRoute(
         ...routing.data.target,
         targetContext: routing.data.source.sourceContext,
       }, request.method.slice(machine.machineId.length + 1)) ||
+      routing.data.target.phase === 'resolve' && !isWorkspaceSyncResolutionOfSignedRequest(
+        readWorkspaceSyncResolutionBody(request.params), routing.data.source, request.callerInputAuthorization) ||
       ((!isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.data.target.phase) ||
         signedRequesterPhase) &&
         (!request.callerInputAuthorization ||
@@ -2057,6 +2109,7 @@ async function authorizeMachineRpcRoute(
       !request.machineAdmission ||
       !routing.success ||
       isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.data.phase) && routing.data.phase !== 'release' ||
+      routing.data.phase === 'resolve' ||
       request.method !==
         `${machine.machineId}:${readWorkspaceSyncTargetMethod(routing.data.phase)}` ||
       routing.data.targetMachineId !== request.machineAdmission.machineId ||
@@ -2355,7 +2408,9 @@ async function authorizeMachineRpcRoute(
         // This exact installed SOURCE writer cleanup already passed strict
         // routing/body and Home admission above. The retained TARGET owner
         // alone matches operation, WorkspaceRef and writer before cleanup.
-        (writerTargetRouting && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase) &&
+        // Settling a conflict writes there too, under the same retained link.
+        (writerTargetRouting && (isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase) ||
+          writerTargetRouting.target.phase === 'resolve') &&
           isWorkspaceSyncSourceWriterTargetMethodV1(writerTargetRouting.target.phase, rpcMethod) &&
           !targetRouting && !seedRouting) ||
         (nativeRequesterControl &&
@@ -2442,7 +2497,7 @@ async function authorizeMachineRpcRoute(
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
       }
       if (privateSyncExecution) return { ...authorized, workspaceSyncPrivateExecution: privateSyncExecution };
-      if ((writerTargetRouting && workspaceTargetPhase
+      if ((writerTargetRouting
         && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)
         || handoffRootTargetBootstrap)
         && requiresRequesterWorkspaceCapture(context)) return requesterWorkspaceCaptureRequired();

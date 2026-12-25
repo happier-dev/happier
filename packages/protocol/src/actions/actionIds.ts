@@ -1713,9 +1713,17 @@ export function isWorkspaceSyncConflictInspectActionIdV1(value: unknown): value 
   return value === WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1;
 }
 
+/** A person's choice which version of one file of their Sync links stays. */
+export const WORKSPACE_SYNC_CONFLICT_RESOLVE_ACTION_ID_V1 = 'workspace.sync.conflict.resolve';
+export function isWorkspaceSyncConflictResolveActionIdV1(value: unknown): value is typeof WORKSPACE_SYNC_CONFLICT_RESOLVE_ACTION_ID_V1 {
+  return value === WORKSPACE_SYNC_CONFLICT_RESOLVE_ACTION_ID_V1;
+}
+
 /** Seed proof shape only. The Home and SOURCE still verify the admitted operands. */
 export function readWorkspaceSyncSeedProofKindV1(actionId: string | undefined): 'writer_target' | 'project_source' | undefined {
-  if (actionId === SESSION_HANDOFF_ACTION_ID_V1 || isWorkspaceSyncRelationshipWriteActionId(actionId)) return 'writer_target';
+  // A settled conflict also needs the chosen version; its request, or its approval, admits that copy at the target.
+  if (actionId === SESSION_HANDOFF_ACTION_ID_V1 || isWorkspaceSyncRelationshipWriteActionId(actionId)
+    || isWorkspaceSyncConflictResolveActionIdV1(actionId) || actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) return 'writer_target';
   if (isProjectWorkspaceSyncOpenActionV1(actionId)) return 'project_source';
   return undefined;
 }

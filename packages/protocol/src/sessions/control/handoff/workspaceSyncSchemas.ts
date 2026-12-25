@@ -546,6 +546,12 @@ export const WorkspaceSyncTargetConflictStageV1Schema = lazyZodSchema(() => z.st
 }));
 export type WorkspaceSyncTargetConflictStageV1 = z.infer<typeof WorkspaceSyncTargetConflictStageV1Schema>;
 
+/** The computer that takes the chosen version in asks the computer that has it, with the same reviewed request. */
+export const WorkspaceSyncResolutionExportPrepareV1Schema = lazyZodSchema(() => z.extend(WorkspaceSyncTargetConflictStageV1Schema, {
+  t: z.literal('workspace_sync_resolution_v1'),
+}));
+export type WorkspaceSyncResolutionExportPrepareV1 = z.infer<typeof WorkspaceSyncResolutionExportPrepareV1Schema>;
+
 /** Release private source material after every reviewed destination has staged or failed. */
 export const WorkspaceSyncConflictCaptureReleaseV1Schema = lazyZodSchema(() => z.strictObject({
   actionReceiptId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),

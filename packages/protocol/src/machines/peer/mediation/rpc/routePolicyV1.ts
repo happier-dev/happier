@@ -23,7 +23,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '../../../../actions/projec
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../../../usage/usageSourcesActionIdsV1.js';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/services/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunPreflightActionIdV1, isMachineAgentInventoryReadActionIdV1, isIntentRunStartActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunPreflightActionIdV1, isMachineAgentInventoryReadActionIdV1, isIntentRunStartActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
 import { isScmActionIdV1, MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
@@ -1422,7 +1422,7 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   }
   if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) {
     return binding && (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT
-      ? isWorkspaceSyncConflictInspectActionIdV1(binding.actionId) : binding.actionId === 'workspace.sync.conflict.resolve')
+      ? isWorkspaceSyncConflictInspectActionIdV1(binding.actionId) : isWorkspaceSyncConflictResolveActionIdV1(binding.actionId))
       && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
       && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
       ? binding.actionId : null;

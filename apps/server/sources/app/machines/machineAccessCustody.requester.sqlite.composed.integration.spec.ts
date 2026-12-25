@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -90,6 +90,7 @@ import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncConflictInspectRpcResult
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1, ProjectAccountRelationshipGraphV1Schema,
     type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { callExactMachineRpc } from '../../../../cli/src/session/transport/rpc/machineRpc';
+import { readProjectAccountRows } from '../../../../cli/src/workspaces/projectAccountRows';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -436,14 +437,19 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         { foreignSource: true, previewOnly: true, accessChangedOn: 'source', scenario: 'refuses preview once the requester can no longer manage the shared SOURCE' },
         { foreignSource: true, previewOnly: true, accessChangedOn: 'target', scenario: 'refuses preview once the requester can no longer manage the shared TARGET, whatever the SOURCE owner may do there' },
         { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'shows a Sync conflict to the person who linked the folders when SOURCE and TARGET belong to two other people' },
+        { foreignSource: true, previewOnly: false, conflictInspect: true, encryptedRequester: true, scenario: 'shows a Sync conflict to an encrypted person who linked the folders of two other people' },
         { foreignSource: false, previewOnly: false, currentRequester: 'remove-files', scenario: 'retires a fresh Manage-grant copy with files using current requester custody after the Worker Session stops' },
         { foreignSource: false, previewOnly: false, currentRequester: 'keep-files', scenario: 'retires a fresh Manage-grant copy keeping files using current requester custody' },
-    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, currentRequester, separateTargetOwner, accessChangedOn }) => {
+    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, encryptedRequester, currentRequester, separateTargetOwner, accessChangedOn }) => {
         const targetHasOwnCustodian = conflictInspect || separateTargetOwner;
         const removesFiles = !previewOnly && !conflictInspect && currentRequester !== 'keep-files';
         await db.machine.deleteMany({ where: { id: { in: ['machine', 'target-parent'] } } });
         await db.account.deleteMany({ where: { id: { in: ['requester', 'member-a'] } } });
-        const requester = await db.account.create({ data: { id: 'member-a', publicKey: null, encryptionMode: 'plain' } });
+        const requesterSecret = encryptedRequester ? tweetnacl.randomBytes(32) : undefined;
+        const requesterEncryption = requesterSecret ? { type: 'legacy' as const, secret: requesterSecret } : null;
+        const requester = await db.account.create({ data: { id: 'member-a', ...(requesterSecret ? { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey),
+        } : { publicKey: null, encryptionMode: 'plain' }) } });
         const custodian = await db.account.create({ data: { id: 'requester', publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = targetHasOwnCustodian ? await db.account.create({ data: { encryptionMode: 'plain' } }) : custodian;
         const requesterToken = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
@@ -492,9 +498,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const targetSessionDirectories = new Set<string>();
         const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo: syncSocketIo,
             installedCredentials: { token: installedToken, encryption: null },
-            requesterCredentials: { token: creationToken, encryption: null },
+            requesterCredentials: { token: creationToken, encryption: requesterEncryption }, accountMode: encryptedRequester ? 'e2ee' : 'plain',
             sourceCustodianAccountId: foreignSource ? custodian.id : requester.id, targetCustodianAccountId: targetCustodian.id,
-            remoteTarget: true, workerCleanCopy: !conflictInspect, remoteSeed: true,
+            remoteTarget: true, workerCleanCopy: !conflictInspect, remoteSeed: true, resolutionTransfer: conflictInspect,
             withRetainedCopyRemoval: removesFiles,
             readTargetSessionDirectories: () => targetSessionDirectories,
             readHomeGet: async (url, config) => {
@@ -663,13 +669,25 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         // starts with an existing empty destination, which has no copy receipt.
         await filesystem.rmdir(setup.targetPath);
         const request = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(setup.request);
-        const prepared = await setup.prepareInvocation(request);
-        const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workspace.sync.relationship.create'),
-            headers: { authorization: `Bearer ${creationToken}` }, payload: { v: 1, machineId: source.id, envelope: prepared.envelope } });
-        expect(issued.statusCode, issued.body).toBe(200);
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
-        const admitted = await setup.prepareInvocation(request, { envelope: prepared.envelope, authorization });
-        const created = await setup.executeNativeRelationshipAction(admitted);
+        const requesterCredentials = { token: requesterToken, encryption: requesterEncryption };
+        const createLink = async () => {
+            const prepared = await setup.prepareInvocation(request);
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workspace.sync.relationship.create'),
+                headers: { authorization: `Bearer ${creationToken}` }, payload: { v: 1, machineId: source.id, envelope: prepared.envelope } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            return await setup.executeNativeRelationshipAction(await setup.prepareInvocation(request, { envelope: prepared.envelope, authorization }));
+        };
+        // An encrypted person's device seals the whole request itself, as the App does.
+        const linkTarget = { kind: 'machine' as const, machineId: source.id };
+        if (encryptedRequester) await setup.prepareActionIngress();
+        const created = encryptedRequester ? await dispatchOriginalAccountAction({ actionId: 'workspace.sync.relationship.create',
+            requestId: request.operationId, input: request.actionInput, target: linkTarget, credentials: requesterCredentials,
+            serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
+            invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
+                actionId: 'workspace.sync.relationship.create', requestId: request.operationId, accountId: requester.id,
+                serverId: setup.installed.homeServerIdentityId, target: linkTarget,
+                inputDigest: computeActionInputApprovalDigestV1('workspace.sync.relationship.create', request.actionInput) } } }) : await createLink();
         const bootstrapRequests = await Promise.all(forwarded.filter(packet =>
             packet.method === `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`).map(async packet => {
             const routing = packet.workspaceSyncSourceWriterTargetRouting ?? packet.workspaceSyncTargetRouting;
@@ -689,14 +707,16 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             sent: forwarded.map(packet => packet.method) })).toMatchObject({ ok: true, result: { created: true } });
         expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
         const graphRow = setup.rows.find(row => row.key.kind === 'relationship-graph');
-        if (!graphRow || graphRow.content.t !== 'plain') throw new Error('Missing committed requester relationship');
-        const graph = ProjectAccountRelationshipGraphV1Schema.parse(graphRow.content.v.value);
+        if (graphRow?.content?.t !== (encryptedRequester ? 'encrypted' : 'plain')) throw new Error('Missing committed requester relationship');
+        const graph = graphRow.content.t === 'plain' ? ProjectAccountRelationshipGraphV1Schema.parse(graphRow.content.v.value)
+            : await readProjectAccountRows({ credentials: requesterCredentials, serverId: setup.installed.homeServerIdentityId,
+                serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
         if (!graph.relationships[0]) throw new Error('Missing committed relationship');
         if (conflictInspect) {
             const inspectConflict = (preview?: Readonly<{ workspaceRefId: string; expected: WorkspaceSyncEntryExpectationV1 }>) =>
                 dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.inspect', requestId: randomUUID(),
                     input: { controllerMachineId: source.id, workspaceRefId: setup.sourceRef.id, path: 'payload.txt', ...(preview ? { preview } : {}) },
-                    target: { kind: 'machine', machineId: source.id }, credentials: { token: requesterToken, encryption: null },
+                    target: { kind: 'machine', machineId: source.id }, credentials: requesterCredentials,
                     serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
                     authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
             const readConflict = async (preview?: Parameters<typeof inspectConflict>[0]) => {
@@ -717,7 +737,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 preview: { workspaceRefId: setup.targetRef.id,
                     preview: expect.objectContaining({ status: 'text', text: 'different target version' }) },
             })]));
-            expect([...new Set(previewRowReaders)]).toEqual(['requester']);
+            // The other computer can't open an encrypted person's rows, so it uses what it keeps for their link.
+            expect([...new Set(previewRowReaders)]).toEqual(encryptedRequester ? [] : ['requester']);
             recordPreviewRows = false;
             expect(forwarded.slice(beforeInspect)).toEqual(expect.arrayContaining([
                 RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ,
@@ -725,11 +746,33 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 workspaceSyncSourceWriterTargetRouting: expect.objectContaining({ target: expect.objectContaining({ phase: 'inspect' }) }),
             }))));
             const beforeRawRead = forwarded.length;
-            await expect(callExactMachineRpc({ machineId: target.id, credentials: { token: requesterToken, encryption: null },
+            await expect(callExactMachineRpc({ machineId: target.id, credentials: requesterCredentials,
                 serverUrl: setup.installed.serverHttpBaseUrl, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE,
                 request: { relationshipId: graph.relationships[0].relationshipId, workspaceRefId: setup.targetRef.id, path: 'payload.txt' },
             })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN', failureCause: { phase: 'rpc.admission.machine' } });
             expect(forwarded).toHaveLength(beforeRawRead);
+            // The person settles the conflict they see, first with the SOURCE version and then with the TARGET one.
+            const settle = async (from: string, to: string) => {
+                const versions = (await readConflict()).versions;
+                const expectedAt = (workspaceRefId: string) => {
+                    const entry = versions.find(version => version.endpointWorkspaceRefIds.includes(workspaceRefId))?.entry;
+                    if (!entry) throw new Error('Missing version');
+                    return { workspaceRefId, expected: entry };
+                };
+                return await dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.resolve', requestId: randomUUID(),
+                    input: { controllerMachineId: source.id, hubWorkspaceRefId: setup.sourceRef.id, path: 'payload.txt', strategy: 'use_source',
+                        source: expectedAt(from), targets: [expectedAt(to)], relationshipIds: [graph.relationships[0]!.relationshipId] },
+                    target: { kind: 'machine', machineId: source.id }, credentials: requesterCredentials,
+                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
+                    authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
+            };
+            expect(await settle(setup.sourceRef.id, setup.targetRef.id)).toMatchObject({ ok: true,
+                result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }] } });
+            expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+            await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'the version to keep');
+            expect(await settle(setup.targetRef.id, setup.sourceRef.id)).toMatchObject({ ok: true,
+                result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'applied' }] } });
+            expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             // Without access to the TARGET the person still sees the SOURCE side, and that the other one is missing.
             await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
                 principal: { kind: 'account', accountId: requester.id } }));
@@ -753,7 +796,6 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const preview = { kind: 'preview', workspace: { serverId: setup.installed.homeServerIdentityId, refId: setup.sourceRef.id },
             machineId: source.id, targetMachineId: target.id, targetWorkspaceRefId: setup.targetRef.id,
             expectedRelationship: graph.relationships[0] };
-        const requesterCredentials = { token: requesterToken, encryption: null };
         const hostedCredentials = { token: hostedToken ?? requesterToken, encryption: null };
         const inspect = async (input: unknown, credentials = requesterCredentials) => await callExactMachineRpc({ machineId: source.id,
             credentials, serverUrl: setup.installed.serverHttpBaseUrl,

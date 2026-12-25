@@ -144,10 +144,11 @@ describe('workspace sync UI operations', () => {
         // A look at a copy or a conflict is Home-admitted; its receiving daemon is this suite's own Machine boundary.
         const relay = await createServedMachineActionRelay({
             homes: [{ serverId: actionServerId, serverUrl: 'https://workspace-sync-action.test', serverIdentityId: 'srv_workspace-sync', accountId: 'workspace-sync-account' }],
-            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect'],
+            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve'],
             execute: (actionId, input, { machineId }) => {
                 const answer = (method: string, payload: unknown) => machineRpcWithServerScope({ machineId,
                     serverUrl: 'https://workspace-sync-action.test', method, payload });
+                if (actionId === 'workspace.sync.conflict.resolve') return answer(actionId, input);
                 return actionId === 'workspace.sync.conflict.inspect' ? answerSignedConflictInspectForTests(input, answer)
                     : answer(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, input);
             },
@@ -443,6 +444,26 @@ describe('workspace sync UI operations', () => {
         expect(machineRpcWithServerScope.mock.calls.map(([input]) => input.method)).toEqual([
             RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE,
         ]);
+    });
+
+    it.each([
+        ['settles', { endpoints: [{ workspaceRefId: 'workspace-beta', status: 'applied' as const }] }],
+        ['carries the refusal of', null],
+    ] as const)('%s a conflict on a computer somebody shared as this person\'s signed request', async (_label, resolution) => {
+        const shared = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        getStorage().setState({ machines: { [shared.id]: shared }, machineListByServerId: { [actionServerId]: [shared] } });
+        if (resolution) machineRpcWithServerScope.mockResolvedValueOnce(resolution);
+        else machineRpcWithServerScope.mockRejectedValueOnce(Object.assign(new Error('conflict_changed'), { rpcErrorCode: 'conflict_changed' }));
+        const request = {
+            strategy: 'use_source' as const, controllerMachineId: 'machine-controller', hubWorkspaceRefId: 'workspace-alpha', path: 'README.md',
+            source: { workspaceRefId: 'workspace-alpha', expected: { kind: 'file' as const, digest: 'a'.repeat(40), executable: false, size: 12 } },
+            targets: [{ workspaceRefId: 'workspace-beta', expected: { kind: 'missing' as const } }], relationshipIds: ['relationship-1'],
+        };
+        const settled = resolveWorkspaceSyncConflict({ controllerMachineId: 'machine-controller', serverId: actionServerId, request });
+        if (resolution) await expect(settled).resolves.toEqual(resolution);
+        else expect(readWorkspaceSyncErrorCode(await settled.catch((error: unknown) => error))).toBe('conflict_changed');
+        expect(machineRpcWithServerScope.mock.calls.map(([call]) => [call.method, call.payload])).toEqual([['workspace.sync.conflict.resolve', request]]);
     });
 
     it('inspects the complete endpoint set before previewing only a selected version', async () => {

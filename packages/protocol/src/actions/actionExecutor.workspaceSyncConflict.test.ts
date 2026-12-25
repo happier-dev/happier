@@ -120,7 +120,7 @@ describe('workspace.sync.conflict.resolve Action authority', () => {
   it('routes on machine placement via controllerMachineId without stripping requesterCredentials on foreign controllers', () => {
     const spec = getActionSpec('workspace.sync.conflict.resolve');
     expect(spec.executionPlacement).toBe('machine');
-    expect(spec.originalExecution).toEqual({ accountRoot: 'allowed' });
+    expect(spec.originalExecution).toEqual({ accountRoot: 'allowed', machineAdmission: 'requester_manage' });
     expect(spec.originalExecution?.requesterCredentials).toBeUndefined();
     expect(spec.machineRuntimeDemandForInput?.(input, { serverId: 'server-1' })).toEqual({
       target: { kind: 'machine', machineId: 'machine-a' },

@@ -131,6 +131,98 @@ it.each([
   });
 });
 
+it.each(['taken in', 'outside the content rules', 'one-way from here'] as const)(
+  'settles a conflict of a link another person made to this computer only as the link allows (%s)', async situation => {
+  await withTempDir('workspace-sync-shared-settlement-', async fixture => {
+    const [targetRoot, chosenRoot] = [join(fixture, 'target'), join(fixture, 'chosen')];
+    const path = situation === 'outside the content rules' ? 'private/notes.txt' : 'notes.txt';
+    for (const [root, text] of [[targetRoot, 'reviewed'], [chosenRoot, 'chosen']] as const) {
+      await mkdir(join(root, 'private'), { recursive: true });
+      await writeFile(join(root, path), text);
+    }
+    const operationId = 'shared-link';
+    const relationshipId = deriveWorkspaceSyncRelationshipId(operationId);
+    const source = { machineId: 'source', installationId: 'source-installation' };
+    const target = { machineId: 'target', installationId: 'target-installation' };
+    const sourceRoot = join(fixture, 'source');
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };
+    const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+    const oneWayFromHere = situation === 'one-way from here';
+    const link = { v: 1 as const, relationshipId, controllerMachineId: source.machineId,
+      alphaWorkspaceRefId: 'here', betaWorkspaceRefId: 'there',
+      mode: oneWayFromHere ? 'keep_synced' as const : 'keep_both_in_sync' as const, contentPolicy,
+      enabled: true, createdAtMs: 1, updatedAtMs: 1 };
+    const admission = { actorAccountId: 'guest', role: 'manage' as const, encryptionMode: 'plain' as const };
+    // The Home-verified admission enters at the RPC boundary; neither owner's Account holds the guest's link.
+    const contextFor = (actionId: string, requestId: string, phase: 'prepare' | 'release' | 'resolve', linkId: string): RpcHandlerContext => ({
+      signal: new AbortController().signal, callerAuthority: 'present_user',
+      machineAdmission: { ...admission, ...target, custodianAccountId: 'target-owner' }, verifyMachineAdmissionCurrent: async () => true,
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-proof', binding: {
+        accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home', ...source,
+        custodianAccountId: 'source-owner', actionId, requestId, requestEnvelopeDigest: 'A'.repeat(43),
+        target: { kind: 'machine', machineId: source.machineId }, accountEncryptionMode: 'plain',
+      } }),
+      workspaceSyncSourceWriterTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1, sourceWriter: source, source: {
+        v: 1, phase: 'prepare', operationId: requestId, accountServerId: 'home', sourceMachineId: source.machineId, sourceRootPath: sourceRoot,
+        sourceContext: { machineAdmission: { ...admission, ...source, custodianAccountId: 'source-owner' },
+          callerAuthority: 'present_user', workspaceWrites: 'allow' },
+      }, target: { v: 1, phase, operationId: linkId, accountServerId: 'home', targetMachineId: target.machineId, targetRootPath: targetRoot } }),
+    });
+    const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: target.machineId,
+      localAccountId: 'target-owner', readScmRegistry: async () => createScmBackendRegistry([]),
+      getProjectSnapshot: () => createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [], relationships: [{ ...link, enabled: false }],
+        rows: [], organizations: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'target-owner' }),
+      callMachineRpc: async () => { throw new Error('Unexpected Machine RPC'); },
+      resolutionMaterialDirectory: join(fixture, 'resolution'), assertConflictResolutionAuthorized: async () => undefined,
+      // The other computer and the carrier are the boundary: it sends the version the person chose.
+      requestResolutionExport: async request => {
+        const exported = await createWorkspaceSyncEntryExport({ operationId: request.operationId,
+          expectation: request.sourceExpected, materialPath: join(chosenRoot, request.path) });
+        return { requestPayload: async ({ transferId, destinationPath }) => {
+          await writeTransferPayloadSourceToFile({ destinationPath, source: transferId === request.operationId ? exported.payloadSource
+            : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: {} }) });
+        }, release: async () => await exported.payloadSource.dispose?.() };
+      },
+      bootstrap: { materializationDirectory: join(fixture, 'materialization'),
+        rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }) } });
+    const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, createdAt: 1, installationId: target.installationId, publicKey: 'fixture', privateKey: 'fixture' });
+    const file = (text: string) => ({ kind: 'file' as const, digest: createHash('sha1').update(text).digest('hex'), executable: false, size: text.length });
+    const actionInput = { controllerMachineId: source.machineId, hubWorkspaceRefId: 'there', path,
+      source: { workspaceRefId: 'there', expected: file('chosen') }, targets: [{ workspaceRefId: 'here', expected: file('reviewed') }],
+      relationshipIds: [relationshipId], strategy: 'use_source' as const };
+    const effect = { actionReceiptId: 'settlement', actionInput, alternativeIndex: null, relationshipId,
+      operationId: deriveWorkspaceSyncConflictOperationId({ actionReceiptId: 'settlement', kind: 'selected', workspaceRefId: 'here', path }),
+      targetMachineId: target.machineId, targetWorkspaceRefId: 'here', path };
+    const stage = { ...effect, sourceRelationshipId: relationshipId, sourceMachineId: source.machineId, sourceWorkspaceRefId: 'there',
+      sourceExpected: file('chosen'), targetExpected: file('reviewed') };
+    const context = contextFor('workspace.sync.conflict.resolve', 'settlement', 'resolve', relationshipId);
+    try {
+      const prepared = authority.prepareBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, owner: { kind: 'relationship', relationshipId },
+        targetWorkspaceRefId: 'here', endpointRole: 'alpha', policyDigest: contentPolicy.policyDigest,
+        createIfMissing: true, transientRelationship: link, targetBootstrap: 'use_existing',
+      }, undefined, contextFor('workspace.sync.relationship.create', operationId, 'prepare', operationId));
+      if (oneWayFromHere) await expect(prepared).rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+      else {
+        await expect(prepared).resolves.toMatchObject({ state: 'ready' });
+        await authority.releaseBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, targetWorkspaceRefId: 'here',
+          reason: 'relationship_committed' }, undefined, contextFor('workspace.sync.relationship.create', operationId, 'release', operationId));
+      }
+      if (situation === 'taken in') {
+        await authority.stageConflictResolutionHere(stage, undefined, context);
+        await authority.applyStagedConflictResolutionHere(effect, undefined, context);
+      } else {
+        await expect(authority.stageConflictResolutionHere(stage, undefined, context)).rejects.toMatchObject({ code: 'forbidden' });
+        await expect(authority.applyStagedConflictResolutionHere(effect, undefined, context)).rejects.toMatchObject({ code: 'forbidden' });
+      }
+      expect(await readFile(join(targetRoot, path), 'utf8')).toBe(situation === 'taken in' ? 'chosen' : 'reviewed');
+    } finally {
+      await authority.releaseAllRetainedBootstraps();
+      identity.mockRestore();
+    }
+  });
+});
+
 it.each([false, true])('retains signed native target admission at the carrier while the guest owns its filesystem and release (stopped on target: %s)', async stoppedOnTarget => {
   await withTempDir('native-target-dispatch-', async fixture => {
     const root = join(fixture, 'guest'); await mkdir(root);

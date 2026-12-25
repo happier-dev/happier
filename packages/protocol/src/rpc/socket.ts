@@ -44,8 +44,8 @@ import {
 } from '../sessions/permissions/v1.js';
 import { SocketRpcSessionBrowserAuthorizationContextSchema, type SocketRpcSessionBrowserAuthorizationContext } from '../sessions/access/sessionBrowserAccessV1.js';
 export { SocketRpcSessionBrowserAuthorizationContextSchema, isSocketRpcSessionBrowserAuthorizationContext, type SocketRpcSessionBrowserAuthorizationContext } from '../sessions/access/sessionBrowserAccessV1.js';
-import { isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { isProjectWorkerCopyInspectActionIdV1, readWorkspaceSyncCopyRetirementReceiptV1 } from '../actions/specs/projectWorkersActionIdsV1.js';
+import { isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1, readWorkspaceSyncCopyRetirementReceiptV1 } from '../actions/specs/projectWorkersActionIdsV1.js';
 import type { SessionFollowSourceKeyPrepareAuthorizationV1 } from '../sessions/follow/sessionFollowSourceKeyPreparationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -313,6 +313,7 @@ function workspaceSyncTargetMethodsV1() {
     inspect: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT,
     dependencies: RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES,
     remove: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE,
+    resolve: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE,
   } satisfies Readonly<Record<WorkspaceSyncTargetRoutingV1['phase'], string>>;
 }
 
@@ -325,13 +326,21 @@ export function isWorkspaceSyncTargetReadMethodV1(method: string): boolean {
     || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ;
 }
 
+/** What settling one reviewed conflict asks of the other computer, besides taking the chosen version in. */
+function isWorkspaceSyncConflictResolveMethodV1(method: string): boolean {
+  return method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY
+    || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD
+    || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE;
+}
+
 /** Installed writers can inspect the exact retained Sync endpoint as well as a Worker copy. */
 export function isWorkspaceSyncSourceWriterTargetMethodV1(
   phase: WorkspaceSyncTargetRoutingV1['phase'], method: string, machineId?: string,
 ): boolean {
   const prefix = machineId === undefined ? '' : `${machineId}:`;
   return method === `${prefix}${readWorkspaceSyncTargetMethodV1(phase)}`
-    || phase === 'inspect' && method.startsWith(prefix) && isWorkspaceSyncTargetReadMethodV1(method.slice(prefix.length));
+    || phase === 'inspect' && method.startsWith(prefix) && isWorkspaceSyncTargetReadMethodV1(method.slice(prefix.length))
+    || phase === 'resolve' && method.startsWith(prefix) && isWorkspaceSyncConflictResolveMethodV1(method.slice(prefix.length));
 }
 
 export function isWorkspaceSyncTargetMethodV1(method: string): boolean {
@@ -355,8 +364,8 @@ export function isSignedWorkspaceSyncHandoffReleaseV1(
 /**
  * A cleanup phase that carries its person's own signed request: Home and the target computer then admit that person,
  * as they did when the link was made. A handoff or a link's creation releases, a look at the copy or at a conflict inspects, and a retirement
- * inspects, reads dependencies and removes. The source owner's own link requests keep the installed writer's transport,
- * which already names the same person.
+ * inspects, reads dependencies and removes. Settling a conflict looks again and then writes, and has no other transport.
+ * The source owner's own link requests keep the installed writer's transport, which already names the same person.
  */
 export function isSignedWorkspaceSyncRequesterPhaseV1(
   routing: Pick<WorkspaceSyncTargetRoutingV1, 'phase'> | Readonly<{ target: Pick<WorkspaceSyncTargetRoutingV1, 'phase'> }> | null | undefined,
@@ -367,7 +376,12 @@ export function isSignedWorkspaceSyncRequesterPhaseV1(
   if (!routing || !binding || binding.accountId === binding.custodianAccountId) return false;
   const phase = 'target' in routing ? routing.target.phase : routing.phase;
   if (phase === 'release') return isWorkspaceSyncRelationshipWriteActionId(binding.actionId);
-  return phase === 'inspect' && (isProjectWorkerCopyInspectActionIdV1(binding.actionId) || isWorkspaceSyncConflictInspectActionIdV1(binding.actionId))
+  if (phase === 'resolve') {
+    return isWorkspaceSyncConflictResolveActionIdV1(binding.actionId)
+      || !isProjectWorkerCopyRetireActionIdV1(binding.actionId) && readWorkspaceSyncCopyRetirementReceiptV1(binding) !== null;
+  }
+  return phase === 'inspect' && (isProjectWorkerCopyInspectActionIdV1(binding.actionId)
+      || isWorkspaceSyncConflictInspectActionIdV1(binding.actionId) || isWorkspaceSyncConflictResolveActionIdV1(binding.actionId))
     || (phase === 'inspect' || phase === 'dependencies' || phase === 'remove') && readWorkspaceSyncCopyRetirementReceiptV1(binding) !== null;
 }
 
@@ -410,7 +424,7 @@ export const WorkspaceSyncSourceWriterTargetRoutingV1Schema: z.ZodMiniObject<{
 })));
 export type WorkspaceSyncSourceWriterTargetRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema>>;
 
-/** Installed P2 may request only the seed of its already admitted Target prepare. */
+/** Installed P2 may request only the bytes of its already admitted Target prepare or conflict settlement. */
 export const WorkspaceSyncSeedRoutingV1Schema: z.ZodMiniObject<{
     v: z.ZodMiniLiteral<1>;
     sourceWriterTarget: typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema;
@@ -424,9 +438,9 @@ export const WorkspaceSyncSeedRoutingV1Schema: z.ZodMiniObject<{
 }).check(z.superRefine((routing, ctx) => {
   const sourceContext = routing.sourceWriterTarget.source.sourceContext;
   const { targetContext, ...phase } = routing.target;
-  if (routing.target.phase !== 'prepare' || routing.sourceWriterTarget.target.phase !== 'prepare'
+  if (routing.target.phase !== 'prepare' && routing.target.phase !== 'resolve'
     || createCanonicalJsonSigningInput(phase) !== createCanonicalJsonSigningInput(routing.sourceWriterTarget.target)) {
-    ctx.addIssue({ code: 'custom', path: ['target'], message: 'Seed must retain the exact Target prepare snapshot' });
+    ctx.addIssue({ code: 'custom', path: ['target'], message: 'Seed must retain the exact Target phase snapshot' });
   }
   if (targetContext.machineAdmission.machineId !== routing.target.targetMachineId
     || targetContext.machineAdmission.actorAccountId !== sourceContext.machineAdmission.actorAccountId

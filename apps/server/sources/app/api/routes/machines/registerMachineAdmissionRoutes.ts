@@ -147,8 +147,8 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             }
             return reply.send({ v: 1, ok: true });
         }
-        if (workspaceSyncTargetRouting && isWorkspaceSyncSourceWriterCleanupPhaseV1(workspaceSyncTargetRouting.phase)
-            && workspaceSyncTargetRouting.phase !== 'release') {
+        if (workspaceSyncTargetRouting && (isWorkspaceSyncSourceWriterCleanupPhaseV1(workspaceSyncTargetRouting.phase)
+            && workspaceSyncTargetRouting.phase !== 'release' || workspaceSyncTargetRouting.phase === 'resolve')) {
             return reply.code(403).send({ error: 'access_denied' });
         }
         if (workspaceSyncSeedRouting) {

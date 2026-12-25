@@ -3,7 +3,7 @@ import { ComposerContentHandleV1Schema, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 } 
 import { FoundSkillDownloadRequestV1Schema, type FoundSkillDownloadRequestV1 } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 import type { RegistryDownloadRequestV1 } from '@happier-dev/protocol/registries';
 import { DaemonPluginUiArtifactBytesReadRequestSchema, type DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { WorkspaceSyncSeedExportPrepareV1Schema, WorkspaceSyncTargetConflictStageV1Schema, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncResolutionExportPrepareV1Schema, WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ComposerContentHandleV1, TransferEndpointCandidate, WorkspaceSyncTargetConflictStageV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { HandoffFiniteExportPrepareV1Schema, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
@@ -67,9 +67,7 @@ const DirectTransferExportPrepareRequestSchema = z.union([
     }),
     asHostProtocolZod(WorkspaceSyncSeedExportPrepareV1Schema),
     asHostProtocolZod(HandoffFiniteExportPrepareV1Schema),
-    asHostProtocolZod(extend(WorkspaceSyncTargetConflictStageV1Schema, {
-        t: z.literal('workspace_sync_resolution_v1'),
-    })),
+    asHostProtocolZod(WorkspaceSyncResolutionExportPrepareV1Schema),
     z.strictObject({
         t: z.literal('composer_media_stage_inspect_v1'),
         handle: asHostProtocolZod(ComposerContentHandleV1Schema),
@@ -127,7 +125,8 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
             const failure = await params.effectAdmission?.rpc(context);
             if (failure) return { success: false, ...failure, code: failure.errorCode } satisfies DirectTransferExportPrepareResponse;
         }
-        if (context?.workspaceSyncSeedRouting && request.t !== 'workspace_sync_seed_v1') {
+        const routedPhase = context?.workspaceSyncSeedRouting?.target.phase;
+        if (routedPhase && request.t !== (routedPhase === 'resolve' ? 'workspace_sync_resolution_v1' : 'workspace_sync_seed_v1')) {
             return { success: false, error: 'Invalid workspace seed export purpose' } satisfies DirectTransferExportPrepareResponse;
         }
         if (params.admissionDrain?.isQuiescing()) {

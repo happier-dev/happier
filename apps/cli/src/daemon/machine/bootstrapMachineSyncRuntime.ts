@@ -955,7 +955,7 @@ export async function bootstrapMachineSyncRuntime(
           if (input.t === 'workspace_sync_resolution_v1') {
             if (!params.prepareWorkspaceSyncResolutionExport) throw new Error('Reviewed workspace conflict export is unavailable');
             const { t: _transferKind, ...request } = input;
-            const prepared = await params.prepareWorkspaceSyncResolutionExport(request);
+            const prepared = await params.prepareWorkspaceSyncResolutionExport(request, context);
             const published = await directPeerServerLifecycle.publishTransferWhenReady({
               transferId: input.operationId,
               payloadSource: prepared.payloadSource,

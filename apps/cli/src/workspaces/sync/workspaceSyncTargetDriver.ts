@@ -30,7 +30,7 @@ import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership'
 import type { RetainedWorkspaceSyncPrivateExecution } from './workspaceSyncHandoffAdapter';
 import type { WorkspaceSyncExecutionRegistry } from './workspaceSyncExecutionRegistry';
 import type {
-  WorkspaceSyncLocalManagedTarget, WorkspaceSyncLocalResolutionEndpoint, WorkspaceSyncTargetAuthority,
+  WorkspaceSyncLocalManagedTarget, WorkspaceSyncLocalResolutionEndpoint, WorkspaceSyncResolutionIngress, WorkspaceSyncTargetAuthority,
   WorkspaceSyncTargetBootstrapPrepareRequest, WorkspaceSyncTargetFileReadRequest,
 } from './workspaceSyncTargetAuthority';
 
@@ -76,10 +76,10 @@ export interface WorkspaceSyncTargetDriver {
   observeCommittedTarget(input: Readonly<{
     relationship: WorkspaceSyncRelationshipV1; target: WorkspaceRefV1; snapshot?: ActiveProjectAccountRowsSnapshot | null;
   }>): Promise<'present' | 'absent'>;
-  stageConflictResolution(request: WorkspaceSyncTargetConflictStageV1 & Readonly<{ signal?: AbortSignal }>, localOnly?: boolean): Promise<void>;
-  applyStagedConflictResolution(request: WorkspaceSyncTargetConflictApplyV1 & Readonly<{ signal?: AbortSignal }>, localOnly?: boolean): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
-  discardStagedConflictResolution(request: WorkspaceSyncTargetConflictApplyV1 & Readonly<{ signal?: AbortSignal }>, localOnly?: boolean): Promise<void>;
-  releaseConflictResolutionCapture(request: WorkspaceSyncConflictCaptureReleaseV1, localOnly?: boolean): Promise<void>;
+  stageConflictResolution(request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress, localOnly?: boolean): Promise<void>;
+  applyStagedConflictResolution(request: WorkspaceSyncTargetConflictApplyV1 & WorkspaceSyncResolutionIngress, localOnly?: boolean): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
+  discardStagedConflictResolution(request: WorkspaceSyncTargetConflictApplyV1 & WorkspaceSyncResolutionIngress, localOnly?: boolean): Promise<void>;
+  releaseConflictResolutionCapture(request: WorkspaceSyncConflictCaptureReleaseV1 & Pick<WorkspaceSyncResolutionIngress, 'context'>, localOnly?: boolean): Promise<void>;
   recoverConflictResolution(request: WorkspaceSyncTargetConflictRecoverV1 & Readonly<{ signal?: AbortSignal }>, localOnly?: boolean): Promise<WorkspaceSyncTargetConflictRecoverResultV1>;
   readFile(request: WorkspaceSyncTargetFileReadRequest, context?: RpcHandlerContext, localOnly?: boolean): Promise<ReadWorkspaceSyncFileResultV1>;
   observeEntry(request: DriverConflictObserveInput, context?: RpcHandlerContext, localOnly?: boolean): Promise<WorkspaceSyncEntryExpectationV1>;
@@ -158,14 +158,14 @@ export function createInstalledHostDriver(deps: TargetDriverSharedDeps): Workspa
       const result = await targetAuthority.previewCommittedCopyAtTarget(buildPreviewRequest(serverId, relationship, target), undefined, snapshot ?? undefined);
       return result.ok ? 'present' : 'absent';
     },
-    stageConflictResolution: ({ signal, ...wire }, localOnly) =>
-      localOnly ? targetAuthority.stageConflictResolutionHere(wire, signal) : targetAuthority.stageConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}) }),
-    applyStagedConflictResolution: ({ signal, ...wire }, localOnly) =>
-      localOnly ? targetAuthority.applyStagedConflictResolutionHere(wire, signal) : targetAuthority.applyStagedConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}) }),
-    discardStagedConflictResolution: ({ signal, ...wire }, localOnly) =>
-      localOnly ? targetAuthority.discardStagedConflictResolutionHere(wire, signal) : targetAuthority.discardStagedConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}) }),
-    releaseConflictResolutionCapture: (request, localOnly) =>
-      localOnly ? targetAuthority.releaseConflictResolutionCaptureHere(request) : targetAuthority.releaseConflictResolutionCaptureAtSource(request),
+    stageConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      localOnly ? targetAuthority.stageConflictResolutionHere(wire, signal, context) : targetAuthority.stageConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }),
+    applyStagedConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      localOnly ? targetAuthority.applyStagedConflictResolutionHere(wire, signal, context) : targetAuthority.applyStagedConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }),
+    discardStagedConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      localOnly ? targetAuthority.discardStagedConflictResolutionHere(wire, signal) : targetAuthority.discardStagedConflictResolutionAtTarget({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }),
+    releaseConflictResolutionCapture: ({ context, ...wire }, localOnly) => localOnly ? targetAuthority.releaseConflictResolutionCaptureHere(wire)
+      : targetAuthority.releaseConflictResolutionCaptureAtSource({ ...wire, ...(context ? { context } : {}) }),
     recoverConflictResolution: ({ signal, ...wire }, localOnly) => {
       if (localOnly) return targetAuthority.recoverConflictResolutionHere(wire, signal);
       logger.debug('[Workspace Sync] Recovery dispatch', { workspaceSyncRecoverySender: 'target_authority' });
@@ -362,16 +362,20 @@ export function createManagedContainerDriver(
       retained.execution.callTargetPhase
         ? previewViaPhase(serverId, retained, relationship, target)
         : base.observeCommittedTarget({ relationship, target, snapshot: snapshot ?? retained.execution.getSnapshot?.() }),
-    stageConflictResolution: ({ signal, ...wire }, localOnly) =>
-      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.stageConflictResolutionHere(wire, signal), () => base.stageConflictResolution({ ...wire, ...(signal ? { signal } : {}) }, localOnly)),
-    applyStagedConflictResolution: ({ signal, ...wire }, localOnly) =>
-      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.applyStagedConflictResolutionHere(wire, signal), () => base.applyStagedConflictResolution({ ...wire, ...(signal ? { signal } : {}) }, localOnly)),
-    discardStagedConflictResolution: ({ signal, ...wire }, localOnly) =>
-      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.discardStagedConflictResolutionHere(wire, signal), () => base.discardStagedConflictResolution({ ...wire, ...(signal ? { signal } : {}) }, localOnly)),
+    stageConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.stageConflictResolutionHere(wire, signal),
+        () => base.stageConflictResolution({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }, localOnly), context),
+    applyStagedConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.applyStagedConflictResolutionHere(wire, signal),
+        () => base.applyStagedConflictResolution({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }, localOnly), context),
+    discardStagedConflictResolution: ({ signal, context, ...wire }, localOnly) =>
+      withManaged(wire.relationshipId, wire.targetWorkspaceRefId, n => n.discardStagedConflictResolutionHere(wire, signal),
+        () => base.discardStagedConflictResolution({ ...wire, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }, localOnly), context),
     async releaseConflictResolutionCapture(request, localOnly) {
       for (const id of request.actionInput.relationshipIds) {
         const native = await openManagedNative(id, request.sourceWorkspaceRefId);
-        if (native) return native.releaseConflictResolutionCaptureHere(request);
+        const { context: _context, ...wire } = request;
+        if (native) return native.releaseConflictResolutionCaptureHere(wire);
       }
       return base.releaseConflictResolutionCapture(request, localOnly);
     },

@@ -106,6 +106,7 @@ export interface ManagedWorkspaceSync {
     request: WorkspaceSyncConflictResolutionV1,
     signal: AbortSignal | undefined,
     actionReceiptId: string,
+    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncConflictResolutionResultV1>;
   readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal): Promise<ReadWorkspaceSyncFileResultV1>;
   withAuthorizedSourceSeedExport<T>(

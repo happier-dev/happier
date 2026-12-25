@@ -1538,7 +1538,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             const rawTargetRouting = (data as { workspaceSyncTargetRouting?: unknown } | undefined)?.workspaceSyncTargetRouting;
             const parsedTargetRouting = rawTargetRouting === undefined ? null : WorkspaceSyncTargetRoutingV1Schema.safeParse(rawTargetRouting);
-            if (rawTargetRouting !== undefined && (!parsedTargetRouting?.success || isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedTargetRouting.data.phase) && parsedTargetRouting.data.phase !== 'release' || workspaceSyncSourceRouting
+            if (rawTargetRouting !== undefined && (!parsedTargetRouting?.success || isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedTargetRouting.data.phase) && parsedTargetRouting.data.phase !== 'release' || parsedTargetRouting.data.phase === 'resolve' || workspaceSyncSourceRouting
                 || !readMachineIdPrefix(method) || method.slice(method.indexOf(':') + 1) !== readWorkspaceSyncTargetMethodV1(parsedTargetRouting.data.phase)
                 || transferRouting || viewer)) {
                 callback?.(buildForbiddenRpcResponse());

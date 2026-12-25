@@ -924,13 +924,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (request.sourceMachineId !== input.localMachineId && !openCarrier) {
         throw compositionError('machine_carrier_unavailable', 'Reviewed workspace conflict source Machine carrier is unavailable');
       }
-      const { signal: exportSignal, ...wireRequest } = request;
-      const preparedRaw = await factories.callMachineRpc({
-        credentials, machineId: request.sourceMachineId,
-        method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
-        request: { t: 'workspace_sync_resolution_v1', ...wireRequest }, timeoutMs: null,
-        ...(exportSignal ? { signal: exportSignal } : {}),
-      });
+      const { signal: exportSignal, context, ...wireRequest } = request;
+      const exportRequest = { t: 'workspace_sync_resolution_v1' as const, ...wireRequest };
+      // This computer has no sign-in of the person who linked it, so it asks with the request they signed, as for the link's first copy.
+      const { result: preparedRaw, tunnel: issuedTunnel } = context
+        ? input.callWorkspaceSeedExport
+          ? await prepareSignedWorkspaceSyncSeed({ sourceMachineId: request.sourceMachineId, request: exportRequest, context,
+              callExport: input.callWorkspaceSeedExport, openTunnel: input.openMachineCarrierTunnel,
+              ...(exportSignal ? { signal: exportSignal } : {}) })
+          : await Promise.reject(compositionError('workspace_sync_update_required', 'The installed SOURCE seed transport is unavailable'))
+        : { result: await factories.callMachineRpc({
+            credentials, machineId: request.sourceMachineId,
+            method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
+            request: exportRequest, timeoutMs: null,
+            ...(exportSignal ? { signal: exportSignal } : {}),
+          }), tunnel: undefined };
       if (!preparedRaw || typeof preparedRaw !== 'object' || (preparedRaw as { success?: unknown }).success !== true) {
         const code = preparedRaw && typeof preparedRaw === 'object' && 'code' in preparedRaw ? (preparedRaw as { code?: unknown }).code : null;
         throw compositionError(code === 'conflict_changed' || code === 'approval_stale' || code === 'approval_required'
@@ -943,10 +951,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return {
         requestPayload: async payload => fetchDirectTransferPayloadViaCarrier({
           prepared, ...payload, localMachineId: input.localMachineId, sourceMachineId: request.sourceMachineId,
-          ...(openCarrier ? { openCarrier } : {}), ...(exportSignal ? { signal: exportSignal } : {}),
+          ...(issuedTunnel ? { issuedTunnel } : openCarrier ? { openCarrier } : {}), ...(exportSignal ? { signal: exportSignal } : {}),
           fetchPayloadFile: async req => { await input.requestDirectTransferPayloadFile!(req); },
         }),
         release: async () => {
+          if (issuedTunnel) return await issuedTunnel.close();
           await factories.callMachineRpc({
             credentials, machineId: request.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
@@ -3878,9 +3887,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           listConflicts: async (request, signal) => { requireOwned(request.relationshipId); return controller.listConflicts(request, signal); },
           listRelationships: (request, signal) => controller.listRelationships(request, signal, ids, definitions),
           inspectConflict: (request, signal, _admittedIds, requestContext) => controller.inspectConflict(request, signal, ids, requestContext),
-          resolveConflict: async (request, signal, receipt) => {
+          resolveConflict: async (request, signal, receipt, requestContext) => {
             request.relationshipIds.forEach(requireOwned);
-            return controller.resolveConflict(request, signal, receipt);
+            return controller.resolveConflict(request, signal, receipt, requestContext);
           },
           readFile: async (request, signal) => { requireOwned(request.relationshipId); return controller.readFile(request, signal); },
         },
@@ -3947,10 +3956,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         signal,
       ),
     },
-    stageConflictResolutionAtTarget: (request, signal) =>
-      driverForRelationship(request.relationshipId, request.targetMachineId).stageConflictResolution({ ...request, ...(signal ? { signal } : {}) }, true),
-    applyStagedConflictResolutionAtTarget: (request, signal) =>
-      driverForRelationship(request.relationshipId, request.targetMachineId).applyStagedConflictResolution({ ...request, ...(signal ? { signal } : {}) }, true),
+    stageConflictResolutionAtTarget: (request, signal, context) =>
+      driverForRelationship(request.relationshipId, request.targetMachineId).stageConflictResolution(
+        { ...request, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }, true),
+    applyStagedConflictResolutionAtTarget: (request, signal, context) =>
+      driverForRelationship(request.relationshipId, request.targetMachineId).applyStagedConflictResolution(
+        { ...request, ...(signal ? { signal } : {}), ...(context ? { context } : {}) }, true),
     discardStagedConflictResolutionAtTarget: (request, signal) =>
       driverForRelationship(request.relationshipId, request.targetMachineId).discardStagedConflictResolution({ ...request, ...(signal ? { signal } : {}) }, true),
     releaseConflictResolutionCaptureHere: request =>
@@ -4035,9 +4046,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     },
     releaseBootstrapAtTarget: targetAuthority.releaseBootstrapHere,
     prepareSourceSeedExport: targetAuthority.prepareSourceSeedExport,
-    prepareConflictResolutionExport: async request => {
+    prepareConflictResolutionExport: async (request, context) => {
       const native = await managedNative(request.sourceRelationshipId, request.sourceWorkspaceRefId);
-      if (!native) return targetAuthority.prepareConflictResolutionExport(request);
+      if (!native) return targetAuthority.prepareConflictResolutionExport(request, context);
       const exported = await native.prepareSourceConflictResolutionExport(request);
       const blobs = new Map(exported.blobs.map(blob => [blob.transferId, blob]));
       const bufferSource = createBufferTransferPayloadSource(Buffer.from(exported.payload));
