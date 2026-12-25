@@ -1231,6 +1231,45 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'target_unavailable', blockId: 'review' } });
   });
 
+  it.each([
+    ['the Fix step itself', 'review.apply', undefined, undefined, undefined, 'default'],
+    ['a Fix step that declares read-only', 'review.apply', undefined, undefined, 'read-only', 'read-only'],
+    ['a review that fixes', 'review.start', { kind: 'literal', value: 'fix' }, undefined, undefined, 'default'],
+    ['a review that only reports', 'review.start', { kind: 'literal', value: 'report' }, undefined, undefined, 'read-only'],
+    ['a review without the choice', 'review.start', undefined, undefined, undefined, 'read-only'],
+    ['fix chosen in an input', 'review.start', { kind: 'input', name: 'then' }, 'fix', undefined, 'default'],
+    ['report chosen in an input', 'review.start', { kind: 'input', name: 'then' }, 'report', undefined, 'read-only'],
+    ['report as the input default', 'review.start', { kind: 'input', name: 'then' }, undefined, undefined, 'read-only'],
+    ['a choice an earlier step makes', 'review.start', { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+      undefined, undefined, 'default'],
+  ] as const)('gives the Run the permission of %s, beside a read-only reviewer', async (_name, actionId, then, chosen, declared, expected) => {
+    const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      inputs: [{ name: 'then', valueType: 'string', required: false, default: 'report' }],
+      blocks: [
+        { ...definition.blocks[0]!, execution: { agentTarget, permissionMode: 'read-only' } },
+        { kind: 'action', id: 'review', actionId, ...(declared ? { execution: { permissionMode: declared } } : {}), input: actionId === 'review.apply'
+          ? { reviewId: { kind: 'literal', value: 'review' }, sessionId: { kind: 'literal', value: 'origin' } }
+          : { instructions: { kind: 'literal', value: 'Review once' }, reviewers: { kind: 'literal', value: [
+            { kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }, { kind: 'engine', engineId: 'agent:happier.agent.claude/claude' },
+          ] }, ...(then ? { then } : {}) } },
+      ] });
+    const parent = { version: 1, defaults: {}, blocks: [{ kind: 'workflow', id: 'nested', workflowRef: 'builtin:child',
+      input: chosen ? { then: { kind: 'literal', value: chosen } } : {} }] };
+    for (const source of ['direct', 'nested'] as const) {
+      const result = await materialize({
+        definition: source === 'direct' ? child : parent,
+        context: { ...context, inputs: source === 'direct' && chosen ? { then: chosen } : {} },
+        effects: { resolveTargetAvailability: available, resolveSessionTarget: resolveOriginSessionTarget,
+          readWorkflowDefinition: async () => ({ definition: child, sourceKey: 'builtin:child' }),
+          readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) },
+      });
+      expect(result, result.ok ? undefined : JSON.stringify(result.error)).toMatchObject({ ok: true, snapshot: {
+        authorization: { admittedPermissionCeiling: expected },
+        materializedLeaves: expect.arrayContaining([expect.objectContaining({ blockId: 'work',
+          selection: expect.objectContaining({ permissionMode: 'read-only' }) })]) } });
+    }
+  });
+
   it('refuses an Agent-started Wait-only run without inventing an admission leaf', async () => {
     const result = await materialize({ definition: { version: 1, blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Choose', references: [], attachments: [] } }] },
       admission: { kind: 'agent', admitLeaf: async (leaf) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, policyContext) },

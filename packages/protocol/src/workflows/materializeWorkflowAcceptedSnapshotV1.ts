@@ -525,6 +525,22 @@ function hasUnresolvedValue(value: unknown): boolean {
 }
 export { hasUnresolvedValue as hasUnresolvedWorkflowValueV1 };
 
+/** Whether an Action step may send a Session accepted findings to fix. A choice that is not known yet counts as one. */
+function mayFixReviewFindings(definition: WorkflowDefinitionV1, leaf: Readonly<{ id: string; actionId: string; input: Readonly<Record<string, WorkflowActionFieldBindingV1>> }>,
+  frames: readonly WorkflowResolvedInputsV1[], origin: WorkflowBindingContext['origin'], purpose: 'run' | 'definition'): boolean {
+  if (leaf.actionId === 'review.apply') return !Object.hasOwn(leaf.input, 'destination');
+  const then = leaf.actionId === 'review.start' ? leaf.input.then : undefined;
+  if (!then) return false;
+  const defaults = Object.fromEntries(definition.inputs.flatMap(field => field.default === undefined ? [] : [[field.name, field.default]]));
+  return frames.some(frame => {
+    const inputs = { ...defaults, ...frame };
+    // An optional input the person left out is a known absence once the Run starts.
+    if (purpose === 'run' && then.kind === 'input' && !Object.hasOwn(inputs, then.name)) return false;
+    return bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { then } }, { inputs, origin }, purpose)
+      .some(bound => bound.then === 'fix' || hasUnresolvedValue(bound.then));
+  });
+}
+
 /** Host-only Run admission; unresolved Action choices finish admission at invocation. */
 export function readWorkflowRunLeafStartRequestV1(leaf: MaterializedWorkflowLeafV1): Extract<AgentStartRequestV1, { kind: 'workflow_run_leaf' }> {
   if (leaf.kind === 'action' && Object.values(leaf.facts).some(value =>
@@ -774,6 +790,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
   }
   const materializedLeaves: WorkflowMaterializedLeafV1[] = [];
+  const fixPermissions: AgentPermissionIntentV1[] = [];
   const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();
   /** Steps that write into a Session that existed before the Run, directly or through the step they continue. */
   const existingSessionStepKeys = new Set<string>();
@@ -1600,6 +1617,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         if (targets.length) sidecar.sessionAuthorityBindings = [...sidecar.sessionAuthorityBindings ?? [], { targets }];
       }
+      // The Session that fixes has to edit, so the Fix's message can't be read-only like the reviewers beside it.
+      if (leaf.kind === 'action' && selection.permissionMode === undefined
+        && mayFixReviewFindings(authored, leaf, sourceInputs.get(sourceKey) ?? [], input.context.origin, purpose)) fixPermissions.push('default');
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
       if (leaf.kind === 'action' && selection.teamCredentialBindings !== undefined) {
@@ -1640,10 +1660,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   const permissionCeiling = deriveWorkflowAcceptedPermissionCeilingV1(concrete.get('$root')!,
     [...concrete].filter(([key]) => key !== '$root').map(([, definition]) => definition),
-    agentStartLeaves.flatMap((leaf) => {
+    [...agentStartLeaves.flatMap((leaf) => {
       const intent = typeof leaf.facts.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(leaf.facts.permissionMode) : null;
       return intent === null ? [] : [intent];
-    }));
+    }), ...fixPermissions]);
   const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
   let machineDriveReach = input.context.authorization.machineDriveReach;

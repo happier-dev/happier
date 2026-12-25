@@ -2865,6 +2865,49 @@ definition:
       }
     });
 
+  it.each([
+    ['fix', 'read-only', false], ['report', 'read-only', true], ['fix', 'default', true],
+  ] as const)('lets an Agent start a Review with then "%s" from a %s turn: %s', async (then, permission, allowed) => {
+    let committed: ReturnType<typeof runSnapshot> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (committed) return committed;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        committed = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+        return { kind: 'created', run: committed.run };
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        resolveSessionTarget: async value => ({ address: typeof value === 'string' ? { serverId: 'home', sessionId: value } : value, machineId: 'machine-a' }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+    });
+    const unused = (): never => { throw new Error('inline_start_must_not_write_a_definition'); };
+    const definitions = createWorkflowDefinitionActions({ encodeListCursor: unused, assertDefinitionWriteAllowed: unused,
+      artifactStore: { read: unused, list: unused, create: unused, update: unused, delete: unused } });
+    const executor = createActionExecutor({ workflowAction: createWorkflowActionExecutor({ definitions, runs: owner,
+      isWorkflowFeatureEnabled: () => true }) });
+    const result = await executor.execute('workflow.run.start', { runId, source: { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [
+      { kind: 'action', id: 'review', actionId: 'review.start', input: { then: { kind: 'literal', value: then },
+        sessionId: { kind: 'literal', value: 'origin-1' }, instructions: { kind: 'literal', value: 'Review once' },
+        reviewers: { kind: 'literal', value: ['one', 'two'].map(name => ({ kind: 'engine', engineId: `agent:external.agent/${name}` })) } } },
+    ] } } }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', callerPermissionMode: permission, defaultSessionId: 'origin-1',
+      actionCaller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+      agentStartContext: { caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo', configuration: { permissionMode: permission } },
+        roles: {}, callerPermissionCeiling: permission, ledSubtreeSessionIds: [], workDepthLimit: 4 },
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject(allowed ? { ok: true, result: { admission: 'created' } }
+      : { ok: false, errorCode: 'permission_exceeds_ceiling' });
+    expect(committed !== undefined).toBe(allowed);
+  });
+
   it('names an untitled accepted built-in without definition reads or rewriting accepted metadata', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     let metadata: { title: string } | null = null;

@@ -337,6 +337,8 @@ function harness(fixtures: Fixtures = {}) {
   const sessionInputs: { sessionId: string; stepId: string; text: string }[] = [];
   const pendingVerification = new Map<string, ReviewVerificationScopeV1>();
   const sentMessages: { sessionId: string; message: string }[] = [];
+  /** The permission each message asks of the Session it is sent to. */
+  const sentPermissions: unknown[] = [];
   let enqueueIndex = 0;
   let sessionAccessObservations = 0;
   const nativeDeps: Partial<ActionExecutorDeps> = {
@@ -473,8 +475,9 @@ function harness(fixtures: Fixtures = {}) {
         })),
     }),
     notificationsNotifyMe: async (input) => { notifications.push(input); return { attemptedChannels: 1, deliveredChannels: 1 }; },
-    sessionSendMessage: async ({ sessionId, message }) => {
+    sessionSendMessage: async ({ sessionId, message, context }) => {
       sentMessages.push({ sessionId, message });
+      sentPermissions.push(context?.actionCaller?.kind === 'workflowRun' ? context.actionCaller.authorization.admittedPermissionCeiling : undefined);
       return { status: 'accepted', localId: `fix-${sentMessages.length}` };
     },
     sessionGoalSet: async (input) => {
@@ -649,7 +652,7 @@ function harness(fixtures: Fixtures = {}) {
     },
   });
   let goalInitialized = false;
-  return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, aggregateReads, pendingVerification, reviewInventoryReads,
+  return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     readRunUsage, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
@@ -2131,6 +2134,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
     ]);
     expect(h.sentMessages).toEqual([{ sessionId: 'origin', message: expect.stringContaining('Accepted defect') }]);
+    // The Session that fixes may edit; a Session its person keeps read-only refuses the message instead.
+    expect(h.sentPermissions).toEqual(['default']);
+    const settleFix = (currentSessionPermissionCeiling: string) => settleSessionInputRequestV2({ currentSessionPermissionCeiling,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+      request: SessionInputRequestV2Schema.parse({ v: 2, producer: 'workflow', caller: { kind: 'host' },
+        workflow: { purpose: 'invocation', runId: 'builtin-run', invocationRecordId: 'fix' },
+        permission: { requestedPermissionCeiling: h.sentPermissions[0] } }) }).permission.admittedPermissionCeiling;
+    expect(settleFix('default')).toBe('default');
+    expect(() => settleFix('read-only')).toThrow('permission_escalation_denied');
+    expect(h.launches.filter(({ request }) => request.intent === 'review').map(({ request }) => request.permissionMode))
+      .toEqual(reviewerRefused ? ['read_only', 'read_only'] : ['read_only']);
     expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(reviewerRefused ? 2 : 1);
     expect(h.commentReads).toEqual([{ actionId: 'reviews.comments.list' }]);
     expect(h.aggregateReads).toEqual(['review']);
