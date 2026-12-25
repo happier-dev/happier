@@ -737,6 +737,8 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     requesterStart?: RequesterStartInput;
     /** Forwarded only by verified signed Action ingress from its public source scope. */
     externalSessionCloud?: true;
+    /** The same ingress found the request to ask only for the requester's own notification channels. */
+    notificationChannelOptions?: boolean;
 }
 /** Workflow ownership predates installation identity and published Machine content.
  * Preserve those owned records; shared execution still consumes strict admission.
@@ -1398,7 +1400,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     if (declaredAdmission === 'custodian_only' && !access.owned) return { kind: 'denied', code: 'custodian_only' };
     const requesterActionIngress = declaredAdmission === 'requester_own_work'
         || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
-            || input.externalSessionCloud === true);
+            || input.externalSessionCloud === true || input.notificationChannelOptions === true);
     if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';
     if (input.actionId && !method) {
         const actionId = SignedRootActionIdSchema.safeParse(input.actionId);

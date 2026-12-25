@@ -3,7 +3,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 
-import { createUiAccountAction, isUiAccountActionForeignMachine } from './accountActionDeps';
+import { createUiAccountAction, isUiAccountActionForeignMachine, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 
 /** Notification delivery and catalog remain owned by the captured Account's daemon. */
 export function createUiNotificationActionDeps(
@@ -17,11 +17,14 @@ export function createUiNotificationActionDeps(
             return failure.success ? failure.data : NotificationsNotifyMeResultV1Schema.parse(result);
         },
         notificationChannelsList: async (context) => {
-            // The catalog is the captured Account's. A field pinned to another
-            // person's Machine (a Use guest's workflow Where) is read on the
-            // Account's own daemon; any other target keeps serving it.
+            // The catalog is the captured Account's, so its own daemon reads it even
+            // when the field is pinned to another person's Machine (a guest's workflow
+            // Where). With none of their own reachable that Machine lists the guest's
+            // channels, except an encrypted Account's, which it can't read.
             const { externalActionTarget: target, ...accountContext } = context;
-            if (target?.kind === 'machine' && isUiAccountActionForeignMachine(params.account, target.machineId)) context = accountContext;
+            if (target?.kind === 'machine' && isUiAccountActionForeignMachine(params.account, target.machineId)
+                && (resolveUiAccountActionFallbackMachineId(params.account) !== null
+                    || await params.account.resolveAccountMode() !== 'plain')) context = accountContext;
             const result = await execute({
                 actionId: 'action.options.resolve',
                 // Trigger authoring reads the catalog; it does not send a notification.

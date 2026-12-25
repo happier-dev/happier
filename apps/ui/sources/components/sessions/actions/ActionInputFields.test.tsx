@@ -182,6 +182,18 @@ describe('ActionInputFields', () => {
         expect(retry).toHaveBeenCalledOnce();
     });
 
+    it('says that a choice only an own computer can answer needs one to be on', async () => {
+        const field = effectiveField({ path: 'channels', title: 'Send to', widget: 'multiselect',
+            optionsSourceId: 'notifications.channels.available' });
+        const resolveFieldOptions = Object.assign(() => [], {
+            state: () => ({ status: 'failed' as const, options: [], errorCode: 'target_unavailable',
+                diagnostic: { reason: 'own_reachable_machine_absent' as const } }), retry: vi.fn(),
+        });
+        const screen = await renderScreen(<ActionInputFields fields={[field]} input={{}} editable
+            resolveFieldOptions={resolveFieldOptions} onPatch={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('workflows.start.choicesNeedOwnComputer');
+    });
+
     it('says why a choice could not load when its owner names the missing Machine', async () => {
         // The walk-through's Narrator on an Account with no Machine: the options owner refuses with
         // `machine_not_selected`, and the person reads that cause rather than only "couldn't load".

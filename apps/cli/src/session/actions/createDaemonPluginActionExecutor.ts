@@ -48,18 +48,8 @@ function readActionMetadataId(actionId: string, input: unknown): unknown {
 }
 
 export async function readsDaemonNotificationCatalog(actionId: string, input: unknown): Promise<boolean> {
-  if (actionId !== 'action.options.resolve' || typeof input !== 'object' || input === null) return false;
-  if (!('actionId' in input)) {
-    return 'optionsSourceId' in input && input.optionsSourceId === 'notifications.channels.available';
-  }
-  const nativeId = ActionIdSchema.safeParse(input.actionId);
-  if (!nativeId.success || !('fieldPath' in input) || typeof input.fieldPath !== 'string') return false;
-  const [{ getActionSpec }, { findActionInputFieldHint }] = await Promise.all([
-    import('@happier-dev/protocol/actions/actionSpecs'),
-    import('@happier-dev/protocol/actions/actionCatalog'),
-  ]);
-  const field = findActionInputFieldHint(getActionSpec(nativeId.data), input.fieldPath);
-  return field?.optionsSourceId === 'notifications.channels.available';
+  if (actionId !== 'action.options.resolve') return false;
+  return (await import('@happier-dev/protocol/actions/notificationChannelOptions')).requestsNotificationChannelOptionsV1(actionId, input);
 }
 
 /** Exact target shared by local placement and the daemon descriptor read. */

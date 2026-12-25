@@ -7,6 +7,7 @@ import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { StorageState } from '@/sync/store/types';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -28,12 +29,14 @@ let machineState: Pick<StorageState, 'machines' | 'machineListByServerId'>;
 await import('@/sync/domains/state/storage');
 await import('./defaultActionExecutor');
 
-async function addHome() {
+async function addHome(accountEncryptionMode: 'plain' | 'e2ee' = 'plain') {
     const serverId = await harness.addHome({
         name: 'Notification Home',
         serverUrl: 'https://notifications-home.example',
         accountId: 'account-a',
-        serverIdentityId: 'srv_notifications', currentAccount: true,
+        serverIdentityId: 'srv_notifications', currentAccount: true, accountEncryptionMode,
+        ...(accountEncryptionMode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') } } : {}),
     });
     const machine = createMachineFixture({ id: 'machine-one', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: 'account-a', displayName: 'Account A' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
@@ -158,6 +161,31 @@ describe('default Action notification daemon transport', () => {
             optionsSourceId: 'notifications.channels.available', options } });
         expect(harness.requestsFor('/v1/actions/action.options.resolve/execution-authorization').map(request =>
             ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).machineId)).toEqual(['machine-one']);
+    });
+
+    it.each([
+        // A plain Account's sign-in goes along, so the Workflow's computer lists the guest's own channels.
+        ['plain', ['machine-owner']],
+        // It could not read an encrypted Account's channels, so it isn't asked and the person reads what is missing.
+        ['e2ee', []],
+    ] as const)('without an own computer, asks another person\'s Machine for a guest\'s channels only for a readable Account (%s)', async (mode, asked) => {
+        const serverId = await addHome(mode);
+        const shared = createMachineFixture({ id: 'machine-owner', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            access: { custodian: { accountId: 'account-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [shared]);
+        harness.answer(serverId, '/v1/machines/machine-owner', { body: { machine: { ...createPlainMachineRowFixture({
+            id: shared.id, accountId: 'account-owner', machine: shared }), installationId: 'owner-installation',
+            installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)).publicKey), revokedAt: null,
+            replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } } });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const result = await createDefaultActionExecutor().execute('action.options.resolve', {
+            actionId: 'notifications.notify_me', fieldPath: 'channels',
+        }, { surface: 'ui', serverId, externalActionTarget: { kind: 'machine', machineId: 'machine-owner' } });
+        expect(harness.requestsFor('/v1/actions/action.options.resolve/execution-authorization').map(request =>
+            ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).machineId), JSON.stringify(result)).toEqual(asked);
+        if (mode === 'e2ee') expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+            details: { diagnostic: { reason: 'own_reachable_machine_absent' } } });
     });
 
     it('does not borrow the focused Home daemon for a notification Account on another Home', async () => {

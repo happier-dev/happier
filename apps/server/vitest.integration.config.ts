@@ -43,6 +43,7 @@ export default defineConfig({
             'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
       'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
       'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
+      'sources/app/api/routes/actions/guestNotificationChannels.sqlite.composed.integration.spec.ts',
       ...resolveVitestFeatureTestExcludeGlobs(),
       // The public integration lane runs this with the UI's native/Expo boundary harness.
       'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',

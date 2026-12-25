@@ -33,6 +33,7 @@ export default defineConfig({
             'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
             'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
             'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
+            'sources/app/api/routes/actions/guestNotificationChannels.sqlite.composed.integration.spec.ts',
             'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
             'sources/app/api/routes/auth/accountSecurity.clientProof.composed.integration.spec.ts',
             'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
