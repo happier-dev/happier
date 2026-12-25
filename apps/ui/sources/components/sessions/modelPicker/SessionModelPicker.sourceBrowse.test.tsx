@@ -807,6 +807,28 @@ describe('SessionModelPicker source browsing', () => {
     expect(choose).not.toHaveBeenCalled();
   });
 
+  it('keeps the model count of the source in use when the whole list could not read that source', async () => {
+    const saved = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, connectionName: 'Kitchen', rows: [gatewayRow('one', 'one'), gatewayRow('two', 'two')] });
+    describeProviderModels.mockReturnValue({ ...createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [] }),
+      combinedProjection: { savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' } } });
+    rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({
+      connections: [createProviderConnectionViewFixture({ connectionId: GATEWAY, displayName: 'Kitchen',
+        compatibility: [{ agentTargetKey: AGENT, agentName: 'Codex', status: 'experimental', reasons: ['model_capability_evidence_required'] }] })] });
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token!;
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}>
+      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse: () => {} }}>
+        <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={[]} profileOptionsByServiceId={{}}
+          groupOptionsByServiceId={{}} bindingsByServiceId={{}} setBindingForService={() => {}} onOpenSettings={() => {}} maxHeight={420}
+          routeSources={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId, agentTargetKey: AGENT, shownSources: [saved], hiddenSources: [],
+            pickerRead: { connectedServices: { v: 2, bindingsByServiceId: {} }, includeSavedConnections: true } }} />
+      </SessionModelSourceBrowseHandoffContext.Provider></InjectedAuthProvider>);
+    const row = () => screen.findByType(SelectionList).props.rootStep.sections
+      .flatMap((section: { options: { id: string; subtitle?: string }[] }) => section.options).find((option: { id: string }) => option.id === `route-source:${GATEWAY}`);
+    await waitForHomeGovernance(() => { expect(projectionRequests).toHaveLength(1); expect(row()).toBeDefined(); });
+    await flushHookEffects();
+    expect(row()?.subtitle).toBe(t('settingsProviders.detail.modelCount', { count: 2 }));
+  });
+
   it('commits its own sign-in when a native model is picked, including the already selected model', async () => {
     const serviceId = 'happier.agent.codex/openai-codex';
     function Composer() {

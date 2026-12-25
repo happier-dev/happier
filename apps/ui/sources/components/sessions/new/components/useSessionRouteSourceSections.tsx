@@ -76,10 +76,17 @@ export function useSessionRouteSourceSections(
         machineId: sources?.machineId ?? null, serverId: sources?.serverId ?? null,
         agentTargetKey: agentTargetKey ?? null, ...sources?.pickerRead,
     });
-    const shownSources = picker.data?.groups ?? sources?.shownSources;
-    const hiddenSources = picker.data?.hiddenSources ?? sources?.hiddenSources;
+    // The whole list can miss the source in use, for example while its key cannot be read; what is already known of it stays.
+    const { shownSources, hiddenSources } = React.useMemo(() => {
+        const shown: SessionRouteSources['shownSources'] = picker.data?.groups ?? [];
+        const hidden: SessionRouteSources['hiddenSources'] = picker.data?.hiddenSources ?? [];
+        const listed = new Set([...shown, ...hidden].map(source => source.connectionId));
+        const missed = (source: Readonly<{ connectionId: string }>) => !listed.has(source.connectionId);
+        return { shownSources: [...shown, ...(sources?.shownSources ?? []).filter(missed)],
+            hiddenSources: [...hidden, ...(sources?.hiddenSources ?? []).filter(missed)] };
+    }, [picker.data, sources?.hiddenSources, sources?.shownSources]);
     const accountGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(
-        (shownSources ?? []).flatMap(source => 'connectedAccountTarget' in source && source.connectedAccountTarget ? [source] : []),
+        shownSources.flatMap(source => 'connectedAccountTarget' in source && source.connectedAccountTarget ? [source] : []),
         { keptKeys: NO_KEPT_KEYS }), [shownSources]);
     const slotTitle = useGatewaySlotTitle(accountGroups, sources?.serverId ?? null);
     const appliedAccounts = appliedRoute?.kind === 'provider' ? appliedRoute.connectedAccountBindings : undefined;
@@ -89,7 +96,7 @@ export function useSessionRouteSourceSections(
         if (!views || !agentTargetKey || !browse) return [];
         const rows = buildSessionRouteSourceRows({
             declarationContext: connections.declarationContext,
-            agentTargetKey, views, shownSources: shownSources ?? [], hiddenSources: hiddenSources ?? [],
+            agentTargetKey, views, shownSources, hiddenSources,
             accountSources: { groups: accountGroups, listedServiceIds,
                 title: group => sessionModelConnectionTitle(group, account => slotTitle?.({ target: account.connectedAccountTarget! }) ?? null) },
             isGateway: view => (readProviderGatewayViewDeclarations(view, connections.declarationContext)?.length ?? 0) > 0,
