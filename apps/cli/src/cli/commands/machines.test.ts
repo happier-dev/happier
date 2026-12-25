@@ -51,18 +51,22 @@ let restoreHttp = () => {};
 let envScope = createEnvKeyScope(['HAPPIER_SERVER_URL']);
 const requests: Array<{ path: string; input: unknown; authorization: string | undefined }> = [];
 let machineCount = 1;
+let machineOwners: readonly string[] = [];
 
 beforeEach(async () => {
   transportFault.close = false;
   requests.length = 0;
   machineCount = 1;
+  machineOwners = [];
   app = Fastify();
   app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
   app.get('/v1/machines', async request => {
     requests.push({ path: request.url, input: request.query, authorization: request.headers.authorization });
     const pat = request.headers.authorization === `Bearer ${API_TOKEN}`;
     return Array.from({ length: machineCount }, (_, index) => ({ id: `machine-${index + 1}`, kind: 'persistent', active: pat,
-      activeAt: Date.now(), revokedAt: null, replacedByMachineId: pat ? null : 'machine-2' }));
+      activeAt: Date.now(), revokedAt: null, replacedByMachineId: pat ? null : 'machine-2',
+      ...(index < machineOwners.length ? { access: { custodian: { accountId: `owner-${index + 1}`, displayName: machineOwners[index] },
+        role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}) }));
   });
   app.post('/v1/actions/machines.list', async request => {
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
@@ -110,6 +114,19 @@ describe('machines list through the canonical Action', () => {
     expect(log.mock.calls.flat().join('\n')).toContain('machine-1');
     expect(requests).toContainEqual({ path: '/v1/actions/machines.list', input: {}, authorization: `Bearer ${API_TOKEN}` });
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it('says whose computer each one is when the Home names its owner', async () => {
+    machineOwners = ['Maya Chen', ''];
+    machineCount = 2;
+    credentialBoundary.readStoredCredentials.mockResolvedValue({ token: 'token', encryption: null });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await runMachinesList([]);
+
+    const lines = log.mock.calls.flat().join('\n').split('\n');
+    expect(lines.find(line => line.includes('machine-1'))).toContain('Maya Chen');
+    expect(lines.find(line => line.trim().startsWith('machine-2'))).not.toContain('belongs to');
   });
 
   it('keeps the released machines_list JSON envelope', async () => {
