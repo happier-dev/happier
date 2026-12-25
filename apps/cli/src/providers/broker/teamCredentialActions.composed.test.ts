@@ -236,7 +236,8 @@ describe('two-Account declared provisioner Action material admission', () => {
       await db.teamCredentialResource.update({ where: { id: selected.resource.id }, data: { memberGrants: { create: {
         teamMembershipId: selected.membership.id, deliveryMode: 'direct' } } } });
     }
-  });
+    // The first case also loads the Server, 33 to 52 s on a worker.
+  }, 180_000);
 });
 
 describe('two-Account finite broker Action through the real generic registry and native carrier', () => {
