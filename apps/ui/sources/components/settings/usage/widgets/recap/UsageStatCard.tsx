@@ -32,6 +32,7 @@ import {
   resolveUsageStatCardLayout,
   resolveUsageStatCardPalette,
   resolveUsageStatCardSigilArea,
+  resolveUsageStatColumnShares,
   type UsageStatCardLayout,
   type UsageStatCardPalette,
   type UsageStatCardTone,
@@ -276,8 +277,9 @@ function Headline(
     >
       {/* A lower bound reads with its figure, small, never as a footer far from the number (82 R2, #13). */}
       {model.headline!.qualifier ? (
+        // A story is too narrow for word, figure and unit in one line, so its word always leads above them.
         <Text allowFontScaling={false} style={{ ...font(palette, 'semiBold'), fontSize: USAGE_STAT_CARD_TYPE.unit,
-          lineHeight: USAGE_STAT_CARD_TYPE.unit * 1.3, color: palette.inkSecondary }}>
+          lineHeight: USAGE_STAT_CARD_TYPE.unit * 1.3, color: palette.inkSecondary, ...(model.format === 'story' ? { width: '100%' as const } : {}) }}>
           {model.headline!.qualifier}
         </Text>
       ) : null}
@@ -342,7 +344,7 @@ export function MixBar(
         label={caption}
         total={1} valueKind="share" segments={group.rows.map((row, index) => ({ id: row.id, label: row.label ?? '', value: row.share,
           color: row.agentId && !palette.mono ? agentColor(row.agentId) : palette.series[index % palette.series.length],
-          ...(row.agentId ? { mark: <UsageAgentMark agentId={row.agentId} serverId={null} size={USAGE_STAT_CARD_TYPE.legend} color={palette.inkSecondary} /> } : {}) }))}
+          ...(row.agentId ? { mark: <UsageAgentMark agentId={row.agentId} serverId={null} size={USAGE_STAT_CARD_TYPE.legend} ground={palette} /> } : {}) }))}
         appearance={{ legend: 'compact', height: 6, allowFontScaling: false,
           textStyle: { ...font(palette, 'regular'), fontSize: USAGE_STAT_CARD_TYPE.legend, color: palette.inkSecondary } }}
         shareFormatter={share => `${Math.round(share * 100)}%`} />
@@ -368,6 +370,7 @@ function Stats(
   const comparisons = model.stats.filter((stat) => stat.tier === 'comparison');
   const facts = model.stats.filter((stat) => stat.tier === undefined);
   const comparisonColumns = Math.max(1, Math.min(comparisons.length, 3));
+  const shares = resolveUsageStatColumnShares(grid.columns, facts.map((stat) => stat.qualifier !== undefined));
   return (
     <View
       style={[
@@ -424,7 +427,7 @@ function Stats(
               <View
                 key={`${stat.id}-${index}`}
                 style={{
-                  width: `${100 / grid.columns}%`,
+                  width: `${shares[index % grid.columns]! * 100}%`,
                   paddingVertical: grid.cellPadding,
                   // Five across the short link-preview column leave a figure just enough room to stay on one line.
                   paddingRight: grid.columns >= 5 ? 4 : 10,
@@ -434,7 +437,7 @@ function Stats(
                 }}
               >
                 <StatFigure stat={stat} palette={palette} value={grid.value} label={grid.label}
-                  width={inner / grid.columns - (grid.columns >= 5 ? 4 : 10) - (first && !panel ? 0 : grid.columns >= 5 ? 7 : 13)} />
+                  width={inner * shares[index % grid.columns]! - (grid.columns >= 5 ? 4 : 10) - (first && !panel ? 0 : grid.columns >= 5 ? 7 : 13)} />
               </View>
             );
           })}
@@ -459,7 +462,7 @@ function StatFigure(
   const { palette, stat } = props;
   // A lower bound's word is set small before its figure, as the headline sets it, never squeezed into the figure's
   // own type (GO 344 RI D3); the figure fits what the word leaves of its cell.
-  const qualifierWidth = stat.qualifier ? stat.qualifier.length * props.label * 0.55 + 6 : 0;
+  const qualifierWidth = stat.qualifier ? stat.qualifier.length * props.label * (palette.mono ? 0.62 : 0.55) + 6 : 0;
   const value = fitUsageStatFigureSize(stat.value, props.value, props.width - qualifierWidth);
   const figure = (
       <Text
@@ -480,8 +483,8 @@ function StatFigure(
     <>
       {stat.qualifier ? (
         <View style={{ flexDirection: 'row', alignItems: 'baseline', columnGap: 6 }}>
-          <Text allowFontScaling={false} style={{ ...font(palette, 'semiBold'), fontSize: props.label,
-            color: palette.inkSecondary }}>
+          <Text allowFontScaling={false} numberOfLines={1} style={{ ...font(palette, 'semiBold'), fontSize: props.label,
+            flexShrink: 0, color: palette.inkSecondary }}>
             {stat.qualifier}
           </Text>
           {figure}
@@ -632,7 +635,8 @@ function DaybreakArt(props: PlanetArtProps) {
   const x = story
     ? (props.width - size) / 2
     : props.width - size * (wide ? 0.62 : 0.6);
-  const y = story ? -size * 0.42 : -size * (wide ? 0.22 : 0.36);
+  // A story's planet ends above its date line.
+  const y = story ? -size * 0.54 : -size * (wide ? 0.22 : 0.36);
   return (
     <PlanetDots
       x={x}
@@ -690,19 +694,21 @@ function SigilArt(props: ArtProps) {
 }
 
 function EditorialArt(props: ArtProps) {
+  // Set from the card's own padding, above its first line, so the rules never cross the period.
+  const pad = props.model.format === 'link-preview' ? 32 : 40;
   return (
     <G>
       <Rect
-        x={40}
-        y={34}
-        width={props.width - 80}
+        x={pad}
+        y={pad - 14}
+        width={props.width - pad * 2}
         height={2}
         fill={props.palette.ink}
       />
       <Rect
-        x={40}
-        y={40}
-        width={props.width - 80}
+        x={pad}
+        y={pad - 8}
+        width={props.width - pad * 2}
         height={0.75}
         fill={props.palette.ink}
       />
@@ -815,11 +821,11 @@ function SkylineArt(props: ArtProps) {
         : 17;
   const originX =
     props.model.format === 'link-preview'
-      ? props.width * 0.78
-      : props.width / 2 + (props.model.format === 'story' ? 0 : 90);
+      ? props.width * 0.73
+      : props.width / 2 + (props.model.format === 'story' ? 0 : 60);
   const originY =
     props.model.format === 'story'
-      ? props.height * 0.16
+      ? props.height * 0.12
       : props.model.format === 'link-preview'
         ? 40
         : 70;
@@ -882,7 +888,7 @@ function TerminalPlanet(
       style={{
         position: 'absolute',
         right: props.story ? undefined : 32,
-        top: 34,
+        top: props.story ? 12 : 34,
         ...(props.story
           ? { left: 0, right: 0, alignItems: 'center' as const }
           : {}),

@@ -292,6 +292,15 @@ describe('Recap table/text controls through the admitted export Action', () => {
     expect(opened).toHaveBeenCalledWith(expect.objectContaining({ component: expect.any(Function),
       props: expect.objectContaining({ query: shownQuery }) }));
   });
+  // Seen live 12-25: a Recap showing 30 days opened a card of the last 90.
+  it('opens Share on the period the Recap shows', async () => {
+    const opened = vi.spyOn(Modal, 'show').mockReturnValue('recap-composer');
+    const month = normalizeUsageQuery({ period: { relative: '30days' } });
+    const screen = await mount(false, undefined, true, month, 'available', accounting, { key: getUsageQueryKey(month),
+      requestedQuery: month, shownQuery: month, accounting, pending: false, sources: [{ source: 'accounting', status: 'available' }] });
+    await screen.pressByTestIdAsync('recap.share');
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ initialPeriod: '30days' }) }));
+  });
   it('keeps the admitted single-session autopsy visible when summary accounting is unavailable', async () => {
     const screen = await mount(false, undefined, false);
     expect(Boolean(screen.findByTestId('recap.unavailable'))).toBe(true);

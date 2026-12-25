@@ -20,6 +20,8 @@ export type UsageStatCardArt =
   | 'terminal';
 export type UsageStatCardPalette = Readonly<{
   art: UsageStatCardArt;
+  /** Whether the card's ground is dark, whatever the app's theme: brand marks are drawn for it. */
+  dark: boolean;
   background: string;
   /** Optional second background stop (top → bottom). */
   backgroundEnd?: string;
@@ -57,6 +59,7 @@ function base(tone: UsageStatCardTone) {
   // Ink is the opposite planet background: warm paper on the night sky, deep night on paper.
   const ink = tone === 'dark' ? PAPER : NIGHT;
   return {
+    dark: tone === 'dark',
     background: palette.horizon.backgroundColor,
     ink,
     inkSecondary: withUsageAccentAlpha(ink, 0.66),
@@ -112,6 +115,7 @@ export function resolveUsageStatCardPalette(
       return {
         ...shared,
         art: 'holo',
+        dark: true,
         background: dark.orb.abyss,
         backgroundEnd: dark.horizon.backgroundColor,
         ink,
@@ -227,6 +231,17 @@ function balancedColumns(count: number, most: number): number {
   return Math.ceil(count / Math.ceil(count / most));
 }
 
+/**
+ * Each column's share of a facts row. A column that carries a lower bound's "at least" takes the room its word needs
+ * from the others, so its figure stays as large as theirs; two columns already have it.
+ */
+export function resolveUsageStatColumnShares(columns: number, qualified: readonly boolean[]): readonly number[] {
+  const weights = Array.from({ length: columns }, (_, column) =>
+    columns > 2 && qualified.some((bound, index) => bound && index % columns === column) ? 1.75 : 1);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return weights.map((weight) => weight / total);
+}
+
 /** Logical px of the link-preview canvas (315) less its padding (2 x 32) and the period line. */
 const LINK_PREVIEW_BODY_BUDGET = 233;
 const LINK_PREVIEW_LEVELS: readonly Readonly<{ headline: number; gap: number; mixRows: number }>[] = [
@@ -310,7 +325,7 @@ export function resolveUsageStatCardLayout(
         ? { columns: 3, value: 22, label: 11, cellPadding: 8 }
         : { columns: 3, value: 18, label: 10, cellPadding: 6 };
     return { ...grid, columns: balancedColumns(factCount, grid.columns),
-      headline: dense || reserved ? headline - (dense && reserved ? 24 : 12) : headline, gap: 18, mixesInline: false, mixRows: null };
+      headline: headline - (reserved ? 36 : dense ? 12 : 0), gap: 18, mixesInline: false, mixRows: null };
   }
   if (format === 'link-preview') {
     const grid = statCount <= 3

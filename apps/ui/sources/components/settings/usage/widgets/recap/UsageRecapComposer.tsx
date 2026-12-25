@@ -68,6 +68,8 @@ const DEFAULT_FIELDS: readonly UsageRecapField[] = [
   'parallel',
   'work',
   'cache',
+  // The period's days: what Skyline draws.
+  'rhythm',
 ];
 
 export type UsageRecapComposerProps = Readonly<{

@@ -151,6 +151,11 @@ describe('private stat card model', () => {
       tokens: { ...measured, total: 400, measured: undefined }, cache: { readTokens: 50, writeTokens: null },
     }));
     expect(exact.stats.find(stat => stat.id === 'cacheShare')?.value).toBe('13%');
+    // A read that is there never reads as none beside its own count.
+    const sliver = buildUsageStatCardModel(composed(['tokens', 'cache'], {
+      tokens: { ...measured, total: 100_000, measured: undefined }, cache: { readTokens: 50, writeTokens: null },
+    }));
+    expect(sliver.stats.find(stat => stat.id === 'cacheShare')?.value).toBe('<1%');
   });
   it('renders public shares and independent figures without inventing private amounts or elapsed time', async () => {
     const { buildUsageStatCardModel } = await import('./usageStatCardModel');

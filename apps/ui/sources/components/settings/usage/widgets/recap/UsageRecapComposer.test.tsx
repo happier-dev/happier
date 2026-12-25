@@ -120,6 +120,16 @@ describe('recap composer through authorized query and composition', () => {
     expect(reads.length).toBeGreaterThan(before);
   });
 
+  // Seen live 12-25: Skyline draws the period's days, which the sheet had never asked for, so its city was an empty plot.
+  it('composes the days Skyline draws without another choice', async () => {
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json({ ...accounting,
+      activity: { calendarDays: [{ date: '2026-12-20', eventCount: 4 }], weekdayHourBuckets: [] } }) : undefined);
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    const { UsageStatCard } = await import('./UsageStatCard');
+    expect(screen.findAllByType(UsageStatCard).find(node => node.props.testID === 'usage-recap-composer.card')!.props.model.days)
+      .toContain(4);
+  });
+
   it('returns the mounted delivery refusal without claiming a private image was saved', async () => {
     const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.save')?.props.accessibilityState.disabled).toBe(false));
@@ -323,13 +333,14 @@ describe('recap composer through authorized query and composition', () => {
     expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(false);
     expect(requests).toHaveLength(1);
     // Linked-work allocation and private interval evidence explicitly admit detail;
-    // the parent Overview's broad leaders/calendar and comparison are not acquired.
+    // the parent Overview's broad leaders and comparison are not acquired.
     expect(requests[0]).toMatchObject({ contributionQueries: [expect.anything()], sessionQueries: [], queries: [expect.objectContaining({
-      includeInsights: true, includeLeaders: false, includeSeries: false, includeActivity: false,
-      breakdowns: ['agent'],
+      includeInsights: true, includeLeaders: false, includeSeries: false,
+      // The period's days are Skyline's city; turning that field off below drops the read again.
+      includeActivity: true, breakdowns: ['agent'],
     })] });
     await act(async () => {
-      for (const field of ['activeDays', 'streak', 'agentMix', 'parallel', 'work', 'cache']) {
+      for (const field of ['activeDays', 'streak', 'agentMix', 'parallel', 'work', 'cache', 'rhythm']) {
         screen.findByTestId(`usage-recap-field-${field}.switch`)!.props.onValueChange(false);
       }
     });

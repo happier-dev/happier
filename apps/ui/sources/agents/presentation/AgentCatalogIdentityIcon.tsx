@@ -16,6 +16,8 @@ export function AgentCatalogIdentityIcon(props: Readonly<{
     serverId: string | null;
     current: boolean;
     color?: string;
+    /** Only for a surface with its own ground: see HappierBrandMark. */
+    ground?: React.ComponentProps<typeof HappierBrandMark>['ground'];
     size?: number;
     testID?: string;
 }>): React.ReactElement {
@@ -55,6 +57,6 @@ export function AgentCatalogIdentityIcon(props: Readonly<{
     );
     return <HappierBrandMark
         brand={brand ?? bundledBrand ?? { displayName: props.entry.title }}
-        externallyLabelled size="small" pixelSize={props.size ?? 29} testID={props.testID}
+        externallyLabelled size="small" pixelSize={props.size ?? 29} ground={props.ground} testID={props.testID}
     />;
 }

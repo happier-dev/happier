@@ -1,5 +1,6 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { composeUsageRecap } from '@happier-dev/protocol';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -10,6 +11,7 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildUsageStatCardModel } from './usageStatCardModel';
 import { UsageStatCard } from './UsageStatCard';
+import { getAgentUiConfig } from '@/agents/registry/registryUi';
 import { USAGE_STAT_CARD_STYLES } from './usageStatCardStyles';
 import { t } from '@/text';
 
@@ -64,6 +66,30 @@ describe('private stat card renderer', () => {
             expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeGreaterThanOrEqual(0);
             expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeLessThan(texts.indexOf(base.headline!.value));
             expect(screen.findByTestId('bound')!.props.accessibilityLabel).toContain(`${t('usage.board.page.atLeast')} ${base.headline!.value}`);
+        } finally { standardCleanup(); }
+    });
+    // Seen live 12-25: on the link preview "at least" took the whole cell and left the streak's own figure a dash.
+    it.each(FORMATS)('keeps a lower bound\'s figure as large as its neighbours in %s', async format => {
+        const base = buildUsageStatCardModel(composed);
+        const model = { ...base, format, stats: [{ id: 'activeDays' as const, value: '28', label: 'active days' },
+            { id: 'streak' as const, value: '28d', label: 'longest streak', qualifier: 'at least' },
+            { id: 'cacheReadTokens' as const, value: '13K', label: 'Cache read' },
+            { id: 'cacheShare' as const, value: '<1%', label: 'from cache' }] };
+        const screen = await renderScreen(<UsageStatCard model={model} tone="light" testID="bounded" />);
+        try {
+            const size = (value: string) => StyleSheet.flatten(screen.findByTestId('bounded')!
+                .findAll(node => node.props.children === value && node.props.style)[0]!.props.style).fontSize;
+            expect(size('28d')).toBe(size('13K'));
+            expect(size('28')).toBe(size('13K'));
+        } finally { standardCleanup(); }
+    });
+    // Seen live 12-25: Holo is a night card in a light app, and its Agents' marks were drawn black on it.
+    it('draws the Agents\' marks for the card\'s own ground when the card is darker than the app', async () => {
+        const model = { ...buildUsageStatCardModel(composed), style: 'holo' as const };
+        const screen = await renderScreen(<UsageStatCard model={model} tone="light" testID="night" />);
+        try {
+            const uri = () => screen.findAllByType('Image').map(node => node.props.source?.uri);
+            await vi.waitFor(() => expect(uri()).toEqual(['claude', 'codex'].map(id => getAgentUiConfig(id).brandArtwork!.dark!.uri)));
         } finally { standardCleanup(); }
     });
     it('renders measured token parts from the canonical recap composer with their qualifier', async () => {

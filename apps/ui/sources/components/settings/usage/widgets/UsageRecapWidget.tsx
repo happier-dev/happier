@@ -287,8 +287,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   useWidgetFrameBodyCaption(joinUsageCaption(cardPeriod, t('usage.board.recap.captionPeriod')));
 
   const openComposer = React.useCallback((invocation: CurrentUiContextCommandInvocation) => {
-    openUsageRecapComposer({ query: shownQuery, serverId: props.serverId,
-      invocation }, Bridge);
+    openUsageRecapComposer({ query: shownQuery, serverId: props.serverId, invocation,
+      initialPeriod: shownQuery.period.relative }, Bridge);
   }, [shownQuery, props.serverId, Bridge]);
   const playStory = React.useCallback(() => {
     if (!viewModel) return;

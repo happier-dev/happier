@@ -4,6 +4,7 @@ import type {
   UsageRecapField,
 } from '@happier-dev/protocol/usage/usageRecap';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
+import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
@@ -222,7 +223,7 @@ export function buildUsageStatCardModel(
   if (cacheRead > 0 && tokens && !tokens.fromParts && tokens.total !== null && tokens.total > 0) {
     stats.push({
       id: 'cacheShare',
-      value: `${Math.round((cacheRead / tokens.total) * 100)}%`,
+      value: formatHappierDataShare(cacheRead / tokens.total),
       label: t('usage.board.recap.statCacheRead'),
     });
   }

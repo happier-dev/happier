@@ -1261,11 +1261,11 @@ const noteStyles = StyleSheet.create((theme) => ({
 }));
 
 /** The Agent's catalog mark, standing on its own (no tile), in ink. */
-export function UsageAgentMark(props: Readonly<{ agentId: string; serverId: string | null; size?: number; color?: string }>) {
+export function UsageAgentMark(props: Readonly<{ agentId: string; serverId: string | null; size?: number; ground?: React.ComponentProps<typeof AgentCatalogIdentityIcon>['ground'] }>) {
     const entry = React.useMemo(() => { try { return resolveAgentCatalogProjection(props.agentId, { enabledAgentIds: [] }); } catch { return null; } }, [props.agentId]);
     if (!entry) return null;
     return <AgentCatalogIdentityIcon entry={entry} machineId={null} serverId={props.serverId} current={false}
-        size={props.size ?? ICON_SIZE.sm} {...(props.color ? { color: props.color } : {})} />;
+        size={props.size ?? ICON_SIZE.sm} ground={props.ground} />;
 }
 
 /** A list leads with its largest rows; a long tail stays one press away (the shared plugin-ui owner). */
