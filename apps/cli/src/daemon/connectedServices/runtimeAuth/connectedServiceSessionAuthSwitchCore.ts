@@ -68,11 +68,6 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
     }
   }
 
-  clearSession(sessionId: string): void {
-    this.tailsBySessionId.delete(sessionId);
-    this.activeOwnerIdsBySessionId.delete(sessionId);
-  }
-
   private hasActiveOwner(sessionId: string): boolean {
     const owners = activeSessionLockOwners.getStore();
     return owners?.some((owner) => (
@@ -111,7 +106,6 @@ export type ConnectedServiceSessionAuthSwitchCore = Readonly<{
     reason: ConnectedServiceSessionAuthSwitchReason;
     execute: () => Promise<T>;
   }>): Promise<T>;
-  clearSession(sessionId: string): void;
 }>;
 
 export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
@@ -126,9 +120,6 @@ export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
     }>): Promise<T> {
       void input.reason;
       return await locks.runExclusive(input.sessionId, input.execute);
-    },
-    clearSession(sessionId: string): void {
-      locks.clearSession(sessionId);
     },
   };
 }

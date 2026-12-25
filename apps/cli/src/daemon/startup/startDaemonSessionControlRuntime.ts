@@ -8742,9 +8742,6 @@ export async function startDaemonSessionControlRuntime(
         }
         if (!stillLive && !restartWasRequested) {
           await devicesRole()?.computerRoutes()?.closeSession(trackedBeforeExit.happySessionId);
-          connectedServiceSessionAuthSwitchCore.clearSession(
-            trackedBeforeExit.happySessionId,
-          );
           const retainedTerminalCandidate =
             disconnectedTerminalHostCandidates.find(
               (candidate) => candidate.sessionId === trackedBeforeExit.happySessionId,

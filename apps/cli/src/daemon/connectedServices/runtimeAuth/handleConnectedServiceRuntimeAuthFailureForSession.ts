@@ -1028,17 +1028,9 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       credentialRevision: sourceBinding.credentialRevision,
     };
   }
-  if (sourceAuthorization.status !== 'authorized') {
-    if (sourceAuthorization.status === 'session_not_found') {
-      input.switchCore?.clearSession(input.sessionId);
-    }
-    return sourceAuthorization;
-  }
+  if (sourceAuthorization.status !== 'authorized') return sourceAuthorization;
   const { tracked, inactive } = sourceAuthorization;
-  if (!tracked && !inactive) {
-    input.switchCore?.clearSession(input.sessionId);
-    return { status: 'session_not_found' };
-  }
+  if (!tracked && !inactive) return { status: 'session_not_found' };
   const classification = input.classification
     ? applyAuthorizedRuntimeAuthFailureSourceBinding(input.classification, sourceAuthorization)
     : null;

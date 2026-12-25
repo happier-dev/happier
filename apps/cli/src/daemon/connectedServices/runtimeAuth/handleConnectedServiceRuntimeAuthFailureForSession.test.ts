@@ -18,8 +18,52 @@ import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../sessio
 import { settleSupersedingRuntimeAuthGenerationForSource } from './supersedingGeneration';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
 
 describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
+    it('keeps a switch exclusive when a late report cannot find the session', async () => {
+        const switchCore = createConnectedServiceSessionAuthSwitchCore();
+        const sessionId = 'exited-session';
+        const events: string[] = [];
+        let releaseFirst!: () => void;
+        const firstCanFinish = new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+        });
+        const first = switchCore.run({
+            sessionId,
+            reason: 'automatic_runtime_failure',
+            execute: async () => {
+                events.push('first:start');
+                await firstCanFinish;
+                events.push('first:end');
+            },
+        });
+        try {
+            await expect.poll(() => events).toEqual(['first:start']);
+            await expect(handleConnectedServiceRuntimeAuthFailureForSession({
+                getChildren: () => [],
+                switchCoordinator: null,
+                switchCore,
+                sessionId,
+                classification: null,
+            })).resolves.toEqual({ status: 'session_not_found' });
+
+            const second = switchCore.run({
+                sessionId,
+                reason: 'manual',
+                execute: async () => { events.push('second'); },
+            });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            releaseFirst();
+            await Promise.all([first, second]);
+
+            expect(events).toEqual(['first:start', 'first:end', 'second']);
+        } finally {
+            releaseFirst();
+            await first;
+        }
+    });
+
     it.each([
         { expiry: 1, withdrawn: false, profileId: 'work', kind: 'refresh_failed', reason: 'access_only_expired' },
         { expiry: 20_000, withdrawn: true, profileId: 'work', kind: 'auth_expired', reason: 'provider_access_withdrawn' },
