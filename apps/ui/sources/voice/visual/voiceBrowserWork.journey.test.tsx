@@ -825,19 +825,46 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.asks).toEqual([]);
     });
 
-    it('asks once, and not for the form again, where the person chose Ask for taps', async () => {
-        await home.setActionPolicy(draft.serverId, 'browser.automation.tap', 'voice', 'ask');
+    it.each([
+        ['browser.automation.tap', { locator: '#send' }, 'card'],
+        ['browser.automation.press', { locator: '#to', key: 'Enter' }, 'voice'],
+        ['browser.automation.click', { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } }, 'voice'],
+    ] as const)('binds Ask for %s to the reviewed draft (%j, %s)', async (actionId, payload, answerBy) => {
+        allowSpokenApproval(true);
+        await home.setActionPolicy(draft.serverId, actionId, 'voice', 'ask');
         await draft.fill('#to', 'nora@example.test');
-        expect(await draft.call('browser.automation.tap', { payload: { locator: '#send' } })).toMatchObject({ kind: 'approval_request_created' });
-        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        const asked = await draft.call(actionId, { payload, timeoutMs: 2_000 });
+        expect(asked).toMatchObject({ kind: 'approval_request_created', browserForm: {
+            fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: '' }],
+        } });
+        expect(home.artifacts(draft.serverId).list()).toEqual([]);
+        document.querySelector<HTMLInputElement>('#to')!.value = 'updated@example.test';
+        document.querySelector<HTMLInputElement>('#subject')!.value = 'Revised subject';
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        const card = answerBy === 'card' ? await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />) : null;
+        const answer = async (id: string) => {
+            if (card) {
+                await card.pressByTestIdAsync('voice-browser-work-send');
+            } else {
+                draft.readOut();
+                await draft.personSpeaks();
+                return draft.answer(id);
+            }
+        };
         try {
-            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            await answer(asked.artifactId);
             expect(draft.sent).toEqual([]);
-            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
-            await vi.waitFor(() => expect(draft.sent).toEqual(['nora@example.test']));
-            expect(draft.work.read()?.phase).toBe('working');
+            await vi.waitFor(() => expect(draft.work.read()?.review).toMatchObject({ changed: true, form: { fields: [
+                { label: 'To', value: 'updated@example.test' }, { label: 'Subject', value: 'Revised subject' },
+            ] } }));
+            const revised = draft.work.read()?.review;
+            expect(revised?.id).not.toBe(asked.artifactId);
+            await answer(revised!.id);
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('accepted'));
+            expect(draft.sent).toEqual(['updated@example.test']);
+            expect(home.artifacts(draft.serverId).list()).toEqual([]);
         } finally {
-            await card.unmount();
+            await card?.unmount();
         }
     });
 

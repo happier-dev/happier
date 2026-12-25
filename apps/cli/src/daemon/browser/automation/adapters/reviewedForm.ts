@@ -87,16 +87,21 @@ export function readReviewedFormExpression(locator: ParsedLocator): string {
  * when it sends none. Only the page's own form controls tell: a script behind another button, or a page embedded in
  * this one, does not.
  */
-export function readSentFormExpression(step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): string {
+export function readSentFormExpression(
+  step: Readonly<{ x: number; y: number }> | 'tap' | 'Enter' | 'Space',
+  locator?: ParsedLocator,
+): string {
+  const key = step === 'Enter' || step === 'Space';
+  const hit = locator ? `(${locate(locator)})[0]` : 'find(document)';
   const find = typeof step === 'string' ? 'root.activeElement' : `root.elementFromPoint(${step.x}, ${step.y})`;
   return `(() => {
     ${PAGE}
     ${SYNTHESIZE_SELECTOR}
     const find = root => ${find};
-    let hit = find(document);
-    while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);
+    let hit = ${hit};
+    ${locator ? '' : 'while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);'}
     if (!hit) return false;
-    const control = ${typeof step === 'string'
+    const control = ${key
       ? `isSubmit(hit) ? hit : ${step === 'Enter' ? 'enterSends(hit)' : 'null'}`
       : `[hit.closest('button,input'), hit.closest('label')?.control].find(isSubmit)`};
     return control ? { form: readForm(control), locator: synth(control) } : false;

@@ -6,7 +6,9 @@ import {
 import { BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID } from '../actionIdsBrowser.js';
 import type { RuntimeActionDispatchArgs } from './types.js';
 import { BrowserCommandDispatchResultV1Schema } from '../../browser/control/v1.js';
-import { readActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema } from '../../browser/automation/v1.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
+import { isActionExecuteFailure, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 
 export const BROWSER_RUNTIME_ACTION_IDS = [
   ...ACTION_ID_FAMILIES_V1.browser_control,
@@ -32,6 +34,34 @@ export function projectExternalActionBrowserSessionIdV1(actionId: string, input:
   const record = input as Readonly<Record<string, unknown>>;
   const sessionId = action.data === BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID ? record.sessionId : record.browserSessionId;
   return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+}
+
+/** Before an Ask for ordinary input, read the form the Browser already recognizes, without dispatching input. */
+export async function readBrowserFormBeforeInputApproval(
+  args: RuntimeActionDispatchArgs<'browser.automation.tap' | 'browser.automation.press'>,
+  requestId: string,
+): Promise<ActionExecuteResult | null> {
+  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
+  const context = { ...args.context, actionRequestId: requestId };
+  const result = await executeBrowserRuntimeAction({
+    actionId: 'browser.automation.queryElements',
+    input: { ...request, automationRequestId: requestId, actionKind: 'queryElements',
+      payload: { ...request.payload, reviewForm: request.actionKind } },
+    context,
+    runtimeActionExecute: args.runtimeActionExecute,
+  });
+  const inspected = BrowserAutomationActionResultV1Schema.safeParse(result);
+  if (inspected.success) {
+    const details = inspected.data;
+    const form = details.interactionResult;
+    if (form?.kind === 'form' && form.locator) {
+      return { ok: false, errorCode: 'policy_denied', error: 'policy_denied', details };
+    }
+    // Nothing is sent by this step, or the computer is older and can't tell: the ordinary question follows.
+    if (details.status === 'succeeded' || details.errorCode === 'unsupported_action') return null;
+    if (details.errorCode) return { ok: false, errorCode: details.errorCode, error: details.errorCode, details };
+  }
+  return isActionExecuteFailure(result) ? result : { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
 }
 
 export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>): Promise<unknown> {

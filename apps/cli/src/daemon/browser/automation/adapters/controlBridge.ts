@@ -50,6 +50,10 @@ function cdpModifiers(value: unknown): number | null {
   return mask;
 }
 
+function pressText(key: string, modifiers: number): string {
+  return modifiers & ~8 ? '' : key === 'Enter' ? '\r' : key.length === 1 ? key : '';
+}
+
 /**
  * Bridges the chromiumSidecar control adapter into the automation CDP transport seam (MCH-3).
  *
@@ -588,6 +592,20 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     }
   }
 
+  async function inspectSentForm(
+    handle: BrowserSidecarCdpPageHandle,
+    context: BrowserAutomationAdapterExecutionContext,
+    step: Parameters<typeof readSentFormExpression>[0],
+    locator?: ParsedLocator,
+  ): Promise<BrowserAutomationCdpPageQueryResult> {
+    const contextId = await reviewedWorld(handle, context);
+    if (contextId === null) return { ok: false, errorCode: 'view_closed' };
+    const sent = evaluateValue(await evaluate(handle, readSentFormExpression(step, locator), context, contextId));
+    if (sent === false) return { ok: true, data: {} };
+    const review = BrowserInteractionResultV1Schema.safeParse({ kind: 'form', ...record(sent) });
+    return review.success ? { ok: true, interactionResult: review.data } : { ok: false, errorCode: 'policy_denied' };
+  }
+
   async function dispatchPageQuery(
     query: BrowserAutomationCdpPageQueryInput,
   ): Promise<BrowserAutomationCdpPageQueryResult> {
@@ -634,6 +652,20 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'queryElements': {
           const selector = normalizeBrowserAutomationLocator(query.payload);
+          if (query.payload.reviewForm === 'tap' || query.payload.reviewForm === 'press') {
+            const mask = cdpModifiers(query.payload.modifiers);
+            if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
+            if (query.payload.reviewForm === 'press') {
+              const text = pressText(typeof query.payload.key === 'string' ? query.payload.key : '', mask);
+              if (text === '\r' || text === ' ') return inspectSentForm(handle, query, text === '\r' ? 'Enter' : 'Space', selector ?? undefined);
+            } else if (query.payload.button !== 'right' && query.payload.button !== 'middle') {
+              const coordinates = query.payload.x !== undefined || query.payload.y !== undefined;
+              const point = coordinates ? readPoint(query.payload) : null;
+              if (point) return inspectSentForm(handle, query, point);
+              if (!coordinates && selector) return inspectSentForm(handle, query, 'tap', selector);
+            }
+            return { ok: true, data: {} };
+          }
           if (!selector) {
             return { ok: false, errorCode: 'unsupported_action' };
           }
@@ -790,12 +822,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
      */
     const stopBeforeSending = async (step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): Promise<BrowserAutomationCdpInputResult | null> => {
       if (command.payload.reviewForm !== true) return null;
-      const contextId = await reviewedWorld(handle, effectScope);
-      if (contextId === null) return { ok: false, errorCode: 'view_closed' };
-      const sent = evaluateValue(await read(readSentFormExpression(step), false, contextId));
-      if (sent === false) return null;
-      const review = BrowserInteractionResultV1Schema.safeParse({ kind: 'form', ...record(sent) });
-      return { ok: false, errorCode: 'policy_denied', ...(review.success ? { interactionResult: review.data } : {}) };
+      const review = await inspectSentForm(handle, { ...effectScope, signal: command.signal }, step);
+      if (!review.ok) return review;
+      return review.interactionResult ? { ok: false, errorCode: 'policy_denied', interactionResult: review.interactionResult } : null;
     };
 
     // Arrow const (not a hoisted `function` declaration) so the narrowed non-null `handle` const is
@@ -964,7 +993,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const keyParams = { key, ...modifiers, ...(virtualCode === undefined ? {} : { windowsVirtualKeyCode: virtualCode }) };
           // CDP needs the character on keyDown to run the keypress/default-action
           // path (Enter activation/submission and Space activation/editing).
-          const text = mask & ~8 ? '' : key === 'Enter' ? '\r' : key.length === 1 ? key : '';
+          const text = pressText(key, mask);
           const stopped = text === '\r' ? await stopBeforeSending('Enter') : text === ' ' ? await stopBeforeSending('Space') : null;
           if (stopped) return stopped;
           await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });

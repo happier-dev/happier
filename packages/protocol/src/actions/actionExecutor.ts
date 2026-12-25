@@ -714,6 +714,7 @@ import type {
 import { resolveActionBackendTargetSelection } from './resolveActionBackendTargetSelection.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
 import { dispatchRuntimeAction } from './executor/dispatch.js';
+import { readBrowserFormBeforeInputApproval } from './executor/browser.js';
 import type { LockedArtifactDocumentV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import type { RuntimeActionExecute } from './executor/types.js';
 import type { SessionConnectedServiceAuthSwitchRpcParams } from '../connect/sessionConnectedServiceAuthSwitch.js';
@@ -5826,6 +5827,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Selection is not approval. Only after the incumbent approval policy has
     // admitted this effect (including a waiver/bypass) can its computer owner retain consent.
     if (computerSelection?.selectedTarget && !approvalRouting.required) ctx = { ...ctx, bypassApprovals: true };
+    // A recognized send uses the mounted Browser's existing exact form question instead of the generic input question.
+    if (approvalRouting.required && !options?.reviewOnly && ctx.shareConsentGranted
+      && ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
+      && !ctx.defaultSessionId && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
+      && deps.runtimeActionExecute && (actionId === 'browser.automation.tap' || actionId === 'browser.automation.press')) {
+      const requestId = nextChildRequestId('browser.automation.queryElements', ctx.actionRequestId ?? normalizeId(readRecord(admittedInput).automationRequestId));
+      const form = await readBrowserFormBeforeInputApproval({ actionId, input: admittedInput, context: ctx,
+        runtimeActionExecute: deps.runtimeActionExecute }, requestId);
+      ctx.signal?.throwIfAborted();
+      if (form) return form;
+    }
     // From here on the share says that this policy admitted the step by it. A step that asks, or that something else admits, goes on without it.
     if (ctx.shareConsentGranted && (approvalRouting.required || ctx.bypassApprovals || computerSelection
       || spec.approvalPolicy?.shareConsent !== true)) ctx = { ...ctx, shareConsentGranted: undefined };
