@@ -204,6 +204,7 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     // This fixture already projected the admitted private home above.
     prepareAgentNativeLaunch: async () => {},
   }) : null;
+  const environment = (env: Readonly<Record<string, string>>) => ({ kind: 'environment' as const, env });
   const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: plugin.manifest.id,
     sessionId: 'model-session', directory: dir, signal, publications,
     ...(fxExec ? { services: { ...services, exec: fxExec } } : {}),
@@ -215,8 +216,8 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
       // This host port is the external credential boundary of the plugin leaf.
       getBinding: async purpose => (museAccount || (agentId !== 'ohmypi' && selectedAccount)) && purpose === selectedPurpose ? { purpose, service: account.service, account,
         target: { kind: 'account' as const, displayName: 'Selected' } } : null,
-      materialize: async () => museAccount ? { kind: 'environment' as const, env: { [museAccount === 'apiKey' ? 'META_API_KEY' : 'MUSE_CODE_CREDENTIAL']: 'synthetic-muse-only' } } : agentId === 'opencode' ? { kind: 'environment' as const, env: { OPENAI_API_KEY: 'synthetic-selected' } }
-        : agentId === 'codebuddy' || agentId === 'droid' ? { kind: 'environment' as const, env: { [OPENAI_SELECTED_API_KEY_ENV]: 'synthetic-selected' } }
+      materialize: async () => museAccount ? environment({ [museAccount === 'apiKey' ? 'META_API_KEY' : 'MUSE_CODE_CREDENTIAL']: 'synthetic-muse-only' }) : agentId === 'opencode' ? environment({ OPENAI_API_KEY: 'synthetic-selected' })
+        : agentId === 'codebuddy' || agentId === 'droid' ? environment({ [OPENAI_SELECTED_API_KEY_ENV]: 'synthetic-selected' })
         : ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer synthetic-selected', 'chatgpt-account-id': 'synthetic-account' } }),
     } } } : {}),
     protocols: { acp: { open: (request, options) => {

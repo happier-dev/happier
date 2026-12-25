@@ -52,6 +52,7 @@ describe('createNativeAgentSessionPublications', () => {
         request: { kind: 'create', cwd: '/repo', sessionId: 'catalog-session',
           configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: model.id, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
           ...(source === 'provider' ? { providerBinding: { connectionId, model,
+            upstream: { protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:49199/v1', credential: 'none' as const },
             materialization: { v: 1 as const, kind: 'spawnEnv' as const } } } : {}),
         },
       });

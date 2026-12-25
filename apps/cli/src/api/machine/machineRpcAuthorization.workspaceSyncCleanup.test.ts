@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -153,7 +154,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
       mode: 'mirror_exactly', purpose: 'worker_clean_copy', destinationIntent: 'materialize_from_source_workspace', contentPolicy };
     const sign = (actionId: string, requestId: string, input: unknown) => {
       const selected = { kind: 'machine' as const, machineId: source.machineId };
-      const envelope = { v: 1 as const, requestId, target: selected, input };
+      const envelope = { v: 1 as const, requestId, target: selected, input: StrictJsonValueSchema.parse(input) };
       return { envelope, root: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-${actionId}`, binding: {
         accountId: 'borrower', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: sourceOwner,
         serverIdentityId: home, machineId: source.machineId, installationId: source.installationId, admittedMachineRole: 'manage',

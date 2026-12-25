@@ -11,6 +11,7 @@ import {
     type ConnectedAccountMaterialization,
 } from '@happier-dev/cli-common/connectedAccounts';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HostConnectedAccountRuntime } from '@/plugins/runtime/connectedAccounts/hostRuntime';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createEstablishedAccountReadScope } from './establishedAccountRead';
@@ -52,7 +53,7 @@ describe('portable Account-purpose materialization through the established runti
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', randomBytes,
                 payload: { v: 1, values: { marker: endpoint, foreign, token } } }),
         });
-        const runtime: HostConnectedAccountRuntime = {
+        const runtime: ConnectedAccountRuntime = {
             authentication: { modes: {} }, revoke: async () => ({ status: 'remoteUnsupported' }),
             async refresh(context) {
                 await context.stagedCredentials.set('marker', endpoint);

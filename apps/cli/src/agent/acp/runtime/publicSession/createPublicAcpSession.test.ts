@@ -4887,6 +4887,7 @@ describe('createPublicAcpSession', () => {
       const { launch } = await fixture.resolve();
       const pluginId = GEMINI_PLUGIN_MANIFEST.id;
       const agent = PluginAgentContributionV2Schema.parse(GEMINI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'gemini'));
+      if (!('primary' in agent) || agent.primary !== 'sessions') throw new Error('Expected the Gemini Session Agent');
       const lease = { ...createLease(agent.id), pluginId };
       const runtime = await createGeminiAgentRuntime({
         plugin: { id: pluginId, version: GEMINI_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
@@ -4998,7 +4999,7 @@ describe('createPublicAcpSession', () => {
       const { launch } = await fixture.resolve();
       const pluginId = KILO_PLUGIN_MANIFEST.id;
       const agent = PluginAgentContributionV2Schema.parse(KILO_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kilo'));
-      if (agent.primary !== 'sessions') throw new Error('Expected the Kilo Session Agent');
+      if (!('primary' in agent) || agent.primary !== 'sessions') throw new Error('Expected the Kilo Session Agent');
       const lease = { ...createLease(agent.id), pluginId };
       const runtime = await createKiloAgentRuntime({
         plugin: { id: pluginId, version: KILO_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,

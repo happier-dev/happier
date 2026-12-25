@@ -87,14 +87,15 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
     app.addHook('onRequest', async request => { requests.push(`${request.method} ${request.url.split('?')[0]}`); });
     const restoreAxios = installAxiosFastifyAdapter({ app, origin: endpoint });
     const channel = await createRequesterCurrentnessSocketHarness();
+    const requesterRoot = encrypted ? { type: 'legacy' as const, secret: nacl.randomBytes(32) } : null;
     const requester: StoredCredentials = { token: tokenFor(signerId, 'requester-signature'),
-      encryption: encrypted ? { type: 'legacy', secret: nacl.randomBytes(32) } : null };
+      encryption: requesterRoot };
     // The requester's settings are sealed to their own root, which Home stores opaquely.
     app.addHook('preSerialization', async (request, _reply, payload) => {
-      if (encrypted && request.url === '/v2/account/settings') {
+      if (requesterRoot && request.url === '/v2/account/settings') {
         return { content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
-          material: requester.encryption!, payload: {}, randomBytes: nacl.randomBytes }) }, version: 1 };
+          material: requesterRoot, payload: {}, randomBytes: nacl.randomBytes }) }, version: 1 };
       }
       if (request.url.split('?')[0] === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         return { ...AccountEncryptionCurrentnessResponseSchema.parse(payload), settingsVersion: 1 };

@@ -1,3 +1,4 @@
+import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1028,8 +1029,7 @@ it.each([
           const current = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials, machineId,
             serverId: 'reviewing-browser-profile', serverApiUrl: serverUrl });
           if (!current) throw new Error('Missing canonical approval currentness owner');
-          const origin = privateDraft.executionOriginV1;
-          if (!origin) throw new Error('Missing persisted approval execution origin');
+          const origin = ApprovalExecutionOriginV1Schema.parse(privateDraft.executionOriginV1);
           expect(await current({ origin, request: privateDraft })).toBe(true);
           advertisedHomeId = 'srv_other_home';
           const staleReasons: string[] = [];

@@ -1,3 +1,4 @@
+import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
@@ -106,7 +107,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
     expect(nativeReads).toBe(1);
     const catalog = result.catalogs.find(candidate => candidate.application.protocol === 'openai-responses')!;
     await expect(resolveTeamCredentialModelCompatibility({ lease: fixture.lease, agentId: 'pi',
-      model: { ...catalog.rows[0]!, application: { ...catalog.application, agentTargetKey: 'agent:happier.agent.pi/pi' },
+      model: { ...catalog.rows[0]!, descriptor: ProviderModelDescriptorV1Schema.parse(catalog.rows[0]!.descriptor), application: { ...catalog.application, agentTargetKey: 'agent:happier.agent.pi/pi' },
         deliveryMode: 'brokered' },
     })).resolves.toMatchObject({ compatibility: { confirmed: true } });
     const authority: ProviderBrokerModelRouteGrantPayloadV1 = {
@@ -164,7 +165,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
         sessionId: authority.consumer.kind === 'session' ? authority.consumer.sessionId : '',
         machineId: authority.initiator.machineId, agentId: 'pi', lease: fixture.lease,
         selection: { resourceId: resource.id, brokerMachineId: machineId, expectedResourceRevision: resource.revision,
-          agentTargetKey: 'agent:happier.agent.pi/pi', modelId: model.descriptor.id, descriptor: model.descriptor,
+          agentTargetKey: 'agent:happier.agent.pi/pi', modelId: model.descriptor.id, descriptor: ProviderModelDescriptorV1Schema.parse(model.descriptor),
           sourceFacts: model.sourceFacts, application: authority.application, sourceRevision: catalog.sourceRevision },
         materializationBaseDir: join(fixture.happyHomeDir, 'team-member-materialization'), signal: new AbortController().signal,
         openBroker: async () => ({ ok: true, authority: { payload: authority,

@@ -83,7 +83,7 @@ describe('contributed database engine catalogue compatibility', () => {
         // Preserve the omission observed in the mounted workflow/Muse startup,
         // even after the bundled publisher regenerates its new empty default.
         Reflect.deleteProperty(source.contributes, 'databaseEngines');
-        const admitted = ingestCanonicalPluginManifest(source, { admission: 'build', manifestAuthority: 'bundled_first_party' });
+        const admitted = ingestCanonicalPluginManifest(source, { admission: 'build', manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource' });
         if (!admitted.ok) throw new Error('Expected bundled declaration');
         expect(PluginContributesV2Schema.parse({}).databaseEngines).toEqual([]);
         // A mounted registry admitted before this family existed retains its old shape.

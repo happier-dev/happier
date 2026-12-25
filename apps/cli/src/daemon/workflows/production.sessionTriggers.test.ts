@@ -330,7 +330,7 @@ describe('scoped workflow claim admission', () => {
     // What the person's device put into the sealed start. This computer has no other way to read a saved Workflow.
     const savedVersion = { definition: { version: 1, inputs: savedWorkflow ? [{ name: 'sourceSessionId', valueType: 'string', required: true }] : [],
       defaults: {}, blocks: step === 'workflowWithAction' ? action : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
-    savedBy: { kind: 'person', accountId } };
+    savedBy: { kind: 'person' as const, accountId } };
     const workflowCopy = step === 'savedWorkflow' ? { target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} }
       : step === 'workflow' || step === 'workflowWithAction' ? { children: { [savedRef]: savedVersion } } : undefined;
     const blocks = {

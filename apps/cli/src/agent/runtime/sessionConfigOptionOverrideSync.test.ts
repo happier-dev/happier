@@ -13,7 +13,7 @@ import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agen
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createRuntimeOverrideTarget } from './createRuntimeOverrideSynchronizers';
 import { createSessionRuntimeModelsPublisher } from './controls/sessionRuntimeModelsPublisher';
-import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, parseSessionModelCatalogV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { mergeSessionMetadataForStartup } from './mergeSessionMetadataForStartup';
 
 describe('createSessionConfigOptionOverrideSynchronizer', () => {
@@ -247,9 +247,12 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
       const source = readModelSource();
       const availableModels = source?.read().models;
       if (!availableModels || !source) throw new Error('The native model owner did not publish its catalog');
+      const persistedCatalog = parseSessionModelCatalogV1({ v: 1, agentId: 'claude', updatedAt: 1,
+        currentModelId: 'claude-haiku-4-5-20251001', availableModels });
+      if (persistedCatalog?.availableModels.length !== availableModels.length) throw new Error('The native catalog cannot be persisted');
       const metadata = createTestMetadata({ flavor: 'claude',
         modelOverrideV1: { v: 1, modelId: 'claude-haiku-4-5', updatedAt: 1 },
-        ...(hasPersistedCatalog ? { sessionModelsV1: { v: 1 as const, agentId: 'claude', updatedAt: 1, currentModelId: 'claude-haiku-4-5-20251001', availableModels: [...availableModels] } } : {}),
+        ...(hasPersistedCatalog ? { sessionModelsV1: persistedCatalog } : {}),
         sessionConfigOptionOverridesV1: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'low' } } },
       });
       metadataSession = createMutableApiSessionClientFixture({ sessionId: 'haiku-effort-replay', metadata });

@@ -255,6 +255,11 @@ export function createExternalActionRuntime(
     pluginDiagnosticsByPluginId: {},
     activatedPluginIds: new Set(),
     activateContributionsOnDemand: async () => { activationOnly?.(); return []; },
+    // Reload validation and plugin databases belong to the daemon's reload journeys.
+    activatePluginsForValidation: async () => { throw new Error('unexpected_plugin_validation'); },
+    recordPluginActivationFailure: async () => { throw new Error('unexpected_plugin_activation_failure'); },
+    prepareDaemonDatabases: async () => { throw new Error('unexpected_plugin_database_preparation'); },
+    quiesceDaemonDatabases: async () => { throw new Error('unexpected_plugin_database_quiescence'); },
     createAgentInvocationServices: async () => createUnavailablePluginServices(),
     resolveCaptureSource: unexpectedCaptureSourceResolution,
     resolveProjectNativeAdapter: unexpectedProjectNativeAdapterResolution,

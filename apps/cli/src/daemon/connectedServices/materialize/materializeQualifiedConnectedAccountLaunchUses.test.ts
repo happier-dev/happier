@@ -255,14 +255,17 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       environmentVariables: scoped?.env, unsetEnvironmentVariables: scoped?.unsetEnvKeys });
     const probeEnvironment = launchEnvironment.values;
     expect(probeEnvironment).toEqual({ COPILOT_GITHUB_TOKEN: 'gho_fixture-selected', HOME: '/native/home' });
+    const unexpectedProbe = async (): Promise<never> => { throw new Error('Copilot reads its models over ACP only'); };
     const models = await COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels({
-      cwd: '/workspace',
+      cwd: '/workspace', accountSettings: null, environment: Object.fromEntries(Object.keys(probeEnvironment).map(name => [name, true])), signal,
+      runDeclaredSystemToolCommand: unexpectedProbe, probeDeclaredAcpCatalogs: unexpectedProbe, resolveDeclaredSystemTool: unexpectedProbe,
+      withDeclaredManagedService: unexpectedProbe, withDeclaredJsonRpcClient: unexpectedProbe,
       // The native ACP process is the host boundary, receiving the same launch preparation.
       async probeDeclaredAcpSessionControls() {
         expect(probeEnvironment.COPILOT_GITHUB_TOKEN).toBe('gho_fixture-selected');
-        return { currentModelId: 'native-model', models: [{ modelId: 'native-model', name: 'Native' }], configOptions: null };
+        return { currentModelId: 'native-model', models: [{ modelId: 'native-model', name: 'Native' }], modes: null, configOptions: null };
       },
-    } as Parameters<typeof COPILOT_PREFLIGHT_SESSION_CONTROLS.probeModels>[0]);
+    });
     expect(models).toEqual([expect.objectContaining({ modelId: 'native-model' })]);
     const open = vi.fn(async (_request: unknown) => ({ dispose: async () => {} }));
     const context = { signal, services: { connectedAccounts: {

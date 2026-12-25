@@ -1,3 +1,4 @@
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -212,9 +213,11 @@ describe('foreground Connected Account custody through real authored Agent activ
         if (request.kind !== 'environment') throw new Error('Unexpected Account materialization kind');
         if (request.keys.includes('ACME_TOKEN')) {
           observeMaterializationSecretValues?.(['selected-account-credential']);
-          return { kind: 'environment', env: { ACME_TOKEN: 'selected-account-credential' } };
+          const selected: Readonly<Record<string, string>> = { ACME_TOKEN: 'selected-account-credential' };
+          return { kind: 'environment', env: selected };
         }
-        return { kind: 'environment', env: { ACME_PUBLIC_SWITCH: '1' } };
+        const unselected: Readonly<Record<string, string>> = { ACME_PUBLIC_SWITCH: '1' };
+        return { kind: 'environment', env: unselected };
       },
     });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
@@ -246,13 +249,14 @@ describe('foreground Connected Account custody through real authored Agent activ
       disclosedMember: { service, accountId: 'source-member' },
     } as const;
     await account.store.update(() => ({ v: 1, bindings: [], teamResourceSelections: [{ purpose: account.purpose, teamId: 'team-acme', selection }] }));
-    const resource = {
-      id: 'resource-acme', teamId: 'team-acme', displayName: 'Acme credential',
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: 'resource-acme', teamId: 'team-acme', sourceOwnerDisplayName: null,
+      displayName: { content: { t: 'plain', v: 'Acme credential' }, recipientEnvelope: null },
       resourceRevision: 4, readiness: { kind: 'available' as const }, recoveryAction: null,
       mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current' as const,
       sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
       connectedServiceSelections: [selection], sourcePresentation: { kind: 'connected_service' as const, service },
-    };
+    });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
       const admit = async (attemptId: string, resources: readonly (typeof resource)[], withHome = true) => await fixture.prepare({
         ...account.requestFor(fixture.runtime.registry), attemptId,

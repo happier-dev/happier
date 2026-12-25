@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -233,7 +234,7 @@ it.each(['manual', 'person-started', 'person-started-machine-placed', 'scheduled
   } } : scenario === 'missing-app' ? { primary: {
     manifest: { ...fixture.manifest, contributes: { ...fixture.manifest.contributes,
       actions: fixture.manifest.contributes?.actions?.map(action => action.id === echoAction.localId
-        && action.execution?.target === 'account'
+        && action.execution && 'target' in action.execution && action.execution.target === 'account'
         ? { ...action, execution: { ...action.execution, invokingUi: true,
           agentInvokingUi: { when: { op: 'eq', path: 'key', value: 'compose' } } } } : action),
     } },
@@ -2696,11 +2697,11 @@ describe('production daemon scheduled service command operation', () => {
     AutomationRunCauseSchema.parse(cause);
     const origin = { kind: 'automation' as const, automationId: 'scheduled-service-automation', cause };
     const approvedOperation = policy === 'approved-trigger'
-      ? await prepareWorkflowApprovedOperation({ parent: { actionId: 'workflow.trigger.add', input: {
+      ? await prepareWorkflowApprovedOperation({ parent: { actionId: 'workflow.trigger.add', input: z.record(z.string(), StrictJsonValueSchema).parse({
         target: { kind: 'inline', definition }, project: { machineId, directory: root },
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 120_000, scheduleExpr: null, timezone: null } },
         actionApproval: 'automatic',
-      } }, steps: [{ actionId: 'machines.services.exec', input }],
+      }) }, steps: [{ actionId: 'machines.services.exec', input }],
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
         serverId, actionRequestId: 'save-service-schedule' }, nativeAccount: { accountId, serverId, isCurrent: async () => true } })
       : undefined;
@@ -3839,7 +3840,7 @@ describe('production daemon Workflow bootstrap', () => {
     const listAccountApiTokens = vi.fn(async (): Promise<AccountApiTokensListActionOutputV1> => ({
       tokens: [{
         tokenId,
-        label: 'automation',
+        label: { content: { t: 'plain', v: 'automation' }, recipientEnvelope: null },
         displayPrefix: 'hap_v1_8f250f0e',
         createdAt: '2026-01-01T00:00:00.000Z',
         lastUsedAt: null,

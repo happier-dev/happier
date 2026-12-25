@@ -1283,7 +1283,7 @@ describe('ExecutionRunManager (review intent)', () => {
     }, home.bootstrap.attribution);
     const start = (transport: typeof allowed, admitted: boolean) => {
       const deps = createCliActionDeps({ credentials: home.bootstrap.credentials, token: home.bootstrap.credentials.token,
-        sessionId: 'cli-global', serverId, serverIdentityId, serverHttpBaseUrl, machineActionDirectTargetTransport: transport.transport });
+        sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverIdentityId, serverHttpBaseUrl, machineActionDirectTargetTransport: transport.transport });
       const publicRequest = { intent: 'review', backendTarget: { kind: 'agent', identity },
         intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' },
         instructions: 'Verify the selected finding.', cwd: home.directory,

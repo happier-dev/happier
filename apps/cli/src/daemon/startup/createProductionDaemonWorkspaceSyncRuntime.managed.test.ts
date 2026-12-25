@@ -102,7 +102,7 @@ it.each([
   });
   const readRows = () => runWithServerHttpBaseUrl(serverUrl, () => readProjectAccountRows({ credentials, sessionCustody: custody,
     serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] } }));
-  const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'workspace_root_in_use', httpStatus: 403 };
+  const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error' as const, errorCode: 'workspace_root_in_use', httpStatus: 403 };
   let custodyReleased = false;
   const sourceWorkspace = { serverId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath };
   const address = { targetRootPath, sourceRootPath,
