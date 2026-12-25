@@ -153,6 +153,10 @@ export type SessionAccessActionResultById = {
     readonly "session.access.grant.set": {
         changed: boolean;
         grant: ActionDtoShape_e1d4a72c99001e2e;
+        note?: undefined | {
+            code: 'session_transcript_not_shareable';
+            message: string;
+        };
     };
     readonly "session.access.grant.remove": {
         changed: boolean;
