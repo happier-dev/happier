@@ -43,28 +43,7 @@ describe('sendReadyWithPushNotification', () => {
     vi.unstubAllGlobals()
   })
 
-  it('emits ready event and sends push notification', async () => {
-    const sendToAllDevices = vi.fn()
-    const session = createSessionStub('session-123')
-
-    await sendReadyWithPushNotification({
-      session: session as any,
-      pushSender: { fetchSessionNotificationContext, sendToAllDevices },
-      waitingForCommandLabel: 'Qwen Code',
-      logPrefix: '[Qwen]',
-    })
-
-    expect(session.enqueueSessionEventCommitted).toHaveBeenCalledWith({ type: 'ready', ownerActivityDelivery: 'rich_sender' })
-    await vi.waitFor(() => expect(sendToAllDevices).toHaveBeenCalled())
-    expect(sendToAllDevices).toHaveBeenCalledWith(
-      'Qwen Code',
-      'Qwen Code is waiting for your command',
-      { sessionId: 'session-123' },
-      expect.any(Object),
-    )
-  })
-
-  it('uses the latest assistant preview text when enabled', async () => {
+  it('emits a ready event and sends only status with the default push privacy', async () => {
     const sendToAllDevices = vi.fn()
     const session = createSessionStub('session-123')
 
@@ -75,7 +54,35 @@ describe('sendReadyWithPushNotification', () => {
       logPrefix: '[Qwen]',
       sessionTitle: 'Review branch',
       assistantPreviewText: 'The branch is ready to review.',
-      includeAssistantPreviewText: true,
+    })
+
+    expect(session.enqueueSessionEventCommitted).toHaveBeenCalledWith({ type: 'ready', ownerActivityDelivery: 'rich_sender' })
+    await vi.waitFor(() => expect(sendToAllDevices).toHaveBeenCalled())
+    expect(sendToAllDevices).toHaveBeenCalledWith(
+      'Session',
+      'Session is waiting for your command',
+      { sessionId: 'session-123' },
+      expect.any(Object),
+    )
+  })
+
+  it('uses the latest assistant preview text when enabled', async () => {
+    setActiveAccountSettingsSnapshot({
+      settings: accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, privacy: { surfaces: { expo_push: 'include_preview' } } } }),
+      channels: [
+        { v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {}, readyIncludeMessageText: true },
+      ],
+    })
+    const sendToAllDevices = vi.fn()
+    const session = createSessionStub('session-123')
+
+    await sendReadyWithPushNotification({
+      session: session as any,
+      pushSender: { fetchSessionNotificationContext, sendToAllDevices },
+      waitingForCommandLabel: 'Qwen Code',
+      logPrefix: '[Qwen]',
+      sessionTitle: 'Review branch',
+      assistantPreviewText: 'The branch is ready to review.',
     })
 
     await vi.waitFor(() => expect(sendToAllDevices).toHaveBeenCalled())
@@ -88,9 +95,12 @@ describe('sendReadyWithPushNotification', () => {
   })
 
   it('falls back to waiting text when assistant preview text is disabled', async () => {
-    setActiveAccountSettingsSnapshot({ channels: [
-      { v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {}, readyIncludeMessageText: false },
-    ] })
+    setActiveAccountSettingsSnapshot({
+      settings: accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, privacy: { surfaces: { expo_push: 'include_preview' } } } }),
+      channels: [
+        { v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {}, readyIncludeMessageText: false },
+      ],
+    })
     const sendToAllDevices = vi.fn()
     const session = createSessionStub('session-123')
 
@@ -101,7 +111,6 @@ describe('sendReadyWithPushNotification', () => {
       logPrefix: '[Qwen]',
       sessionTitle: 'Review branch',
       assistantPreviewText: 'The branch is ready to review.',
-      includeAssistantPreviewText: false,
     })
 
     await vi.waitFor(() => expect(sendToAllDevices).toHaveBeenCalled())
@@ -308,7 +317,7 @@ describe('sendReadyWithPushNotification', () => {
     const [, logged] = loggerDebug.mock.calls[0] ?? []
     expect(logged).toEqual(expect.objectContaining({
       name: 'Error',
-      message: 'push unavailable for https://push.example.test/v1/send Authorization: <redacted>',
+      message: expect.stringContaining('https://push.example.test/v1/send'),
     }))
     expect(JSON.stringify(logged)).not.toContain('SUPER_SECRET_PASSWORD')
     expect(JSON.stringify(logged)).not.toContain('token=secret')

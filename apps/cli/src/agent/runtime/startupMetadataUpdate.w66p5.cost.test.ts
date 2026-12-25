@@ -2,9 +2,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { accountSettingsParse } from "@happier-dev/protocol/account/settings/accountSettings";
+import { ArtifactReadHeadersBatchInputV1Schema } from "@happier-dev/protocol/artifacts/artifactAccessV1";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { resolveAccountSettingsScopeKey } from "@/settings/accountSettings/accountSettingsScopeKey";
+import { artifactReadResponse } from "@/testkit/http/artifactHome";
 import { prepareSessionStackSkillMigration } from "./startupMetadataUpdate";
 
 describe("W66-P5 prepareSessionStackSkillMigration artifact overlap cost contract", () => {
@@ -26,12 +28,6 @@ describe("W66-P5 prepareSessionStackSkillMigration artifact overlap cost contrac
       id, ownerAccountId: "acct-skill", access: "owner", encryptionMode: "plain", publicAudience: "none",
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       header: encodePlainArtifactStoredContent({ v: 1, kind: "prompt_bundle.v2", title: id, bundleSchemaId: "skills.skill_md_v1" }),
-      body: encodePlainArtifactStoredContent({
-        body: JSON.stringify({
-          v: 1, createdAtMs: 1, updatedAtMs: 1,
-          entries: [{ path: "SKILL.md", contentKind: "utf8", contentBase64: Buffer.from(`---\nname: ${id}\ndescription: D\n---\nBody`).toString("base64") }],
-        }),
-      }),
     });
 
     const server = createServer(async (req, res) => {
@@ -42,14 +38,22 @@ describe("W66-P5 prepareSessionStackSkillMigration artifact overlap cost contrac
         res.end(JSON.stringify({ mode: "plain", version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
         return;
       }
-      if (url.pathname.startsWith("/v1/artifacts/")) {
-        const id = url.pathname.slice("/v1/artifacts/".length);
+      if (req.method === "POST" && url.pathname === "/v1/artifacts/read") {
+        let body = "";
+        for await (const chunk of req) body += String(chunk);
+        const request = ArtifactReadHeadersBatchInputV1Schema.safeParse(JSON.parse(body));
+        if (!request.success) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: "invalid_header_read" }));
+          return;
+        }
         inFlight += 1;
         peak = Math.max(peak, inFlight);
-        if (inFlight >= 2) releaseBoth();
-        await Promise.race([bothEntered, new Promise((r) => setTimeout(r, 40))]);
+        if (inFlight === 2) releaseBoth();
+        await bothEntered;
         inFlight -= 1;
-        res.end(JSON.stringify(storedArtifact(id)));
+        const response = artifactReadResponse(request.data, storedArtifact);
+        res.writeHead(response.status).end(JSON.stringify(response.data));
         return;
       }
       res.statusCode = 404;
@@ -60,6 +64,7 @@ describe("W66-P5 prepareSessionStackSkillMigration artifact overlap cost contrac
       server.listen(0, "127.0.0.1", resolve);
     });
     closeServer = async () => {
+      releaseBoth();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     };
@@ -102,7 +107,7 @@ describe("W66-P5 prepareSessionStackSkillMigration artifact overlap cost contrac
           projectEntries: [],
         },
       );
-      expect(result.status).toBe("ready");
+      expect(result).toMatchObject({ status: "ready", migration: { skillIds: new Set(["art-inh", "art-own"]) } });
       expect(peak).toBe(2);
     });
   });
