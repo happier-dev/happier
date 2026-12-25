@@ -302,14 +302,14 @@ describe('registered FX Provider binding', () => {
       expect(updates).toEqual([{ effort: at('low') }]);
     } finally { await activation.dispose(); }
   });
-  it.each(['create', 'resume'] as const)('verifies the native credential source once before opening a bound %s', async kind => {
+  it.each([['create', 'openai-chat'], ['resume', 'openai-responses'], ['create', 'anthropic']] as const)('verifies the native credential source once before opening a bound %s over %s', async (kind, protocol) => {
     const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
     try {
       const agent = activation.registration('agents', 'fx');
       if (!agent?.factory) throw new Error('FX runtime factory missing');
       const runtime = await agent.factory({ plugin: { id: FX_PLUGIN.manifest.id, version: FX_PLUGIN.manifest.version }, agent: { id: 'fx' }, signal: new AbortController().signal });
       const request: AgentSessionOpenRequest = { ...(kind === 'create' ? { kind } : { kind, providerSessionId: 'native-fx' }), sessionId: 'fx-test', cwd: '/workspace',
-        providerBinding: { connectionId: 'pc_fx', upstream: { protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:2345/v1', credential: kind === 'create' ? 'apiKey' : 'none' }, model: { id: 'anthropic/claude-sonnet-4.6', name: 'Sonnet' }, materialization: { v: 1, kind: 'configFile', rootPath: '/private/provider', relativePaths: ['.fx/settings.json'] } } };
+        providerBinding: { connectionId: 'pc_fx', upstream: { protocol, normalizedUrl: 'http://127.0.0.1:2345/v1', credential: kind === 'create' ? 'apiKey' : 'none' }, model: { id: 'anthropic/claude-sonnet-4.6', name: 'Sonnet' }, materialization: { v: 1, kind: 'configFile', rootPath: '/private/provider', relativePaths: ['.fx/settings.json'] } } };
       let source = 'fx login';
       let probes = 0;
       let opened = 0;

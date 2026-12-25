@@ -69,7 +69,7 @@ async function verifyProviderBinding(
     details: { failureCause: { phase: 'authentication', failureReason: 'unknown', providerErrorCode: `fx_provider_${reason}`,
       ...(providerErrorMessage ? { providerErrorMessage } : {}) } },
   });
-  if (binding.materialization.kind !== 'configFile' || binding.upstream.protocol !== 'openai-chat') throw refuse('unsupported_binding');
+  if (binding.materialization.kind !== 'configFile') throw refuse('unsupported_binding');
   const nativeLaunch = context.session
     ? context.session.services.nativeLaunch
     : context.executionRun.services.nativeLaunch;
