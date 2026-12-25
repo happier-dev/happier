@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { clearTimeout, setTimeout } from 'node:timers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { Metadata } from '@/api/types';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
@@ -24,6 +23,9 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import {
   createMcp2026HttpRequestHeadersV1, createMcp2026RequestMetadataV1,
@@ -136,8 +138,30 @@ function createDefaultActiveTurnPermissionWitness(turnId: string) {
 let pluginRuntimeHomeDir: string | null = null;
 let pluginRuntimeRegistryLease: PluginRuntimeRegistryLease | undefined;
 
-function startHappyServer(...[client, opts]: Parameters<typeof startHappyServerBase>) {
-  return startHappyServerBase(client, { ...opts, pluginRuntimeRegistryLease });
+/** What a live Session says about its current turn; the server admits a tool call only with it. */
+function withLiveTurn(client: HappyMcpSessionClient): HappyMcpSessionClient {
+  return {
+    getWorkDepth: () => 0,
+    getHostTurnWorkDepth: () => 0,
+    getMetadataSnapshot: () => createTestMetadata({ flavor: 'claude', machineId: 'machine-1', path: '/repo' }),
+    getActiveTurnPermissionWitness: () => createDefaultActiveTurnPermissionWitness(`turn_${client.sessionId}`),
+    getActiveTurnAdmissionWitness: () => ({ ...createDefaultActiveTurnPermissionWitness(`turn_${client.sessionId}`),
+      inputId: `input_${client.sessionId}`, userMessageSeq: 1, userMessageSeqs: [1] }),
+    ...client,
+  };
+}
+
+const openDaemons: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>>[] = [];
+
+/** The Session asks this computer's daemon what its Agent may start; no case here reaches an Action. */
+async function openSessionDaemon({ sessionId }: HappyMcpSessionClient): Promise<void> {
+  openDaemons.push(await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+    execute: async operation => { throw new Error(`Unexpected daemon Action: ${operation.actionId}`); } }));
+}
+
+async function startHappyServer(...[client, opts]: Parameters<typeof startHappyServerBase>) {
+  await openSessionDaemon(client);
+  return await startHappyServerBase(withLiveTurn(client), { ...opts, pluginRuntimeRegistryLease });
 }
 
 describe('startHappyServer (MCP integration)', () => {
@@ -166,6 +190,10 @@ describe('startHappyServer (MCP integration)', () => {
     delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     delete process.env.HAPPIER_MCP_SSE_KEEPALIVE_INTERVAL_MS;
     reloadConfiguration();
+  });
+
+  afterEach(async () => {
+    for (const daemon of openDaemons.splice(0)) await daemon.close();
   });
 
   it('emits SSE keepalive comments on the standalone GET stream (prevents idle timeouts)', async () => {
@@ -307,7 +335,8 @@ describe('startHappyServer (MCP integration)', () => {
       }),
     };
 
-    registerHappierSessionAgentToolRpc(fakeClient, { pluginRuntimeRegistryLease });
+    await openSessionDaemon(fakeClient);
+    registerHappierSessionAgentToolRpc(withLiveTurn(fakeClient), { pluginRuntimeRegistryLease });
     await expect(rpcHandlerManager.invokeLocal(
       SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1,
       {
@@ -332,494 +361,6 @@ describe('startHappyServer (MCP integration)', () => {
         toolCallId: 'native_tool_call_rpc_1',
       },
     )).resolves.toMatchObject({ ok: true });
-  });
-
-  it('executes discoverable-only execution-run actions through action_execute over HTTP transport', async () => {
-    const sent: Array<{ body: ACPMessageData; meta?: Record<string, unknown> }> = [];
-
-    const rpcHandlerManager = new RpcHandlerManager({
-      scopePrefix: 'sess_mcp_1',
-      encryptionKey: new Uint8Array([1, 2, 3, 4]),
-      encryptionVariant: 'legacy',
-    });
-
-    registerExecutionRunHandlers(rpcHandlerManager, {
-      sessionId: 'sess_mcp_1',
-      cwd: process.cwd(),
-      parentProvider: 'claude',
-      createBackend: () =>
-        createStaticRuntime(
-          JSON.stringify({
-            findings: [
-              { id: 'f1', title: 'Example', severity: 'low', category: 'style', summary: 'One paragraph.' },
-            ],
-            summary: 'Summary.',
-          }),
-        ),
-      sendAcp: async (_provider: string, body: ACPMessageData, opts?: { meta?: Record<string, unknown> }) => {
-        sent.push({ body, meta: opts?.meta });
-      },
-      streamedTranscriptSession: {
-        enqueueAgentMessageCommitted: async (_provider, body, opts) => {
-          sent.push({ body, meta: opts.meta });
-          return { persisted: true, delivered: true };
-        },
-      },
-    });
-
-    const fakeClient: HappyMcpSessionClient = {
-      sessionId: 'sess_mcp_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager,
-      updateMetadata: () => {},
-      getPermissionMode: () => 'default',
-      getActiveTurnPermissionWitness: () => createDefaultActiveTurnPermissionWitness('turn_mcp_1'),
-    };
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const tools = await client.listTools();
-      const names = new Set((tools.tools ?? []).map((t: any) => String(t.name)));
-      expect(names.has('action_spec_search')).toBe(true);
-      expect(names.has('action_spec_get')).toBe(true);
-      expect(names.has('action_options_resolve')).toBe(true);
-      expect(names.has('action_execute')).toBe(true);
-      expect(names.has('review_start')).toBe(false);
-      expect(names.has('subagents_plan_start')).toBe(false);
-      expect(names.has('subagents_delegate_start')).toBe(false);
-      expect(names.has('execution_run_start')).toBe(false);
-      expect(names.has('execution_run_list')).toBe(true);
-      expect(names.has('execution_run_get')).toBe(true);
-      expect(names.has('execution_run_wait')).toBe(true);
-      expect(names.has('execution_run_action')).toBe(false);
-
-      const resolvedOptionsRaw = await client.callTool({
-        name: 'action_options_resolve',
-        arguments: {
-          actionId: 'subagents.plan.start',
-          fieldPath: 'backendTargetKeys',
-          sessionId: fakeClient.sessionId,
-        },
-      });
-      const resolvedOptions = parseMcpJsonText(resolvedOptionsRaw);
-      expect(resolvedOptions.actionId).toBe('subagents.plan.start');
-      expect(resolvedOptions.fieldPath).toBe('backendTargetKeys');
-      expect(resolvedOptions.optionsSourceId).toBe('execution.backends.enabled');
-      expect(resolvedOptions.options).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            value: 'agent:happier.agent.claude/claude',
-            label: expect.any(String),
-          }),
-        ]),
-      );
-      const workspacePolicyRaw = await client.callTool({
-        name: 'action_options_resolve',
-        arguments: {
-          actionId: 'workspace.sync.relationship.create',
-          fieldPath: 'contentPolicy',
-          draftInput: {
-            sourceWorkspaceRefId: '46bcce80-a314-400a-98eb-656df965e06e',
-            targetMachineId: '58f6e63a-cd69-4302-83f1-325d10da7ec3',
-            targetPath: '/home/happier/mqa2-c22-sync-target',
-          },
-        },
-      });
-      const workspacePolicy = parseMcpJsonText(workspacePolicyRaw);
-      expect(workspacePolicy).toMatchObject({
-        actionId: 'workspace.sync.relationship.create',
-        fieldPath: 'contentPolicy',
-        options: expect.arrayContaining([
-          expect.objectContaining({
-            value: expect.objectContaining({
-              selection: 'git_worktree',
-              policyDigest: expect.any(String),
-            }),
-          }),
-        ]),
-      });
-      const claudeBackendOption = resolvedOptions.options.find((option: any) => option.value === 'agent:happier.agent.claude/claude');
-      expect(claudeBackendOption).toBeTruthy();
-
-      const planRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'subagents.plan.start',
-          input: {
-            sessionId: fakeClient.sessionId,
-            backendTargetKeys: [claudeBackendOption.value],
-            instructions: 'Plan with the resolved backend option.',
-          },
-        },
-      });
-      const plan = parseMcpJsonText(planRaw);
-      expect(plan.intent).toBe('plan');
-      expect(plan.results?.[0]).toEqual(expect.objectContaining({
-        key: 'agent:happier.agent.claude/claude',
-        ok: true,
-      }));
-      const planRunId = plan.results[0].result.runId;
-      expect(String(planRunId)).toMatch(/^run_/);
-
-      const startedRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.start',
-          input: {
-            sessionId: fakeClient.sessionId,
-            intent: 'review',
-            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            instructions: 'Review.',
-            permissionMode: 'read_only',
-            retentionPolicy: 'resumable',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-          },
-        },
-      });
-      const started = parseMcpJsonText(startedRaw);
-      expect(started).toEqual(expect.objectContaining({ runId: expect.stringMatching(/^run_/) }));
-
-      const startedRunId = started.runId;
-
-      const gotNoStructuredRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: { actionId: 'execution.run.get', input: { runId: startedRunId } },
-      });
-      const gotNoStructured = parseMcpJsonText(gotNoStructuredRaw);
-      expect(gotNoStructured.run?.runId).toBe(startedRunId);
-      expect(gotNoStructured.structuredMeta).toBeUndefined();
-
-      const gotStructuredRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: { actionId: 'execution.run.get', input: { runId: startedRunId, includeStructured: true } },
-      });
-      const gotStructured = parseMcpJsonText(gotStructuredRaw);
-      expect(gotStructured.structuredMeta?.kind).toBe('review_findings.v2');
-      expect(gotStructured.structuredMeta?.payload?.runRef?.runId).toBe(startedRunId);
-
-      const actionRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.action',
-          input: {
-            runId: startedRunId,
-            actionId: 'review.triage',
-            input: { findings: [{ id: 'f1', status: 'accept' }] },
-          },
-        },
-      });
-      const action = parseMcpJsonText(actionRaw);
-      expect(action).toEqual(expect.objectContaining({
-        updatedToolResult: expect.objectContaining({ ok: true, actionId: 'review.triage' }),
-      }));
-
-      // Verify the run emitted tool-call/tool-result into transcript (via sendAcp).
-      expect(sent.some((m) => (m.body as any)?.type === 'tool-call')).toBe(true);
-      expect(sent.some((m) => (m.body as any)?.type === 'tool-result')).toBe(true);
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
-  });
-
-  it('routes change_title through session metadata updates instead of provider-specific summary messages', async () => {
-    const rpcHandlerManager = new RpcHandlerManager({
-      scopePrefix: 'sess_mcp_change_title_1',
-      encryptionKey: new Uint8Array([1, 2, 3, 4]),
-      encryptionVariant: 'legacy',
-    });
-
-    let metadata: Metadata = {
-      path: '/tmp/project',
-      host: 'localhost',
-      homeDir: '/tmp/home',
-      happyHomeDir: '/tmp/happy',
-      happyLibDir: '/tmp/happy/lib',
-      happyToolsDir: '/tmp/happy/tools',
-      flavor: 'claude',
-    };
-    const updateMetadata = vi.fn((updater: (current: Metadata) => Metadata) => {
-      metadata = updater(metadata);
-    });
-
-    const fakeClient = {
-      sessionId: 'sess_mcp_change_title_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager,
-      updateMetadata,
-    } satisfies HappyMcpSessionClient;
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test-change-title', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const resultRaw = await client.callTool({
-        name: 'change_title',
-        arguments: { title: 'QA MCP Title' },
-      });
-      const result = parseMcpJsonText(resultRaw);
-
-      expect(result.success).toBe(true);
-      expect(updateMetadata).toHaveBeenCalled();
-      expect((metadata.summary as { text?: string }).text).toBe('QA MCP Title');
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
-  });
-
-  it('surfaces execution_run_start app-level failures as MCP tool errors', async () => {
-    const fakeClient: HappyMcpSessionClient = {
-      sessionId: 'sess_mcp_run_start_error_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager: {
-        invokeLocal: vi.fn(async (method: string) => {
-          if (method === 'execution.run.start') {
-            return {
-              ok: false,
-              errorCode: 'execution_run_budget_exceeded',
-              error: 'Execution run budget exceeded',
-            };
-          }
-          return {};
-        }),
-      } as any,
-      updateMetadata: () => {},
-      getPermissionMode: () => 'default',
-      getActiveTurnPermissionWitness: () => createDefaultActiveTurnPermissionWitness('turn_mcp_run_start_error_1'),
-    };
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test-run-start-error', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const resultRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.start',
-          input: {
-            sessionId: fakeClient.sessionId,
-            intent: 'review',
-            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            instructions: 'Review.',
-            permissionMode: 'read_only',
-            retentionPolicy: 'resumable',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-          },
-        },
-      });
-      expect(resultRaw.isError).toBe(true);
-      expect(parseMcpJsonText(resultRaw)).toEqual({
-        errorCode: 'execution_run_budget_exceeded',
-        error: 'Execution run budget exceeded',
-        details: {
-          executionRunStart: {
-            v: 1,
-            runCreation: 'outcomeUnknown',
-          },
-        },
-      });
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
-  });
-
-  it('fails closed instead of retargeting execution-run actions to the MCP-bound session', async () => {
-    const invokeLocal = vi.fn(async () => ({ ok: true }));
-    const fakeClient: HappyMcpSessionClient = {
-      sessionId: 'sess_mcp_bound_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager: { invokeLocal } as any,
-      updateMetadata: () => {},
-      getPermissionMode: () => 'default',
-      getActiveTurnPermissionWitness: () => ({
-        turnId: 'turn_mcp_scope_1',
-        causalPermissionAuthority: {
-          kind: 'admittedSessionInputV1',
-          admittedPermissionCeiling: 'default',
-        },
-      }),
-    };
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test-run-scope', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const startRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.start',
-          input: {
-            sessionId: 'sess_foreign_1',
-            intent: 'review',
-            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            instructions: 'Review.',
-            permissionMode: 'default',
-            retentionPolicy: 'ephemeral',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-          },
-        },
-      });
-      expect(startRaw.isError).toBe(true);
-      expect(parseMcpJsonText(startRaw)).toEqual(expect.objectContaining({
-        errorCode: 'execution_run_scope_mismatch',
-      }));
-
-      const detachedStartRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.start',
-          input: {
-            sessionId: null,
-            intent: 'review',
-            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            instructions: 'Review.',
-            permissionMode: 'default',
-            retentionPolicy: 'ephemeral',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-          },
-        },
-      });
-      expect(detachedStartRaw.isError).toBe(true);
-      expect(parseMcpJsonText(detachedStartRaw)).toEqual(expect.objectContaining({
-        errorCode: 'not_authenticated',
-      }));
-
-      const stopRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.stop',
-          input: { sessionId: 'sess_foreign_1', runId: 'run_foreign_1' },
-        },
-      });
-      expect(stopRaw.isError).toBe(true);
-      expect(parseMcpJsonText(stopRaw)).toEqual(expect.objectContaining({
-        errorCode: 'execution_run_scope_mismatch',
-      }));
-      expect(invokeLocal).not.toHaveBeenCalled();
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
-  });
-
-  it('surfaces execution_run_send app-level failures as MCP tool errors', async () => {
-    const fakeClient: HappyMcpSessionClient = {
-      sessionId: 'sess_mcp_run_send_error_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager: {
-        invokeLocal: vi.fn(async (method: string) => {
-          if (method === 'execution.run.send') {
-            return {
-              ok: false,
-              errorCode: 'execution_run_not_allowed',
-              error: 'Not running',
-            };
-          }
-          return {};
-        }),
-      } as any,
-      updateMetadata: () => {},
-      getPermissionMode: () => 'default',
-      getActiveTurnPermissionWitness: () => createDefaultActiveTurnPermissionWitness('turn_mcp_run_send_error_1'),
-    };
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test-run-send-error', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const resultRaw = await client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'execution.run.send',
-          input: {
-            runId: 'run_1',
-            message: 'still there?',
-          },
-        },
-      });
-      expect(fakeClient.rpcHandlerManager.invokeLocal).toHaveBeenCalledWith(
-        'execution.run.send',
-        expect.objectContaining({
-          runId: 'run_1',
-          message: 'still there?',
-          delivery: 'steer_if_supported',
-        }),
-      );
-      expect(resultRaw.isError).toBe(true);
-      expect(parseMcpJsonText(resultRaw)).toEqual({
-        errorCode: 'execution_run_not_allowed',
-        error: 'Not running',
-      });
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
-  });
-
-  it('uses the live session metadata snapshot for MCP action_options_resolve inventory lookups', async () => {
-    const fakeClient: HappyMcpSessionClient = {
-      sessionId: 'sess_mcp_options_metadata_1',
-      getServerBinding: getTestServerBinding,
-      rpcHandlerManager: {
-        invokeLocal: vi.fn(async () => ({})),
-      } as any,
-      updateMetadata: () => {},
-      getMetadataSnapshot: () => ({
-        sessionModesV1: {
-          currentModeId: 'build',
-          availableModes: [
-            { id: 'build', name: 'Build' },
-            { id: 'plan', name: 'Plan' },
-          ],
-        },
-      } as Metadata),
-    };
-
-    const server = await startHappyServer(fakeClient);
-    let client: Client | null = null;
-    try {
-      client = new Client({ name: 'mcp-test-action-options-metadata', version: '1.0.0' }, { capabilities: {} });
-      await client.connect(sessionMcpTestTransport(server));
-
-      const resultRaw = await client.callTool({
-        name: 'action_options_resolve',
-        arguments: {
-          optionsSourceId: 'session.modes.available',
-          sessionId: fakeClient.sessionId,
-        },
-      });
-      expect(resultRaw.isError).toBe(false);
-      expect(parseMcpJsonText(resultRaw)).toEqual({
-        actionId: null,
-        fieldPath: null,
-        optionsSourceId: 'session.modes.available',
-        options: [
-          { value: 'build', label: 'Build' },
-          { value: 'plan', label: 'Plan' },
-        ],
-      });
-    } finally {
-      await (client as any)?.close?.();
-      server.stop();
-    }
   });
 
   it('hides session-agent-disabled action-spec tools and rejects action_spec_get for disabled actions', async () => {

@@ -113,6 +113,14 @@ function starterRuntime() {
     };
 }
 
+/** A live Session names its current turn; the server admits a tool call only with it. */
+const liveTurn = {
+    getWorkDepth: () => 0,
+    getHostTurnWorkDepth: () => 0,
+    getActiveTurnPermissionWitness: () => ({ turnId: 'starter-turn',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
+};
+
 describe('host-admitted plugin Workflow starter ingresses', () => {
     it('freezes the present-user mounted RPC starter through real dispatch and Account admission', async () => {
         const runtime = starterRuntime();
@@ -122,7 +130,7 @@ describe('host-admitted plugin Workflow starter ingresses', () => {
             registerDaemonContributionRegistryProjectionHandler(registrar, {
                 resolveRuntimeRegistry: async () => runtime.registry, resolveGeneration: async () => 7,
                 resolveInstalledPackages: async () => [],
-                resolvePluginProjectionExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-1' }),
+                resolvePluginProjectionExecutionOriginContext: async () => ({ serverIdentityId: 'srv_home-1', machineId: 'machine-1' }),
             });
             const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
             if (!handler) throw new Error('missing_plugin_action_handler');
@@ -140,13 +148,13 @@ describe('host-admitted plugin Workflow starter ingresses', () => {
         const runtime = starterRuntime();
         let mcp: ReturnType<typeof createHappierMcpServer>['mcp'] | undefined;
         try {
-            const client = { sessionId: 'session-origin', getServerBinding: () => ({ serverId: 'home-1', serverUrl: 'https://home.example.test' }),
+            const client = { sessionId: 'session-origin', ...liveTurn, getServerBinding: () => ({ serverId: 'srv_home-1', serverUrl: 'https://home.example.test' }),
                 rpcHandlerManager: { registerHandler: () => {}, invokeLocal: async () => { throw new Error('unexpected_session_transport'); } },
                 updateMetadata: () => {},
             } satisfies HappyMcpSessionClient;
             const server = createHappierMcpServer(client, { pluginRuntimeRegistryLease: { registry: runtime.registry,
                 source: 'ephemeral', durableRevision: -1, release: async () => {} },
-                pluginToolCatalog: [{ toolId: 'acme.starter/start-tool', actionId: 'acme.starter/start', name: 'acme_starter_start',
+                pluginToolCatalog: [{ toolId: 'acme.starter/start-tool', actionId: 'acme.starter/actions/start', name: 'acme_starter_start', toolExposure: { agent: 'direct' },
                     title: 'Start', description: 'Start a Workflow', inputSchema: { type: 'object' }, surfaces: ['agent'] }],
             });
             mcp = server.mcp;
@@ -167,7 +175,7 @@ describe('host-admitted plugin Workflow starter ingresses', () => {
         let restoreStateRead: (() => void) | undefined;
         try {
             // Registry loading/lease custody is the system boundary; the real route and invocation owners run beneath it.
-            const reloadController = { tryAcquireRuntimeRegistry: () => ({ registry: runtime.registry,
+            const reloadController = { acquireExecutableRuntimeRegistry: async () => ({ registry: runtime.registry,
                 source: 'active', durableRevision: 1, release: async () => {} }) } as unknown as PluginReloadController;
             registerDaemonPluginChangeRoutes(app, {
                 service: changes, requireAuth: createDaemonControlAuthGuard('starter-control-token'),
@@ -182,12 +190,12 @@ describe('host-admitted plugin Workflow starter ingresses', () => {
                 startedAt: 0, startedWithCliVersion: 'test',
             });
             restoreStateRead = () => { stateRead.mockRestore(); };
-            const client = { sessionId: 'session-origin', getServerBinding: () => ({ serverId: 'home-1', serverUrl: 'https://home.example.test' }),
+            const client = { sessionId: 'session-origin', ...liveTurn, getServerBinding: () => ({ serverId: 'srv_home-1', serverUrl: 'https://home.example.test' }),
                 rpcHandlerManager: { registerHandler: () => {}, invokeLocal: async () => { throw new Error('unexpected_session_transport'); } },
                 updateMetadata: () => {},
             } satisfies HappyMcpSessionClient;
             const server = createHappierMcpServer(client, {
-                pluginToolCatalog: [{ toolId: 'acme.starter/start-tool', actionId: 'acme.starter/start', name: 'acme_starter_start',
+                pluginToolCatalog: [{ toolId: 'acme.starter/start-tool', actionId: 'acme.starter/actions/start', name: 'acme_starter_start', toolExposure: { agent: 'direct' },
                     title: 'Start', description: 'Start a Workflow', inputSchema: { type: 'object' }, surfaces: ['agent'] }],
             });
             mcp = server.mcp;
@@ -197,7 +205,7 @@ describe('host-admitted plugin Workflow starter ingresses', () => {
                 authorization: { principal: { kind: 'plugin', pluginId: runtime.pluginId, contributionLocalId: 'start' } } } });
             const invalid = await app.inject({ method: 'POST', url: PLUGIN_ACTION_EXECUTE_PATH,
                 headers: { 'x-happier-daemon-token': 'starter-control-token' },
-                payload: { actionId: 'acme.starter/start', input: {}, surface: 'agent', startedBy: 'robot' },
+                payload: { actionId: 'acme.starter/actions/start', input: {}, surface: 'agent', startedBy: 'robot' },
             });
             expect(invalid.statusCode).toBe(400);
             expect(invalid.json()).toMatchObject({ matched: true, result: { errorCode: 'invalid_plugin_action_request' } });
