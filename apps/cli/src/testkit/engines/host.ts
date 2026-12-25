@@ -425,7 +425,8 @@ export async function startRun(
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
     /** The Home of the person who started it, which keeps their usage. */
-    homeUrl?: string }>,
+    homeUrl?: string;
+    sessionTitle?: true }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
@@ -464,7 +465,10 @@ export async function startRun(
   const written: unknown[] = [];
   const host = openHost(written);
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: accountId,
-    intent: 'agent', modelSelection: null, modelId: engine.model,
+    ...(runOptions?.sessionTitle
+      ? { intent: 'task', intentInput: { taskId: 'session_title', input: { userText: text, currentTitle: null } } } as const
+      : { intent: 'agent' } as const),
+    modelSelection: null, modelId: engine.model,
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const

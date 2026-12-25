@@ -1133,6 +1133,7 @@ export function createCodexAppServerRuntime(
   let nativeReadyThreadId: string | null = null;
   let nativeTranscript: Readonly<{ threadId: string; path: string }> | null = null;
   let forkedThreadId: string | null = null;
+  let ephemeralThreadId: string | null = null;
   let turnSeq = 0;
   let pendingTurn: PendingTurn | null = null;
   let settledPromptCache: Readonly<{ threadId: string; nativeTurnId: string; lastUseAtMs: number }> | null = null;
@@ -2520,9 +2521,9 @@ export function createCodexAppServerRuntime(
       publishUsageObservation({ ...observation, source: 'codex-app-server-response-usage',
         observationId,
         turnId: nativeTurnId,
-        // The cumulative TokenCount re-presents this measurement after custody recovers.
+        // Only a persisted thread can re-present this measurement from its rollout.
         accounting: { ...observation.accounting, nativeSessionId: nativeThreadId, inferenceId: responseId,
-          replayObservationId: observationId, historyComplete: false },
+          ...(nativeThreadId === ephemeralThreadId ? {} : { replayObservationId: observationId }), historyComplete: false },
       }, notificationParams, true);
     });
     if (params.happierSessionId !== undefined) nextClient.registerNotificationHandler('thread/tokenUsage/updated', (notificationParams) => {
@@ -3172,6 +3173,7 @@ export function createCodexAppServerRuntime(
     const hostFunctionTools = params.functionTools?.map(tool => ({
       type: 'function', name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
     }));
+    const opensEphemeralThread = !requestedThreadId && params.backgroundTask === true;
     const response = requestedThreadId
       ? await resumeThread(requestedThreadId)
       : await requestWithPermissionFallback('thread/start', {
@@ -3179,7 +3181,7 @@ export function createCodexAppServerRuntime(
         ...commonFields,
         experimentalRawEvents: true,
         // A title or commit message is no conversation: keep it out of the person's Codex history.
-        ...(params.backgroundTask ? { ephemeral: true } : {}),
+        ...(opensEphemeralThread ? { ephemeral: true } : {}),
         ...(hostFunctionTools?.length ? { dynamicTools: hostFunctionNamespace ? [{
           type: 'namespace', name: hostFunctionNamespace,
           description: 'Host functions supplied for this conversation.',
@@ -3214,6 +3216,7 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
+    ephemeralThreadId = opensEphemeralThread ? nextThreadId : null;
     const observedThread = readRecord(readRecord(response)?.thread);
     forkedThreadId = trimStringValue(observedThread?.forkedFromId) ? nextThreadId : null;
     const observedPath = observedThread?.path;

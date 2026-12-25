@@ -11,7 +11,7 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
-export const withCodexEngine: WithSimulatedEngine = async run => {
+export const withCodexEngine = (async (run, observeThreadStart?: (params: Record<string, unknown>) => void) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -23,6 +23,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
     const readNative = () => { if (!native) throw new Error('Codex has not started a turn'); return native; };
     const endTurn = (turn: object) => {
+      const [threadStart] = sent('thread/start');
+      if (threadStart) observeThreadStart?.(threadStart);
       const { threadId, turnId } = readNative();
       emitNotification('turn/completed', { threadId, turn: { id: turnId, ...turn } });
     };
@@ -105,4 +107,4 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
         clientId: params.clientUserMessageId, content: params.input } } })); },
     onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
   });
-};
+}) satisfies (run: Parameters<WithSimulatedEngine>[0], observeThreadStart?: (params: Record<string, unknown>) => void) => Promise<void>;
