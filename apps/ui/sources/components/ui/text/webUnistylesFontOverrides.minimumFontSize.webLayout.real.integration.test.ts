@@ -80,17 +80,18 @@ describe('type-scale line heights in a real browser', () => {
     });
     for (const role of ROLES) {
       const { lineHeight } = resolveHappierTypeScale(role, 'web');
-      expect(layout.rect(role).lineHeight, role).toBe(lineHeight);
-      expect(layout.rect(role).height, role).toBe(lineHeight);
+      // Chrome answers a line height such as 34 as 34.0001, and lays boxes out in 64ths of a pixel.
+      expect(layout.rect(role).lineHeight, role).toBeCloseTo(lineHeight, 2);
+      expect(layout.rect(role).height, role).toBeCloseTo(lineHeight, 1);
     }
-    expect(layout.rect('facts').height, 'the facts clip is one type-scale line').toBe(
-      resolveHappierTypeScale('meta', 'web').lineHeight,
+    expect(layout.rect('facts').height, 'the facts clip is one type-scale line').toBeCloseTo(
+      resolveHappierTypeScale('meta', 'web').lineHeight, 1,
     );
     const summary = layout.rect('summary');
     expect(
       summary.height / summary.lineHeight!,
       'whole wrapped lines, no fractional drift',
-    ).toBe(Math.round(summary.height / summary.lineHeight!));
+    ).toBeCloseTo(Math.round(summary.height / summary.lineHeight!), 1);
   }, 120_000);
 
   it('grow with the text when the browser enlarges it, so stacked lines never overlap', async () => {

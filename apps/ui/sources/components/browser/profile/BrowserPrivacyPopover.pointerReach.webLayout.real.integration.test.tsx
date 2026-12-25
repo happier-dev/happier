@@ -32,6 +32,7 @@ await loadSyncSingletonForTests();
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { BrowserPrivacyPopover } = await import('./BrowserPrivacyPopover');
 const { PopoverScope } = await import('@/components/ui/popover/PopoverScope');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { View, StyleSheet } = await import('react-native');
 const { RemoteViewerStage } = await import('@/components/stream/RemoteViewerStage');
 const { LiveStreamInputLayer } = await import('@/components/stream/LiveStreamInputLayer');
@@ -107,12 +108,13 @@ it('keeps New profile reachable and scrolls to a lower saved profile in the shor
     function BrowserView() {
         const actions = useMountedActionExecution(scope);
         return <div style={{ position: 'fixed', inset: 0, overflow: 'hidden', zIndex: 1 }}>
-            <RetainedPrivacyBrowser testID="privacy" model={{ profile: null,
+            {/* The page the browser stands on owns the current area, as the App's shell says for the page in front. */}
+            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><RetainedPrivacyBrowser testID="privacy" model={{ profile: null,
                 management: { actions, source: { scope, machineId: 'machine', selection: {
                     command: { kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web', focus: true,
                         target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } },
                     onSelected() {},
-                } } } }} />
+                } } } }} /></PluginSurfaceFocusEligibilityProvider>
         </div>;
     }
     try {

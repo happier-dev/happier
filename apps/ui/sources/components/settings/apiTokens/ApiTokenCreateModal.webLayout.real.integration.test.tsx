@@ -28,6 +28,12 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 installWebLayoutBridge();
+// jsdom has no element scrollBy; the real Legend runtime scrolls the Action list with it (a platform gap, not app logic).
+Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, value(this: HTMLElement, options: ScrollToOptions) {
+    this.scrollLeft += options.left ?? 0;
+    this.scrollTop += options.top ?? 0;
+    this.dispatchEvent(new Event('scroll'));
+} });
 
 describe('API token modal browser layout', () => {
     afterEach(disposeApiTokenSettingsControllerHarnesses);
@@ -102,7 +108,7 @@ describe('API token modal browser layout', () => {
             };
             if (!edit) await press('settings-api-tokens-create-continue');
             await press('api-token-grant-actions');
-            await press('api-token-grant-actions-scope-only');
+            await press('api-token-grant-actions-choice:custom');
 
             const picker = 'api-token-grant-actions-picker';
             const options = { viewport, settle: (replay: () => Promise<void>) => act(replay) };

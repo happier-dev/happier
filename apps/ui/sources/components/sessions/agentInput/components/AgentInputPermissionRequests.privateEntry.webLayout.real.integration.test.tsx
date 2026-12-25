@@ -95,7 +95,7 @@ async function renderTray(room: Readonly<{ share: number; ceiling: number }>, ap
     }
     await act(async () => { root!.render(<AppPaneProvider><AgentInputPermissionRequests sessionId="s1" permissionRequests={[]}
         approvalRequests={approvals} permissionLocationsById={NO_LOCATIONS} metadata={null} canApprovePermissions
-        maxHeightPx={room.share} maxHeightCeilingPx={room.ceiling} presentation="shared"
+        maxHeightPx={room.share} maxHeightCeilingPx={room.ceiling}
         onContentSizeChange={noop} onLayout={noop} onScroll={noop} /></AppPaneProvider>); });
     return await measure();
 }
@@ -134,18 +134,24 @@ describe('a private entry in the composer tray, as a browser lays it out', () =>
         expect(field.receivesPointer).toBe(true);
     });
 
-    it('keeps another card\'s decision reachable while the field beside it has the focus', async () => {
+    it('keeps each card\'s decision reachable while the keyboard is open and the person turns to the next card', async () => {
         parts = NORMAL;
         const both = openRequests('private-entry', 'ordinary');
         const roomy = await renderTray({ share: 248, ceiling: 640 }, both);
         const roomyTray = roomy.rect('agentInput.permissionRequests.scroll');
-        for (const id of ['decision', 'ordinary-decision']) expect(roomy.rect(id).bottom).toBeLessThanOrEqual(roomyTray.bottom + SUBPIXEL);
+        // Waiting requests show one at a time, whole, with a pager to the others (7e10a1caeed).
+        expect(roomy.rect('decision').bottom).toBeLessThanOrEqual(roomyTray.bottom + SUBPIXEL);
+        expect(host!.querySelector('[data-testid="ordinary-decision"]')).toBeNull();
 
         await act(async () => { host!.querySelector<HTMLElement>('[data-testid="field"]')!.focus(); });
         let layout = await renderTray({ share: 149, ceiling: 149 }, both);
         expect(layout.rect('field').receivesPointer).toBe(true);
         const scroller = host!.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
         for (const id of ['decision', 'ordinary-decision']) {
+            if (id === 'ordinary-decision') {
+                await act(async () => { host!.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.next"]')!.click(); });
+                layout = await measure();
+            }
             // The person scrolls the tray to it; the focused field does not pull the tray back.
             scroller.scrollTop += Math.max(0, layout.rect(id).bottom - layout.rect('agentInput.permissionRequests.scroll').bottom);
             layout = await measure();
