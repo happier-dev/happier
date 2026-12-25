@@ -35,9 +35,10 @@ export function githubRepositoryUrl(repository: Readonly<{ owner: string; name: 
 export async function resolveGithubRepositoryWithClient(
   client: GithubApiClientV1,
   value: string,
-): Promise<GithubRepositorySourceConfigV1> {
-  const repository = parseGithubRepositorySpecifier(value);
-  const response = await client.request({ url: githubRepositoryUrl(repository) });
+): Promise<Readonly<{ repository: GithubRepositorySourceConfigV1; isPrivate: boolean }>> {
+  const response = await client.request({ url: githubRepositoryUrl(parseGithubRepositorySpecifier(value)) });
   if (response.status !== 200) throw new GithubApiResponseError(response);
-  return createGithubRepositorySourceConfig(decodeGithubJsonResponse(response));
+  const body = decodeGithubJsonResponse(response);
+  return { repository: createGithubRepositorySourceConfig(body),
+    isPrivate: typeof body === 'object' && body !== null && 'private' in body && body.private === true };
 }

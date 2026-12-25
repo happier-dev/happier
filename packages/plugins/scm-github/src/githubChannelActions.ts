@@ -318,7 +318,7 @@ export async function setupGithubChannels(
   const setup = parseGithubRepositorySetupInput(input, context.plugin.id, 'channels');
   const client = setup.credentialRef === null ? await createGithubNativeApiClient(context, GITHUB_CONNECTED_ACCOUNT_SERVICE)
     : await createGithubApiClient(context, setup.credentialRef);
-  const [repository, patIdentity] = await Promise.all([
+  const [{ repository }, patIdentity] = await Promise.all([
     resolveGithubRepositoryWithClient(client, setup.repository),
     client.installation ? null : readConfiguredIdentityWithClient(client),
   ]);
