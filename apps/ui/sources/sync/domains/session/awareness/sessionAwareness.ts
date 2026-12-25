@@ -200,7 +200,7 @@ export function projectProtocolSessionAwareness(
 }
 
 export function projectUiSessionAwareness(
-    session: Session | SessionListRenderableSession,
+    session: (Session & Pick<SessionListRenderableSession, 'openApprovalObservedAt'>) | SessionListRenderableSession,
     nowMs: number,
     options?: UiSessionAwarenessOptions,
 ): UiSessionAwarenessProjection {
@@ -209,9 +209,8 @@ export function projectUiSessionAwareness(
     const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
         ? row?.asksTopic : undefined;
     const othersMessageWaiting = isOnlyOthersMessageWaiting(options?.presentationSource?.lifecycle ?? session, session.archivedAt);
-    const listed: { openApprovalObservedAt?: number | null } = row ?? session;
     const waitsForOwner = (row ?? session).access?.capabilities.approveRuntimePermissions === false
-        && listed.openApprovalObservedAt == null
+        && (row ?? session).openApprovalObservedAt == null
         && awareness.operational.reasons.some(reason => reason === 'permission_required' || reason === 'action_required');
     const unreachedAgentId = awareness.turnRetry?.reason === 'connection_failed' || awareness.turnRetry?.reason === 'server_error'
         ? readSessionRowPresentationAgentId(row ?? session) : null;
