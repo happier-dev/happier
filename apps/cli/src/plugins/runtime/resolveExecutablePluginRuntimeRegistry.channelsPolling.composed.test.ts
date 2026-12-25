@@ -59,11 +59,11 @@ describe('admitted Channels checkpoint supervisor caller provenance', () => {
             const provider = definePlugin({
                 id: providerId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
                 actions: {
-                    prepare: { title: 'Prepare', surfaces: ['plugin', 'ui'], dangerLevel: 'safe',
+                    prepare: { title: 'Prepare', surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe',
                         inputSchema: { type: 'object', additionalProperties: false },
                         resultSchema: protocol.operations.setup.declaration.resultSchema.jsonSchema,
                         run() { throw new Error('Retained connection must not rerun setup'); } },
-                    inspect: { title: 'Inspect', surfaces: ['plugin', 'ui'], dangerLevel: 'safe',
+                    inspect: { title: 'Inspect', surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'safe',
                         inputSchema: protocol.operations.connectionTest.declaration.input.schema.jsonSchema,
                         resultSchema: protocol.operations.connectionTest.declaration.resultSchema.jsonSchema,
                         run() { throw new Error('Background polling must not run connection setup/test'); } },

@@ -261,9 +261,12 @@ async function prepareProviderSupervisionFixture(input: Readonly<{
             pluginId: manifest.id,
             localId: provider.id,
         },
-        managedRuntime: ProviderManagedRuntimeDeclarationV1Schema.parse(
-            provider.managedRuntime,
-        ),
+        managedRuntime: {
+            ...ProviderManagedRuntimeDeclarationV1Schema.parse(provider.managedRuntime),
+            // The runtime's snapshot carries the Provider's own account purposes.
+            connectedAccounts: provider.connectedAccounts,
+            requestAuthUses: provider.requestAuthUses,
+        },
     });
     const executable = {
         kind: 'packaged-runtime-binary' as const,
@@ -415,9 +418,12 @@ async function prepareOllamaProviderSupervisionFixture() {
             pluginId: OLLAMA_PLUGIN_MANIFEST.id,
             localId: provider.id,
         },
-        managedRuntime: ProviderManagedRuntimeDeclarationV1Schema.parse(
-            provider.managedRuntime,
-        ),
+        managedRuntime: {
+            ...ProviderManagedRuntimeDeclarationV1Schema.parse(provider.managedRuntime),
+            // The runtime's snapshot carries the Provider's own account purposes.
+            connectedAccounts: provider.connectedAccounts,
+            requestAuthUses: provider.requestAuthUses,
+        },
     });
     let managedSpec: ManagedServiceSpec | null = null;
     const service: ManagedServiceHandle = {

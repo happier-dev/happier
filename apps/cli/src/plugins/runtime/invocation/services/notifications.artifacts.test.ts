@@ -7,8 +7,11 @@ import { readAccountNoticeArtifactV1, readAccountNoticeArtifactHeaderV1, Account
   UsageNoticeArtifactHeaderV1Schema, UsageNoticeArtifactBodyV1Schema, type UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeArtifactKindV1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import axios from '@/api/client/credentialAxios';
@@ -20,7 +23,7 @@ import { commitActiveNotificationChannelCatalog, getActiveAccountSettingsSnapsho
   setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { publishTriageAttentionV1 } from '@happier-dev/triage-sources/runtime';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -89,16 +92,33 @@ describe('plugin notification Account Artifact custody', () => {
     let pushTokenReads = 0;
     let sessionReads = 0;
     let accountMode = mode;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const secret = randomBytes(32);
+    const contentRoot = randomBytes(32);
+    const encryption = { type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret, contentRoot };
+    const homeId = 'srv_bound_home';
+    // The Home names the Account's own key with its signed proof before a new item is sealed.
+    const sealCurrentness = await createAccountSealCurrentnessFixture({ token, encryption }, homeId);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const kem = await loadXWingDraft11();
+    const openRowKey = (row: Row) => {
+      const envelope = decodeBase64(row.dataEncryptionKey);
+      for (const purpose of ['account-notice', 'artifact'] as const) {
+        const key = openEncryptedDataKeyEnvelopeV1({ envelope, purpose, recipient, kem })
+          ?? openEncryptedDataKeyEnvelopeV1({ envelope, purpose, contentRoot });
+        if (key) return key;
+      }
+      return null;
+    };
     const decodeHeader = (row: Row) => {
       if (accountMode === 'plain') return decodePlainArtifactStoredContent(row.header);
-      const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(row.dataEncryptionKey), recipientSecretKeyOrSeed: secret });
+      const key = openRowKey(row);
       if (!key) throw new Error('Missing test Artifact key');
       return decryptWithDataKey(decodeBase64(row.header), key);
     };
     const encodeHeader = (row: Row, header: unknown) => {
       if (accountMode === 'plain') return encodePlainArtifactStoredContent(header);
-      const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(row.dataEncryptionKey), recipientSecretKeyOrSeed: secret });
+      const key = openRowKey(row);
       if (!key) throw new Error('Missing test Artifact key');
       return encodeBase64(encryptWithDataKey(header, key));
     };
@@ -114,6 +134,9 @@ describe('plugin notification Account Artifact custody', () => {
       const id = decodeURIComponent(url.pathname.slice('/v1/artifacts/'.length));
       const existing = rows.get(id);
       const reply = (status: number, value: unknown) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+      if (request.method === 'GET' && url.pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        request.resume(); return reply(200, sealCurrentness);
+      }
       if (request.method === 'GET' && url.pathname === '/v1/push-tokens') {
         pushTokenReads += 1;
         request.resume();
@@ -189,29 +212,25 @@ describe('plugin notification Account Artifact custody', () => {
     if (!address || typeof address === 'string') throw new Error('Missing test HTTP address');
     try {
       await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
-        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-        const credentials = { token, encryption: mode === 'plain' ? null : {
-          type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
-        } };
-        const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => accountMode });
+        const credentials = { token, encryption: mode === 'plain' ? null : encryption };
+        const store = createAccountArtifactStore({ credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => accountMode });
         let activeStore = store;
         const migrateAccountMode = () => {
           const targetMode = accountMode === 'plain' ? 'e2ee' : 'plain';
           for (const row of rows.values()) {
             const header = decodeHeader(row);
-            const key = accountMode === 'plain' ? null : openEncryptedDataKeyEnvelopeV1({
-              envelope: decodeBase64(row.dataEncryptionKey), recipientSecretKeyOrSeed: secret });
+            const key = accountMode === 'plain' ? null : openRowKey(row);
             const body = accountMode === 'plain' ? decodePlainArtifactStoredContent(row.body)
               : decryptWithDataKey(decodeBase64(row.body), key!);
             const targetKey = randomBytes(32);
             row.dataEncryptionKey = targetMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-              : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: targetKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }));
+              : encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint), contentRoot, dataKey: targetKey, randomBytes }));
             row.header = targetMode === 'plain' ? encodePlainArtifactStoredContent(header) : encodeBase64(encryptWithDataKey(header, targetKey));
             row.body = targetMode === 'plain' ? encodePlainArtifactStoredContent(body) : encodeBase64(encryptWithDataKey(body, targetKey));
           }
           accountMode = targetMode;
-          activeStore = createAccountArtifactStore({ credentials: { token, encryption: accountMode === 'plain' ? null : {
-            type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret } }, getAccountEncryptionMode: async () => accountMode });
+          activeStore = createAccountArtifactStore({ credentials: { token, encryption: accountMode === 'plain' ? null : encryption },
+            serverIdentityId: homeId, getAccountEncryptionMode: async () => accountMode });
         };
         const seed = { plugin: { id: 'acme.tasks', version: '1.0.0' }, contribution: { id: 'run', qualifiedId: 'acme.tasks/actions/run' },
           occurrenceId: 'one', correlationId: 'one', surface: 'cli' as const, signal: new AbortController().signal, isOccurrenceCurrent: () => true };

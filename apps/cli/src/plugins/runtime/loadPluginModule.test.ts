@@ -86,7 +86,8 @@ describe('loadPluginModule', () => {
             for (const entry of await readdir(directory, { withFileTypes: true })) {
                 const path = join(directory, entry.name);
                 if (entry.isDirectory()) {
-                    if (entry.name !== 'node_modules') await visit(path);
+                    // A plugin's screens run in the App and never in the daemon's loader.
+                    if (entry.name !== 'node_modules' && entry.name !== 'ui') await visit(path);
                 } else if (/\.m?ts$/.test(entry.name) && !/\.(test|spec|test-d|d)\.m?ts$|testkit|test-support/.test(entry.name)
                     && /from\s+['"][^'"]+\.json['"]/.test(await readFile(path, 'utf8'))) {
                     jsonImporters.push(path);

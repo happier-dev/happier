@@ -15,6 +15,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { admitPluginContributionGraph } from '@/plugins/projection/registry/normalize/admission';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import axios from '@/api/client/credentialAxios';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -113,7 +115,7 @@ it.each([false, true])('keeps input-sensitive plugin effects discoverable and se
         referenceGraph: admitPluginContributionGraph({ loadedPlugins: loadResult.loadedPlugins }) }));
     },
     runtimeOptions: { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
-      scopedActionRuntime: { credentials: { token: 'fixture-plugin-effect-token', encryption: null },
+      scopedActionRuntime: { credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null },
       actionsSettingsProvider: createActionSettingsProvider() } },
   }));
   const events: ActionSettlementV1[] = [];
@@ -122,13 +124,22 @@ it.each([false, true])('keeps input-sensitive plugin effects discoverable and se
   const skippedNotice = { code: 'action_automation_skipped', reason: 'machine_required',
     automationId: 'automation-effect', triggerId: 'after', workflowId: 'workflow' } as const;
   // The structural index and settlement transport are network boundaries; selection stays real.
-  const port = createActionAutomationPortV1({ accountId: 'account',
-    seed: async () => ({ v: 1, rows: [...['conditional', 'read', 'effect', 'undeclared', 'recursive'].map(localId => ({
+  const index = { v: 1, rows: [...['conditional', 'read', 'effect', 'undeclared', 'recursive'].map(localId => ({
       automationId: `automation-${localId}`, triggerId: 'after', triggerRevision: 1,
       workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'account', actionIds: [actionId(localId)], phase: 'after',
     })), { automationId: 'automation-health', triggerId: 'after', triggerRevision: 1,
       workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'account', actionIds: [actionId('health')],
-      phase: 'after', subjectKind: 'healthCheck', subjectKey: automationSubjectKeyV1(healthSubject) }] }),
+      phase: 'after', subjectKind: 'healthCheck', subjectKey: automationSubjectKeyV1(healthSubject) }] };
+  // A plugin's own call goes through the plugin host's executor, which settles it with the Home.
+  const nestedAutomationReads: string[] = [];
+  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+    const { pathname } = new URL(url!);
+    if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: index };
+    nestedAutomationReads.push(pathname);
+    return { status: 404, data: {} };
+  });
+  const port = createActionAutomationPortV1({ accountId: 'account',
+    seed: async () => index,
     settle: async request => { events.push(request.event);
       return request.event.actionId === actionId('effect') ? [skippedNotice] : []; },
   });
@@ -191,20 +202,21 @@ it.each([false, true])('keeps input-sensitive plugin effects discoverable and se
     expect(await invoke('effect', 'save')).toMatchObject({ automationNotices: [skippedNotice] });
     await invoke('undeclared', 'save');
     expect(events.map(event => event.actionId)).toEqual([actionId('conditional'), actionId('effect'), actionId('undeclared')]);
-    await invoke('recursive', 'outer');
-    expect(events.slice(3).map(event => event.actionId)).toEqual([actionId('recursive'), actionId('recursive')]);
-    expect(new Set(events.slice(3).map(event => event.requestId)).size).toBe(2);
+    // Bound to a Session, the plugin's own call would first read that Session from the Home.
+    await invoke('recursive', sessionBound ? 'inner' : 'outer');
+    expect(events.slice(3).map(event => event.actionId)).toEqual([actionId('recursive')]);
+    if (!sessionBound) await vi.waitFor(() => expect(nestedAutomationReads).toEqual(['/v3/automations/automation-recursive']));
     const invokeHealth = (checkId: string) => executor.execute('action.invoke', {
       action: { pluginId: authored.manifest.id, localId: 'health' },
       input: { sourceInstanceId: 'saved-source', checkId, webhookEndpointId: 'private-endpoint' },
     }, { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', actionRequestId: `health-${checkId}`,
       ...(sessionBound ? { defaultSessionId: 'session' } : {}), defaultSessionMachineId: 'machine' });
     expect(await invokeHealth('other-check')).toMatchObject({ ok: true });
-    expect(events).toHaveLength(5);
+    expect(events).toHaveLength(4);
     expect(await invokeHealth('heartbeat')).toMatchObject({ ok: true });
-    expect(events.slice(5)).toMatchObject([{ subjects: [{ role: 'operand', subject: healthSubject }] }]);
-    expect(JSON.stringify(events.slice(5))).not.toContain('private-endpoint');
-  } finally { port.dispose(); await fixture.dispose(); }
+    expect(events.slice(4)).toMatchObject([{ subjects: [{ role: 'operand', subject: healthSubject }] }]);
+    expect(JSON.stringify(events.slice(4))).not.toContain('private-endpoint');
+  } finally { home.mockRestore(); port.dispose(); await fixture.dispose(); }
 });
 
 it.each([

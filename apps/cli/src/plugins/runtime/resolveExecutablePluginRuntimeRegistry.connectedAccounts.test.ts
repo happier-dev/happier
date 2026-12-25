@@ -227,7 +227,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
             await registry.dispose();
         }
     });
-    it('admits the real native CI authority port and carries its owner retirement without invoking a native read', async () => {
+    it('does not watch the authority of a GitHub read that runs for the Account, and touches no credential for it', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-ci-authority-port-'));
         temporaryRoots.push(happyHomeDir);
         const invalidations = new Set<() => void>();
@@ -244,16 +244,14 @@ describe('executable plugin runtime Connected Accounts integration', () => {
         try {
             await runtime.activateContributionsOnDemand([{ pluginId: GITHUB_PLUGIN_ID, family: 'actions', localId: GITHUB_CI_ACTION_IDS_V1.listWorkflows }]);
             const occurrence = runtime.readPluginOccurrenceId?.(GITHUB_PLUGIN_ID);
-            if (!occurrence || !runtime.openUiResourceWatch || !runtime.pollUiResourceWatch) throw new Error('Expected the current native UI watch owner');
+            if (!occurrence || !runtime.openUiResourceWatch) throw new Error('Expected the current native UI watch owner');
             const address = { callerPluginId: GITHUB_PLUGIN_ID, expectedCallerOccurrenceId: occurrence, subscriptionId: 'native-ci-authority' };
+            // The Account Action admits every read itself; a Machine doesn't watch it a second time (29f80511b9a).
             await expect(runtime.openUiResourceWatch({ ...address, readAuthority: {
                 consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_CI_ACTION_IDS_V1.listWorkflows },
                 purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
                 input: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } },
-            } })).resolves.toEqual({ subscriptionId: address.subscriptionId });
-            expect(invalidations.size).toBeGreaterThan(0);
-            for (const listener of [...invalidations]) listener();
-            await expect(runtime.pollUiResourceWatch(address)).resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
+            } })).rejects.toMatchObject({ code: 'plugin_action_execution_placement_unavailable' });
             expect(network.observed).toEqual([]);
         } finally { runtime.retireConsumers(); await runtime.dispose(); }
         expect(invalidations.size).toBe(0);

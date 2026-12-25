@@ -6,6 +6,8 @@ import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import {
@@ -49,6 +51,11 @@ describe('installed external plugin Lane 10 Actions', () => {
             });
             return { resources: [], nextCursor: null };
         });
+        // The Home says which plugins the Account has turned off: none.
+        for (const path of [PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
+            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']]) {
+            home.post(path, async request => readBundledPluginAvailabilityHttpFixture(path, request.body));
+        }
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
@@ -127,7 +134,8 @@ describe('installed external plugin Lane 10 Actions', () => {
                 },
             });
 
-            const resolvedContributes = await resolveMergedContributionRegistry({ happyHomeDir });
+            const resolvedContributes = await runWithServerHttpBaseUrl(homeUrl, () =>
+                resolveMergedContributionRegistry({ happyHomeDir }));
             // Production supplies this identity from the installed plugin's
             // Machine materialization. This external fixture has no daemon
             // installer, so project the same host-owned fact explicitly.

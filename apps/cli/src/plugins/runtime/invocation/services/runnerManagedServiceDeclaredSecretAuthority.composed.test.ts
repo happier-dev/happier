@@ -804,9 +804,7 @@ describe('runner managed-service Agent supervision authority', () => {
     it('carries an untyped daemon failure with its status instead of an invented authorization refusal', async () => {
         const { outcome } = await superviseAgentLaunch('untyped');
         expect(outcome).toBeInstanceOf(PluginError);
-        expect((outcome as PluginError).details).toMatchObject({
-            cause: { code: 'native_agent_privileged_effect_outcome_unknown' },
-        });
+        expect((outcome as PluginError).cause).toMatchObject({ code: 'native_agent_privileged_effect_outcome_unknown' });
         expect((outcome as PluginError).data.failureCause).toMatchObject({
             phase: 'agent_runtime.daemon_response',
             errorCode: 'native_agent_privileged_effect_outcome_unknown',
@@ -818,7 +816,7 @@ describe('runner managed-service Agent supervision authority', () => {
         const { outcome, daemonRefusals, authorizedInvocations } = await superviseAgentLaunch('typed');
         expect(authorizedInvocations).toEqual([]);
         expect(daemonRefusals).toHaveLength(1);
-        expect((outcome as PluginError).details).toMatchObject({ cause: { code: daemonRefusals[0]?.code } });
+        expect((outcome as PluginError).cause).toMatchObject({ code: daemonRefusals[0]?.code });
         expect((outcome as PluginError).data.failureCause).toMatchObject({ errorCode: daemonRefusals[0]?.code });
     });
 

@@ -56,7 +56,7 @@ import type { AccountPluginDataStorageHostDependencies } from './context/account
 import { readStoredCredentials } from '@/persistence';
 import type { StoredCredentials } from '@/persistence';
 import nacl from 'tweetnacl';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -67,6 +67,7 @@ import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handl
 import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
 import type { RpcHandler } from '@/api/rpc/types';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
@@ -95,7 +96,8 @@ function accountBoundary(signedIn = false, encryptionMode: 'plain' | 'e2ee' = 'p
     const keys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
     const credentials: StoredCredentials = { token: signedIn
         ? `e30.${Buffer.from(JSON.stringify({ sub: 'composer-fixture-account' })).toString('base64url')}.signature`
-        : 'composer-fixture-token', encryption: keys ? { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey } : null };
+        : 'composer-fixture-token', encryption: keys ? { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey,
+            contentRoot: deriveAccountContentRootV2(keys.secretKey) } : null };
     const contentKeyFingerprint = keys ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
             material: { type: 'dataKey', machineKey: keys.secretKey }, dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint,
@@ -504,17 +506,18 @@ describe('declared Composer callback services through admitted runtime compositi
         // wrapper as an encrypted Account artifact.
         const app = fastify({ bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
         let published: Awaited<ReturnType<typeof registerAuthoredAccountActionRelease>> | undefined;
-        if (sourceExecution !== 'daemon' || selectedOccurrence) {
-            if (encryptionMode === 'plain') registerAccountHomeHttp(app, { accountId: 'composer-fixture-account', serverId: 'composer-fixture-home' });
-            else {
-                app.get('/v1/account/encryption', async () => ({ mode: encryptionMode, updatedAt: 1 }));
-                app.get('/v1/account/encryption/currentness', async () => account.dependencies.resolveAccountEncryptionCurrentness());
-                app.get('/v1/account/profile', async () => ({ id: 'composer-fixture-account' }));
-                app.get('/v2/account/settings', async () => ({ version: 1, content: prepareAccountSettingsV2Content({
+        // Every source reads the Account's mode from its Home.
+        const accountHome = { accountId: 'composer-fixture-account', serverId: 'srv_composer_fixture' };
+        if (encryptionMode === 'plain') registerAccountHomeHttp(app, accountHome);
+        else {
+            const sealRecipient = await createAccountSealCurrentnessFixture(requesterCredentials, accountHome.serverId);
+            const features = registerAccountHomeHttp(app, { ...accountHome, encryptionMode, sealRecipient,
+                contentKeyFingerprint: sealRecipient.contentKeyFingerprint!, settingsContent: prepareAccountSettingsV2Content({
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    credentials: requesterCredentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes,
-                }) }));
-            }
+                    credentials: requesterCredentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }) });
+            vi.stubGlobal('fetch', async () => Response.json(features));
+        }
+        if (sourceExecution !== 'daemon' || selectedOccurrence) {
             const entryPath = join(home, 'source-account.ts');
             await writeFile(entryPath, `import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 ${sourceExecution === 'accountNative' ? `import { GITHUB_ACCOUNT_READ_ACTIONS } from '${resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github/src/triage/readActions.ts')}';` : ''}
@@ -722,7 +725,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         } finally {
             warnings.mockRestore();
             rpc?.mockRestore();
-            await subject.dispose(); await requesterChannel.close(); restoreAccountHttp(); await app.close(); await rm(home, { recursive: true, force: true });
+            await subject.dispose(); await requesterChannel.close(); restoreAccountHttp(); vi.unstubAllGlobals(); await app.close(); await rm(home, { recursive: true, force: true });
             resetActiveAccountSettingsSnapshotForTests();
             vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'composer-fixture-token', encryption: null });
         }

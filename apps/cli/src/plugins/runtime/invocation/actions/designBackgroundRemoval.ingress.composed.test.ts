@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -48,7 +50,12 @@ it('reaches the admitted Design cutout handler and preserves its typed unavailab
     // The imported SDK activation supplies callback bodies, not package-byte proof.
     // Leave the unrelated Design Panel Workflow to its own composition tests.
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
-        plugins: [{ manifest: { ...manifest, contributes: { ...manifest.contributes, workflows: [] } }, files: { '.happier-plugin-build/daemon.js': 'export function activate() {}' },
+        plugins: [{ manifest: { ...manifest, contributes: { ...manifest.contributes, workflows: [] } }, files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
+                // Its translations and illustrations are read from the installed package.
+                ...Object.fromEntries(await Promise.all([
+                    ...(manifest.contributes?.resources ?? []).flatMap(resource => resource.source === 'dynamic' ? [] : [resource.path]),
+                    'src/registry/illustrations.json',
+                ].map(async path => [path, await readFile(resolve(import.meta.dirname, '../../../../../../../packages/plugins/design', path))] as const))) },
             instantiateCommittedModule: () => ({ activate }) }],
         async resolveContributes(happyHomeDir) {
             return createResolvedContributionRegistry(projectLoadedPluginContributes({

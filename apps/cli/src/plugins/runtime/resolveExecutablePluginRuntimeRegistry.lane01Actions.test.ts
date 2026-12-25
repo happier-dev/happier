@@ -9,12 +9,16 @@ import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import {
     createLocalPathPluginDistributionIdentity,
     createPluginTrustRecord,
 } from '@/plugins/store/install/trustIdentity';
+import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
@@ -67,6 +71,11 @@ describe('installed external plugin Lane 01 Actions', () => {
             admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
             counts: null,
         };
+        // The Home says which plugins the Account has turned off: none.
+        for (const path of [PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
+            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']]) {
+            home.post(path, async request => readBundledPluginAvailabilityHttpFixture(path, request.body));
+        }
         home.get('/v1/account/encryption', async () => ({ mode: 'plain' }));
         home.post('/v1/teams/archive', async (request) => {
             requests.push({
@@ -187,7 +196,8 @@ describe('installed external plugin Lane 01 Actions', () => {
                 },
             });
 
-            const resolvedContributes = await resolveMergedContributionRegistry({ happyHomeDir });
+            const resolvedContributes = await runWithServerHttpBaseUrl(homeUrl, () =>
+                resolveMergedContributionRegistry({ happyHomeDir }));
             // Production supplies this identity from the installed plugin's
             // Machine materialization. This external fixture has no daemon
             // installer, so project the same host-owned fact explicitly.
@@ -244,10 +254,13 @@ describe('installed external plugin Lane 01 Actions', () => {
             requests.length = 0;
             persistenceBoundary.readStoredCredentials.mockClear();
             const scopedToken = 'restricted-runner-runtime-token';
+            const generationAuthority = await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({ happyHomeDir }), {});
+            if (!generationAuthority) throw new Error('Expected the installed plugin');
             registry = await runWithServerHttpBaseUrl(homeUrl, async () => (
                 await resolveExecutablePluginRuntimeRegistry({
                     happyHomeDir,
                     contributes,
+                    generationAuthority,
                     pluginIds: [PLUGIN_ID],
                     resolveCurrentMachineId: () => 'machine-lane01-plugin',
                     scopedActionRuntime: {
@@ -314,6 +327,7 @@ describe('installed external plugin Lane 01 Actions', () => {
             registry = await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir,
                 contributes,
+                generationAuthority,
                 pluginIds: [PLUGIN_ID],
                 resolveCurrentMachineId: () => 'machine-lane01-plugin',
                 scopedActionRuntime: {

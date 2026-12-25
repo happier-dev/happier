@@ -174,7 +174,9 @@ describe('Lima declared native process environment', () => {
                 socket.once('data', header => {
                     const end = header.indexOf(10);
                     const [command, ...args] = JSON.parse(header.subarray(0, end).toString()) as string[];
-                    const guest = spawn(command!, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+                    const guest = spawn(command!, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'],
+                        // The guest has its own programs, whatever this test runner's PATH holds.
+                        env: { PATH: '/usr/bin:/bin' } });
                     guest.stdin.on('error', () => {});
                     guest.stdin.write(header.subarray(end + 1));
                     socket.pipe(guest.stdin);
@@ -190,7 +192,8 @@ describe('Lima declared native process environment', () => {
                     process.stdout.write(JSON.stringify({ name: args.at(-1), status: 'Running', dir: require('node:path').join(process.env.LIMA_HOME, args.at(-1)) }));
                 } else if (args.at(-1) === 'exit-status-probe') {
                     const [command, ...argv] = args.slice(args.indexOf('--') + 1);
-                    const guest = require('node:child_process').spawn(command, argv, { stdio: 'inherit' });
+                    const guest = require('node:child_process').spawn(command, argv, { stdio: 'inherit',
+                        env: { PATH: '/usr/bin:/bin' } });
                     guest.on('exit', status => { process.exitCode = status ?? 1; });
                 } else {
                     const remote = require('node:net').connect(${JSON.stringify(socketPath)}, () => {

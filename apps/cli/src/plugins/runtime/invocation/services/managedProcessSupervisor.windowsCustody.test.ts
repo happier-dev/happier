@@ -138,7 +138,7 @@ function createWindowsProcessTreeBoundary(root: string, helperPath: string, avai
                 }
                 const rows = snapshot.rows.map(row => jobsByPid.has(row.pid) ? { ...row, jobs: jobsByPid.get(row.pid) } : row);
                 observations.push({ kind: 'census', jobObservations, rows: rows.filter(row => row.jobs?.length) });
-                return { stdout: JSON.stringify({ v: 1, capturedAtMs: snapshot.capturedAtMs, logicalCpus: snapshot.logicalCpus,
+                return { stdout: JSON.stringify({ v: 1, capturedAtMs: snapshot.capturedAtMs, logicalCpus: 1,
                     rows,
                     partial: snapshot.partial ?? [], jobObservations,
                 }) };

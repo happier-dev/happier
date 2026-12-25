@@ -869,7 +869,7 @@ describe('admitted targeted-operation currentness through production Actions', (
             });
         } finally { await fixture.dispose(); }
     });
-    it.each(['settled', 'thrown'] as const)('reports retirement when demand activation is %s without publishing H', async (settlement) => {
+    it.each(['settled', 'thrown'] as const)('does not start the handler when demand activation is %s after retirement', async (settlement) => {
         const fixture = await createComposedAdmittedOperationFixture();
         fixture.setDemandContributorActivation(() => {
             fixture.setCurrentContributorOccurrence('immutable-contributor-h');
@@ -887,7 +887,8 @@ describe('admitted targeted-operation currentness through production Actions', (
                 matched: true,
                 result: {
                     ok: false,
-                    errorCode: 'plugin_action_generation_retired',
+                    // A failed activation can retire its own occurrence and keeps its own cause (c0a0fd847fe).
+                    errorCode: settlement === 'thrown' ? 'plugin_activation_failed' : 'plugin_action_generation_retired',
                     actionHandlerInvocation: 'notStarted',
                 },
             });

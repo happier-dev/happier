@@ -43,6 +43,12 @@ vi.mock('node:fs', async importOriginal => {
         return actual.accessSync(...args);
     } };
 });
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+        ? Promise.resolve('0::/user.slice\n') : actual.readFile(...args) };
+});
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
@@ -149,7 +155,8 @@ it.skipIf(process.platform !== 'linux').each(['owner', 'managed', 'missing', 'ja
                     await expect(service.resolve({ toolId: 'codex-cli', purpose: 'Start Codex' }))
                         .rejects.toMatchObject({ code: 'agent_cli_not_runnable' });
                 }
-                expect(probes).not.toHaveBeenCalled();
+                // Only the jobs scope of the finite member worker is looked up; compare names, the arguments hold an environment.
+                expect(probes.mock.calls.map(([command]) => command).filter(command => command !== 'systemctl')).toEqual([]);
             } finally { probes.mockRestore(); nativeBoundary.mockRestore(); }
         });
     });

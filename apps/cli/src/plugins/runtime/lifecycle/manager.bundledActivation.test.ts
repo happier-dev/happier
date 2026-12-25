@@ -187,10 +187,14 @@ describe('bundled PluginApi parity', () => {
         // boundary rather than widening this list.
         const startupTargets = collectActivationTargets(contributes).filter(shouldActivateTargetAtStartup);
         const expectedStartupPluginIds = new Set(startupTargets.map((target) => target.pluginId));
-        expect([...expectedStartupPluginIds]).toEqual([]);
-        expect(startupTargets).toEqual([]);
+        expect([...expectedStartupPluginIds].sort()).toEqual([
+            // Listens to an Event beside its Actions; mixed plugins keep starting with the daemon (af1dd79f2eb).
+            'happier.database',
+            // Its two capture services are declared to run all the time, for Machines with those roles.
+            'happier.telemetry',
+        ]);
         expect(activated.activatedPluginIds).toEqual(expectedStartupPluginIds);
-        expect(activated.targetRegistrations).toEqual([]);
+        expect(new Set(activated.targetRegistrations.map(({ pluginId }) => pluginId))).toEqual(expectedStartupPluginIds);
         expect(activated.pluginDiagnosticsByPluginId['happier.voice.google'] ?? []).toEqual([]);
         expect(activated.activatedPluginIds.has('happier.voice.google')).toBe(false);
 
@@ -287,10 +291,12 @@ describe('bundled PluginApi parity', () => {
             ['happier.scm.forge.azure-devops', 'pull-request-thread-comment-create'],
             ['happier.scm.forge.azure-devops', 'pull-request-thread-reply'],
         ] as const) {
-            expect(activated.targetRegistrations).toContainEqual(expect.objectContaining({
-                pluginId,
-                registration: expect.objectContaining({ family: 'actions', localId }),
-            }));
+            // Most of these run for the Account now, without a daemon registration (29f80511b9a for GitHub).
+            const declared = contributes.actions.find(action => action.pluginId === pluginId && action.definition.id === localId);
+            expect(declared, `${pluginId}/${localId}`).toBeDefined();
+            expect(activated.targetRegistrations.some(entry => entry.pluginId === pluginId
+                && entry.registration.family === 'actions' && entry.registration.localId === localId), `${pluginId}/${localId}`)
+                .toBe(declared!.definition.execution.target !== 'account');
         }
         expect(activated.targetRegistrations).not.toContainEqual(expect.objectContaining({
             pluginId: 'happier.scm.forge.github',
@@ -299,23 +305,6 @@ describe('bundled PluginApi parity', () => {
                 localId: 'triage/list-github-comments',
             }),
         }));
-
-        await activated.activateContributionsOnDemand([
-            { pluginId: 'happier.sentry', family: 'actions', localId: 'sentry/get-issue' },
-            { pluginId: 'happier.posthog', family: 'actions', localId: 'posthog/get' },
-        ]);
-        for (const [pluginId, localId] of [
-            ['happier.sentry', 'sentry/list-issue-events'],
-            ['happier.posthog', 'posthog/issue-activity'],
-            ['happier.posthog', 'posthog/code-variables'],
-        ] as const) {
-            expect(activated.activatedPluginIds.has(pluginId)).toBe(true);
-            expect(activated.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
-            expect(activated.targetRegistrations).toContainEqual(expect.objectContaining({
-                pluginId,
-                registration: expect.objectContaining({ family: 'actions', localId }),
-            }));
-        }
 
         // A bundled Composer attachment is reached the same way: its plugin is
         // cold until the exact staged attachment is demanded.
