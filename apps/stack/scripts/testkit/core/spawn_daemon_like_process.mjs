@@ -38,6 +38,7 @@ export async function startDaemonLikeProcess({
   controlToken = DEFAULT_CONTROL_TOKEN,
   distClosureFingerprint = null,
   sessionDrainFixture = null,
+  script,
 } = {}) {
   const paths = normalizeStatePaths(statePaths);
   const admittedFingerprint = normalizeFingerprint(distClosureFingerprint);
@@ -97,6 +98,7 @@ export async function startDaemonLikeProcess({
           publicServerUrl: process.env.HAPPIER_WEBAPP_URL,
           startedWithCliVersion,
           distClosureFingerprint: body.successorDistClosureFingerprint ?? admittedFingerprint,
+          script,
         });
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ status: 'restarting' }));
@@ -141,6 +143,8 @@ export function spawnDaemonLikeProcess({
   startedWithCliVersion = 'test',
   distClosureFingerprint = null,
   env = {},
+  // A CLI stand-in that runs as its own daemon names itself, as the real CLI does.
+  script = fileURLToPath(import.meta.url),
 } = {}) {
   if (!cliHomeDir) {
     throw new Error('spawnDaemonLikeProcess requires cliHomeDir');
@@ -150,7 +154,7 @@ export function spawnDaemonLikeProcess({
   recordRuntimeSnapshotFixtureStart(dirname(cliHomeDir));
   return spawnDetachedTestProcess(
     process.execPath,
-    [fileURLToPath(import.meta.url), 'daemon', 'start-sync'],
+    [script, 'daemon', 'start-sync'],
     {
       stdio: 'ignore',
       env: {
@@ -184,7 +188,8 @@ export function killDetachedProcessGroup(pid, signal = 'SIGTERM') {
   }
 }
 
-async function runAsDaemonFixtureProcess() {
+/** What `daemon start-sync` does; a restart starts the same script again. */
+export async function runAsDaemonFixtureProcess() {
   let statePaths = [];
   try {
     statePaths = JSON.parse(String(process.env[STATE_PATHS_ENV] ?? '[]'));
@@ -198,6 +203,7 @@ async function runAsDaemonFixtureProcess() {
     startedWithCliVersion: process.env[CLI_VERSION_ENV],
     distClosureFingerprint: process.env[DIST_CLOSURE_FINGERPRINT_ENV],
     sessionDrainFixture: JSON.parse(process.env.HAPPIER_TEST_SESSION_DRAIN_FIXTURE || 'null'),
+    script: process.argv[1],
   });
   const shutdown = () => {
     server.close(() => process.exit(0));

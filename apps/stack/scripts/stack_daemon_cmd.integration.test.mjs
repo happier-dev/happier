@@ -192,9 +192,10 @@ async function writeServerScopedAuth({ cliHomeDir, serverUrl, env = {} }) {
 
 function buildStubHappyCliScript() {
   return `
-import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { killDetachedProcessGroup, spawnDaemonLikeProcess } from ${JSON.stringify(join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs'))};
+// Loaded by its own path: bundled into this script it would start itself.
+const { killDetachedProcessGroup, runAsDaemonFixtureProcess, spawnDaemonLikeProcess } = await import(new URL(${JSON.stringify(new URL('./testkit/core/spawn_daemon_like_process.mjs', import.meta.url).href)}).href);
 
 const args = process.argv.slice(2);
 ${buildStubHappierServerSetSource()}
@@ -252,13 +253,23 @@ if (sub === 'start') {
   append('direct_peer_bind_port=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT || ''));
   append('direct_peer_feature_enabled=' + String(process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED || ''));
   append('direct_peer_server_enabled=' + String(process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED || ''));
+  // A start from source waits for the registration line and the plugin catalog.
+  mkdirSync(join(home, 'logs'), { recursive: true });
+  writeFileSync(join(home, 'logs', process.pid + '-daemon.log'), 'Machine registered');
+  process.env.HAPPIER_TEST_RELOAD_CATALOG = JSON.stringify({ kind: 'available', plugins: [] });
   spawnDaemonLikeProcess({
     cliHomeDir: home,
     internalServerUrl: String(process.env.HAPPIER_SERVER_URL || ''),
     publicServerUrl: String(process.env.HAPPIER_WEBAPP_URL || ''),
     statePaths,
+    script: process.argv[1],
   });
   process.exit(0);
+}
+
+if (sub === 'start-sync') {
+  await runAsDaemonFixtureProcess();
+  await new Promise(() => {});
 }
 
 if (sub === 'status') {
@@ -281,13 +292,27 @@ process.exit(0);
 `;
 }
 
-async function createDaemonFixture(t, { prefix, stackName = 'exp-test', serverPort = 4101 } = {}) {
+// A start from source also reads the Sessions of its Home with the credentials it starts with.
+async function startHome(t, port) {
+  const home = createServer((request, response) => {
+    const authorized = !request.url.startsWith('/v2/sessions') || Boolean(request.headers.authorization);
+    response.writeHead(authorized ? 200 : 401, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ status: 'ok', service: 'happier-server' }));
+  });
+  home.listen(port, '127.0.0.1');
+  await once(home, 'listening');
+  t.after(() => new Promise(resolve => { home.close(resolve); home.closeAllConnections(); }));
+}
+
+async function createDaemonFixture(t, { prefix, stackName = 'exp-test', serverPort = 4101, withHome = true } = {}) {
   const resolvedServerPort = await reserveUnusedPort(serverPort);
+  if (withHome) await startHome(t, resolvedServerPort);
   const fixture = await createStackHappierCliCommandFixture(t, {
     prefix,
     stackName,
     serverPort: resolvedServerPort,
     distIndexScript: buildStubHappyCliScript().trimStart(),
+    srcIndexScript: buildStubHappyCliScript(),
     binHappierScript: "import '../dist/index.mjs';\n",
   });
 
@@ -342,9 +367,7 @@ async function readLogText(logPath) {
 }
 
 test('hstack stack daemon reports failed TUI start attempts as command failures', async (t) => {
-  const fixture = await createStackHappierCliCommandFixture(t, {
-    prefix: 'happier-stack-daemon-failed-result-',
-    distIndexScript: `
+  const script = `
 const args = process.argv.slice(2);
 ${buildStubHappierServerSetSource()}
 if (args[0] === 'daemon' && args[1] === 'start') {
@@ -352,7 +375,11 @@ if (args[0] === 'daemon' && args[1] === 'start') {
   process.exit(7);
 }
 if (args[0] === 'daemon' && args[1] === 'status') console.log('daemon: stopped');
-`,
+`;
+  const fixture = await createStackHappierCliCommandFixture(t, {
+    prefix: 'happier-stack-daemon-failed-result-',
+    distIndexScript: script,
+    srcIndexScript: script,
   });
   await writeServerScopedAuth({ cliHomeDir: fixture.stackCliHome, serverUrl: `http://127.0.0.1:${fixture.serverPort}` });
   const env = { ...fixture.baseEnv, HAPPIER_STACK_TUI: '1' };
@@ -372,13 +399,15 @@ if (args[0] === 'daemon' && args[1] === 'status') console.log('daemon: stopped')
 });
 
 test('hstack stack daemon fails explicitly when a successful wrapper never publishes readiness', async (t) => {
-  const fixture = await createStackHappierCliCommandFixture(t, {
-    prefix: 'happier-stack-daemon-readiness-deadline-',
-    distIndexScript: `
+  const script = `
 const args = process.argv.slice(2);
 ${buildStubHappierServerSetSource()}
 if (args[0] === 'daemon' && args[1] === 'status') console.log('daemon: stopped');
-`,
+`;
+  const fixture = await createStackHappierCliCommandFixture(t, {
+    prefix: 'happier-stack-daemon-readiness-deadline-',
+    distIndexScript: script,
+    srcIndexScript: script,
   });
   await writeServerScopedAuth({ cliHomeDir: fixture.stackCliHome, serverUrl: `http://127.0.0.1:${fixture.serverPort}` });
   const env = {
@@ -565,7 +594,9 @@ test('named daemon start reports status through the retained source entry instea
   const fixture = await createStackHappierCliCommandFixture(t, {
     prefix: 'hstack-named-source-status-',
     distIndexScript: 'throw Object.assign(new Error("stale checkout dist was used"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });\n',
+    srcIndexScript: buildStubHappyCliScript(),
   });
+  await startHome(t, fixture.serverPort);
   const identity = 'account-b';
   const identityHome = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
   await writeDummyAuth({ cliHomeDir: identityHome });
@@ -643,7 +674,9 @@ for (const { name, running, retire, reply, expectedCode, expectedError } of [
     const fixture = await createStackHappierCliCommandFixture(t, {
       prefix: 'hstack-daemon-session-drain-',
       distIndexScript: stubCli.trimStart(),
+      srcIndexScript: stubCli,
     });
+    await startHome(t, fixture.serverPort);
     const identity = 'account-b';
     const identityHome = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
     const log = join(identityHome, 'daemon-stop-requests.jsonl');
@@ -771,14 +804,6 @@ test('named recovery sign-in is usable by daemon start with URL-scoped credentia
           process.exitCode = authenticated ? 0 : 1;
         }
         process.exit(process.exitCode ?? 0);
-      }
-      if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
-        const { mkdir, writeFile } = await import('node:fs/promises');
-        const { join } = await import('node:path');
-        const logs = join(process.env.HAPPIER_HOME_DIR, 'logs');
-        await mkdir(logs, { recursive: true });
-        await writeFile(join(logs, 'fixture-daemon.log'), 'Machine registered');
-        process.env.HAPPIER_TEST_RELOAD_CATALOG = JSON.stringify({ kind: 'available', plugins: [] });
       }
       ${buildStubHappyCliScript()}
     `;
@@ -981,6 +1006,7 @@ test('hstack stack daemon <name> start uses runtime server port when env port is
     prefix: 'happy-stacks-stack-daemon-runtime-port-',
     stackName: 'exp-test',
     serverPort: 4101,
+    withHome: false,
   });
 
   await writeDummyAuth({ cliHomeDir: fixture.stackCliHome });
@@ -1044,7 +1070,8 @@ test('hstack stack daemon <name> start uses explicit HAPPIER_SERVER_URL when env
 
   await writeDummyAuth({ cliHomeDir: fixture.stackCliHome });
 
-  const explicitPort = fixture.serverPort + 9;
+  const explicitPort = await reserveUnusedPort(fixture.serverPort + 9);
+  await startHome(t, explicitPort);
   const envPath = join(fixture.storageDir, fixture.stackName, 'env');
   await mkdir(dirname(envPath), { recursive: true });
   await writeFile(

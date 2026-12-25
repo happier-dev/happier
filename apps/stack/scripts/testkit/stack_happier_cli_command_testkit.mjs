@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { ensureMinimalMonorepoLayout } from './core/minimal_monorepo_layout.mjs';
 import { prepareStubHappierCliDependencies, writeStubCliDistBuildManifest, writeStubHappierCliFiles } from './core/stub_happier_cli_files.mjs';
+import { installManualGuestPayloadEnv, installStubDaemonSourceBuildInputs } from './core/source_runtime_fixture.mjs';
 import { createTempFixture } from './core/temp_fixture.mjs';
 import { allocateAvailableLocalhostPort } from './core/ephemeral_port.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../utils/proc/cli_runtime_inputs.mjs';
@@ -15,6 +16,7 @@ export async function createStackHappierCliCommandFixture(
     stackName = 'exp-test',
     serverPort,
     distIndexScript,
+    srcIndexScript,
     binHappierScript = "import '../dist/index.mjs';\n",
   } = {},
 ) {
@@ -36,7 +38,12 @@ export async function createStackHappierCliCommandFixture(
     distIndexScript,
     binHappierScript,
     distBuildManifest: false,
+    srcIndexScript,
+    ...(srcIndexScript ? { packageJsonContent: JSON.stringify({ name: '@happier-dev/cli', version: '0.0.0' }) } : {}),
   });
+  // A daemon start builds the CLI from its source.
+  if (srcIndexScript) await installStubDaemonSourceBuildInputs(monoRoot);
+  const payloadEnv = srcIndexScript ? await installManualGuestPayloadEnv(tmp) : {};
   const dependencyEnv = await prepareStubHappierCliDependencies(monoRoot, {
     cliDir,
     env: {
@@ -92,6 +99,7 @@ export async function createStackHappierCliCommandFixture(
     baseEnv: {
       ...sanitizeStackTestRunnerEnv(process.env),
       ...dependencyEnv,
+      ...payloadEnv,
       HAPPIER_STACK_HOME_DIR: homeDir,
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_WORKSPACE_DIR: workspaceDir,
