@@ -21093,8 +21093,8 @@ const enMessage = {
   agentQuotaRecovered: 'Agent quota recovered',
   connectedServiceRuntimeAuthRecoveryRecovered:
     'Agent authentication recovered',
-  connectedServiceRuntimeAuthRecoveryCancelled:
-    'Agent authentication recovery cancelled',
+  connectedServiceRuntimeAuthRecoveryCancelled: "Stopped trying to restore the Agent’s sign-in",
+  connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Stopped waiting for the usage limit to reset",
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
   connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Every account in this pool is used up. Once one has credit again, send your message again.",
   connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Every account in this pool is used up. The first can be used again from ${time}.`,

@@ -107,6 +107,17 @@ describe('TranscriptEventRow', () => {
         expect(screen.findByTestId('transcript-event-connected-service-runtime-auth-recovery')).toBeTruthy();
     });
     it.each([
+        { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting for the usage limit to reset' },
+        { reason: 'runtime_auth_recovery_cancelled', text: 'Stopped trying to restore the Agent’s sign-in' },
+        { reason: undefined, text: 'Stopped trying to restore the Agent’s sign-in' },
+    ])('names what was no longer waited for (%j)', async ({ reason, text }) => {
+        const screen = await renderScreen(<TranscriptEventRow event={{
+            type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+            serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', ...(reason ? { reason } : {}),
+        }} />);
+        expect(screen.getTextContent()).toContain(text);
+    });
+    it.each([
         { nextRetryAtMs: undefined, key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUp' as const },
         { nextRetryAtMs: Date.UTC(2026, 11, 28, 9, 30), key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil' as const },
     ])('says that every account of the pool is used up, and from when one can be used again (%j)', async ({ nextRetryAtMs, key }) => {

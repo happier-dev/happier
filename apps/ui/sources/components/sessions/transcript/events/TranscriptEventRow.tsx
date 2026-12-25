@@ -366,6 +366,7 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
                     ? t('message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil', { time: formatAccountAvailableAgain(event.nextRetryAtMs) })
                     : t('message.connectedServiceRuntimeAuthRecoveryPoolUsedUp');
             }
+            if (event.reason === 'usage_limit_recovery_cancelled') return t('message.connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped');
             return isConnectedServiceRuntimeAuthRecoveryCancellation(event.reason)
                 ? t('message.connectedServiceRuntimeAuthRecoveryCancelled')
                 : t('message.connectedServiceRuntimeAuthRecoveryStopped');
