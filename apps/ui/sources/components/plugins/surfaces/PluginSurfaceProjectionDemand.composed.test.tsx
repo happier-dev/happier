@@ -38,11 +38,12 @@ import { type AppShellPluginUiProjectionValue, AppShellPluginUiProjectionProvide
     useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useConnectedServicesAgents } from '@/components/settings/connectedServices/model/useConnectedServicesAgents';
 import PluginStoreKindSurface from '@/components/store/StorePluginKindSurface';
-import { StoreDiscover } from '@/components/store/StoreDiscover';
+import { StoreDiscover, STORE_DISCOVER_SECTIONS } from '@/components/store/StoreDiscover';
 import { listStoreKindContributions } from '@/components/store/catalog/storeKindContributions';
 import { projectPluginStoreKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/storeKinds';
 import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
@@ -435,23 +436,29 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                     {() => <DeclaredDirectoryKinds />}
                 </StoreDiscover>
             </AppShellPluginUiProjectionProvider>;
-            if (surface === 'store' || surface === 'store-directory') return <AppShellPluginUiProjectionValueProvider
+            if (surface === 'store') return <AppShellPluginUiProjectionProvider>
+                <PluginStoreKindSurface kind={storeKind.id} input={{ mode: 'browse', presented: visible }} />
+                <DeclaredDirectoryKinds />
+            </AppShellPluginUiProjectionProvider>;
+            if (surface === 'store-directory') return <AppShellPluginUiProjectionValueProvider
                 value={{ ...current, reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' },
                     reloadClientExecutables: () => {} }}>
-                {surface === 'store' ? <PluginStoreKindSurface kind={storeKind.id}
-                    input={{ mode: 'browse', presented: visible }} />
-                    : <PluginSurfaceProjectionDemand accountScope={lifetime.scope} enabled={visible} />}
+                <PluginSurfaceProjectionDemand accountScope={lifetime.scope} enabled={visible} />
                 {listStoreKindContributions(current.pluginUiProjection).filter(kind => kind.key === storeKind.id)
                     .map(kind => React.createElement('StoreKind', { key: kind.key, testID: kind.key }))}
             </AppShellPluginUiProjectionValueProvider>;
             // A presented page or widget shows one Administration-selected origin; the app shell owns that selection.
             return <AppShellPluginUiProjectionProvider>{surface === 'page' ? <ColdPagePresentation pluginId={pluginId} localId="channels"
-                accountScope={lifetime.scope} visible={visible} demandProjection /> : <WidgetSurface
-                scope={{ ...lifetime.scope, owner: { kind: 'home' } }}
+                accountScope={lifetime.scope} visible={visible} demandProjection /> : <ColdWidget visible={visible} />}</AppShellPluginUiProjectionProvider>;
+        }
+        // A widget reads the App's own value, which presents its plugin's slices before the whole catalogue is read.
+        function ColdWidget({ visible }: Readonly<{ visible: boolean }>) {
+            const runtime = useAppShellPluginUiProjection(value => value);
+            return <WidgetSurface scope={{ ...lifetime.scope, owner: { kind: 'home' } }}
                 instance={{ v: 1, id: 'cold-widget', definition, bindings: {} }}
-                descriptor={readWidgetDescriptor(current.pluginUiProjection, definition)} appRuntime={current}
+                descriptor={readWidgetDescriptor(runtime.pluginUiProjection, definition)} appRuntime={runtime}
                 providedContext={{}} enabled={visible} recordRevision="cold:1" presentation="content" testID="cold-widget"
-                reference={React.createElement('ReadyWidgetReference', { testID: 'cold-widget-ready' })} />}</AppShellPluginUiProjectionProvider>;
+                reference={React.createElement('ReadyWidgetReference', { testID: 'cold-widget-ready' })} />;
         }
         tree = await renderWithAppProviders(<Presented visible={false} />);
         expect(current?.phase).toBe('establishing');
@@ -579,11 +586,12 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 return;
             }
             await waitForHomeGovernance(() => {
-                expect(current?.phase).toBe('current');
+                // Store reads its own sections (b3e103adc8f), so the App's whole plugin UI stays establishing.
+                expect(current?.currentPresentationSections).toEqual(expect.arrayContaining(['familiesById.storeKinds', 'familiesById.pluginUi', 'resourcesById']));
                 // This Store demand presents every Machine. The selected Machine can settle first.
                 for (const entry of fleet) {
                     expect(readCachedDaemonMergedProjectionCacheEntry({
-                        ...target, machineId: entry.id, sections: PLUGIN_UI_SECTIONS,
+                        ...target, machineId: entry.id, sections: STORE_DISCOVER_SECTIONS,
                     })?.kind).toBe('ready');
                 }
             });
@@ -600,9 +608,9 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 declaredManifest: undefined, declaredUiEntries: undefined, observedAt: 2 });
             availabilityCursor += 1;
             await act(async () => { await sync.refreshPluginAccountAvailability(); });
-            await waitForHomeGovernance(() => expect(current?.phase).toBe('current'));
+            await flushHookEffects();
             expect(requests.length).toBeGreaterThan(0);
-            expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(1);
+            await waitForHomeGovernance(() => expect(tree!.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(1));
             return;
         }
         if (collectorPreparation) {
@@ -643,10 +651,15 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             return;
         }
         if (starterSurface) {
+            // Starters join the first step once its search names them (lab dt10-what-repo).
+            const search = () => tree!.tree.root.findAllByProps({ testID: 'newApp.code.address' })
+                .find(node => typeof node.props.onChangeText === 'function');
+            await waitForHomeGovernance(() => expect(search()).toBeDefined());
+            await act(async () => { search()!.props.onChangeText('e'); });
             await waitForHomeGovernance(() => expect(tree!.tree.root.findAllByProps({ testID: 'newApp.starter:static-website' }).length).toBeGreaterThan(0));
-            const starterIds = new Set(tree.tree.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('newApp.starter:')).map(node => node.props.testID));
-            // Whole-repository starters replaced subdirectory examples (3dbb310bf51); Coder's Docker workspace joined (7640717bce9).
-            expect(starterIds).toEqual(new Set(['newApp.starter:static-website', 'newApp.starter:expo-blank', 'newApp.starter:coder-docker']));
+            const starterIds = new Set(tree.tree.root.findAll(node => typeof node.props.testID === 'string' && /^newApp\.starter:[^:]+$/.test(node.props.testID)).map(node => node.props.testID));
+            // Whole-repository starters replaced subdirectory examples (3dbb310bf51); a workspace template is not an app starter.
+            expect(starterIds).toEqual(new Set(['newApp.starter:static-website', 'newApp.starter:expo-blank']));
             await act(async () => { tree!.tree.root.findAllByProps({ testID: 'newApp.starter:static-website' })[0]!.props.onPress(); });
             const continueButton = tree.tree.root.findAllByProps({ testID: 'newApp.continue' })[0]!;
             expect(continueButton.props.disabled).toBeFalsy();
@@ -658,7 +671,9 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             const unrelated = new Set(Object.entries(deferred.manifest.sections)
                 .filter(([section]) => !['base', 'installedPackagesById', ...REGISTRY_SOURCE_PROJECTION_SECTIONS].includes(section))
                 .map(([, digest]) => digest));
-            expect(requests.length).toBeGreaterThan(0);
+            // Warm, the starters' own section was read before the reload and is kept by its digest: nothing is asked again.
+            if (surface === 'starter-warm') expect(requests).toEqual([]);
+            else expect(requests.length).toBeGreaterThan(0);
             expect(requests.filter(request => unrelated.has(request.sectionRead?.digest ?? ''))).toEqual([]);
             const loaded = readCachedDaemonMergedProjectionCacheEntry({ ...target, sections: REGISTRY_SOURCE_PROJECTION_SECTIONS })
                 ?.deferredProjection?.loadedSections ?? [];
@@ -676,13 +691,12 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             expect(requests).toHaveLength(settledReads);
             return;
         }
-        const mounted = surface === 'page';
-        const demand = mounted ? mountedPluginUiSections(pluginId) : PLUGIN_UI_SECTIONS;
-        await waitForHomeGovernance(() => {
-            if (mounted) {
-                expect(current?.mountedPresentationPluginIds?.has(pluginId) || current?.presentedPluginIds?.has(pluginId)).toBe(true);
-            } else expect(current?.phase).toBe('current');
-        });
+        // A page and a widget read their plugin's mounted slices; a Store kind reads its plugin's whole presentation;
+        // a demand that names no plugin reads the whole catalogue.
+        const demand = surface === 'store-directory' ? PLUGIN_UI_SECTIONS
+            : surface === 'store' ? pluginUiSections(pluginId) : mountedPluginUiSections(pluginId);
+        await waitForHomeGovernance(() => surface === 'store-directory' ? expect(current?.phase).toBe('current')
+            : expect(current?.mountedPresentationPluginIds?.has(pluginId) || current?.presentedPluginIds?.has(pluginId)).toBe(true));
         expect(requests.length).toBeGreaterThan(0);
         // The ready target manifest is reused. Framing remains the section
         // owner's concern; every needed digest/page is acquired at most once.
@@ -695,8 +709,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             ...(partial?.deferredProjection?.loadedSections ?? []), ...demandedDaemonProjectionSections(deferred.manifest, demand),
         ]));
         expect(complete?.deferredProjection?.loadedSections).not.toContain('familiesById.skills');
-        if (surface === 'widget') expect(tree.tree.root.findAllByProps({ testID: 'cold-widget-ready' })).toHaveLength(1);
-        if (surface === 'store' || surface === 'store-directory') expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(1);
+        const drawn = surface === 'widget' ? 'cold-widget-ready' : surface === 'page' ? null : storeKind.id;
+        if (drawn) await waitForHomeGovernance(() => expect(tree!.tree.root.findAllByProps({ testID: drawn })).toHaveLength(1));
         const settledReads = requests.length;
         await tree.update(<Presented visible />);
         await tree.update(<Presented visible={false} />);
@@ -747,7 +761,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
         return [machine.id, buildDeferredDaemonProjectionSections({ protocolVersion: 1,
             projectionDigest: machine.id.padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a'),
             projection: rememberProjection(machine.id, PluginProjectionV2Schema.parse({ v: 2, generation: 7,
-                installedPackagesById: { [pluginId]: { id: pluginId, displayName: options.channels ? CHANNELS_MANIFEST.displayName : `Triage on ${machine.id}`, version: pluginVersion,
+                installedPackagesById: { [pluginId]: { id: pluginId, displayName: options.channels ? resolvePluginLocalizedStringV2Text(CHANNELS_MANIFEST.displayName) : `Triage on ${machine.id}`, version: pluginVersion,
                     enabled: true, source: { kind: 'localPath', locator: `/src/${machine.id}/triage` }, occurrenceId: widget.occurrenceId, executionOrigin, sourceCustody } },
                 ...(options.reviewTask ? { actionsById: { [`${pluginId}/tasks/open-create-v1`]: {
                     id: 'tasks/open-create-v1', pluginId, title: 'Create task', executionOrigin, occurrenceId: widget.occurrenceId,
@@ -1181,7 +1195,8 @@ it('repopulates the shipped Channels Settings catalog from a restored stale orig
             expect(facts?.sourceCandidates).toHaveLength(1);
             expect(facts?.sourceCandidates[0]).toMatchObject({
                 source: { origin: { sourceRef: { machineId: target.machineId, pluginId } } },
-                validation: { kind: 'rejected', reason: 'stale' },
+                // Nothing asked for it since the reload, so it is still being established, not stale.
+                validation: { kind: 'rejected', reason: 'source_not_ready' },
             });
         });
         expect(requestsByMachineId.size).toBe(0);
@@ -1292,9 +1307,19 @@ it.each(['picker', 'captured-session'] as const)('keeps a closed %s comparison p
         tree = await renderWithAppProviders(surface === 'picker' ? picker
             : <AppPaneProvider><SessionScmReviewDetailsView sessionId={session.id} serverId={serverId}
                 scopeId={`session:${session.id}`} target={{ comparison: { kind: 'session' }, view: 'files' }} /></AppPaneProvider>);
+        const menu = () => tree!.tree.root.find(node => node.type === Reflect.get(ScmComparisonScopePicker, 'type')).findByType(DropdownMenu);
+        if (surface === 'captured-session') {
+            // The first page of files is asked for once the review knows how many rows it can show; its answer draws the bar.
+            const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+            const body = () => tree!.tree.root.find(node => node.type === Reflect.get(WorkspaceScmReviewBody, 'type'));
+            await waitForHomeGovernance(() => expect(body()).toBeTruthy());
+            await act(async () => body().findAll(node => typeof node.props.onLayout === 'function')[0]!.props
+                .onLayout({ nativeEvent: { layout: { width: 1200, height: 800 } } }));
+        }
+        // The picker is drawn first: a closed one has read nothing.
+        await waitForHomeGovernance(() => expect(menu()).toBeTruthy());
         await flushHookEffects({ cycles: 3 });
         expect([...requestsByMachineId.values()]).toHaveLength(0);
-        const menu = () => tree!.tree.root.find(node => node.type === Reflect.get(ScmComparisonScopePicker, 'type')).findByType(DropdownMenu);
         await act(async () => menu().props.onOpenChange(true));
         await waitForHomeGovernance(async () => {
             await flushHookEffects();

@@ -21,6 +21,7 @@ import { WidgetFrameLoadingBody } from '@/components/widgets/frame/WidgetFrameLo
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { randomUUID } from '@/platform/randomUUID';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -375,7 +376,10 @@ export function InstalledWidgetSurface(props: InstalledWidgetSurfaceProps): Reac
     if (mount.unresolved) {
         return <UnavailableInstalledWidget unresolved={mount.unresolved} testID={props.testID} />;
     }
-    if (props.runtime.phase !== 'current' || !props.runtime.interactionEnabled) {
+    // A plugin whose own computer has answered is ready before the App has read every other plugin.
+    const origin = mount.placement ? readPluginUiContributionOrigin(mount.placement) : null;
+    const ready = [props.runtime, origin].some(owner => owner?.phase === 'current' && owner.interactionEnabled);
+    if (!ready) {
         const state = props.runtime.phase === 'establishing' ? 'loading' : 'unavailable';
         return (
             <UnavailableInstalledWidget
