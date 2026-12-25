@@ -39,6 +39,8 @@ type InitialTriggersProps = Readonly<{
     onInitialTriggersChange: (update: (current: SessionInitialTriggerV1[]) => SessionInitialTriggerV1[]) => void | false | Promise<void | false>;
     machineId: string | null;
     serverId: string | null;
+    /** Set ones stay listed, so the person can remove them for this computer. */
+    thisSessionUnavailable?: boolean;
 }>;
 
 /** Draft-only consumer. Session birth is the sole trigger writer. */
@@ -50,7 +52,7 @@ export function createNewSessionTriggersActionChip(props: InitialTriggersProps):
         key: CHIP_KEY,
         controlId: 'automation',
         placement: getNewSessionTriggersActionChipPlacement({ chosen: triggers.length > 0 }),
-        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability]),
+        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability, props.thisSessionUnavailable]),
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
             icon: <Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} />,
@@ -96,6 +98,7 @@ export function SessionAutomationDraftPopover(props: InitialTriggersProps & Read
             {({ maxHeight, presentation }) => <NewSessionAutomationSentence maxHeight={maxHeight}
                 titled={presentation !== 'sheet'}
                 {...(props.newSessionAutomation ? { newSession: props.newSessionAutomation } : {})}
+                thisSessionUnavailable={props.thisSessionUnavailable}
                 onChooseWorkflow={props.allowWorkflowTarget
                     ? (workflowWhen) => setEditing({ workflowWhen }) : undefined}
                 onAddThisSession={(entry) => props.onInitialTriggersChange((current) => [...current, entry])}

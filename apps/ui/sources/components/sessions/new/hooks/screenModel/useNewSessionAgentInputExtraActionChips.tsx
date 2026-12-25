@@ -45,6 +45,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
     multiProviderPoolChip?: AgentInputExtraActionChip | null;
     newSessionAutomation?: NewSessionAutomationControls;
     showInitialTriggers?: boolean;
+    thisSessionTriggersUnavailable?: boolean;
     initialTriggers?: SessionInitialTriggerV1[];
     onInitialTriggersChange?: React.Dispatch<React.SetStateAction<SessionInitialTriggerV1[]>>;
     checkoutActionChip?: AgentInputExtraActionChip | null;
@@ -91,8 +92,9 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         ? createNewSessionTriggersActionChip({ initialTriggers: params.initialTriggers,
             onInitialTriggersChange: params.onInitialTriggersChange,
             newSessionAutomation: params.newSessionAutomation,
+            thisSessionUnavailable: params.thisSessionTriggersUnavailable,
             machineId: params.selectedMachineId, serverId: params.targetServerId }) : null,
-    [params.showInitialTriggers, params.initialTriggers, params.onInitialTriggersChange, params.newSessionAutomation, params.selectedMachineId, params.targetServerId]);
+    [params.showInitialTriggers, params.thisSessionTriggersUnavailable, params.initialTriggers, params.onInitialTriggersChange, params.newSessionAutomation, params.selectedMachineId, params.targetServerId]);
 
     const storageActionChip = React.useMemo<AgentInputExtraActionChip | null>(() => {
         if (!params.externalSessionsFeatureEnabled) return null;

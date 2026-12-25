@@ -138,6 +138,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
     /** A phone sheet names the popover in its header, so the body drops its title. */
     titled: boolean;
     newSession?: NewSessionAutomationControls;
+    /** The chosen computer refuses automations that come with the Session it starts. */
+    thisSessionUnavailable?: boolean;
     onAddThisSession: (entry: SessionInitialTriggerV1) => void | false | Promise<void | false>;
     onChooseWorkflow?: (when: TriggerWhenValue) => void;
     /** Added or handed to the editor: the popover's work is done. */
@@ -178,8 +180,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 rightElement: <MenuRowValue value={newSessionReason} />,
                 accessibilityLabel: `${word('newSession')}. ${newSessionReason}`,
             }) }]),
-        { id: 'thisSession', testID: `${testID}-in:here`, title: word('thisSession'), checked: here },
-    ], [here, newSessionListed, newSessionReason, testID]);
+        ...(props.thisSessionUnavailable ? [] : [{ id: 'thisSession', testID: `${testID}-in:here`, title: word('thisSession'), checked: here }]),
+    ], [here, newSessionListed, newSessionReason, props.thisSessionUnavailable, testID]);
 
     const hourly = when.kind === 'time' && when.repeat === 'hourly';
     const parsedTime = hourly ? { hour: DEFAULT_TIME.hour, minute: 0 } : when.kind === 'time'

@@ -584,7 +584,7 @@ describe('useNewSessionAgentInputPresentation', () => {
         });
 
         // A prompt-only edit keeps the actual chip operands and callbacks stable.
-        const presentationParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
+        let presentationParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
             theme: sessionAgentInputTheme,
             selectedMachine: null,
             repoScmSnapshot: null,
@@ -657,5 +657,17 @@ describe('useNewSessionAgentInputPresentation', () => {
         onPickPath('/repo/file.ts');
 
         expect(promptStore.getPrompt()).toBe('hello @file.ts ');
+
+        // A computer that starts Sessions without the person's sign-in refuses automations of the Session it starts.
+        for (const sessionStart of [undefined, 'scoped'] as const) {
+            presentationParams = { ...presentationParams, showInitialTriggers: true, initialTriggers: [], onInitialTriggersChange: vi.fn(),
+                selectedMachine: createMachineFixture({ id: 'm1', access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
+                    resourceMode: 'plain', accessState: 'ready', ...(sessionStart ? { sessionStart } : {}) } }) };
+            await hook.rerender();
+            const popover = hook.getCurrent().agentInputExtraActionChips.find((chip) => chip.key === 'new-session-triggers')
+                ?.renderCollapsedPopover?.({ anchorRef: React.createRef(), onRequestClose: vi.fn() });
+            expect(React.isValidElement<{ thisSessionUnavailable?: boolean }>(popover) && popover.props.thisSessionUnavailable === true)
+                .toBe(sessionStart === 'scoped');
+        }
     });
 });

@@ -36,7 +36,7 @@ function useComposerAutomation(availability: Availability, prompt: string, initi
     return controls;
 }
 
-async function renderChip(params: Readonly<{ availability?: Availability; prompt?: string; scheduled?: readonly NewSessionAutomationTriggerDraft[]; canSave?: boolean }>) {
+async function renderChip(params: Readonly<{ availability?: Availability; prompt?: string; scheduled?: readonly NewSessionAutomationTriggerDraft[]; canSave?: boolean; thisSessionUnavailable?: boolean }>) {
     const state: { initial: SessionInitialTriggerV1[]; scheduled: readonly NewSessionAutomationTriggerDraft[]; closed: number;
         controls: NewSessionAutomationControls | null } = { initial: [], scheduled: [], closed: 0, controls: null };
     function Probe() {
@@ -46,7 +46,8 @@ async function renderChip(params: Readonly<{ availability?: Availability; prompt
         state.scheduled = controls.triggers;
         state.controls = controls;
         const chip = createNewSessionTriggersActionChip({ initialTriggers, onInitialTriggersChange: setInitialTriggers,
-            ...(params.availability === undefined ? {} : { newSessionAutomation: controls }), machineId: 'machine-a', serverId: null });
+            ...(params.availability === undefined ? {} : { newSessionAutomation: controls }), machineId: 'machine-a', serverId: null,
+            ...(params.thisSessionUnavailable ? { thisSessionUnavailable: true } : {}) });
         return chip.renderCollapsedPopover?.({ anchorRef: React.createRef(), onRequestClose: () => { state.closed += 1; } }) ?? null;
     }
     const screen = await renderScreen(<Probe />);
@@ -178,6 +179,13 @@ describe('NewSessionAutomationSentence', () => {
         expect(state.initial).toMatchObject([{ trigger: { kind: 'sessionLifecycle', events: expect.arrayContaining(['parentTurnCompleted']) },
             target: { kind: 'inline', definition: { blocks: [{ document: { text: 'Summarize what changed' } }] } } }]);
         expect(state.closed).toBe(1);
+    });
+
+    it('offers only "a new session" on a computer that refuses automations of the Session it starts', async () => {
+        const { screen } = await renderChip({ availability: 'available', prompt: 'Check the inbox', thisSessionUnavailable: true });
+        await openMenu(screen, 'new-session-automation-in');
+        await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-in:new')).not.toBeNull());
+        expect(screen.findHostByTestId('new-session-automation-in:here')).toBeNull();
     });
 
     it('keeps "a new session" visible but unavailable on a Cloud agent', async () => {
