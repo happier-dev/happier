@@ -292,6 +292,19 @@ describe('created machine resource rows (UIR5)', () => {
     else expect(screen.getTextContent()).not.toContain('Disk kept until');
   });
 
+  it('does not doubt an online computer while Happier is installed on it again', async () => {
+    const { t } = await import('@/text');
+    // Waking a paused computer with Restart notes the unfinished install first; the computer connects seconds later.
+    const machine = await boundMachine({ enrolledMachineId: 'guest', bootstrapInstalled: true, desired: 'start',
+      observation: { observedAt: 30, availability: 'unavailable', reason: 'bootstrap.incomplete' } });
+    const guest = { machineId: 'guest', installationId: 'guest-installation', online: true, serviceManaged: true };
+    const online = await renderScreen(<ManagedCreationProgress machine={machine} enrolledMachine={guest} />);
+    expect(online.getTextContent()).not.toContain(t('managedMachines.inspect.checkFailed'));
+    expect(online.getTextContent()).not.toContain(t('managedMachines.creation.observationUnavailableCause'));
+    const offline = await renderScreen(<ManagedCreationProgress machine={machine} enrolledMachine={{ ...guest, online: false }} />);
+    expect(offline.getTextContent()).toContain(t('managedMachines.inspect.checkFailed'));
+  });
+
   it.each([
     ['running', 'bootstrap.incomplete'],
     ['failed', 'bootstrap.incomplete'],

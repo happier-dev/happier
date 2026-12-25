@@ -24,7 +24,7 @@ import { nativeIdentityLines } from './managedMachineDisplay';
 import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedObservationDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
@@ -118,6 +118,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
         ?? operation?.snapshot.startedAt ?? operation?.snapshot.createdAt ?? 0;
     // A newer check supersedes the old error; the pre-IO bootstrap marker is not a completed check.
     const newerObservation = !prompt && !heldAsk && !bootstrapRunning && observation
+        && !isManagedInstallNotedOnConnectedGuest(machine, props.enrolledMachine?.online)
         && (!operation || observation.observedAt > operationTime) ? observation : null;
     const error = !prompt && !heldAsk && !newerObservation ? operation?.snapshot.error : undefined;
     const observationDiagnostic = newerObservation && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;

@@ -10,7 +10,7 @@ import { resolveMachineWakeNativeIntentV1, resolveManagedMachinePendingPowerInte
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
@@ -232,7 +232,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;
     const credentialRefused = observedOperation?.state === 'failed' && observedOperation.error?.errorCode === 'credential_unavailable';
-    if (machine.observation?.availability === 'unavailable') {
+    if (machine.observation?.availability === 'unavailable'
+        && !isManagedInstallNotedOnConnectedGuest(machine, context.enrolledMachine?.online)) {
         // Bootstrap retains its typed failure on the resource when operation history is unavailable.
         // A newer native read failure still owns the unavailable state.
         if (isManagedMachineBootstrapIncomplete(machine)) {

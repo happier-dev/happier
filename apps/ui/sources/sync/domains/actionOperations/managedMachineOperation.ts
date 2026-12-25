@@ -6,6 +6,12 @@ export function isManagedMachineBootstrapIncomplete(machine: ManagedMachineReadS
     return !isManagedOpaquePresetMachineV1(machine) && machine.observation?.reason?.startsWith('bootstrap.') === true;
 }
 
+/** The note written before an install, on a computer that is connected: it is not a check that failed. */
+export function isManagedInstallNotedOnConnectedGuest(machine: ManagedMachineReadSnapshotV1, guestOnline: boolean | undefined): boolean {
+    return guestOnline === true && isManagedMachineBootstrapIncomplete(machine)
+        && !isManagedOpaquePresetMachineV1(machine) && machine.observation?.reason === 'bootstrap.incomplete';
+}
+
 /** Waiting for idle has not submitted the retention effect. Activity keeps this operation's receipt. */
 export function isManagedMachineRetentionWaitOperation(snapshot: ActionOperationSnapshotV1): boolean {
     return snapshot.actionId === 'machines.managed.power.set' && snapshot.progress?.kind === 'phase'
