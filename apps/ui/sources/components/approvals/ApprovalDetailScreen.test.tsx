@@ -5316,13 +5316,14 @@ describe('ApprovalDetailScreen', () => {
     await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.approve');
 
+    // The decision goes out through the demand-loaded executor, so it reaches the daemon after the press returns.
+    await waitForHomeGovernance(() => expect(daemonDecisions()).toEqual([expect.objectContaining({ method: `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
+      params: { artifactId: 'artifact-1', sessionId: 'session-1', decision: 'approve' } })]));
     const { Modal } = await import('@/modal');
     expect(Modal.alert).not.toHaveBeenCalled();
     expect(pushSpy).not.toHaveBeenCalled();
-    expect(daemonDecisions()).toEqual([expect.objectContaining({ method: `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
-      params: { artifactId: 'artifact-1', sessionId: 'session-1', decision: 'approve' } })]);
     // The accepted answer settles the card in place as its receipt.
-    expect(screen.findByTestId('approval-requester-thread-receipt-confirmed_pending')).not.toBeNull();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approval-requester-thread-receipt-confirmed_pending')).not.toBeNull());
     expect(screen.findByTestId('approval-requester-thread-approve')).toBeNull();
   });
 
@@ -5351,8 +5352,9 @@ describe('ApprovalDetailScreen', () => {
     await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.approve');
 
+    // The decision goes out through the demand-loaded executor, so it reaches the daemon after the press returns.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approval-requester-thread-receipt-confirmed_pending')).not.toBeNull());
     expect(daemonDecisions()).toHaveLength(1);
-    expect(screen.findByTestId('approval-requester-thread-receipt-confirmed_pending')).not.toBeNull();
     expect(screen.findByTestId('approval-requester-thread-approve')).toBeNull();
     expect(screen.findByTestId('approval-requester-thread-decline')).toBeNull();
   });
