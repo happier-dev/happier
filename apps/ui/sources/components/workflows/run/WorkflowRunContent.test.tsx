@@ -6477,6 +6477,35 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     expect(text).toContain('Refunds should run at 03:00.');
     expect(text).not.toContain('Has Next');
     expect(screen.findByTestId('workflow-run-report-fields-answer-2')).not.toBeNull();
+    expect(text).toContain('workflows.run.report.answers');
+    expect(text).not.toContain('workflows.run.report.title');
+    await screen.unmount();
+  });
+
+  it('leads a stopped round with the answers that arrived and counts the steps that finished', async () => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'cancelled' });
+    const row = (id: string, sequence: string, memberOrdinal: string, lifecycle: 'completed' | 'cancelled') =>
+      createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', sequence, memberOrdinal, lifecycle });
+    const progress = (id: string, blockId: string, extra: object = {}) => [id, WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', blockKind: blockId === '$root' ? 'root' : 'step', invocationPath: { blockId, scope: [] },
+      attempt: '0', logicalInvocationRecordId: id, ...extra })] as const;
+    const step = (id: string, name: string) => ({ kind: 'step' as const, id, name, document: { text: name, references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const } });
+    const screen = await finished({
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'cancelled', workflowCustodyState: 'settled', stepProgress: { completed: 0, total: 2 } }),
+      definition: createWorkflowDefinitionFixture({ inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false }],
+        blocks: [step('one', 'First speaker'), step('two', 'Second speaker')] }),
+      invocations: [root, row('inv-one', '1', '0', 'completed'), row('inv-two', '2', '1', 'cancelled')],
+      invocationProgressById: new Map([progress('root', '$root'),
+        progress('inv-one', 'one', { result: 'Refunds at 03:00.', replyOutcome: { kind: 'answer', result: { sessionId: 'speaker', messageId: 'reply' } } }), progress('inv-two', 'two')]),
+      finalOutputInvocationId: undefined, resultLabel: null, result: undefined, view: 'flow',
+    });
+    expect(screen.findByTestId('workflow-run-answers-answer-0')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-answers-answer-1')).toBeNull();
+    const text = screen.getTextContent();
+    expect(text).toContain('Refunds at 03:00.');
+    expect(text.indexOf('Refunds at 03:00.')).toBeLessThan(text.indexOf('Second speaker'));
+    expect(text).toMatch(/completed\\?":1/);
     await screen.unmount();
   });
 
@@ -6496,7 +6525,9 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     expect(screen.getTextContent()).toContain('Published headline');
     expect(screen.findByTestId('workflow-run-report-fields-value-headline')).not.toBeNull();
     expect(screen.findByTestId('workflow-run-report-raw')).toBeNull();
-    await screen.pressByTestIdAsync('workflow-run-report-format:json');
+    await screen.pressByTestIdAsync('workflow-run-report-menu');
+    await layoutPopoverContent(screen);
+    await screen.pressByTestIdAsync('workflow-run-report-raw-json');
     const raw = screen.findByTestId('workflow-run-report-raw');
     expect(JSON.parse(String(raw?.props.children))).toEqual({ headline: 'Ship it', sections: ['Fixes', 'Features'] });
     await screen.unmount();

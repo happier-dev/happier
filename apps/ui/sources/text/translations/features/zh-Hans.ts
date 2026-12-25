@@ -25557,7 +25557,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         openWorkflow: '打开工作流',
         deleteHistory: '删除运行历史',
         deleteHistoryConfirm: '输入和结果会被删除。工作区、对话、已保存的工作流和工作流都会保留。',
-        report: { title: "报告", fields: "字段", rawJson: "原始 JSON", format: "报告格式", copy: "将报告复制为 JSON" },
+        report: { title: "报告", answers: "回答", rawJson: "原始 JSON", copy: "将报告复制为 JSON" },
         pinnedOutput: { pin: "固定输出", unpin: "取消固定", badge: "已固定的模拟值" },
         stepIo: {
             overlay: "步骤的输入与输出",

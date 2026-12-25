@@ -25617,7 +25617,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         openWorkflow: 'ワークフローを開く',
         deleteHistory: '実行履歴を削除',
         deleteHistoryConfirm: '入力と結果が削除されます。ワークスペース、会話、保存済みワークフロー、ワークフローはそのまま残ります。',
-        report: { title: "レポート", fields: "フィールド", rawJson: "生のJSON", format: "レポートの形式", copy: "レポートをJSONとしてコピー" },
+        report: { title: "レポート", answers: "回答", rawJson: "生のJSON", copy: "レポートをJSONとしてコピー" },
         pinnedOutput: { pin: "出力を固定", unpin: "固定を解除", badge: "固定したモック" },
         stepIo: {
             overlay: "ステップの入力と出力",

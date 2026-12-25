@@ -1,14 +1,22 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowDiscussionRoundProjectResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionRoundV1';
+import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
+import type { WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
+import { formatWorkflowOccurrenceLabel, type WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 
 type RoundAnswer = ReturnType<typeof WorkflowDiscussionRoundProjectResultV1Schema.parse>['outcomeReferences'][number];
 
@@ -68,16 +76,67 @@ function RoundAnswers(props: Readonly<{ answers: readonly RoundAnswer[]; testIDP
     const participants = React.useMemo(() => props.answers.map(answer => answer.participant), [props.answers]);
     const labels = useExecutableParticipantLabels(participants, null);
     return <>{props.answers.map((answer, index) => (
-        <SectionContentRow key={answer.invocationRecordId}>
-            <View style={styles.answer} testID={`${props.testIDPrefix}-answer-${index}`}>
-                <Text style={styles.name} numberOfLines={2}>{labels[index]}</Text>
-                {answer.kind === 'answer' && typeof answer.result === 'string'
-                    ? <MarkdownView markdown={answer.result} />
-                    : <Text style={styles.none}>{t(answer.kind === 'pass' ? 'session.collaboration.discussion.reply.passed'
-                        : 'session.collaboration.discussion.workflowRound.failedReply')}</Text>}
+        <AnswerRow key={answer.invocationRecordId} testID={`${props.testIDPrefix}-answer-${index}`} name={labels[index]}>
+            {answer.kind === 'answer' && typeof answer.result === 'string'
+                ? <MarkdownView markdown={answer.result} />
+                : <Text style={styles.none}>{t(answer.kind === 'pass' ? 'session.collaboration.discussion.reply.passed'
+                    : 'session.collaboration.discussion.workflowRound.failedReply')}</Text>}
+        </AnswerRow>
+    ))}</>;
+}
+
+function AnswerRow(props: Readonly<{ testID: string; name: string | null | undefined; children: React.ReactNode }>): React.ReactElement {
+    return (
+        <SectionContentRow>
+            <View style={styles.answer} testID={props.testID}>
+                {props.name ? <Text style={styles.name} numberOfLines={2}>{props.name}</Text> : null}
+                {props.children}
             </View>
         </SectionContentRow>
-    ))}</>;
+    );
+}
+
+export type WorkflowRunAnswer = Readonly<{ id: string; name: string | null; text: string }>;
+
+/**
+ * The answers a Run's participants gave before it ended without a result, in the order they came, each named as
+ * the Map names it. Only a round (Debate, Fresh opinions) asks for answers; elsewhere a step's text is its work.
+ */
+export function readWorkflowRunAnswers(input: Readonly<{
+    definition: WorkflowDefinitionV1 | null;
+    invocations: readonly WorkflowRunInvocationIndexV1[];
+    progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
+    structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
+    projection: WorkflowFlowProjection | null;
+}>): readonly WorkflowRunAnswer[] {
+    if (input.definition === null || !supportsWorkflowAnotherRoundV1(input.definition)) return [];
+    return input.invocations.filter(row => row.lifecycle === 'completed').sort(compareInvocationOrder).flatMap((row) => {
+        const progress = input.progressById?.get(row.id);
+        const text = progress?.replyOutcome?.kind === 'answer' && typeof progress.result === 'string' ? progress.result.trim() : '';
+        if (!text) return [];
+        const entry = input.structure.get(row.id);
+        return [{ id: row.id, text, name: (entry && formatWorkflowOccurrenceLabel(entry.occurrence, input.projection, 'repetition'))
+            ?? (entry?.nodeId ? input.projection?.nodesById.get(entry.nodeId)?.label : null) ?? null }];
+    });
+}
+
+/** What a Run that ended without a result still heard, where a finished Run shows its Report. */
+export function WorkflowRunAnswersCard(props: Readonly<{
+    answers: readonly WorkflowRunAnswer[]; testIDPrefix: string; style?: StyleProp<ViewStyle>;
+}>): React.ReactElement {
+    return (
+        <View testID={props.testIDPrefix} style={props.style}>
+            <ListPresentationProvider value="page">
+                <ItemGroup title={t('workflows.run.report.answers')}>
+                    {props.answers.map((answer, index) => (
+                        <AnswerRow key={answer.id} testID={`${props.testIDPrefix}-answer-${index}`} name={answer.name}>
+                            <MarkdownView markdown={answer.text} />
+                        </AnswerRow>
+                    ))}
+                </ItemGroup>
+            </ListPresentationProvider>
+        </View>
+    );
 }
 
 const styles = StyleSheet.create((theme) => ({

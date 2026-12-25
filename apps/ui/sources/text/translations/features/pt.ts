@@ -25666,7 +25666,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         openWorkflow: 'Abrir fluxo de trabalho',
         deleteHistory: 'Excluir o histórico de execuções',
         deleteHistoryConfirm: 'As entradas e os resultados são removidos. Espaços de trabalho, conversas, fluxos de trabalho salvos permanecem.',
-        report: { title: "Relatório", fields: "Campos", rawJson: "JSON bruto", format: "Formato do relatório", copy: "Copiar relatório como JSON" },
+        report: { title: "Relatório", answers: "Respostas", rawJson: "JSON bruto", copy: "Copiar relatório como JSON" },
         pinnedOutput: { pin: "Fixar saída", unpin: "Desafixar", badge: "Simulação fixada" },
         stepIo: {
             overlay: "Entradas e saída da etapa",

@@ -25758,7 +25758,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         openWorkflow: 'Ouvrir le flux de travail',
         deleteHistory: 'Supprimer l’historique des exécutions',
         deleteHistoryConfirm: 'Les entrées et les résultats sont supprimés. Les espaces de travail, les discussions, les workflows enregistrés sont conservés.',
-        report: { title: "Rapport", fields: "Champs", rawJson: "JSON brut", format: "Format du rapport", copy: "Copier le rapport en JSON" },
+        report: { title: "Rapport", answers: "Réponses", rawJson: "JSON brut", copy: "Copier le rapport en JSON" },
         pinnedOutput: { pin: "Épingler la sortie", unpin: "Désépingler", badge: "Simulation épinglée" },
         stepIo: {
             overlay: "Entrées et sortie de l'étape",

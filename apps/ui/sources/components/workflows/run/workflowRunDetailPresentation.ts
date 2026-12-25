@@ -820,6 +820,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
      * identify the assigned Machine in a settled cleanup outcome.
      */
     machine?: Readonly<{ name: string; reachable?: boolean; status?: WorkStatusPresentation }>;
+    /** Steps the page shows as finished. The authored progress counts a step inside a loop only once the loop ends. */
+    finishedSteps?: number;
     /** What the Run's Setup steps installed, when the Run is a Machine setup. */
     setup?: WorkflowSetupOutcome | null;
 }>): string {
@@ -931,12 +933,13 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         // A loop stopped part-way still says which of its items finished, so an answer that arrived
         // never reads as "nothing finished".
         const loop = run.stepProgress.currentLoop;
+        const completed = Math.max(run.stepProgress.completed, params.finishedSteps ?? 0);
         return loop && loop.completed > 0
             ? t('workflows.run.stoppedCountWithItems', {
-                completed: run.stepProgress.completed, total: run.stepProgress.total,
+                completed, total: run.stepProgress.total,
                 itemsCompleted: loop.completed, itemsTotal: loop.total,
             })
-            : t('workflows.run.stoppedCount', run.stepProgress);
+            : t('workflows.run.stoppedCount', { completed, total: run.stepProgress.total });
     }
     if (run.state === 'pause_requested') return t('workflows.run.pausePending');
     if (run.state === 'paused') return t('workflows.run.paused');

@@ -25698,7 +25698,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         openWorkflow: 'Obre el flux de treball',
         deleteHistory: 'Elimina l’historial d’execucions',
         deleteHistoryConfirm: 'Les entrades i els resultats s’eliminen. Els espais de treball, les converses, els fluxos de treball desats es conserven.',
-        report: { title: "Informe", fields: "Camps", rawJson: "JSON en brut", format: "Format de l’informe", copy: "Copia l’informe com a JSON" },
+        report: { title: "Informe", answers: "Respostes", rawJson: "JSON en brut", copy: "Copia l’informe com a JSON" },
         pinnedOutput: { pin: "Fixa la sortida", unpin: "Deixa de fixar", badge: "Simulació fixada" },
         stepIo: {
             overlay: "Entrades i sortida del pas",

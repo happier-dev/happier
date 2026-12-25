@@ -992,7 +992,7 @@ export const en = {
         openWorkflow: 'Open workflow',
         deleteHistory: 'Delete run history',
         deleteHistoryConfirm: 'Inputs and results are removed. Workspaces, conversations, saved workflows and Workflows remain.',
-        report: { title: "Report", fields: "Fields", rawJson: "Raw JSON", format: "Report format", copy: "Copy report as JSON" },
+        report: { title: "Report", answers: "Answers", rawJson: "Raw JSON", copy: "Copy report as JSON" },
         pinnedOutput: { pin: "Pin output", unpin: "Unpin", badge: "Pinned mock" },
         stepIo: {
             overlay: "Step inputs and output",

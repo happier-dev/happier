@@ -25709,7 +25709,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         openWorkflow: 'Otwórz przepływ pracy',
         deleteHistory: 'Usuń historię uruchomień',
         deleteHistoryConfirm: 'Wejścia i wyniki zostaną usunięte. Obszary robocze, rozmowy, zapisane przepływy pracy pozostaną.',
-        report: { title: "Raport", fields: "Pola", rawJson: "Surowy JSON", format: "Format raportu", copy: "Kopiuj raport jako JSON" },
+        report: { title: "Raport", answers: "Odpowiedzi", rawJson: "Surowy JSON", copy: "Kopiuj raport jako JSON" },
         pinnedOutput: { pin: "Przypnij wynik", unpin: "Odepnij", badge: "Przypięta atrapa" },
         stepIo: {
             overlay: "Wejścia i wynik kroku",

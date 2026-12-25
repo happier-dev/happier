@@ -606,6 +606,23 @@ describe('wide Run opening selection', () => {
         expect(routerSpy.push).not.toHaveBeenCalled();
     });
 
+    it('opens no step beside a finished Run whose page already shows its result', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
+        const final = createWorkflowInvocationIndexFixture({ parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+        const invocation = { index: final, parentRevision: 1, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: final.attempt,
+            logicalInvocationRecordId: final.id, invocationPath: { blockId: 'analyze', scope: [] }, result: 'The analysis is ready',
+        }) };
+        detailActions.getInvocation.mockResolvedValue({ invocation });
+        keyInvocationReads([root, final]);
+        const screen = await renderRunScreen({ invocations: [root, final], invocationDetails: [invocation],
+            definition: { ...DEFINITION, finalOutput: { kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] } },
+            result: 'The analysis is ready', finalOutputInvocationId: final.id });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-report')).toBeTruthy());
+        expect(readContentProps()?.selectedInvocationId).toBeNull();
+    });
+
     it('moves the opening selection from a resolved hold to the final output when the Run completes (A7)', async () => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', revision: 2 });

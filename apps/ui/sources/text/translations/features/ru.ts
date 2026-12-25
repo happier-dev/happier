@@ -25720,7 +25720,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         openWorkflow: 'Открыть рабочий процесс',
         deleteHistory: 'Удалить историю запусков',
         deleteHistoryConfirm: 'Входные данные и результаты будут удалены. Рабочие пространства, диалоги, сохранённые рабочие процессы останутся.',
-        report: { title: "Отчёт", fields: "Поля", rawJson: "Исходный JSON", format: "Формат отчёта", copy: "Скопировать отчёт как JSON" },
+        report: { title: "Отчёт", answers: "Ответы", rawJson: "Исходный JSON", copy: "Скопировать отчёт как JSON" },
         pinnedOutput: { pin: "Закрепить вывод", unpin: "Открепить", badge: "Закреплённая заглушка" },
         stepIo: {
             overlay: "Входы и выход шага",

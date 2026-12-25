@@ -90,6 +90,7 @@ import {
     type WorkflowRunOperationKind,
 } from '../run/WorkflowRunContent';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
+import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
     isWorkflowWorkspaceUnavailableReason,
@@ -1413,19 +1414,26 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const lastInvocation = allInvocations.at(-1);
     const lastExecutionInvocation = lastInvocation && isWorkflowAdmissionReviewInvocationV1(lastInvocation)
         ? allInvocations.at(-2) : lastInvocation;
+    const resultOnPage = React.useMemo(() => summary?.state === 'succeeded'
+        && resolveWorkflowRunReport({ definition: visibleDefinition, result: visibleResult }) !== null, [summary?.state, visibleDefinition, visibleResult]);
     const openingInvocationId = openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
         && firstFailedInvocationResolution !== 'resolved' ? null
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
-            // A result that is the Review the page already shows opens no step beside it (U8 R4 R1).
-            ? resultReview?.isResult === true ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
+            // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).
+            ? resultReview?.isResult === true || resultOnPage ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
     // The opening selection follows the Run (a hold, then its final output or last step) until the person
     // picks a row themselves; a deliberate choice, closing the pane included, is never moved.
     React.useEffect(() => {
-        if (!activelyViewed || !detailsPaneAvailable || openingInvocationId === null) return;
+        if (!activelyViewed || !detailsPaneAvailable) return;
+        // The hold the page followed is over and its result is on the page: nothing stays open beside it.
+        if (openingInvocationId === null) {
+            if (resultOnPage && invocationSelection != null && invocationSelection === followedOpeningIdRef.current) setSelectedInvocationId(undefined);
+            return;
+        }
         if (invocationSelection !== undefined && invocationSelection !== followedOpeningIdRef.current) return;
         followedOpeningIdRef.current = openingInvocationId;
         setSelectedInvocationId(openingInvocationId);
-    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection]);
+    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection, resultOnPage]);
 
     const announcementState = React.useMemo(() => ({
         blockIds: announcementProjection?.nodes.map((node) => node.nodeId) ?? [],

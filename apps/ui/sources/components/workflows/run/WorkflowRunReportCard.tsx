@@ -6,7 +6,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -14,18 +14,18 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { t } from '@/text';
 
 import { WorkflowReviewValue } from './WorkflowReviewCard';
+import { readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
 import {
   readWorkflowRunReportDecision,
   type WorkflowRunReport,
 } from './workflowRunReport';
 
-type ReportFormat = 'fields' | 'json';
-
 /**
  * A finished Run's Report (Plan D `UD4`, lab `journeys › control › Finished`): the workflow's authored final
  * output, read in the person's terms right under the outcome. Markdown reads as formatted text and structured
  * values as their named fields (both through the result reading owner, `WorkflowReviewValue`); a Decision is
- * its chosen value with the reason the step gave, when it gave one. **Raw JSON** shows the value as stored and **Copy** copies it. A Run whose report is a
+ * its chosen value with the reason the step gave, when it gave one. The answers of a round are headed as answers.
+ * **Raw JSON** in ⋯ shows the value as stored and **Copy** copies it. A Run whose report is a
  * Review keeps `WorkflowRunReview` in this place instead; the host decides which one draws.
  */
 export function WorkflowRunReportCard(
@@ -37,7 +37,7 @@ export function WorkflowRunReportCard(
     style?: StyleProp<ViewStyle>;
   }>,
 ): React.ReactElement {
-  const [format, setFormat] = React.useState<ReportFormat>('fields');
+  const [showsRaw, setShowsRaw] = React.useState(false);
   const writeClipboard = useClipboardWrite();
   const { value, contract } = props.report;
   const prefix = props.testIDPrefix;
@@ -49,20 +49,13 @@ export function WorkflowRunReportCard(
   // A Decision or a plain answer has no second reading: only a structured value offers its stored form.
   const structured =
     decision === null && typeof value === 'object' && value !== null;
+  const isAnswers = React.useMemo(
+    () => structured && contract === undefined && readWorkflowAnswerRounds(value) !== null,
+    [contract, structured, value],
+  );
+  const title = t(isAnswers ? 'workflows.run.report.answers' : 'workflows.run.report.title');
   const action = (
     <View style={styles.actions}>
-      {structured ? (
-        <SegmentedTabBar<ReportFormat>
-          compact
-          testIDPrefix={`${prefix}-format`}
-          tabs={[
-            { id: 'fields', label: t('workflows.run.report.fields') },
-            { id: 'json', label: t('workflows.run.report.rawJson') },
-          ]}
-          activeTabId={format}
-          onSelectTab={setFormat}
-        />
-      ) : null}
       <IconButton
         testID={`${prefix}-copy`}
         variant="plain"
@@ -73,18 +66,32 @@ export function WorkflowRunReportCard(
           void writeClipboard(raw);
         }}
       />
+      {structured ? (
+        <PageHeaderMenu
+          triggerTestID={`${prefix}-menu`}
+          actions={[
+            {
+              id: 'raw-json',
+              testID: `${prefix}-raw-json`,
+              title: t('workflows.run.report.rawJson'),
+              checked: showsRaw,
+              onSelect: () => setShowsRaw((shown) => !shown),
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
   return (
     <View
       testID={prefix}
       style={props.style}
-      accessibilityLabel={t('workflows.run.report.title')}
+      accessibilityLabel={title}
     >
       <ListPresentationProvider value="page">
         <ItemGroup
-          title={t('workflows.run.report.title')}
-          {...(props.referenceLabel
+          title={title}
+          {...(props.referenceLabel && !isAnswers
             ? { description: props.referenceLabel }
             : {})}
           action={action}
@@ -110,7 +117,7 @@ export function WorkflowRunReportCard(
                 ) : null}
               </View>
             </SectionContentRow>
-          ) : structured && format === 'json' ? (
+          ) : structured && showsRaw ? (
             <SectionContentRow>
               <Text selectable testID={`${prefix}-raw`} style={styles.raw}>
                 {raw}

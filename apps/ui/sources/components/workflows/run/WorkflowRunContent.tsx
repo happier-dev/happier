@@ -124,6 +124,7 @@ import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { WorkflowRunReview, type WorkflowRunResultReview } from './WorkflowRunReview';
 import { WorkflowRunReportCard } from './WorkflowRunReportCard';
+import { WorkflowRunAnswersCard, readWorkflowRunAnswers } from './WorkflowRoundAnswers';
 import { resolveWorkflowRunReport } from './workflowRunReport';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowStepResultShownByRunReview, projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
@@ -811,6 +812,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         permissionInvocationId: permissionHold?.invocationId,
     }), [derivedStructure, permissionHold?.invocationId, props.firstFailedInvocationId, props.invocationHistoryComplete, props.invocations, props.invocationsLoaded, props.run.state, props.cancelRequested]);
 
+    const finishedSteps = React.useMemo(() => {
+        const finishedByNode = new Map<string, boolean>();
+        for (const row of props.invocations) {
+            const entry = derivedStructure.get(row.id);
+            if (entry?.coverageKind !== 'executable' || entry.nodeId === null || row.lifecycle === 'superseded') continue;
+            finishedByNode.set(entry.nodeId, (finishedByNode.get(entry.nodeId) ?? true) && row.lifecycle === 'completed');
+        }
+        return [...finishedByNode.values()].filter(Boolean).length;
+    }, [derivedStructure, props.invocations]);
+
     /**
      * Row identity comes from the authored definition, not from whether the
      * private detail has already been opened. A row the frozen definition
@@ -971,6 +982,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     [finalOutputIsReview, props.definition, props.result, terminalOutcome?.kind]);
     const runReportReference = React.useMemo(() => (runReport !== null && props.definition?.finalOutput
         ? formatWorkflowValueReference(props.definition, props.definition.finalOutput) : null), [props.definition, runReport]);
+
+    // A Run that ended without a result still leads with the answers that arrived.
+    const runAnswers = React.useMemo(() => (props.run.state === 'succeeded' || !isTerminalWorkflowRunState(props.run.state) ? []
+        : readWorkflowRunAnswers({ definition: props.definition, invocations: props.invocations, progressById: structureProgressById,
+            structure: derivedStructure, projection: flowProjection })),
+    [derivedStructure, flowProjection, props.definition, props.invocations, props.run.state, structureProgressById]);
 
     // A terminal Run's actions and primary depend on its first failure (See failures leads, or Run again).
     // That lookup settles after the page, so until then none is offered: the outcome is decided once, and
@@ -1163,6 +1180,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             run: props.run,
             cancelRequested: props.cancelRequested,
             coverage,
+            finishedSteps,
             historyComplete: props.invocationHistoryComplete,
             failure: failedStepLabel === null ? null : { step: failedStepLabel, lifecycle: failedStepFacts?.lifecycle },
             setup: runSetupOutcome,
@@ -1866,6 +1884,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
 
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 testIDPrefix={`${testIDPrefix}-report`}
+                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
+
+            {runAnswers.length === 0 ? null : <WorkflowRunAnswersCard answers={runAnswers}
+                testIDPrefix={`${testIDPrefix}-answers`}
                 style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
 
             {/* A run that starts a Review (a Hunt) shows that Review itself: its findings so far (lab `hunts-running`). */}

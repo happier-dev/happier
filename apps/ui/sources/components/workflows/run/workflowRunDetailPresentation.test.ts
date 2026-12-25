@@ -726,6 +726,9 @@ describe('managed workflow Run presentation', () => {
         // The count is the server's projection, so a partly loaded history still states it.
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false })).toBe(t('workflows.run.stoppedCount', { completed: 1, total: 5 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: null }, coverage })).toBe(t('workflows.runState.cancelled'));
+        // A step that finished inside a round the Run stopped in counts, as its row on the page says it finished.
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 0, total: 5 } }, coverage, finishedSteps: 2 }))
+            .toBe(t('workflows.run.stoppedCount', { completed: 2, total: 5 }));
     });
     it('says a stopped Run’s failed steps rather than how few finished (FIN-DESIGN-ACCEPT-9 X4)', () => {
         const failedOne = { observedLeafCounts: { completed: 0, failed: 1, attention: 0 }, coverage: 'complete' as const, knownFailure: true };

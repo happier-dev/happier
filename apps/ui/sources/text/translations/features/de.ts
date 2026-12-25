@@ -25197,7 +25197,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         openWorkflow: 'Workflow öffnen',
         deleteHistory: 'Laufverlauf löschen',
         deleteHistoryConfirm: 'Eingaben und Ergebnisse werden entfernt. Arbeitsbereiche, Unterhaltungen, gespeicherte Workflows bleiben erhalten.',
-        report: { title: "Bericht", fields: "Felder", rawJson: "Roh-JSON", format: "Berichtsformat", copy: "Bericht als JSON kopieren" },
+        report: { title: "Bericht", answers: "Antworten", rawJson: "Roh-JSON", copy: "Bericht als JSON kopieren" },
         pinnedOutput: { pin: "Ausgabe anheften", unpin: "Lösen", badge: "Angehefteter Testwert" },
         stepIo: {
             overlay: "Eingaben und Ausgabe des Schritts",

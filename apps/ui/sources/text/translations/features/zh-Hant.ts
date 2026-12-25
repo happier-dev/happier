@@ -25577,7 +25577,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         openWorkflow: '開啟工作流程',
         deleteHistory: '刪除執行紀錄',
         deleteHistoryConfirm: '輸入與結果會被刪除。工作區、對話、已儲存的工作流程與工作流程都會保留。',
-        report: { title: "報告", fields: "欄位", rawJson: "原始 JSON", format: "報告格式", copy: "將報告複製為 JSON" },
+        report: { title: "報告", answers: "回答", rawJson: "原始 JSON", copy: "將報告複製為 JSON" },
         pinnedOutput: { pin: "固定輸出", unpin: "取消固定", badge: "已固定的模擬值" },
         stepIo: {
             overlay: "步驟的輸入與輸出",
