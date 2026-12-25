@@ -225,7 +225,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     title={t('errors.operationFailed')}
                     reason={t('settingsAccount.accountServiceDiscoveryUnavailableDescription')}
                     action={{ label: t('common.retry'), onPress: retryExactHome }}
-                    secondaryAction={{ label: t('common.back'), onPress: router.back }}
+                    secondaryAction={{ label: t('common.back'), onPress: () => router.back() }}
                     accessibilitySemantics="alert"
                 />
             );

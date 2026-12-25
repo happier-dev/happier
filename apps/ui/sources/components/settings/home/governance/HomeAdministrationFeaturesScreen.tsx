@@ -529,7 +529,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
                     kind="error"
                     title={t('homeGovernance.features.loadFailed')}
                     reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
-                    action={home.failure.retryable ? { testID: 'home-features-retry', label: t('homeGovernance.retry'), onPress: home.reload } : undefined}
+                    action={home.failure.retryable ? { testID: 'home-features-retry', label: t('homeGovernance.retry'), onPress: () => home.reload() } : undefined}
                 />
             );
         }

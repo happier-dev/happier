@@ -211,7 +211,7 @@ export function HomeBillingResetSheet(
             theme={pluginTheme}
             accessibilityLabel={t('homeGovernance.billing.sheets.limitLabel')}
             testIDPrefix="home-billing-reset-meter"
-            value={metric ?? undefined}
+            value={metric}
             disabled={write.busy}
             onChange={setMetric}
             options={meters.map(({ meter, amount }) => {

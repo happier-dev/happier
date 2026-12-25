@@ -37,7 +37,8 @@ describe('Home policy settings search', () => {
             authenticationOptions: {
                 methods: [{ id: 'key_challenge', displayName: 'Device key', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }],
                 permittedAccountModes: ['e2ee', 'plain'],
-                recommendedProvisioningMode: 'e2ee',
+                // Both types apply: a Home names one only when that one alone does, and then there is nothing to recommend.
+                recommendedProvisioningMode: null,
                 signInService: { deploymentMode: null, canDisable: false },
             },
         });

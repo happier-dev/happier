@@ -285,7 +285,7 @@ export function HomeBillingSetPlanSheet(
           theme={pluginTheme}
           accessibilityLabel={t('homeGovernance.billing.sheets.planLabel')}
           testIDPrefix="home-billing-set-plan-plan"
-          value={planId ?? undefined}
+          value={planId}
           disabled={write.busy}
           onChange={setPlanId}
           options={options}

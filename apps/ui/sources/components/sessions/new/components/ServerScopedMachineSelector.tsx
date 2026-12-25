@@ -31,7 +31,7 @@ type ServerScopedMachineSelectorProps<TMachine extends ServerScopedMachinePresen
      * facts while retaining this component as the one grouped-machine picker.
      */
     resolveMachineAvailability?: (machine: TMachine) => Readonly<{
-        detail: string;
+        detail?: string;
         selectable: boolean;
     }>;
     /** Lets the owning domain suppress opaque ids and add safe disambiguation. */

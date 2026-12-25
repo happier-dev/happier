@@ -101,7 +101,7 @@ export function homeBillingSourceLabel(source: string | null): string | null {
 }
 
 /** App Store and Google Play bill through the store. Only the person can cancel there. */
-export function isStoreBillingSource(source: string | null): boolean {
+export function isStoreBillingSource(source: string | null): source is string {
   const normalized = normalizePlanBillingSource(source);
   return normalized === 'app_store' || normalized === 'play';
 }

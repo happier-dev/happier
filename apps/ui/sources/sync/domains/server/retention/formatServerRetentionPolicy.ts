@@ -19,13 +19,11 @@ function formatCloudCopyRetention(inactivityDays: number): string {
 
 export function formatRetentionDomainPolicy(policy: ReturnType<typeof normalizeServerRetentionPolicy>['domains'][number]['policy']): string {
     if (policy.mode === 'keep_forever') return t('server.retention.keepForever');
+    if (policy.mode === 'delete_older_than') return t('server.retention.deleteOlderThanDays', { count: policy.days });
     if (policy.mode === 'delete_inactive') {
         return t('server.retention.deleteInactiveSessionsDays', { count: policy.inactivityDays });
     }
-    if (policy.mode === 'remove_cloud_copy') {
-        return t('server.retention.relayCleanupSummary', { policies: formatCloudCopyRetention(policy.inactivityDays) });
-    }
-    return t('server.retention.deleteOlderThanDays', { count: policy.days });
+    return t('server.retention.relayCleanupSummary', { policies: formatCloudCopyRetention(policy.inactivityDays) });
 }
 
 export function formatSessionRetentionSummary(policy: ServerRetentionPolicy | null | undefined): string | null {

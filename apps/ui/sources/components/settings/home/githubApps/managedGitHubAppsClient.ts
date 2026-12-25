@@ -31,32 +31,8 @@ function parseManagedGitHubAppActionOutput(
     actionId: ManagedGitHubAppActionIdV1,
     value: unknown,
 ): ManagedGitHubAppActionOutput | null {
-    switch (actionId) {
-        case 'identity.githubApps.list': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-        case 'identity.githubApps.create': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-        case 'identity.githubApps.manifestSetup.start': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-        case 'identity.githubApps.update': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-        case 'identity.githubApps.verifyInstallation': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-        case 'identity.githubApps.remove': {
-            const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
-            return parsed.success ? parsed.data : null;
-        }
-    }
+    const parsed = MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(value);
+    return parsed.success ? parsed.data : null;
 }
 
 type ManagedGitHubAppsExecuteOptions<TValue> = Readonly<{

@@ -199,7 +199,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             origin !== null
             && origin !== expectedAudience.origin
             && (origin === confirmedAlternateOrigin || await confirmAlternateIssuedHomeAddress({
-                issued: { origin, serverIdentityId },
+                issued: { origin },
                 expected: expectedAudience,
             }));
         if (acceptAlternateOrigin) confirmedAlternateOrigin = origin;

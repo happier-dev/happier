@@ -498,7 +498,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
                     kind="error"
                     title={t('homeGovernance.data.loadFailed')}
                     reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
-                    action={home.failure.retryable ? { testID: 'home-data-retry', label: t('homeGovernance.retry'), onPress: home.reload } : undefined}
+                    action={home.failure.retryable ? { testID: 'home-data-retry', label: t('homeGovernance.retry'), onPress: () => home.reload() } : undefined}
                 />
             );
         }

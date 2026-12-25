@@ -179,7 +179,7 @@ export function readUnappliedHomeEndpoint(target: AppliedActiveServerSnapshot): 
 }> {
     const verdict = readHomeAdmission(target)?.verdict;
     return verdict && 'retryable' in verdict && verdict.kind !== 'auth_failed'
-        ? { status: 'offline', reason: verdict.code }
+        ? { status: 'offline', reason: 'code' in verdict ? verdict.code : null }
         : { status: 'connecting', reason: null };
 }
 

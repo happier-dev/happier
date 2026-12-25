@@ -69,7 +69,8 @@ type ItemDensity = LocalSettings['uiItemDensity'];
  * section. `ItemGroup` (through `SettingAnchor`) injects `showDivider`, which belongs under the preview.
  * Where the page already shows the live preview beside its sections, the row is the choice alone.
  */
-export function ItemDensityChoiceRow(props: Omit<SegmentedChoiceItemProps<ItemDensity>, 'showDivider'> & Readonly<{
+export function ItemDensityChoiceRow(props: Omit<SegmentedChoiceItemProps<ItemDensity>, 'showDivider' | 'value'> & Readonly<{
+    value: ItemDensity;
     showDivider?: boolean;
     previewShownElsewhere?: boolean;
 }>) {
