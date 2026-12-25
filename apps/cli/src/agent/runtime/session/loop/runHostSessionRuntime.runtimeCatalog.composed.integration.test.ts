@@ -1928,7 +1928,7 @@ describe('runHostSessionRuntime', () => {
           sessionRoles: {}, notes: loadingRole ? 'ROLE_SESSION_CONTEXT' : '',
         } } });
       }
-      const admittedRoute = 'http://127.0.0.1:59173';
+      const admittedRoute = 'https://runtime-catalog-admitted.test';
       const useAccountHome = !harness.config.localWorkflow;
       let readScenarioHome: ((url: string) => Promise<{ status: number; data: unknown } | undefined>) | undefined;
       if (useAccountHome) {
@@ -3656,6 +3656,7 @@ describe('runHostSessionRuntime', () => {
 
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       await params.onAfterStart?.();
+      params.onStartupSettled?.();
       const prompt = { text: 'Start the OpenCode Session', localId: 'codex-input', userMessageSeq: 1 };
       params.onBeforeTurnBegin?.(prompt, null);
       await params.runtime.sendTurnPrompt(prompt.text, { localId: prompt.localId, turnId: 'codex-turn',
@@ -6399,7 +6400,7 @@ describe('runHostSessionRuntime', () => {
         receiveText({ role: 'user', content: { type: 'text', text: '/compact Duplicate composer request' },
           localId: 'duplicate-compact', meta: {} });
         expect(harness.session.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-          kind: 'rejected_before_effect', localId: 'duplicate-compact',
+          kind: 'accepted', localId: 'duplicate-compact',
         }));
         expect(harness.session.confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({
           localIds: ['duplicate-compact'],
@@ -6408,7 +6409,7 @@ describe('runHostSessionRuntime', () => {
         await compactAdmitted.promise;
         expect(compact).toHaveBeenCalledExactlyOnceWith({
           trigger: 'manual', instructions: 'Keep current decisions', compactionId: expect.any(String),
-        });
+        }, { signal: expect.any(AbortSignal) });
         expect(params.messageQueue.size()).toBe(0);
         // Queue removal and native admission must not release a running control.
         expect(await requestCompact!({})).toEqual({ status: 'already_pending' });
@@ -6418,7 +6419,7 @@ describe('runHostSessionRuntime', () => {
         expect(await requestCompact!({})).toEqual({ status: 'admitted' });
         await loop;
         expect(compact).toHaveBeenCalledTimes(2);
-        expect(compact).toHaveBeenLastCalledWith({ trigger: 'manual', compactionId: expect.any(String) });
+        expect(compact).toHaveBeenLastCalledWith({ trigger: 'manual', compactionId: expect.any(String) }, { signal: expect.any(AbortSignal) });
       } finally {
         stopped = true;
         finishTurn.resolve();
@@ -9469,6 +9470,7 @@ describe('runHostSessionRuntime', () => {
       const source = { kind: 'claudeConfig' as const, configDir: directory, projectId: 'stopped-project' };
       const oldRunner = { pid: 321, startTimeMs: 200 };
       const retired = createTestMetadata({ path: directory, machineId, flavor: 'claude', claudeSessionId: remoteSessionId,
+        mcpSelectionV1: SessionMcpSelectionV1Schema.parse({ managedServersEnabled: false }),
         hostPid: oldRunner.pid, hostProcessStartTimeMs: oldRunner.startTimeMs, lifecycleState: 'stopped', terminal: { mode: 'plain' },
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {}, nativeExternalTranscriptSource: { machineId, remoteSessionId, source } },
       });
@@ -15169,7 +15171,7 @@ describe('runHostSessionRuntime', () => {
   it('passes the MCP account settings snapshot to the provider runtime', async () => {
     const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
     await admitHarnessAccountMcp(harness);
-    const runnerAccountSettings = {
+    const { actionsSettingsV1 } = accountSettingsParse({
       actionsSettingsV1: {
         v: 1,
         actions: {
@@ -15178,7 +15180,8 @@ describe('runHostSessionRuntime', () => {
           },
         },
       },
-    };
+    });
+    const runnerAccountSettings = { actionsSettingsV1 };
     let capturedAccountSettings: unknown = null;
     const savedSecretResources = [{
       resourceId: 'shared-mcp-secret',
@@ -15231,7 +15234,7 @@ describe('runHostSessionRuntime', () => {
 
     try {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      expect(capturedAccountSettings).toEqual({ actionsSettingsV1: accountSettingsParse(runnerAccountSettings).actionsSettingsV1 });
+      expect(capturedAccountSettings).toEqual(runnerAccountSettings);
     } finally {
       resetActiveAccountSettingsSnapshotForTests();
     }
@@ -17746,9 +17749,8 @@ describe('runHostSessionRuntime', () => {
             usage: { input_tokens: 1, output_tokens: 1 } });
           await exec.resolveExit();
           await running;
-          expect(permission).toMatchObject(delivery === 'step'
-            ? { ok: true, authority: 'admittedSessionInputV1', effectiveMode: 'default' }
-            : { ok: false, reason: 'causal_permission_authority_invalid' });
+          // A finished Workflow reports with what its own work was admitted for.
+          expect(permission).toMatchObject({ ok: true, authority: 'admittedSessionInputV1', effectiveMode: 'default' });
           expect(mutations).toContainEqual(expect.objectContaining({ action: 'begin',
             ...(delivery === 'step' ? { initiator: 'workflow', workDepth: 1,
               workflowInvocation: { runId: run.id, invocationRecordId: invocationId } } : { initiator: 'host' }) }));
@@ -18382,7 +18384,7 @@ describe('runHostSessionRuntime', () => {
         { createClaudeNativeSessionRuntimeFromOperations }, { createClaudeUnifiedTerminalTurnOperations }, fixtures,
         { createNativeAgentSessionOperations }, { TranscriptRawAgentEventV1Schema },
         { createNativeAgentSessionPublications }, { createNativeAgentHostSessionRuntimePlan },
-        { buildPluginSessionBindingInput }] = await Promise.all([
+        { buildPluginSessionBindingInput }, { AgentSessionConfigurationSnapshotV1Schema }] = await Promise.all([
         import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
         import('@/agent/runtime/bridges/executionRun/finishExecutionRun'),
         import('@/daemon/executionRunRegistry'),
@@ -18394,6 +18396,7 @@ describe('runHostSessionRuntime', () => {
         import('@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications'),
         import('@/plugins/runtime/runtimeCore/plugin/session'),
         import('@/plugins/runtime/runtimeCore/plugin/sessionLaunch'),
+        import('@happier-dev/protocol/runtime/agentSessionV1'),
       ]);
       const harness = createHarness('session-1', { accountId: 'worker-update-account' });
       const runIds = repairFirstPublication ? ['repaired-original']
@@ -18403,6 +18406,8 @@ describe('runHostSessionRuntime', () => {
           runId, callId: `${runId}-call`, sidechainId: `${runId}-side`, sessionId: harness.session.sessionId,
           depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
           instructions: 'Complete the task.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+          // The lead's own turn, in the Session's mode, started this work.
+          launch: { workPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } },
           runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
           ...(repairFirstPublication ? { runReportPolicy: { preset: 'everything' as const } } : {}),
         };
@@ -18494,11 +18499,16 @@ describe('runHostSessionRuntime', () => {
         hostPreference: 'zellij', permissionMode: 'default', happierSessionId: harness.session.sessionId });
       const native = createClaudeNativeSessionRuntimeFromOperations(provider,
         { kind: 'create', sessionId: harness.session.sessionId, cwd: directory }, context);
+      const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+        mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+      });
       const nativeEvents: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntimeEvent[] = [];
       const nativeSubscription = native.watch(event => nativeEvents.push(event));
-      const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, configuration, undefined, {
         context, cwd: directory, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: true },
-        cancellation: { declared: true }, configuration: { declared: false }, compaction: { capability: null },
+        cancellation: { declared: true }, configuration: { declared: true, updateConfiguration: request => native.updateConfiguration!(request) },
+        compaction: { capability: null },
       }, publications);
       const contribution = createExternalContributionFixtures('acme.actual');
       const plan = await createNativeAgentHostSessionRuntimePlan({ backend: contribution.backend, agent: contribution.agent,
