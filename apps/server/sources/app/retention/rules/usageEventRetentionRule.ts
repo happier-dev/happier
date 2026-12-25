@@ -10,6 +10,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 import { usageAccountingSubjectIdentity } from '@/app/usage/query/resolveScopedUsageContributions';
 import { toScopedUsageEvidenceRow } from '@/app/usage/query/scopedUsageEventRow';
+import { USAGE_SUM_KEY_PREFIX } from '@/app/usage/usageSum';
 import { readUsageRetentionAffectedSinceMs, usageRetentionBoundaryScope } from '@/app/usage/usageRetentionBoundary';
 
 const retentionRowSelect = {
@@ -53,6 +54,9 @@ async function writeBoundaries(tx: Tx, accountId: string, updates: readonly {
     const scope = name('scope');
     const clearOnPromotion = (column: string, value: 'NULL' | '0') =>
         sql.sql`${name(column)} = CASE WHEN ${scope} = ${usageRetentionBoundaryScope} THEN ${name(column)} ELSE ${sql.raw(value)} END`;
+    // A sum is found through its externalKey. With that gone, its own key would refuse the sum of a second reading.
+    const withoutSumKey = sql.sql`${name('idempotencyKey')} = CASE WHEN ${name('idempotencyKey')} LIKE ${sql.raw(`'${USAGE_SUM_KEY_PREFIX}%'`)}
+        THEN NULL ELSE ${name('idempotencyKey')} END`;
     const now = new Date();
     const updatedAt = sqlite ? sql.sql`${now.getTime()}` : mysql ? sql.sql`${now}` : sql.sql`${now.toISOString()}::timestamp`;
     // Each row binds its id in CASE and IN and its compact metadata. Set scope
@@ -66,7 +70,7 @@ async function writeBoundaries(tx: Tx, accountId: string, updates: readonly {
         await tx.$executeRaw(sql.sql`
             UPDATE ${name('UsageEvent')}
             SET ${name('metadata')} = CASE ${name('id')} ${sql.join(metadata, ' ')} END,
-                ${clearOnPromotion('externalKey', 'NULL')}, ${clearOnPromotion('requestCount', '0')},
+                ${withoutSumKey}, ${clearOnPromotion('externalKey', 'NULL')}, ${clearOnPromotion('requestCount', '0')},
                 ${clearOnPromotion('turnId', 'NULL')}, ${clearOnPromotion('executionRunId', 'NULL')},
                 ${clearOnPromotion('contextUsedTokens', 'NULL')}, ${clearOnPromotion('contextWindowTokens', 'NULL')},
                 ${name('updatedAt')} = ${updatedAt}, ${scope} = ${usageRetentionBoundaryScope}

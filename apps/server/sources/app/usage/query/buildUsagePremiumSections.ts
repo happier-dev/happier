@@ -82,7 +82,7 @@ export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, 
 }
 
 export function buildUsageActivity(
-    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage'>[],
+    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata'>[],
     resolution: UsageAnalyticsQueryRequest["activityResolution"],
     timeZoneOffsetMinutes = 0,
 ): UsageActivity | undefined {

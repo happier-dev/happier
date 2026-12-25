@@ -4,6 +4,7 @@ import { canHoldUnreadUsage } from './usageQueryFilters';
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
+import { usageRowRecordCount } from '../usageSum';
 import { overlapsUsageRetentionLoss, usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageCoverageEvidence {
@@ -114,7 +115,7 @@ export function* projectUsageCoverageEvidenceSteps(rows: readonly CoverageWitnes
         const previous = sources.get(key);
         const asOfMs = accounting?.asOfMs;
         const witnessTime = boundedEnd === undefined || asOfMs === undefined || asOfMs <= boundedEnd ? asOfMs : undefined;
-        const facts = accumulateCoverageFacts(previous?.facts, 1, witnessTime, historyComplete);
+        const facts = accumulateCoverageFacts(previous?.facts, usageRowRecordCount(row), witnessTime, historyComplete);
         if (previous) {
             if (compareWitnesses(index, previous.first) < 0) previous.first = index;
         } else {

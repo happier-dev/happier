@@ -22,7 +22,9 @@ import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
-import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
+import { nativeUsageBatchReader, readRunnerUsageThreads } from "./readNativeUsageBatchRows";
+import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
+import { usageRowRecordCount, USAGE_SUM_QUARTER_MS } from "./usageSum";
 import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
 import {
@@ -676,6 +678,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
         let earliestObservedAt: Date | undefined;
         let latestObservedAt: Date | undefined;
         let deletedEventCount = 0;
+        let deletedRecordCount = 0;
         let afterId: string | undefined;
         do {
             const pageWhere: Prisma.UsageEventWhereInput = afterId === undefined ? where : { ...where, id: { gt: afterId } };
@@ -691,6 +694,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) continue;
                 ids.push(row.id);
                 const sessionId = row.sessionId ?? subject.linkedSessionId;
+                deletedRecordCount += usageRowRecordCount(row);
                 if (sessionId) sessionIds.add(sessionId);
                 if (row.teamCredentialResourceId) resourceIds.add(row.teamCredentialResourceId);
                 if (earliestObservedAt === undefined || row.observedAt < earliestObservedAt) earliestObservedAt = row.observedAt;
@@ -723,7 +727,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }, true),
             recipientFilter: { type: 'user-scoped-only' },
         }));
-        return { ok: true, deletedEventCount };
+        return { ok: true, deletedEventCount: deletedRecordCount };
     });
 }
 
@@ -1013,6 +1017,8 @@ type NativeUsageBatchRow = {
 
 type NativeUsageBatchResult = {
     acknowledgedCount: number;
+    /** The row that holds the only event of the batch. */
+    event?: Readonly<{ id: string; createdAt: Date }>;
     refusal?: UsageEventIngestRefusalCode;
     writeError?: { cause: unknown };
 };
@@ -1095,6 +1101,11 @@ export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
 
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
     if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
+    if (incoming.subject && incoming.externalKey && !incoming.sessionId) {
+        const { event, refusal, writeError } = await recordNativeUsageEventBatch(accountId, [{ ...incoming, subject: incoming.subject }], () => false, 1);
+        if (writeError) throw writeError.cause;
+        return event ? { ok: true, event } : { ok: false, error: refusal ?? 'event-storage-rejected' };
+    }
     try {
         return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
     } catch (error) {
@@ -1109,6 +1120,58 @@ export async function recordUsageEvent(accountId: string, incoming: UsageEventIn
  * Home for 2.8 s, while 64 rows hold it for less than 0.1 s.
  */
 const NATIVE_USAGE_INSERT_ROWS = 64;
+
+/** A Runner can report a reply only when its turn ends. */
+const RUNNER_REPORT_MARGIN_MS = 60 * 60_000;
+
+type PreparedNativeUsageRow = NonNullable<ReturnType<typeof prepareBulkNativeInsertRow>>;
+
+/** Read the sums a batch can touch: each record's own quarter and its neighbours. */
+async function readNativeUsageSums(reader: ReturnType<typeof nativeUsageBatchReader>, records: readonly NativeUsageSumRecord[]): Promise<NativeUsageSums> {
+    const keysBySource = new Map<string, Set<string>>();
+    for (const { data, quarterKeys } of records) {
+        const keys = keysBySource.get(data.source) ?? new Set();
+        for (const key of quarterKeys) keys.add(key);
+        keysBySource.set(data.source, keys);
+    }
+    const sums: NativeUsageSums = new Map();
+    for (const [source, keys] of keysBySource) {
+        for (const chunk of portableQueryChunks({ values: [...keys], bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const row of await reader.readSums(source, chunk)) {
+                const sum = fromStoredNativeUsageSum(row);
+                if (sum) sums.set(row.externalKey!, [...sums.get(row.externalKey!) ?? [], sum]);
+            }
+        }
+    }
+    return sums;
+}
+
+/** Write the changed sums and return them as they are stored now. */
+async function writeNativeUsageSumsInTx(tx: Tx, sums: NativeUsageSums): Promise<NativeUsageSums> {
+    const created: Prisma.UsageEventUncheckedCreateInput[] = [];
+    const settled: NativeUsageSums = new Map();
+    for (const [quarterKey, rows] of sums) {
+        const kept: NativeUsageSum[] = [];
+        for (const sum of rows) {
+            if (!sum.changed) { kept.push(sum); continue; }
+            const { changed: _changed, stored, ...unchanged } = sum;
+            const row = toNativeUsageSumRow(sum);
+            if (stored) {
+                const where = { id: stored.id, observedAt: stored.observedAt, metadata: { equals: stored.metadata as Prisma.InputJsonValue } };
+                const { id: _id, createdAt: _createdAt, ...data } = row;
+                const { count } = sum.sum.records === 0 ? await tx.usageEvent.deleteMany({ where })
+                    : await tx.usageEvent.updateMany({ where, data });
+                if (count !== 1) throw new TransactionReplayRequiredError('usage-native-order-changed');
+            } else if (sum.sum.records > 0) created.push(row);
+            if (sum.sum.records > 0) kept.push({ ...unchanged, stored: row });
+        }
+        settled.set(quarterKey, kept);
+    }
+    for (let start = 0; start < created.length; start += NATIVE_USAGE_INSERT_ROWS) {
+        await tx.usageEvent.createMany({ data: created.slice(start, start + NATIVE_USAGE_INSERT_ROWS) });
+    }
+    return settled;
+}
 
 /** Read the batch's authority and replay rows in the same transaction that settles its prefix. */
 export async function recordNativeUsageEventBatch(accountId: string, events: readonly NativeUsageEvent[],
@@ -1151,31 +1214,94 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         };
         let outcome: NativeUsageBatchResult = { acknowledgedCount: 0 };
         let bulkFallbackUntil = 0;
+        let sumFallbackUntil = 0;
+        let settledEvent: NativeUsageBatchResult['event'];
+
+        const prepared = keyed.map(({ event, key }) => event.sessionId || existing.has(key) ? null
+            : prepareBulkNativeInsertRow(accountId, event, key, authority, witnesses));
+        const sumRecords = prepared.map(row => row && toNativeUsageSumRecord(row.data));
+        let sums = await readNativeUsageSums(reader, sumRecords.filter(record => record !== null));
+        // A linked conversation stays single, and so does one that its own Runner reported to this Home at the same time.
+        const summable = sumRecords.map((record, index) => record && !nativeUsageLinkCandidate(keyed[index]!.event)
+            && !isInNativeUsageSums(sums, record) ? record : null);
+        let fromMs = Infinity;
+        let toMs = -Infinity;
+        const threads = new Set<string>();
+        for (const record of summable) {
+            if (!record) continue;
+            threads.add(record.thread);
+            fromMs = Math.min(fromMs, record.atMs);
+            toMs = Math.max(toMs, record.atMs);
+        }
+        // Every batch of a quarter looks back equally far, or a later one could sum again after a total that stayed single.
+        const runnerThreads = await readRunnerUsageThreads(tx, accountId, threads,
+            Math.floor(fromMs / USAGE_SUM_QUARTER_MS) * USAGE_SUM_QUARTER_MS - RUNNER_REPORT_MARGIN_MS, toMs + RUNNER_REPORT_MARGIN_MS);
+        const joinsSum = (index: number) => {
+            const record = index < sumFallbackUntil ? null : summable[index];
+            return record && !runnerThreads.has(record.thread) ? record : null;
+        };
+        /** Settle many rows in one savepoint. False means an SQL error: the caller then settles them one by one. */
+        const settleTogether = async (write: (writeTx: Tx) => Promise<void>): Promise<boolean> => {
+            try {
+                await tx.$transaction(write);
+                return true;
+            } catch (cause) {
+                if (isPrismaUniqueConstraintError(cause)) {
+                    throw new TransactionReplayRequiredError('usage-native-order-changed');
+                }
+                if (cause instanceof TransactionReplayRequiredError
+                    || isRetryableTransactionError({ provider, err: cause })) throw cause;
+                return false;
+            }
+        };
 
         for (let index = 0; index < keyed.length;) {
             if (isReaderClosed()) break;
+            const known = sumRecords[index];
+            if (known && isInNativeUsageSums(sums, known)) {
+                settledEvent = nativeUsageSumRowFor(sums, known);
+                acknowledgedCount++;
+                index++;
+                continue;
+            }
+            if (joinsSum(index)) {
+                const draft: NativeUsageSums = new Map(sums);
+                let cursor = index;
+                for (let record = joinsSum(cursor); record; record = joinsSum(++cursor)) {
+                    if (isInNativeUsageSums(draft, record)) continue;
+                    addToNativeUsageSums(draft, record);
+                }
+                if (await settleTogether(async writeTx => { sums = await writeNativeUsageSumsInTx(writeTx, draft); })) {
+                    for (const row of prepared.slice(index, cursor)) rememberChange(row!.request);
+                    settledEvent = nativeUsageSumRowFor(sums, sumRecords[cursor - 1]!);
+                    acknowledgedCount += cursor - index;
+                    index = cursor;
+                    continue;
+                }
+                sumFallbackUntil = cursor;
+            }
             // Contiguous brand-new HTTP native rows share one savepoint and a few
             // bulk INSERTs, falling back to per-row savepoints only on SQL error.
-            if (index >= bulkFallbackUntil) {
-                const bulkRows: NonNullable<ReturnType<typeof prepareBulkNativeInsertRow>>[] = [];
+            if (index >= bulkFallbackUntil && keyed.length > 1) {
+                const bulkRows: PreparedNativeUsageRow[] = [];
                 let cursor = index;
                 while (cursor < keyed.length) {
-                    const { event, key } = keyed[cursor]!;
-                    if (event.sessionId || existing.has(key) || duplicatedInBatch.has(key)) break;
-                    const prepared = prepareBulkNativeInsertRow(accountId, event, key, authority, witnesses);
-                    if (!prepared) break;
-                    bulkRows.push(prepared);
+                    const { key } = keyed[cursor]!;
+                    const row = prepared[cursor];
+                    const record = sumRecords[cursor];
+                    if (!row || existing.has(key) || duplicatedInBatch.has(key) || joinsSum(cursor)
+                        || record && isInNativeUsageSums(sums, record)) break;
+                    bulkRows.push(row);
                     cursor++;
                 }
                 if (bulkRows.length > 0) {
-                    try {
-                        await tx.$transaction(async writeTx => {
-                            for (let start = 0; start < bulkRows.length; start += NATIVE_USAGE_INSERT_ROWS) {
-                                await writeTx.usageEvent.createMany({
-                                    data: bulkRows.slice(start, start + NATIVE_USAGE_INSERT_ROWS).map(row => row.data),
-                                });
-                            }
-                        });
+                    if (await settleTogether(async writeTx => {
+                        for (let start = 0; start < bulkRows.length; start += NATIVE_USAGE_INSERT_ROWS) {
+                            await writeTx.usageEvent.createMany({
+                                data: bulkRows.slice(start, start + NATIVE_USAGE_INSERT_ROWS).map(row => row.data),
+                            });
+                        }
+                    })) {
                         for (const row of bulkRows) {
                             if (row.linkedSessionId) {
                                 deferredCounters.sessionIds.add(row.linkedSessionId);
@@ -1186,15 +1312,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                         acknowledgedCount += bulkRows.length;
                         index = cursor;
                         continue;
-                    } catch (cause) {
-                        if (isPrismaUniqueConstraintError(cause)) {
-                            throw new TransactionReplayRequiredError('usage-native-order-changed');
-                        }
-                        if (cause instanceof TransactionReplayRequiredError
-                            || isRetryableTransactionError({ provider, err: cause })) throw cause;
-                        // Bulk savepoint rolled back; replay this slice row-by-row to commit its exact prefix.
-                        bulkFallbackUntil = cursor;
                     }
+                    // Bulk savepoint rolled back; replay this slice row-by-row to commit its exact prefix.
+                    bulkFallbackUntil = cursor;
                 }
             }
 
@@ -1227,6 +1347,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 outcome = { acknowledgedCount, refusal: result.error };
                 break;
             }
+            settledEvent = result.event;
             if (batch.settled) existing.set(key, batch.settled);
             if (batch.changed) rememberChange(batch.changed);
             acknowledgedCount++;
@@ -1258,7 +1379,8 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 emitUsageEventAfterTransaction(tx, accountId, wakeRequest);
             }
         }
-        return outcome.refusal || outcome.writeError ? outcome : { acknowledgedCount };
+        return outcome.refusal || outcome.writeError ? outcome
+            : { acknowledgedCount, ...(keyed.length === 1 && settledEvent ? { event: { id: settledEvent.id, createdAt: settledEvent.createdAt } } : {}) };
     });
 }
 

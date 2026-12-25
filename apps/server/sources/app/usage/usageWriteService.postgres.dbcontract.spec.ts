@@ -102,7 +102,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
         await expect(recordUsageEvent(accountId, request)).resolves.toMatchObject({ ok: true });
         const usageSelect = statements.find(event => /^SELECT\b/i.test(event.query.trimStart()) && event.query.includes('"UsageEvent"'));
         expect(usageSelect, 'native witness must issue one bounded UsageEvent select').toBeDefined();
-        expect(usageSelect?.query.match(/^SELECT ([\s\S]*?) FROM/)?.[1]).not.toContain('"metadata"');
+        expect(usageSelect?.query.trimStart().match(/^SELECT ([\s\S]*?) FROM/)?.[1]).not.toContain('"metadata"');
         console.log(JSON.stringify({ boundary: 'postgresql-native-witness', statements: statements.length,
             usageSelectColumns: usageSelect?.query.match(/SELECT ([\s\S]*?) FROM/)?.[1] ?? null,
             candidateRows: 1, bodyBytesRead: 0 }));

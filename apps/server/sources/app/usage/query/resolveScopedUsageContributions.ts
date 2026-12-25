@@ -14,6 +14,7 @@ import {
 import type { ScopedUsageAccountingEvidence, ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
 import { foldReleasedUsageContributions, foldScopedUsageContributions } from "./scopedUsageContributionFold";
+import { usageRowCountedRecords } from '../usageSum';
 import { canMatchUsageFilters } from './usageQueryFilters';
 
 const nativeSubjectReadSchema = createStoredReadSchema(UsageNativeAccountingSubjectSchema);
@@ -140,8 +141,8 @@ export interface ScopedUsageContribution extends ScopedUsageEventRow {
 }
 
 /** Recorded activity. A total that repeats counted messages is evidence for them, not more work. */
-export function usageContributionEventCount(row: Pick<ScopedUsageContribution, 'contributingEventIds' | 'repeatsCountedUsage'>): number {
-    return row.repeatsCountedUsage ? 0 : row.contributingEventIds.length;
+export function usageContributionEventCount(row: Pick<ScopedUsageContribution, 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata'>): number {
+    return row.repeatsCountedUsage ? 0 : row.contributingEventIds.length * usageRowCountedRecords(row);
 }
 
 export interface ResolvedScopedUsageContributions {

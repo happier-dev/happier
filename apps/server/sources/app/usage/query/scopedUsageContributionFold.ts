@@ -5,6 +5,8 @@ import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTok
 import type { ResolvedScopedUsageContributions, ScopedUsageContribution, ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { isScopedUsageTurnDelta, readKeyedUsageThread, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
+import { withoutRepeatedUsageSums } from './withoutRepeatedUsageSums';
+import { readUsageSum, usageSumReplyKey, usageSumReplyKeys } from '../usageSum';
 import { comparableScopedUsageCost, createScopedUsageCheckpointCost, scopedReportedUsageCostKind } from './scopedUsageCheckpointCost';
 import { resolveUsageCostFacts, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 
@@ -147,13 +149,17 @@ type ExactUsageFact = {
     nativeCompletionEnd?: number;
 };
 
-function createExactUsageReplay(diagnostics: UsageDiagnostics) {
+function createExactUsageReplay(diagnostics: UsageDiagnostics, summedReplies: ReadonlySet<string>) {
     const observed = new Map<string, ExactUsageFact>();
     const newFact = (row: ScopedUsageEventRow): ExactUsageFact => ({
         amount: createUsageSeries(), modelId: row.modelId,
     });
     return (row: ScopedUsageEventRow) => {
         const identity = scopedUsageInferenceId(row);
+        if (identity && summedReplies.has(usageSumReplyKey(identity))) {
+            // A sum of the Agent's own history already counts this reply.
+            return { identity, fact: newFact(row), increment: emptyUsageMeasurements(row.cost.currency), first: false, increased: false };
+        }
         const previousFact = identity ? observed.get(identity) : undefined;
         const fact = previousFact ?? newFact(row);
         if (!previousFact) {
@@ -824,7 +830,11 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
     ]);
     const exactFloor = createUsageSeries();
     const admitted = createUsageSeries();
-    const replayExact = createExactUsageReplay(diagnostics);
+    const sums = new Map(ordered.flatMap(row => {
+        const sum = readUsageSum(row.metadata);
+        return sum ? [[row.id, sum] as const] : [];
+    }));
+    const replayExact = createExactUsageReplay(diagnostics, new Set([...sums.values()].flatMap(usageSumReplyKeys)));
     const counters = new Map<ThreadUsageSource, UsageCounter>();
     const sourceIncrements = createSameSourceUsageIncrements();
     const result: ScopedUsageContribution[] = [];
@@ -859,7 +869,8 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             const previousCompletion = fact.nativeCompletionEnd;
             if (first) fact.firstObservedIndex = index;
             if (path === 'native') {
-                fact.nativeCompletionEnd ??= checkpointsBefore(ordered, row.observedAt.getTime());
+                // A total read while a sum was still growing may already include its first replies.
+                fact.nativeCompletionEnd ??= checkpointsBefore(ordered, sums.get(row.id)?.fromMs ?? row.observedAt.getTime());
             }
             if (increased || previousCompletion !== fact.nativeCompletionEnd) {
                 const firstIndex = fact.firstObservedIndex!;
@@ -997,8 +1008,9 @@ function foldScopedUsageSeries(rows: readonly ScopedUsageEventRow[],
     return reconciledEvidenceIds.size ? { ...resolved, reconciledEvidenceIds } : resolved;
 }
 
-export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[],
+export function foldScopedUsageContributions(stored: readonly ScopedUsageEventRow[],
     ranks: Map<string, number>): ResolvedScopedUsageContributions {
+    const rows = withoutRepeatedUsageSums(stored);
     const boundary = rows.find(row => row.scope === usageRetentionBoundaryScope);
     if (!boundary) return foldScopedUsageSeries(rows, ranks);
 

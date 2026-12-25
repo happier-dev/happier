@@ -15,6 +15,7 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { eventRouter } from '@/app/events/eventRouter';
+import { registerNativeUsageSumTests } from './nativeUsageSums.testkit';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch } from './usageWriteService';
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
@@ -36,6 +37,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
     });
 
     registerNativeUsageCoverageRouteTests();
+    registerNativeUsageSumTests();
 
     it('updates native retention boundaries in one statement per Account while preserving earlier coverage loss', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -125,7 +127,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 const seed = table === 'UsageEvent'
                     ? await recordNativeUsageEventBatch(account.id, [newer], () => false, 1)
                     : null;
-                if (seed) expect(seed).toEqual({ acknowledgedCount: 1 });
+                if (seed) expect(seed).toMatchObject({ acknowledgedCount: 1 });
                 const replay = seed ? await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id } }) : null;
                 const targetId = { Machine: machine.id, Session: session?.id, AccessKey: binding?.id, UsageEvent: replay?.id }[table];
                 if (!targetId) throw new Error('Missing fixture row');
@@ -166,7 +168,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 } });
                 try {
                     expect(await recordNativeUsageEventBatch(account.id, events, () => false, events.length))
-                        .toEqual({ acknowledgedCount: events.length });
+                        .toMatchObject({ acknowledgedCount: events.length });
                     expect(crossedReadBoundary).toBe(true);
                     expect(Object.fromEntries(readers)).toEqual({
                         Machine: 1, UsageEvent: 1,

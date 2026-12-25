@@ -3566,6 +3566,42 @@ independently of these counts. Queries with no start retain whole-history
 coverage. This changes the unreleased Home reader's coverage selection and
 keeps the existing wire and storage formats.
 
+## Native Usage sums (unreleased 0.3)
+
+A Home stores an Agent's own history as sums of a quarter of an hour. One
+conversation has up to three kinds of `UsageEvent` rows in a quarter: the replies
+its running total includes, the last running total, and the replies written after
+it. A total that may be lower than the one before it starts a row of its own.
+Replies with another model, Project, price source or set of known amounts get
+a row of their own, too. `metadata.usageSum` holds how many records a row stands
+for and a short key of each reply; `apps/server/sources/app/usage/usageSum.ts`
+owns that shape and the count. The rule itself is in `nativeUsageSums.ts`. The
+wire, the table and its indexes stay the same.
+
+Records stay single when they belong to a Session, or when a Happier Runner of
+this Home reported the same conversation within an hour of them. A Runner's
+reply that arrives later is matched through the reply keys and counts once. A
+record that is read again changes nothing, except the newest reply of a sum,
+which can come with other numbers. Other corrections need the history deleted
+and read again.
+
+Two sources of one computer can hold the same conversations. Each keeps its own
+sums, so deleting one leaves the other's history whole. The accounting fold
+counts each quarter from the source that knows most of it. When usage retention
+turns a sum into its marker, the row gives up its key, and the source can be
+read again.
+
+A sum has the time of its last record. The App asks for whole days; a direct
+query with a range that starts or ends inside a quarter counts the whole quarter
+or none of it.
+
+Rows stored one by one before this change stay as they are and give the same
+answers. An earlier 0.3 development Home on the same database starts, but it
+counts each sum as one record and doesn't find its records in it: a history that
+it takes in again counts twice, also after the upgrade, until that source's
+history is deleted and read again. The released 0.2 frontier has no Usage
+analytics path.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing

@@ -25,6 +25,10 @@ export async function readNativeUsageImportCoverage(
         : dialect === 'mysql'
             ? sql.sql`JSON_EXTRACT(${metadata}, '$."captureOrigin"') = CAST('"native"' AS JSON)`
             : sql.sql`${metadata} -> '$."captureOrigin"' = '"native"'`;
+    // A sum of old history stands for all of its records.
+    const records = dialect === 'postgres' ? sql.sql`COALESCE((${metadata} #>> '{usageSum,records}')::int, 1)`
+        : dialect === 'mysql' ? sql.sql`COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(${metadata}, '$.usageSum.records')) AS SIGNED), 1)`
+            : sql.sql`COALESCE(json_extract(${metadata}, '$.usageSum.records'), 1)`;
     // SQLite DateTime aggregates can return integer milliseconds or retained UTC text.
     // Normalize after MIN/MAX so the raw driver sees one type without changing SQLite's fold.
     const timestamp = (aggregate: ReturnType<typeof sql.sql>) => dialect === 'sqlite'
@@ -39,7 +43,7 @@ export async function readNativeUsageImportCoverage(
         lastObservedAt: StoredDate;
         lastReceivedAt: StoredDate;
     }[]>(sql.sql`
-        SELECT ${machineId}, ${agentId}, COUNT(*) AS ${identifier('recordCount')},
+        SELECT ${machineId}, ${agentId}, SUM(${records}) AS ${identifier('recordCount')},
             ${timestamp(sql.sql`MIN(${observedAt})`)} AS ${identifier('firstObservedAt')},
             ${timestamp(sql.sql`MAX(${observedAt})`)} AS ${identifier('lastObservedAt')},
             ${timestamp(sql.sql`MAX(${identifier('createdAt')})`)} AS ${identifier('lastReceivedAt')}

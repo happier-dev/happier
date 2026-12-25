@@ -8,7 +8,8 @@ import { buildClaudeAssistantUsageObservation, readClaudeUsageAccounting } from 
 import { buildClaudeSdkResultUsageObservation, isClaudeSdkUsageResult } from './buildSdkResultObservation.js';
 import { readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
 
-/** Rename this when a record's declaration changes: each saved source is then reread once and its records are corrected in place. */
+/** Rename this when a record's declaration changes: each saved source is then reread once.
+ * That corrects the records a Home holds one by one. What it already added to a quarter-hour sum stays until the history is deleted and read again. */
 const CLAUDE_ACCOUNTING_PROJECTION = 'reasoning-in-output,hour-long-cache-writes';
 
 export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: ClaudeExternalSessionSource, env: NodeJS.ProcessEnv) {
