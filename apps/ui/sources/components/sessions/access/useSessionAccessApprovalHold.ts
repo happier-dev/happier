@@ -20,17 +20,19 @@ export type SessionAccessApprovalActionId =
     | 'session.public_link.create'
     | 'session.public_link.remove';
 
+type HeldChange = Readonly<{ scopeKey: string; key: string; artifactId: string; serverId: string }>;
+
 const NO_APPROVAL_REFRESH = () => {};
 
 /**
- * One mounted Session-access surface's hold on the change the canonical Action
- * policy routed to an approval Artifact.
+ * One mounted Session-access surface's hold on the changes the canonical Action
+ * policy routed to approval Artifacts.
  *
  * `sessionAccessApi` reports that routing as the family's typed
  * `SessionAccessApprovalPendingError`; this binds it to the shared continuation
  * owner (the Board's and the responsibility picker's) so the exact intent is
- * settled once from its Artifact. Nothing has committed while it is held, so the
- * surface renders it and accepts no further change, exactly like the Board.
+ * settled once from its Artifact. Nothing has committed while it is held. Only the
+ * same change waits: removing anybody never waits for an open invitation.
  */
 export function useSessionAccessApprovalHold(input: Readonly<{
     scopeKey: string;
@@ -40,14 +42,13 @@ export function useSessionAccessApprovalHold(input: Readonly<{
     const { scopeKey } = input;
     const { serverId, accountId } = input.scope;
     const approval = useActionApprovalContinuation({ scopeKey, serverId, onExecuted: NO_APPROVAL_REFRESH });
-    const [pending, setPending] = React.useState<Readonly<{
-        scopeKey: string; artifactId: string; serverId: string;
-    }> | null>(null);
-    const current = pending?.scopeKey === scopeKey ? pending : null;
-    const heldRef = React.useRef(false);
-    heldRef.current = current !== null || approval.approvalPending;
-    const currentRef = React.useRef(current);
-    currentRef.current = current;
+    const [held, setHeld] = React.useState<readonly HeldChange[]>([]);
+    const heldRef = React.useRef(held);
+    const updateHeld = React.useCallback((next: readonly HeldChange[]) => {
+        heldRef.current = next;
+        setHeld(next);
+    }, []);
+    const current = held.find((change) => change.scopeKey === scopeKey) ?? null;
     const requestApproval = approval.requestApproval;
 
     const hold = React.useCallback(<TActionId extends SessionAccessApprovalActionId>(
@@ -60,9 +61,11 @@ export function useSessionAccessApprovalHold(input: Readonly<{
             /** `null` is the person's own decline or cancel: nothing changed. */
             onFailed: (issue: SessionAccessUiError | null) => void;
         }>,
+        /** Names the same change made again; the Action itself unless it can be about several people. */
+        key: string = actionId,
     ) => {
-        heldRef.current = true;
-        setPending({ scopeKey, artifactId: routed.artifactId, serverId });
+        const release = () => updateHeld(heldRef.current.filter((change) => change.artifactId !== routed.artifactId));
+        updateHeld([...heldRef.current, { scopeKey, key, artifactId: routed.artifactId, serverId }]);
         requestApproval(createActionApprovalContinuation<SessionAccessActionResultById[TActionId], TActionId>({
             artifactId: routed.artifactId,
             actionId,
@@ -70,29 +73,32 @@ export function useSessionAccessApprovalHold(input: Readonly<{
             expectedInput,
             onSucceeded: async (value) => {
                 if (!settle.isCurrent()) return;
-                setPending(null);
+                release();
                 await settle.onSucceeded(value);
             },
             onFailed: (code) => {
                 if (!settle.isCurrent()) return;
-                setPending(null);
+                release();
                 settle.onFailed(presentSessionAccessApprovalSettlement(code));
             },
         }));
-    }, [accountId, requestApproval, scopeKey, serverId]);
+    }, [accountId, requestApproval, scopeKey, serverId, updateHeld]);
 
+    const open = React.useCallback((matches: (change: HeldChange) => boolean): boolean => {
+        const change = heldRef.current.find((candidate) => candidate.scopeKey === scopeKey && matches(candidate));
+        if (!change) return false;
+        router.push(`/inbox/approvals/${encodeURIComponent(change.artifactId)}?serverId=${encodeURIComponent(change.serverId)}`);
+        return true;
+    }, [router, scopeKey]);
     /** Opens the held approval where it is decided, like the responsibility row. */
-    const openPendingApproval = React.useCallback(() => {
-        const held = currentRef.current;
-        if (!held) return;
-        router.push(`/inbox/approvals/${encodeURIComponent(held.artifactId)}?serverId=${encodeURIComponent(held.serverId)}`);
-    }, [router]);
+    const openPendingApproval = React.useCallback(() => { open(() => true); }, [open]);
+    /** Making a waiting change again opens its approval instead of asking for it twice. */
+    const openIfHeld = React.useCallback((key: string) => open((change) => change.key === key), [open]);
 
     return {
         pendingApproval: current ? { artifactId: current.artifactId, serverId: current.serverId } : null,
-        /** True from the moment an approval is routed until its continuation settles. */
-        heldRef,
         hold,
+        openIfHeld,
         openPendingApproval,
     };
 }

@@ -172,9 +172,9 @@ export type SessionAccessEditorModel = Readonly<{
     notice?: SessionAccessEditorNotice;
     encryption?: SessionAccessEncryptionModel;
     /**
-     * The one access change the canonical Action policy routed to an approval
-     * Artifact. Nothing has committed; the editor holds further edits until the
-     * shared approval continuation settles it, exactly like the Board.
+     * The first access change the canonical Action policy routed to an approval
+     * Artifact. It has not committed; only that same change waits for the
+     * shared approval continuation, other people stay editable.
      */
     pendingApproval?: Readonly<{ artifactId: string; serverId: string }>;
     /**

@@ -54,6 +54,9 @@ import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGro
 import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
 import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
 
+/** Preparing everybody's and one person's encrypted access is one waiting change. */
+const ENCRYPTION_APPROVAL_KEY = 'session.access.encryption';
+
 /** Mounted exact-scope grant state; acknowledged server rows remain visible until refreshed. */
 export function useLiveSessionAccessEditorController(input: Readonly<{
     scope: ServerAccountScope;
@@ -109,10 +112,10 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     }),[availability,input.scope.serverId,input.scope.accountId,input.sessionId,lifetime,scopeKey]);
     const stateRef=React.useRef(state);
     stateRef.current=state;
-    // The one access change the canonical Action policy routed to an approval
-    // Artifact, settled once through the shared continuation owner.
+    // Access changes the canonical Action policy routed to an approval
+    // Artifact, each settled once through the shared continuation owner.
     const approval=useSessionAccessApprovalHold({scopeKey,scope:input.scope});
-    const approvalHeldRef=approval.heldRef;
+    const openHeldApproval=approval.openIfHeld;
     const holdForApproval=approval.hold;
     const isScopeCurrent=React.useCallback(()=>lifetime.current&&currentScope.current===scopeKey,[lifetime,scopeKey]);
     const requestRevision=React.useRef(0);
@@ -259,7 +262,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // itself. This controller only starts that pass for the Session it is already
         // scoped to and renders the Session-scoped aggregate the Home reports back. A
         // Home that does not share Sessions exposes no envelope collection at all.
-        if(availability!=='available'||(passOrigin==='manual'&&approvalHeldRef.current))return;
+        if(availability!=='available')return;
+        if(passOrigin==='manual'&&openHeldApproval(ENCRYPTION_APPROVAL_KEY))return;
         if(!lifetime.current||currentScope.current!==scopeKey)return;
         const active=preparationRun.current;
         // A grant committed while a pass is already walking its pages re-enters that
@@ -315,7 +319,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                                     loadRecipientPage(currentRecipientsView(),null);
                                 },
                                 onFailed:(issue)=>{if(issue)dispatch({type:'preparationFailed',scopeKey,origin:'manual',error:issue});},
-                            });
+                            },ENCRYPTION_APPROVAL_KEY);
                             // A separately admitted grant may have queued its
                             // continuation while this manual intent was routing.
                             if(run.rerun&&run.origin==='pass'){selectedRecipient=undefined;continue;}
@@ -334,7 +338,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 if(preparationRun.current===run)preparationRun.current=null;
             }
         })();
-    },[availability,client,currentRecipientsView,holdForApproval,input.scope.accountId,input.scope.serverId,input.sessionId,isScopeCurrent,lifetime,loadRecipientPage,scopeKey]);
+    },[availability,client,currentRecipientsView,holdForApproval,input.scope.accountId,input.scope.serverId,input.sessionId,isScopeCurrent,lifetime,loadRecipientPage,openHeldApproval,scopeKey]);
     /**
      * @param adds True only for the action that turned a searched-for candidate into a
      *   grant row. That action, and only that one, consumed the typed query; editing a
@@ -383,10 +387,10 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         }
     },[client,holdForApproval,input.scope.accountId,input.scope.serverId,input.sessionId,lifetime,scopeKey]);
     const updateHistoricalLayout=React.useCallback(()=>{
-        if(!historicalLayoutPendingRef.current||approvalHeldRef.current)return;
+        if(!historicalLayoutPendingRef.current||openHeldApproval('session.access.layout.update'))return;
         if(currentLayoutMigration?.phase==='updating')return;
         void migrateHistoricalLayout();
-    },[currentLayoutMigration?.phase,migrateHistoricalLayout]);
+    },[currentLayoutMigration?.phase,migrateHistoricalLayout,openHeldApproval]);
     /** The one tail for a committed set/remove, whether it answered directly or through its approval. */
     const settleCommittedMutation=React.useCallback(async(
         key:string,mutation:SessionGrantMutationV1|null,adds:boolean,
@@ -450,11 +454,12 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     },[input.scope.serverId,refresh,scopeKey,shareSignInOrigin]);
     const mutate=React.useCallback(async(subject:PrincipalRefV1,mutation:SessionGrantMutationV1|null,adds=false)=>{
         if (!lifetime.current || currentScope.current!==scopeKey) return;
-        // One approval at a time, exactly like the Board: an open approval holds the editor.
-        if (approvalHeldRef.current) return;
         const snapshot=stateRef.current.scopeKey===scopeKey?stateRef.current.snapshot:null;
         if (!snapshot?.effectiveAccess.capabilities.manageAccess) return;
         const key=sessionAccessSubjectKey(subject);
+        // Only the same change waits for its approval. Removing never waits for an open invitation, not even this person's.
+        const approvalKey=`${mutation?'set':'remove'}:${key}`;
+        if(openHeldApproval(approvalKey))return;
         const previous=stateRef.current.operations[key];
         if(previous?.kind==='saving'||previous?.kind==='removing')return;
         dispatch({type:'operation',scopeKey,key,operation:{kind:mutation?'saving':'removing'}});
@@ -475,12 +480,12 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                         isCurrent:isScopeCurrent,
                         onSucceeded:(value)=>settleCommittedMutation(key,mutation,adds,value),
                         onFailed:(issue)=>{if(issue)void settleFailedMutation(key,mutation,subject,issue);},
-                    });
+                    },approvalKey);
                 return;
             }
             await settleFailedMutation(key,mutation,subject,presentSessionAccessFailure(error, { outcomeUnknown: true }));
         }
-    },[approvalHeldRef,client,holdForApproval,input.sessionId,isScopeCurrent,lifetime,scopeKey,settleCommittedMutation,settleFailedMutation]);
+    },[client,holdForApproval,input.sessionId,isScopeCurrent,lifetime,openHeldApproval,scopeKey,settleCommittedMutation,settleFailedMutation]);
     const retryMutation = React.useCallback((subject: PrincipalRefV1) => {
         const operation = stateRef.current.scopeKey === scopeKey
             ? stateRef.current.operations[sessionAccessSubjectKey(subject)]
@@ -495,7 +500,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     const submitContext = React.useCallback((teamId: string | null) => {
         if (contextOperation === 'saving') return;
         if (!lifetime.current || currentScope.current !== scopeKey) return;
-        if (approvalHeldRef.current) return;
+        if (openHeldApproval('session.access.context.set')) return;
         const snapshot = stateRef.current.scopeKey === scopeKey ? stateRef.current.snapshot : null;
         if (!snapshot?.effectiveAccess.capabilities.manageAccess || snapshot.primaryTeamId === teamId) return;
         setContextOperation('saving');
@@ -547,7 +552,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             }
             await settleFailedContext(presentSessionAccessFailure(error, { outcomeUnknown: true }));
         });
-    }, [approvalHeldRef, client, contextOperation, holdForApproval, input.sessionId, isScopeCurrent, lifetime, refresh, scopeKey]);
+    }, [client, contextOperation, holdForApproval, input.sessionId, isScopeCurrent, lifetime, openHeldApproval, refresh, scopeKey]);
     const current=state.scopeKey===scopeKey?state:createSessionAccessEditorState(scopeKey);
     const groupLabelInputs = React.useMemo(() => current.snapshot?.grants.flatMap(row =>
         row.principal.kind === 'group' ? [{ id: row.principal.groupId, name: row.principal.name }] : []) ?? [],

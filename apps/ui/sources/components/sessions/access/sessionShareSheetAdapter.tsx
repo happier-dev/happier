@@ -176,9 +176,9 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
     return { kind: 'static', id: 'encryption', options };
 }
 
-/** Whether a manager may change this Session's roster now; a pending approval holds every edit. */
+/** Whether a manager may change this Session's roster now. */
 export function isSessionAccessEditable(model: SessionAccessEditorModel): boolean {
-    return model.accessMode === 'editable' && model.content.hasLastAcknowledgedSnapshot && !model.pendingApproval;
+    return model.accessMode === 'editable' && model.content.hasLastAcknowledgedSnapshot;
 }
 
 /**

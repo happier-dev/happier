@@ -343,7 +343,7 @@ describe('SessionAccessEditor', () => {
         expect(screen.findByTestId('session-access-level:account:alice:view')).toBeNull();
         expect(screen.findByTestId('session-access-remove:account:alice')).toBeNull();
     });
-    it('renders a pending approval where it is decided and holds every other edit until it settles', async () => {
+    it('links to a waiting approval and still lets somebody else be changed or removed', async () => {
         const intent = { ...actions(), openPendingApproval: vi.fn() };
         const screen = await renderScreen(<SessionAccessEditor model={model({
             pendingApproval: { artifactId: 'approval-1', serverId: 'home-one' },
@@ -351,8 +351,8 @@ describe('SessionAccessEditor', () => {
         await screen.pressByTestIdAsync('session-access-approval');
         expect(intent.openPendingApproval).toHaveBeenCalledTimes(1);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
-        expect(screen.findByTestId('session-access-level:account:alice:view')).toBeNull();
-        expect(screen.findByTestId('session-access-remove:account:alice')).toBeNull();
+        expect(screen.findByTestId('session-access-level:account:alice:view')).not.toBeNull();
+        expect(screen.findByTestId('session-access-remove:account:alice')).not.toBeNull();
     });
     it('offers the owner of a historical Session an explicit update for sharing', async () => {
         const intent = { ...actions(), updateHistoricalLayout: vi.fn() };

@@ -12,6 +12,10 @@ import {
     encodeSessionDataKeyEnvelopeCursorV1} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import {
     signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema, AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import {
     tryWriteServerEnabledBitInPlace,
 } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -22,6 +26,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -46,6 +51,9 @@ import type { SessionAccessEditorController } from './sessionAccessEditorTypes';
 
 // The real Action presenter runs up to the modal host, where the test supplies the person's answer.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -142,7 +150,31 @@ function initializeActionSettings(scope: Readonly<{ serverId: string; accountId:
     );
 }
 
-async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolean; sessionEncrypted?: boolean; sharedWith?: readonly string[]; sealsOwnContent?: true }>) {
+/** This person's own check before one Action. It fails and then asks, so the Action waits in the Inbox. */
+function createFailedBeforeCheckHome(actionId: string) {
+    const check = { automationId: 'access-check', triggerId: AutomationTriggerIdSchema.parse('before-access') };
+    const runId = 'access-check-run';
+    const matching = { actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'ask' as const };
+    return (path: string, init?: RequestInit): Response | null => {
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [{
+            ...check, ...matching, triggerRevision: 1, workflowId: 'check-workflow', workflowRevision: 1, ownerAccountId: MANAGER.accountId,
+            ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, ...check, triggerRevision: 1, triggerKind: 'action' }, definition: { kind: 'action', ...matching } }),
+        }] }));
+        if (path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1) {
+            const { triggers } = AutomationActionAdmitRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            return Response.json(AutomationActionAdmitResultV1Schema.parse({ results: triggers.map(({ automationId, triggerId }) => ({
+                automationId, triggerId, kind: 'admitted', runId })) }));
+        }
+        if (path === '/v3/automations/runs/workflow-storage') return Response.json({ observation: 'terminal',
+            run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: MANAGER.accountId,
+                origin: { kind: 'automation', automationId: check.automationId },
+                state: 'failed', workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:01:00.000Z' }) });
+        return null;
+    };
+}
+
+async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolean; sessionEncrypted?: boolean; sharedWith?: readonly string[]; sealsOwnContent?: true; checkedActionId?: string }>) {
     const sessionEncrypted = options.sessionEncrypted ?? options.encrypted;
     TEAM_DIRECTORY.items = [];
     MANAGER.secret = options.sealsOwnContent ? tweetnacl.randomBytes(32) : null;
@@ -153,6 +185,9 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     if (!tryWriteServerEnabledBitInPlace(features, 'sharing.session', options.sharing)) {
         throw new Error('The Session sharing feature bit could not be written by its own writer');
     }
+
+    if (options.checkedActionId && !tryWriteServerEnabledBitInPlace(features, 'workflows', true)) throw new Error('Expected the canonical Workflows feature bit');
+    const checkHome = options.checkedActionId ? createFailedBeforeCheckHome(options.checkedActionId) : null;
 
     // Only Session-scoped requests are recorded. Direct Account sealing precedes
     // the atomic grant request; the broader audience pass follows acknowledgement.
@@ -225,6 +260,8 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     const request: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v2/cursor') return Response.json({ cursor: '0' });
+        const checkResponse = checkHome?.(path, init);
+        if (checkResponse) return checkResponse;
         if (path === '/v1/session-access/principals/resolve') {
             const body = JSON.parse(String(init?.body)) as { subjects: Array<{ kind: string; accountId?: string }> };
             const accountIds = body.subjects.flatMap(subject => subject.kind === 'account' ? [subject.accountId!] : []);
@@ -377,9 +414,11 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         }
         if (path === '/v2/sessions/access-grants/remove') {
             if (state.removeFailure) return Response.json({ error: state.removeFailure.code }, { status: state.removeFailure.status });
-            state.granted = false;
+            const { subject } = JSON.parse(String(init?.body)) as { subject: { kind: string } };
+            if (subject.kind === 'group') state.includeContextGroupGrant = false;
+            else state.granted = false;
             await state.mutationGate;
-            return new Response(JSON.stringify({ changed: state.mutationChanged, subject: GRANT_ROW.grant.subject }));
+            return new Response(JSON.stringify({ changed: state.mutationChanged, subject }));
         }
         // The shared Home boundary answers a Session batch from the by-ID route below.
         if (path === '/v2/sessions/read-batch') return null;
@@ -510,6 +549,7 @@ async function mountController(serverId: string, options?: Readonly<{ metadataLa
 
 beforeEach(() => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
+    navigation.push.mockReset();
     webLocks = installWebLockManagerMock();
     TEAM_DIRECTORY.failed = false;
     TEAM_MEMBER_LOOKUPS.queries = [];
@@ -1673,6 +1713,47 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
         expect(decision).toMatchObject({ ok: true, result: { status: 'executed' } });
         expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
         expect(home.state.granted).toBe(true);
+    });
+});
+
+describe('useLiveSessionAccessEditorController waiting approval', () => {
+    it('still removes somebody else while one invitation waits for its approval, and never asks for that invitation twice', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.grant.set' });
+        const reviewers = { kind: 'group' as const, teamId: 'team-acme', groupId: 'reviewers' };
+        home.state.includeContextGroupGrant = true;
+        const controller = await mountController(home.profile.id);
+        const invited = { kind: 'account' as const, accountId: RECIPIENT_ID };
+        await act(async () => { controller().actions.addPrincipal(invited); });
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
+        const [artifactId] = approvalIds(home);
+        expect(controller().model.pendingApproval?.artifactId).toBe(artifactId);
+
+        await act(async () => { controller().actions.addPrincipal(invited); });
+        await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith(expect.stringContaining(artifactId!)));
+        expect(approvalIds(home)).toEqual([artifactId]);
+
+        await act(async () => { controller().actions.requestRemove(reviewers); });
+        await act(async () => { controller().actions.confirmRemove(reviewers); });
+        await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
+        expect(home.paths).toContain('/v2/sessions/access-grants/remove');
+        expect(controller().model.pendingApproval?.artifactId).toBe(artifactId);
+
+        expect(await decideApprovalAsInbox(home.profile.id, artifactId!, 'approve')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(controller().model.grants).toMatchObject([{ grant: invited }]));
+        expect(controller().model.pendingApproval).toBeUndefined();
+    });
+
+    it('removes a person at once even while a wider access for them waits', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.grant.set' });
+        home.state.granted = true;
+        const controller = await mountController(home.profile.id);
+        const person = GRANT_ROW.grant.subject;
+        await act(async () => { controller().actions.setAccessLevel(person, 'edit'); });
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
+        await act(async () => { controller().actions.requestRemove(person); });
+        await act(async () => { controller().actions.confirmRemove(person); });
+        await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
+        expect(home.state.granted).toBe(false);
     });
 });
 
