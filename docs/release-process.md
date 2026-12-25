@@ -161,8 +161,12 @@ An exact SHA with a successful alpha run and matching CLI, HStack, server,
 Runner, and web rolling tags exits before candidate admission. A resume
 consumes the admitted origin and can finish interrupted graph nodes.
 
-The alpha graph publishes those five rolling releases, the CLI npm `alpha`
-dist-tag, and the rolling relay, dev-box, and SQLite helper images. Its
+The alpha graph publishes those five rolling releases, the CLI, SDK, Plugin SDK
+and Plugin UI under the npm `alpha` dist-tag, and the rolling relay, dev-box, and
+SQLite helper images. The npm job allocates the SDK versions. When npm publication
+broke off after a package was published, a resume reruns the failed jobs of that
+npm run: they publish the files it already packed, so no package is published
+twice. Pass the run ID of the attempt that started it. Its
 terminal artifact is `happier-release-status-alpha`. Native and stable
 publication remain on their respective release entries. The protected
 `release-shared` environment must allow the `v0.3` coordinator and the

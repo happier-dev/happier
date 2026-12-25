@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { admitPublicSdkPublication } from './admit-release.mjs';
 import { planGraph } from './release-graph.mjs';
+import { selectNpmGraphTargets } from './release-npm-node.mjs';
 import * as operation from './run-release-operation.mjs';
 import { resolvePluginSdkVersion } from '../npm/release-plugin.mjs';
 
@@ -114,3 +118,100 @@ test('npm node dispatch admits the exact source and refuses another actor', () =
   assert.throws(() => operation.admitNodeDispatch(inputs, { ...env, GITHUB_TRIGGERING_ACTOR: 'another-user' }), /release App actor/u);
   assert.throws(() => operation.admitNodeDispatch({ ...inputs, authorized_promotion_source_sha: 'd'.repeat(40) }, env), /admitted source/u);
 });
+
+const alphaTargets = () => selectNpmGraphTargets({ plan: { source_ref: 'v0.3' }, environment: 'alpha' });
+const alphaRequest = {
+  sourceSha, environment: 'alpha', plan: { source_ref: 'v0.3' },
+  candidates: { cli: { sourceSha, version: '0.3.0-alpha.4', verified: true } },
+};
+const integrity = 'sha512-YQ==';
+const publishedResults = {
+  cli_result: 'success', cli_version: '0.3.0-alpha.4', cli_integrity: integrity,
+  plugin_sdk_result: 'success', plugin_sdk_version: '0.3.0-alpha.1', plugin_sdk_integrity: integrity,
+  plugin_ui_result: 'success', plugin_ui_version: '0.3.0-alpha.1', plugin_ui_integrity: integrity,
+  sdk_result: 'success', sdk_version: '0.3.0-alpha.1', sdk_integrity: integrity, plugins_json: '[]',
+};
+
+test('alpha publishes the SDK and the Plugin SDK pair with the version the npm job allocates; dev publishes neither', () => {
+  const targets = alphaTargets();
+  assert.equal(targets.publishSdk, true);
+  assert.equal(targets.publishPluginSdk, true);
+  assert.equal(targets.publish.cli, true);
+  const inputs = operation.projectNpmGraphInputs(alphaRequest, targets);
+  assert.equal(inputs.npmTag, 'alpha');
+  assert.equal(inputs.sdkVersion, '');
+  assert.equal(inputs.pluginSdkVersion, '');
+  assert.equal(operation.admitNpmGraphResult(inputs, publishedResults), publishedResults);
+  for (const missing of ['plugin_sdk', 'plugin_ui', 'sdk']) {
+    assert.throws(() => operation.admitNpmGraphResult(inputs, { ...publishedResults, [`${missing}_result`]: 'failed' }),
+      new RegExp(`npm ${missing} publication`, 'u'));
+  }
+  assert.equal(selectNpmGraphTargets({ plan: { resume_npm_complete: 'true' }, environment: 'alpha' }), null);
+
+  const dev = selectNpmGraphTargets({ plan: { publish_sdk: 'true', publish_plugin_sdk: 'true' }, environment: 'dev' });
+  assert.equal(dev.publishSdk, false);
+  assert.equal(dev.publishPluginSdk, false);
+});
+
+// `gh` is the GitHub boundary: one earlier npm run that ended in failure, its saved files, and what is asked of it.
+const ghStub = `#!/usr/bin/env node
+const fs = require('node:fs');
+const { join } = require('node:path');
+const fixture = JSON.parse(fs.readFileSync(process.env.GH_FIXTURE, 'utf8'));
+const args = process.argv.slice(2);
+const line = args.join(' ');
+const did = (effect) => fs.appendFileSync(process.env.GH_EFFECTS, effect + '\\n');
+const run = 'repos/happier-dev/happier/actions/runs/';
+if (args[0] === 'run' && args[1] === 'download') {
+  const name = args[args.indexOf('--name') + 1];
+  const rerun = fs.existsSync(process.env.GH_EFFECTS) && fs.readFileSync(process.env.GH_EFFECTS, 'utf8').includes('rerun');
+  const body = name === 'release-node-identity' ? fixture.identity
+    : args[2] === '900' && !rerun ? fixture.firstResults : fixture.finalResults;
+  if (!body) { process.stderr.write('no valid artifacts found'); process.exit(1); }
+  fs.writeFileSync(join(args[args.indexOf('--dir') + 1], name === 'release-node-identity' ? 'request.json' : 'npm.json'), JSON.stringify(body));
+} else if (line.includes('/dispatches')) { did('dispatch'); process.stdout.write('{"workflow_run_id":901}');
+} else if (line.includes(run + '900/rerun-failed-jobs')) { did('rerun 900');
+} else if (line.includes('/workflows/release.yml/runs')) { process.stdout.write(JSON.stringify([{ workflow_runs: [fixture.prior] }]));
+} else if (line.includes(run + '900/attempts/2') || line.includes(run + '901')) {
+  process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n{"status":"completed","conclusion":"success","run_attempt":2}');
+} else { process.stderr.write('unexpected gh ' + line); process.exit(2); }
+`;
+
+for (const [name, firstResults, expected] of [
+  ['after the first packages were published finishes that run, so no package is published twice',
+    { ...publishedResults, sdk_result: 'failed', sdk_version: '', sdk_integrity: '' }, 'rerun 900'],
+  ['with an unknown outcome finishes that run as well', null, 'rerun 900'],
+  ['before anything was published starts a fresh run with the current workflow',
+    Object.fromEntries(Object.keys(publishedResults).map((key) => [key, key.endsWith('_result') ? 'failed' : ''])), 'dispatch'],
+]) {
+  test(`resuming an alpha npm publication that broke off ${name}`, { skip: process.platform === 'win32' }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'release-npm-resume-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    t.mock.method(globalThis, 'fetch', async (url) => Response.json(String(url).endsWith('/installation')
+      ? { id: 7 } : { token: 'app-token-for-test', expires_at: '2999-01-01T00:00:00Z' }));
+    const repository = 'happier-dev/happier';
+    const oldControl = 'c'.repeat(40);
+    const targets = alphaTargets();
+    const slug = { full_name: repository };
+    await writeFile(join(dir, 'gh'), ghStub, { mode: 0o700 });
+    await writeFile(join(dir, 'fixture.json'), JSON.stringify({
+      firstResults, finalResults: publishedResults,
+      identity: { node: 'npm:publish', sourceSha, version: 'packages', environment: 'alpha', controlSha: oldControl,
+        parentRunId: '23', npm: operation.projectNpmGraphInputs(alphaRequest, targets) },
+      prior: { id: 900, run_attempt: 1, status: 'completed', conclusion: 'failure', head_sha: oldControl,
+        display_title: `RELEASE node (23, cli-graph/npm:publish, ${sourceSha}, packages)`, event: 'workflow_dispatch',
+        path: '.github/workflows/release.yml', actor: { login: 'happier-release-bot[bot]' }, repository: slug, head_repository: slug },
+    }));
+    const effects = join(dir, 'effects');
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const results = await operation.executeHostedNpm({
+      ...alphaRequest, targets, plannedSourceSha: sourceSha, repository, controlSha: 'd'.repeat(40), controlRef: 'v0.3',
+      parentRunId: '24', resumeRunId: '23',
+    }, {
+      ...process.env, PATH: dir + delimiter + process.env.PATH, GH_FIXTURE: join(dir, 'fixture.json'), GH_EFFECTS: effects,
+      RELEASE_BOT_APP_ID: '1', RELEASE_BOT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    });
+    assert.deepEqual((await readFile(effects, 'utf8')).trim().split('\n'), [expected]);
+    assert.deepEqual(results['npm:publish'].npm, publishedResults);
+  });
+}

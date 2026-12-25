@@ -1943,6 +1943,7 @@ jobs:
           name: release-npm-results
           path: ${{ runner.temp }}/npm.json
           if-no-files-found: error
+          overwrite: true
 
   release_node_docker:
     needs: [admit_cli_graph_node]

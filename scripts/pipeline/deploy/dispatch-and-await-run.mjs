@@ -82,9 +82,16 @@ async function rerunUnacquiredHostedJob(run, repository, request) {
   return true;
 }
 
+export async function rerunFailedHostedJobs(run, { repository, resolveCommand }) {
+  const command = await resolveCommand();
+  await command(['api', '--method', 'POST', `repos/${repository}/actions/runs/${run.id}/rerun-failed-jobs`]);
+  return { ...run, attempt: run.attempt + 1 };
+}
+
+/** `run.attempt` names the exact attempt to wait for; without it the run's latest attempt counts. */
 export async function awaitHostedRun(run, { repository, env, command, resolveCommand, retryRunnerAcquisition } = {}) {
   const request = command ?? createGitHubCommand(env);
-  const path = `repos/${repository}/actions/runs/${run.id}`;
+  const path = `repos/${repository}/actions/runs/${run.id}${run.attempt ? `/attempts/${run.attempt}` : ''}`;
   let retried = false;
   for (;;) {
     let current;

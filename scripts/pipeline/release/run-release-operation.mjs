@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
+import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError, rerunFailedHostedJobs } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitReleaseProduct } from './admit-release.mjs';
@@ -252,6 +252,21 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
   });
 }
 
+/** False only when the run's own results name no published package; without results the outcome is unknown. */
+async function mayHavePublishedNpm(read, repository, run) {
+  const dir = await mkdtemp(join(tmpdir(), 'happier-release-npm-'));
+  try {
+    await read(['run', 'download', String(run.id), '--repo', repository, '--name', 'release-npm-results', '--dir', dir]);
+    const results = JSON.parse(await readFile(join(dir, 'npm.json'), 'utf8'));
+    return Object.entries(results).some(([name, value]) => name.endsWith('_result') && value === 'success')
+      || JSON.parse(results.plugins_json || '[]').some(({ result }) => result === 'success');
+  } catch {
+    return true;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function executeHostedNpm(input, env) {
   if (input.dryRun) return {};
   const npm = projectNpmGraphInputs(input, input.targets);
@@ -266,10 +281,22 @@ export async function executeHostedNpm(input, env) {
   const token = createReleaseAppTokenProvider(request.repository, () => env, 'hosted');
   const resolveCommand = async () => createGitHubCommand({ ...env, GH_TOKEN: await token() });
   // Historical same-run npm has no graph checkpoint. Its completion comes from release status.
-  const prior = (await listPriorNodes(read, request)).find((run) =>
-    run.display_title === `RELEASE node (${request.resumeRunId}, cli-graph/npm:publish, ${request.sourceSha}, packages)`
-    && (run.status !== 'completed' || run.conclusion === 'success'));
-  const previous = prior ? { 'npm:publish': { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } } } : {};
+  const priorRuns = (await listPriorNodes(read, request)).filter((run) =>
+    run.display_title === `RELEASE node (${request.resumeRunId}, cli-graph/npm:publish, ${request.sourceSha}, packages)`);
+  const prior = priorRuns.find((run) => run.status !== 'completed' || run.conclusion === 'success');
+  const previous = {};
+  if (prior) {
+    previous['npm:publish'] = { run: { ...resumeRun(request.repository, prior), controlSha: prior.head_sha } };
+  } else {
+    for (const broken of priorRuns) {
+      if (!await mayHavePublishedNpm(read, request.repository, broken)) continue;
+      // Its packed files and versions are what npm already has. A fresh run would pack again and publish a second version.
+      const run = await rerunFailedHostedJobs({ ...resumeRun(request.repository, broken), attempt: broken.run_attempt },
+        { repository: request.repository, resolveCommand });
+      previous['npm:publish'] = { run: { ...run, controlSha: broken.head_sha } };
+      break;
+    }
+  }
   return runHostedGraph(request, { env, read, resolveCommand, previous });
 }
 

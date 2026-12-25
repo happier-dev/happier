@@ -10,10 +10,12 @@ const binaryProducts = { cli: 'Cli', stack: 'Stack', server: 'Server' };
 export function selectNpmGraphTargets({ plan, environment: channel, publishChannelsProtocol: channels }) {
   const rolling = channel === 'dev' || channel === 'alpha';
   const publishPlugins = rolling ? [] : parsePluginSelection(plan.publish_plugins ?? []);
-  const publishPluginSdk = !rolling && enabled(plan.publish_plugin_sdk);
-  const publishSdk = !rolling && enabled(plan.publish_sdk);
-  const publishChannelsProtocol = !rolling && enabled(channels);
   const resumeComplete = enabled(plan.resume_npm_complete);
+  // Alpha has no bump plan to ask: every alpha carries the SDK packages beside its CLI.
+  const alphaSdks = channel === 'alpha' && !resumeComplete;
+  const publishPluginSdk = alphaSdks || (!rolling && enabled(plan.publish_plugin_sdk));
+  const publishSdk = alphaSdks || (!rolling && enabled(plan.publish_sdk));
+  const publishChannelsProtocol = !rolling && enabled(channels);
   const publish = {
     cli: rolling ? !resumeComplete : !resumeComplete && enabled(plan.publish_cli),
     stack: !rolling && !resumeComplete && enabled(plan.publish_stack),
@@ -28,7 +30,8 @@ export function projectNpmGraphInputs(request, targets = selectNpmGraphTargets(r
   if (!targets) return null;
   const { plan, candidates, environment: channel, sourceSha } = request;
   const { publish, publishPluginSdk, publishSdk, publishChannelsProtocol, publishPlugins } = targets;
-  if ((publishPluginSdk && !plan.plugin_sdk_version) || (publishSdk && !plan.sdk_version)) {
+  // The npm job allocates alpha SDK versions from what npm already has.
+  if (channel !== 'alpha' && ((publishPluginSdk && !plan.plugin_sdk_version) || (publishSdk && !plan.sdk_version))) {
     throw new Error('[release] npm publication requires the admitted SDK version');
   }
 
@@ -51,8 +54,8 @@ export function projectNpmGraphInputs(request, targets = selectNpmGraphTargets(r
     ...Object.fromEntries(Object.entries(binaryProducts).map(([id, suffix]) => [`publish${suffix}`, publish[id]])),
     ...versions,
     publishPluginSdk, publishSdk, publishChannelsProtocol, publishPlugins,
-    pluginSdkVersion: publishPluginSdk ? plan.plugin_sdk_version : '',
-    sdkVersion: publishSdk ? plan.sdk_version : '',
+    pluginSdkVersion: (publishPluginSdk && plan.plugin_sdk_version) || '',
+    sdkVersion: (publishSdk && plan.sdk_version) || '',
     pluginVersions: selectPluginVersions(request.pluginVersions ?? {}, publishPlugins),
     approvePublicSdkRelease: request.approvePublicSdkRelease === true,
     sourceContractsResult: request.sourceContractsResult ?? '',
@@ -66,9 +69,9 @@ export function admitNpmGraphResult(inputs, results) {
     cli: inputs.publishCli && inputs.cliVersion,
     stack: inputs.publishStack && inputs.stackVersion,
     server_runner: inputs.publishServer && inputs.serverVersion,
-    plugin_sdk: inputs.publishPluginSdk && inputs.pluginSdkVersion,
-    plugin_ui: inputs.publishPluginSdk && inputs.pluginSdkVersion,
-    sdk: inputs.publishSdk && inputs.sdkVersion,
+    plugin_sdk: inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
+    plugin_ui: inputs.publishPluginSdk && (inputs.pluginSdkVersion || true),
+    sdk: inputs.publishSdk && (inputs.sdkVersion || true),
     channels_protocol: inputs.publishChannelsProtocol && true,
   };
   for (const [id, version] of Object.entries(packages)) {
