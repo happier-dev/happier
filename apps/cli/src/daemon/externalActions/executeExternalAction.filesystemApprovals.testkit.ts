@@ -152,6 +152,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting } from '@/api/machine/machineRpcAuthorization';
 import { mutateProjectAccountRows, readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import type { MutagenControlCommandV1, MutagenSessionSummaryV1 } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { createMutagenChangeWaitBoundary } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
 import type { RpcRequest } from '@/api/rpc/types';
@@ -1337,15 +1338,18 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           return result;
         },
       };
+      async function openMachineCarrierTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
+      async function openMachineCarrierTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
+      async function openMachineCarrierTunnel(request: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
+        const receiver = request.targetMachineId === target.machineId ? workerWorkspaceSync : sourceWorkspaceSync;
+        if (!receiver) throw new Error('Missing native carrier receiver');
+        if (request.flow !== 'workspace_sync') throw new Error(`Unexpected carrier flow: ${request.flow}`);
+        const ingress = await receiver.acquireWorkspaceSyncMachineIngress({ ...request, actorAccountId: 'account' });
+        return { localPort: ingress.port, localCapability: ingress.localCapability, observedPath: 'direct', close: ingress.close };
+      }
       const productionInput = { happyHomeDir: join(directory, machineId), activeServerDir: join(directory, machineId, 'servers', 'srv_n2'),
         activeServerId: 'srv_n2', homeTarget, localMachineId: machineId, releaseChannel: 'publicdev' as const, credentials,
-        openMachineCarrierTunnel: async (request: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['openMachineCarrierTunnel']>>[0]) => {
-          const receiver = request.targetMachineId === target.machineId ? workerWorkspaceSync : sourceWorkspaceSync;
-          if (!receiver) throw new Error('Missing native carrier receiver');
-          if (request.flow !== 'workspace_sync') throw new Error(`Unexpected carrier flow: ${request.flow}`);
-          const ingress = await receiver.acquireWorkspaceSyncMachineIngress({ ...request, actorAccountId: 'account' });
-          return { localPort: ingress.port, localCapability: ingress.localCapability, observedPath: 'direct' as const, close: ingress.close };
-        },
+        openMachineCarrierTunnel,
         isCurrent: async () => sameStoredCredentials(credentials, await readStoredCredentialsForServerId('srv_n2')),
         callWorkspacePrepareBetween: async (request: Readonly<{ machineId: string;
           sourceWorkspace: import('@happier-dev/protocol').WorkspaceRefV1;

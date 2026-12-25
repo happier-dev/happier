@@ -159,7 +159,7 @@ import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/s
 import { CustodySchema } from './requesterSessionCustody';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { ProtectedSessionRunSettingsSchema, projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedWorkspaceRefV2WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
@@ -2044,8 +2044,8 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ encryptionSecret: new Uint8Array(32).fill(23), custodianAccountId: 'owner' });
     const guest = await encodeRequesterCredentials({ ...credentials, encryption: {
       type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } });
-    const choices = (settingsVersion: number, send: 'free' | 'ask' | 'off'): Parameters<typeof requesterCredentialOwner.retainRequesterActionChoices>[0]['choices'] => ({ settingsVersion, settings: { v: 1 as const, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
-      'session.message.send': send === 'free' ? {} : send === 'off' ? { disabledSurfaces: ['agent' as const] } : { approvalRequiredSurfaces: ['agent' as const] } } } });
+    const choices = (settingsVersion: number, send: 'free' | 'ask' | 'off'): Parameters<typeof requesterCredentialOwner.retainRequesterActionChoices>[0]['choices'] => ({ settingsVersion, settings: ActionsSettingsV1Schema.parse({ v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
+      'session.message.send': send === 'free' ? {} : send === 'off' ? { disabledSurfaces: ['agent'] } : { approvalRequiredSurfaces: ['agent'] } } }) });
     const readSend = (session: AdmittedRequesterSessionBootstrap | null | undefined) => {
       const snapshot = session!.savedSecretOperationContext.readSnapshot()!;
       const received = ProtectedSessionRunSettingsSchema.parse(projectProtectedSessionRunSettings(snapshot)).actionsSettingsV1;
