@@ -10,6 +10,7 @@ import { readAuthDiagnosticsLogsEnabled } from '@/app/home/settings/authDiagnost
 import { captureAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 } from '@happier-dev/protocol/teams';
 import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -32,6 +33,7 @@ import {
     isExternalActionSessionRoutePurposeAllowed,
     PRESENT_USER_REQUIRED_ERROR,
 } from "./apiTokenRouteAdmission";
+import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/externalActionDispatcher";
 import { recordRequestMachineDriveReach } from "@/app/machines/machineDriveReach";
 import { readBearerCredential, verifyRequestPrincipal, type RequestPrincipalVerification } from "./verifyRequestPrincipal";
 import { isApiTokenRequestOriginAllowed } from "./isApiTokenRequestOriginAllowed";
@@ -624,7 +626,9 @@ export function enableAuthentication(app: Fastify) {
                     // exact Session operand has failed the grant check on its own.
                     if (!apiTokenPrincipal.grant.targets?.machines.length
                         || !isApiTokenSessionRouteGranted({
-                            ...grantInput, targetMachineId: await app.resolveCurrentSessionMachine?.({
+                            // A stopped Session still belongs to its Machine, so a read needs no Runner.
+                            ...grantInput, targetMachineId: await (getActionSpec(sessionAction).sideEffectClass === 'read'
+                                ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine)?.({
                                 accountId: apiTokenPrincipal.accountId, sessionId,
                             }),
                         })) {

@@ -140,6 +140,7 @@ import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { type Fastify } from "../../types";
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
+import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/externalActionDispatcher";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
 import { readSessionMessageRepliesInTx, readSessionMessageReplyInTx, mutateSessionMessageReplyForAccountInTx, listSessionMessageRepliesPendingInTx } from '@/app/session/messages/sessionMessageReply';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
@@ -493,7 +494,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
         const { sessionId, localId } = request.params;
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const targetMachineId = authentication.apiTokenGrant
-            ? await app.resolveCurrentSessionMachine?.({ accountId: userId, sessionId }) : undefined;
+            ? await resolveCommittedExternalActionInputMachine({ accountId: userId, sessionId }) : undefined;
 
         const { row, accessDecision, accountActor, inputDisposition, inputDeliveryIssue } = await captureReadSnapshot(tx =>
             readCommittedSessionMessageInTx(tx, { accountId: userId, sessionId, localId, authentication, targetMachineId,

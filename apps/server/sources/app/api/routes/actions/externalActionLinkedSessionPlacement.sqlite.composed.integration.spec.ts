@@ -307,10 +307,11 @@ it('admits a signed Session restart for its current writer on the committed inst
 
 it.each([
     ['session.pending.resetStart.cancel', { localId: 'held-message' }],
+    ['session.transcript.get', {}],
     ['session.usageLimit.waitResume.cancel', {}],
     ['session.goal.set', { objective: 'Finish the release notes' }],
 ] as const)('runs %s on a stopped Session through its committed Machine', async (actionId, operands) => {
-    const signedRelay = actionId !== 'session.pending.resetStart.cancel';
+    const signedRelay = actionId !== 'session.pending.resetStart.cancel' && actionId !== 'session.transcript.get';
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-held-message-placement-', initAuth: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });

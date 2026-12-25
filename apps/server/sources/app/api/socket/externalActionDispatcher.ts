@@ -718,6 +718,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             || machineRuntimeDemand === 'required'
             || actionSpec?.originalExecution?.nativePurpose === 'pending_reset_start'
             || daemonUsageControl
+            // A read needs no Runner: the Session's Machine answers from what is stored.
+            || actionSpec?.sideEffectClass === 'read'
             || admittedSessionControl
             ? resolveSessionInputMachine : resolveSessionMachine;
         const target = request.envelope.target;

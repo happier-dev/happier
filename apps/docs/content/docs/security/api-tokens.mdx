@@ -172,7 +172,8 @@ approvals work as before.
   happens after you change the approval profile the token uses. The app signs what
   you chose, not what your Home reports.
 - The token's message wakes an idle Session. If you stopped the Session yourself, it stays
-  stopped and the caller is told so.
+  stopped and the caller is told so. The token can still read its Sessions after they
+  stopped, which doesn't wake them.
 - Limited tokens created before this version keep working as they did. To use one
   with an encrypted Account, create a new token.
 - Give the token an end date. Revoking a token takes effect at your Home; the end

@@ -223,7 +223,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-  typed.resolveCurrentSessionMachine = resolveCommittedExternalActionInputMachine;
+  // A Session whose process ended has nobody present.
+  typed.resolveCurrentSessionMachine = async address => (await db.session.findUnique({ where: { id: address.sessionId }, select: { active: true } }))?.active
+    ? await resolveCommittedExternalActionInputMachine(address) : null;
   enableAuthentication(typed);
   const io = new Server({ transports: ['websocket'] });
   io.attach(app.server);
@@ -281,8 +283,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
     await writeFile(configuration.installationIdentityFile, JSON.stringify(installationRecord), { mode: 0o600 });
 
-    // No runner process holds a socket here, so the placement Home committed stands in for its presence.
-    const dispatch = createExternalActionDaemonDispatcher({ io, resolveSessionMachine: resolveCommittedExternalActionInputMachine });
+    // Home's own placement: no runner process holds a socket here, so every Session looks stopped to it.
+    const dispatch = createExternalActionDaemonDispatcher({ io });
     const clientId = 'https://claude.ai/oauth/mcp/client-metadata.json';
     const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
     const resource = 'https://home.happier.example/mcp';
@@ -979,6 +981,27 @@ it('admits only a full encrypted SDK token to Agent inventory, Session history a
   });
 }, 90_000);
 
+it.each([undefined, true] as const)('lets a limited token read its Session after it stopped, without waking it (by its person: %s)', async byPerson => {
+  await withRemoteAssistantHome(async ({ permittedSdk, sessionId, mountSessionRunner, finishSessionInput, endSession, readSessionActive }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const client = await permittedSdk({ grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] },
+      actions: { ids: ['session.message.send', 'session.transcript.get', 'session.input.result.get'], families: [] } } });
+    try {
+      const session = client.sessions.get(sessionId);
+      const localId = randomUUID();
+      const observed = session.sendAndWait('Input with a reply', { localId, timeoutSeconds: 10 });
+      await Promise.all([finishSessionInput(localId), observed.then(result => expect(result).toMatchObject({ status: 'replied', localId }))]);
+      await endSession(byPerson);
+      expect.soft(await session.history().then(JSON.stringify, String)).toContain(MESSAGE_CANARY);
+      await expect.soft(client.actions.session.input.result.get({ sessionId, localId }, { target: { kind: 'session', sessionId } })).resolves.toMatchObject({ localId });
+      expect(await readSessionActive()).toBe(false);
+      expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationStatus: true } })).not.toMatchObject({ pendingActivationStatus: 'waiting' });
+    } finally {
+      await client.close();
+    }
+  });
+}, 90_000);
+
 it('lets a limited token use only the Session its person gave it', async () => {
   await withRemoteAssistantHome(async ({ permittedSdk, machineId, sessionId, artifactId, mountSessionRunner, finishSessionInput }) => {
     await mountSessionRunner({ acceptInput: true });
@@ -1011,7 +1034,7 @@ it("lets a limited token start a Session on its person's computer and use that o
     vi.stubEnv('HAPPIER_CLAUDE_PATH', claude);
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
     const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'],
-      actions: { ids: ['session.spawn_new', 'session.transcript.get', 'session.message.send'], families: [] },
+      actions: { ids: ['session.spawn_new', 'session.transcript.get', 'session.message.send', 'session.input.result.get'], families: [] },
       targets: { sessions: [], machines: [machineId] } };
     const start = () => ({ agent: 'agent:happier.agent.claude/claude', permissionMode: 'default' as const,
       directory: { kind: 'path' as const, path: directory }, creationKey: randomUUID() });
@@ -1021,8 +1044,17 @@ it("lets a limited token start a Session on its person's computer and use that o
       const session = await sessions.spawn(start());
       // The launch gets the token's rules and refuses any other permission mode or model.
       expect(started).toEqual([{ sessionId: session.id, permissionMode: 'default', directory, rules: { models: null, permissionModes: ['default'] } }]);
-      expect(await session.send('Work for the started Session')).toMatchObject({ status: 'accepted' });
-      await expect(session.history()).resolves.toMatchObject({ items: [] });
+      const sent = await session.send('Work for the started Session');
+      expect(sent).toMatchObject({ status: 'accepted' });
+      const localId = sent.status === 'accepted' ? sent.localId : '';
+      // Its runner takes the message into the history, then the Session ends. The token names only its computer, and reads
+      // what it started all the same.
+      const { content } = await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId: session.id, localId } }, select: { content: true } });
+      await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId, messageRole: 'user', content: content! } });
+      await db.session.update({ where: { id: session.id }, data: { active: false, seq: 1 } });
+      expect.soft(await session.history().then(JSON.stringify, String)).toContain('Work for the started Session');
+      await expect.soft(client.actions.session.input.result.get({ sessionId: session.id, localId },
+        { target: { kind: 'session', sessionId: session.id } })).resolves.toMatchObject({ ok: true, localId });
       // Another Session as its lead would bring in documents only the person's own keys open.
       await expect.soft(sessions.spawn({ ...start(), manager: { sessionId } } as never)).rejects.toMatchObject({ code: 'client_required' });
       expect.soft(started).toHaveLength(1);
