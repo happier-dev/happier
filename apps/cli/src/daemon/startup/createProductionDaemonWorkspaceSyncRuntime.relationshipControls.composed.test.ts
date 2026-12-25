@@ -36,6 +36,8 @@ import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { workspaceCheckoutNativeBoundary as native } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceSyncFixture.testkit';
 
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+
 const socketIo = vi.hoisted(() => vi.fn());
 const executionBoundary = vi.hoisted(() => ({ member: false }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -46,8 +48,11 @@ vi.mock('node:fs', async original => {
 });
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
-  const { workspaceCheckoutFilesystemBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
-  return workspaceCheckoutFilesystemBoundary(actual);
+  const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
+  const { readRequesterWorkspaceSyncAccountFile } = await import('./requesterWorkspaceSyncFilesystem.testkit');
+  const filesystem = workspaceCheckoutFilesystemBoundary(actual);
+  return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
+    readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]) ?? filesystem.readFile(path, ...args) };
 });
 vi.mock('../../../../../packages/cli-common/src/process/execFileWithDeadline', async original => {
   const actual = await original<typeof import('../../../../../packages/cli-common/src/process/execFileWithDeadline')>();
@@ -591,4 +596,72 @@ describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on ano
         .toMatchObject(refusal), { timeout: 20_000, interval: 100 });
       expect((await guest.readRunning()).filter(link => link.state !== 'error')).toEqual([]);
     }, 120_000);
+
+  const linkOwners = [
+    { guest: 'plain', folder: 'shared' }, { guest: 'plain', folder: 'separate user' },
+    { guest: 'e2ee', folder: 'shared' }, { guest: 'e2ee', folder: 'separate user' },
+  ] as const;
+  const createOwnComputerLink = async ({ guest: accountMode, folder }: typeof linkOwners[number]) => {
+    executionBoundary.member = folder === 'separate user';
+    const guest = await createEncryptedGuestSync({ accountMode, targetCustodianAccountId: 'member-a',
+      ...(accountMode === 'e2ee' ? { targetResourceMode: 'e2ee' as const, targetKeyNeedsAccountKey: true } : {}),
+      ...(folder === 'separate user' ? { isolationOff: undefined, gitReplica: undefined, remoteSeed: undefined } : {}) });
+    const relationshipId = expectLink(await guest.create());
+    const deleteLink = async () => expect(await createProjectAccountSnapshotMutation({ credentials: guest.setup.credentials,
+      serverId: guest.setup.installed.homeServerIdentityId })(snapshot => ({ ...snapshot, relationships: [] }))).toMatchObject({ status: 'applied' });
+    const expectWatching = () => vi.waitFor(async () => expect(await guest.readRunning())
+      .toEqual([{ relationshipId, enabled: true, state: 'watching' }]), { timeout: 60_000, interval: 100 });
+    return { guest, relationshipId, deleteLink, expectWatching };
+  };
+
+  it.each(linkOwners)("runs a $guest guest's link from a $folder folder to their own computer again after a restart", async owner => {
+    const { guest, relationshipId, expectWatching } = await createOwnComputerLink(owner);
+    await guest.setup.restartSourceParent();
+    await expectWatching();
+    const { sourcePath, targetPath } = guest.setup;
+    const changed = 'changed after the restart';
+    await (owner.folder === 'shared' ? writeFile(join(sourcePath, 'payload.txt'), changed)
+      : native.identity.run('member', () => writeFile(join(sourcePath, 'payload.txt'), changed)));
+    expectAnswer(await guest.control('flush', relationshipId)).toMatchObject({ ok: true });
+    expect(await readFile(join(targetPath, 'payload.txt'), 'utf8')).toBe(changed);
+  }, 120_000);
+
+  it.each(linkOwners)("doesn't run a $guest guest's link from a $folder folder that they deleted while the computer was off", async owner => {
+    const { guest, relationshipId, deleteLink } = await createOwnComputerLink(owner);
+    await deleteLink();
+    await guest.setup.restartSourceParent();
+    await expect(guest.setup.fixture.parentManagedWorkspaceSync!.resume(relationshipId)).rejects.toThrow();
+    expect((await guest.readRunning()).filter(link => link.state !== 'error')).toEqual([]);
+  }, 120_000);
+
+  it.each(linkOwners)("refuses the kept permit of a $guest guest's link from a $folder folder for another link or after Stop", async owner => {
+    const { guest, relationshipId, expectWatching } = await createOwnComputerLink(owner);
+    await guest.setup.restartSourceParent();
+    await expectWatching();
+    const { execution } = guest.setup.fixture.parent.handoffAdapter.listPrivateExecutions!()[0]!;
+    const callTarget = execution.callTargetPhase!;
+    const prepared: Parameters<typeof callTarget>[0][] = [];
+    Object.assign(execution, { callTargetPhase: (descriptor: Parameters<typeof callTarget>[0]) => {
+      if (descriptor.routing.phase === 'prepare') prepared.push(descriptor);
+      return callTarget(descriptor);
+    } });
+    for (const verb of ['disable', 'enable'] as const) expectAnswer(await guest.control(verb, relationshipId)).toMatchObject({ ok: true });
+    await expectWatching();
+    const [kept] = prepared;
+    const request = kept!.request as Readonly<{ transientRelationship: Record<string, unknown> }>;
+    const { transientRelationship } = request;
+    const otherFolder = `${kept!.routing.targetRootPath}-other`;
+    const refusals: unknown[] = [];
+    for (const changed of [
+      { ...kept!, routing: { ...kept!.routing, targetRootPath: otherFolder } },
+      { ...kept!, routing: { ...kept!.routing, targetMachineId: guest.setup.installed.machineId } },
+      { ...kept!, request: { ...request, transientRelationship: { ...transientRelationship, mode: 'mirror_exactly' } } },
+      { ...kept!, request: { ...request, transientRelationship: { ...transientRelationship, relationshipId: 'another-link' } } },
+    ]) refusals.push(await callTarget(changed).then(() => 'accepted', error => readRpcErrorCode(error) ?? error.message));
+    expect(refusals).toHaveLength(4);
+    expect(refusals).not.toContain('accepted');
+    await expect(callTarget(kept!)).resolves.toBeDefined();
+    expectAnswer(await guest.control('terminate', relationshipId)).toMatchObject({ ok: true, result: { terminated: true } });
+    await expect(callTarget(kept!)).rejects.toMatchObject({ rpcErrorCode: 'relationship_not_owned' });
+  }, 120_000);
 });

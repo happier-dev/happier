@@ -281,6 +281,8 @@ export async function retainPrivateSyncCapture(input: Readonly<{
   accountRowsCustody: ProjectAccountSessionCustody;
   relationshipCustody: Readonly<{ happyHomeDir: string; homeServerIdentityId: string;
     machineAdmission: Parameters<typeof createWorkspaceSyncRelationshipCredentialCustody>[0]['machineAdmission'];
+    /** The permit for the link's other computer, which runs it again after a restart. */
+    sourceAdmission?: Parameters<typeof createWorkspaceSyncRelationshipCredentialCustody>[0]['sourceAdmission'];
     readDeviceRows?(relationshipId: string): WorkspaceSyncRequestRowsV1 | null }>;
   /** Caller-owned continuations of the same execution (targets, snapshots, recovery). */
   execution?: Partial<Pick<WorkspaceSyncPrivateExecution, 'getSnapshot' | 'replaceSnapshot' | 'callTargetPhase'
@@ -300,6 +302,7 @@ export async function retainPrivateSyncCapture(input: Readonly<{
       const credentialCustody = await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: relationshipCustody.happyHomeDir,
         relationshipId, attribution: executionIdentity.requester, credentials, executionIdentity,
         homeServerIdentityId: relationshipCustody.homeServerIdentityId, machineAdmission: relationshipCustody.machineAdmission,
+        ...(relationshipCustody.sourceAdmission ? { sourceAdmission: relationshipCustody.sourceAdmission } : {}),
         ...(workspaceSyncRows ? { workspaceSyncRows } : {}) });
       // The bound capture owns its member even when graph publication
       // succeeds but its acknowledgement is lost.

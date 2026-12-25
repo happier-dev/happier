@@ -14,7 +14,7 @@ import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/p
 import { recoverPrivateProjectSyncCheckout, type PrivateProjectCheckoutOpenRuntime } from '@/workspaces/activation/privateProjectOpenCheckout';
 import { listRequesterSessionCredentialBindings, resolveWorkspaceSyncRelationshipCredentialCustody,
   resolveWorkspaceSyncSourceCredentialCustody, resolveWorkspaceSyncManagedTargetCredentialCustody, retireRequesterSessionCredentialCustody,
-  verifyWorkspaceSyncSourceMachineAdmissionCurrent, type RequesterSessionMachineAdmissionBoundary } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+  verifyWorkspaceSyncRelationshipMachineAdmissionCurrent, verifyWorkspaceSyncSourceMachineAdmissionCurrent, type RequesterSessionMachineAdmissionBoundary } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ProductionDaemonWorkspaceSyncFactories } from './createProductionDaemonWorkspaceSyncRuntime';
 import type { WorkspaceSyncSourceStandingAdmission } from '@/daemon/sessionEncryption/requesterSessionCustody';
 
@@ -69,7 +69,11 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
           const source = await resolveWorkspaceSyncSourceCredentialCustody(scope);
           recovered = source;
           sourceAdmission = source?.sourceAdmission;
-        } else recovered = await resolveWorkspaceSyncRelationshipCredentialCustody(scope);
+        } else {
+          const member = await resolveWorkspaceSyncRelationshipCredentialCustody(scope);
+          recovered = member;
+          sourceAdmission = member?.sourceAdmission;
+        }
         if (!recovered) continue;
         const { credentials } = recovered;
         let active = true;
@@ -119,6 +123,10 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
             throw Object.assign(new Error('Requester Sync custody is unavailable'), { code: 'project_requester_authority_unavailable' });
           }
         };
+        const signedTarget = sourceAdmission ? input.createSourceTargetPhaseCaller?.({ admission: sourceAdmission,
+          verifyMachineAdmissionCurrent: endpointRole === 'source' ? verifySourceAdmissionCurrent
+            : () => verifyWorkspaceSyncRelationshipMachineAdmissionCurrent({ credentials, sessionId: relationshipId,
+              attribution: binding.attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary: input.boundary }) }) : undefined;
         let execution: WorkspaceSyncPrivateExecution;
         if (isManagedWorkspaceRefV2(target)) {
           if (!input.recoverManagedExecution) continue;
@@ -129,8 +137,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
           execution = { credentials, accountRowsCustody: custody, assertTransferCurrent,
             getSnapshot: () => snapshot, replaceSnapshot: async next => { snapshot = next; },
             ...(deviceRows ? { deviceRows } : {}),
-            ...(sourceAdmission ? input.createSourceTargetPhaseCaller?.({
-              admission: sourceAdmission, verifyMachineAdmissionCurrent: verifySourceAdmissionCurrent }) : {}),
+            ...signedTarget,
             release: async () => { active = false; } };
         } else {
           const executionIdentity = recovered.executionIdentity;
@@ -138,7 +145,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
           if (!privateCheckout || !input.adapter.preparePrivateExecution || !executionIdentity) continue;
           let releaseNative: (() => Promise<void>) | undefined;
           execution = await input.adapter.preparePrivateExecution({ input: executionInput, credentials,
-            accountRowsCustody: custody, executionIdentity, snapshot, assertTransferCurrent,
+            accountRowsCustody: custody, executionIdentity, snapshot, assertTransferCurrent, ...signedTarget,
             ...(deviceRows ? { deviceRows } : {}),
             createNativeSync: async ({ configuration, network }) => {
               const native = await recoverPrivateProjectSyncCheckout({ runtime: privateCheckout,

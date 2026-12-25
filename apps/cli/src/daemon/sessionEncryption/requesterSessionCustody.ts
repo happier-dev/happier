@@ -91,7 +91,7 @@ export const CustodySchema = z.strictObject({
   z.refine(value => !value.workspaceSyncRows || value.scope === 'workspace_sync_relationship'
     && value.workspaceSyncRows.relationship?.relationshipId === value.sessionId),
   z.refine(value => !value.credentials.rotatedContent || value.machineAdmission?.custodianAccountId === value.attribution.accountId),
-  z.refine(value => (value.sourceAdmission === undefined || value.endpointRole === 'source') && (value.scope === 'workspace_sync_relationship'
+  z.refine(value => (value.sourceAdmission === undefined || value.scope === 'workspace_sync_relationship') && (value.scope === 'workspace_sync_relationship'
     ? value.endpointRole === 'source' ? value.executionIdentity === undefined
       : value.executionIdentity !== undefined && isDeepStrictEqual(value.executionIdentity.requester, value.attribution)
     : value.executionIdentity === undefined && value.endpointRole === undefined)),

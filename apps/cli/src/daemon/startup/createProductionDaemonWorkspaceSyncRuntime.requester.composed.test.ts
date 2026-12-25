@@ -948,6 +948,9 @@ it.skipIf(process.platform !== 'linux').each(['with', 'without'] as const)(
     expect.objectContaining({ definition: expect.objectContaining({ relationshipId }),
       status: expect.objectContaining({ state: 'watching' }) }),
   ]));
+  await writeFile(join(setup.sourcePath, 'payload.txt'), 'changed after the restart');
+  await setup.fixture.parentManagedWorkspaceSync!.flush(relationshipId);
+  expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('changed after the restart');
 });
 
 it.skipIf(process.platform !== 'linux')("a link whose private record holds no key doesn't stop the person's other links after a restart", async () => {

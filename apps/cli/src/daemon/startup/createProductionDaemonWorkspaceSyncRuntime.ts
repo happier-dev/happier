@@ -3178,6 +3178,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let retainedRelationshipId: string | undefined;
     let captured = false;
     let targetPhaseContext = context;
+    let ownTarget = false;
     try {
       let snapshot = admittedSnapshot ?? await refreshRows({ credentials: requester.credentials, sessionCustody: accountRowsCustody,
         serverId: semanticServerId, signal });
@@ -3211,10 +3212,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         }
         // A guest without Manage keeps a Replica only on their own Machine (owner ruling 2026-11-23 ~15:10Z).
         // The custodian and Manage holders keep their existing destinations.
-        if (directRequester && requiresRequesterWorkspaceCapture(admission)) {
+        if (requiresRequesterWorkspaceCapture(admission)) {
           const targetCustodianAccountId = localTarget ? admission.custodianAccountId : (await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
             () => readPublishedMachineRow(request.actionInput.targetMachineId, requester.credentials, { signal })))?.access?.custodian.accountId;
-          if (targetCustodianAccountId !== admission.actorAccountId) {
+          ownTarget = targetCustodianAccountId === admission.actorAccountId;
+          if (directRequester && !ownTarget) {
             throw compositionError('target_unavailable', 'Choose a Machine you own for this Replica');
           }
         }
@@ -3327,6 +3329,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (native) await retainPrivateSyncCapture({ adapter: runtime!.handoffAdapter, checkout: native, syncInput: captureInput,
         context, snapshot, credentials: requester.credentials, executionIdentity, accountRowsCustody,
         relationshipCustody: { happyHomeDir: input.happyHomeDir, homeServerIdentityId: semanticServerId, readDeviceRows,
+          // Only the person's own computer can ask their Account whether the link still exists.
+          ...(ownTarget ? { sourceAdmission: projectRequesterStandingAdmission(targetPhaseContext) } : {}),
           machineAdmission: { custodianAccountId: admission.custodianAccountId, role: admission.role } },
         execution: { getSnapshot: execution.getSnapshot, replaceSnapshot: execution.replaceSnapshot,
           ...(execution.deviceRows ? { deviceRows: execution.deviceRows } : {}),

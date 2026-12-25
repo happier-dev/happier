@@ -440,10 +440,16 @@ anything changes. When an answer is lost, the Account keeps the link as off, and
 repeating the Action settles it. An earlier daemon refuses a private record that
 holds rows, so after a downgrade that link stays stopped.
 
-When the link's other end is the person's own encrypted computer, that computer
-prepares its side only if it finds the same link and both folders in the person's own
-Account rows, opened with their key. The word of the Home or of the other computer
-isn't enough. A dishonest Home can bring back a link the person deleted, between
+The other computer keeps the Home's signed permit for the link's target in the link's
+private record, so the link runs again after a restart. When the target is the person's
+own computer, it prepares its side only if it finds the same link and both folders in
+the person's Account rows. A kept permit therefore can't bring back a link the person
+stopped. When the target is a third person's computer, the computer that ran the link
+ends it, not the receiving one. A paused link is held back by the computer that ran it
+too, whoever the target belongs to. For a person with a plain Account, the record with
+the permit stays on the other computer after Stop until its next daemon start; the
+person's own target refuses it meanwhile. For an encrypted person the rows are opened with their key, so the word of the
+Home or of the other computer isn't enough. A dishonest Home can bring back a link the person deleted, between
 exactly the two folders it had. It can't make a new link or change a folder.
 
 The sign-in in those credentials depends on whose Machine receives them. The

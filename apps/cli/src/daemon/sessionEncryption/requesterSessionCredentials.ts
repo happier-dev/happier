@@ -1731,7 +1731,7 @@ async function resolveRequesterSessionCustody(input: RequesterCredentialCustodyB
         return null;
       }
     }
-    const standing = input.endpointRole === 'source' ? stored.sourceAdmission : undefined;
+    const standing = stored.sourceAdmission;
     const sourceAdmission = standing
       && deriveWorkspaceSyncRelationshipId(standing.routing.operationId) === input.sessionId
       && standing.routing.sourceMachineId === input.attribution.machineId
@@ -1819,10 +1819,12 @@ export async function resolveWorkspaceSyncRelationshipCredentialCustody(input: W
   & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
   & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
 ): Promise<Readonly<{ credentials: StoredCredentials;
-  executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null> {
+  executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null> {
   const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
     scope: 'workspace_sync_relationship' });
   return stored?.executionIdentity ? { credentials: stored.credentials, executionIdentity: stored.executionIdentity,
+    ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}),
     ...(stored.workspaceSyncRows ? { workspaceSyncRows: stored.workspaceSyncRows } : {}) } : null;
 }
 
