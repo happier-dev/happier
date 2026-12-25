@@ -12,16 +12,19 @@ import { connectAutomationWorkerRuntime, startWorkerSocket } from "@/app/api/soc
 import { toAutomationRunV3DetailApiDto } from "./automationApiProjection";
 import { getAutomationRun } from "./automationCrudService";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import * as logging from "@/utils/logging/log";
 
 import {
     DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS,
+    MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS,
     rearmParkedAutomationReplyHandoffsForMachine,
     retryBlockedAutomationReplyHandoff,
+    settleAutomationReplyHandoffsForRevokedMachineTx,
 } from "./automationReplyHandoffService";
-import { runAutomationReplyHandoffWorkerPass, startAutomationReplyHandoffWorker } from "./automationReplyHandoffWorker";
+import { runAutomationReplyHandoffWorkerPass, startAutomationReplyHandoffWorker, type AutomationReplyHandoffDispatcher } from "./automationReplyHandoffWorker";
 
 const ACCOUNT_ID = "account-reply-handoff-worker";
 const AUTOMATION_ID = "automation-reply-handoff-worker";
@@ -467,7 +470,8 @@ describe("Automation reply handoff worker", () => {
             },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffAttempt: 1,
+            // Waiting for a computer that is off is no try.
+            replyHandoffAttempt: 0,
             replyHandoffDueAt: null,
         });
 
@@ -516,6 +520,157 @@ describe("Automation reply handoff worker", () => {
             replyHandoffAttempt: 1,
             replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
+    });
+
+    const LEASE_MS = DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS;
+    const unreachable = async () => ({ kind: "unavailable" as const, code: "targetUnavailable" as const });
+    const failing = async () => ({ kind: "unavailable" as const, code: "actionExecutionFailed" as const });
+    const readHandoff = async () => await db.automationRun.findUniqueOrThrow({
+        where: { id: RUN_ID },
+        select: { replyHandoffId: true, replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true },
+    });
+    const readBlockedCodes = async () => (await db.automationRunEvent.findMany({
+        where: { runId: RUN_ID, type: "reply_handoff_blocked" }, orderBy: { ts: "asc" }, select: { payload: true },
+    })).map(event => event.payload);
+
+    /** Lets the worker try until it stops by itself; the target answers the same each time. */
+    async function tryUntilSettled(dispatch: AutomationReplyHandoffDispatcher, from: Date): Promise<Readonly<{ tries: number; at: Date }>> {
+        let at = from;
+        for (let tries = 0; tries < MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS * 3; tries += 1) {
+            const now = at;
+            // The computer keeps reporting while it is on.
+            await db.machine.updateMany({ where: { id: "machine-1", active: true }, data: { lastActiveAt: now } });
+            const pass = await runAutomationReplyHandoffWorkerPass({ now: () => now, dispatch });
+            if (!pass.claimed) return { tries, at };
+            at = new Date(at.getTime() + LEASE_MS);
+        }
+        throw new Error("The worker never stopped trying");
+    }
+
+    it("stops after the same number of tries when the computer is on but cannot take the answer, and says why", async () => {
+        await seedReadyHandoff({ machineOnline: true });
+
+        await expect(tryUntilSettled(unreachable, NOW)).resolves.toMatchObject({ tries: MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS });
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "blocked", replyHandoffDueAt: null });
+        await expect(readBlockedCodes()).resolves.toEqual([{ errorCode: "targetUnavailable" }]);
+    });
+
+    it("gives a pressed Retry a full round of tries", async () => {
+        await seedReadyHandoff();
+        const first = await tryUntilSettled(failing, NOW);
+        expect(first.tries).toBe(MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS);
+
+        await expect(retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: first.at }))
+            .resolves.toMatchObject({ replyHandoffId: HANDOFF_ID, replyHandoffState: "ready", replyHandoffAttempt: 0 });
+        await expect(tryUntilSettled(failing, first.at)).resolves.toMatchObject({ tries: MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS });
+        await expect(readBlockedCodes()).resolves.toEqual([{ errorCode: "retryExhausted" }, { errorCode: "retryExhausted" }]);
+    });
+
+    it("counts no try while the computer is off, however often it comes and goes", async () => {
+        await seedReadyHandoff();
+        let at = NOW;
+        for (let round = 0; round < MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS + 1; round += 1) {
+            const now = at;
+            await runAutomationReplyHandoffWorkerPass({ now: () => now, dispatch: unreachable });
+            await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "ready", replyHandoffAttempt: 0, replyHandoffDueAt: null });
+            at = new Date(at.getTime() + LEASE_MS);
+            await rearmParkedAutomationReplyHandoffsForMachine({
+                accountId: ACCOUNT_ID, machineId: "machine-1", installationId: "installation-1", now: at,
+            });
+        }
+
+        await runAutomationReplyHandoffWorkerPass({ now: () => at, dispatch: failing });
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "ready", replyHandoffAttempt: 1 });
+    });
+
+    it("keeps an answer that waited for a computer to come back in sight when that computer is removed", async () => {
+        await seedReadyHandoff();
+        await runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch: unreachable });
+
+        await inTx(async tx => await settleAutomationReplyHandoffsForRevokedMachineTx({
+            tx, accountId: ACCOUNT_ID, machineId: "machine-1", now: NOW,
+        }));
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "blocked" });
+        await expect(readBlockedCodes()).resolves.toEqual([{ errorCode: "targetUnavailable" }]);
+    });
+
+    it("tries an answer that could not reach its computer once more when that computer reconnects", async () => {
+        await seedReadyHandoff({ machineOnline: true });
+        const { at } = await tryUntilSettled(unreachable, NOW);
+        const reconnect = async (installationId: string) => await rearmParkedAutomationReplyHandoffsForMachine({
+            accountId: ACCOUNT_ID, machineId: "machine-1", installationId, now: at,
+        });
+
+        await expect(reconnect("another-installation")).resolves.toBe(0);
+        await expect(reconnect("installation-1")).resolves.toBe(1);
+        await expect(readHandoff()).resolves.toEqual({
+            replyHandoffId: HANDOFF_ID, replyHandoffState: "ready", replyHandoffAttempt: 0, replyHandoffDueAt: at,
+        });
+        // One round for one reconnect: it stops again by itself.
+        await expect(tryUntilSettled(unreachable, at)).resolves.toMatchObject({ tries: MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS });
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "blocked" });
+    });
+
+    it("leaves an answer whose Action failed to the person when its computer reconnects, whatever stopped it before", async () => {
+        await seedReadyHandoff({ machineOnline: true });
+        const unreachableRound = await tryUntilSettled(unreachable, NOW);
+        await retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: unreachableRound.at });
+        const failedRound = await tryUntilSettled(failing, unreachableRound.at);
+        await expect(readBlockedCodes()).resolves.toEqual([{ errorCode: "targetUnavailable" }, { errorCode: "retryExhausted" }]);
+
+        await expect(rearmParkedAutomationReplyHandoffsForMachine({
+            accountId: ACCOUNT_ID, machineId: "machine-1", installationId: "installation-1", now: failedRound.at,
+        })).resolves.toBe(0);
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "blocked" });
+    });
+
+    it("puts the answer into the chat once when the first try succeeds late, after Retry", async () => {
+        await seedReadyHandoff();
+        // The receiving side keeps one delivery for one handoff id, as Channels does.
+        const delivered = new Set<string>();
+        const deliver = (request: unknown) => {
+            const { handoff } = AutomationReplyHandoffDispatchRequestV1Schema.parse(request);
+            delivered.add(handoff.handoffId);
+            return { kind: "settled" as const, settlement: { kind: "accepted" as const }, accountCurrentness: handoff.accountCurrentness };
+        };
+        const heldAnswer = () => {
+            let release!: () => void;
+            const held = new Promise<void>(resolve => { release = resolve; });
+            let begin!: () => void;
+            const begun = new Promise<void>(resolve => { begin = resolve; });
+            return { release, begun, dispatch: async (request: unknown) => {
+                const answer = deliver(request);
+                begin();
+                await held;
+                return answer;
+            } };
+        };
+
+        // The first try reaches the chat, but its answer stays away until after Retry.
+        const first = heldAnswer();
+        const firstPass = runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch: first.dispatch });
+        await first.begun;
+        const { at } = await tryUntilSettled(failing, new Date(NOW.getTime() + LEASE_MS + 1));
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffState: "blocked" });
+
+        // Retry starts counting anew, so this try has the number of the one still out.
+        await retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: at });
+        const second = heldAnswer();
+        const secondPass = runAutomationReplyHandoffWorkerPass({ now: () => at, dispatch: second.dispatch });
+        await second.begun;
+        first.release();
+        await firstPass;
+        second.release();
+        await secondPass;
+
+        await tryUntilSettled(async request => deliver(request), at);
+        await expect(readHandoff()).resolves.toMatchObject({ replyHandoffId: HANDOFF_ID, replyHandoffState: "accepted" });
+        expect([...delivered]).toEqual([HANDOFF_ID]);
+        // Nothing is left that could send it again.
+        await expect(retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: at })).resolves.toBeNull();
+        await expect(runAutomationReplyHandoffWorkerPass({
+            now: () => new Date(at.getTime() + LEASE_MS * 100), dispatch: failing,
+        })).resolves.toEqual({ claimed: false, settled: false });
     });
 
     it("blocks a permanent non-retryable actionExecutionFailed immediately instead of retrying forever", async () => {

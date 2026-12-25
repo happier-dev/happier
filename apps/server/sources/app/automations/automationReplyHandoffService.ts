@@ -312,9 +312,10 @@ async function publishAutomationRunMutationTx(
  * original target without rewriting the admitted Run.
  *
  * A ready handoff that has never been attempted cannot have produced an
- * external effect and is suppressed. Once an attempt exists, or while a
- * handoff lease is active, the external outcome may be ambiguous and the
- * existing blocked state preserves that truth for explicit review.
+ * external effect and is suppressed. Once an attempt exists, while a handoff
+ * lease is active, or while the answer waits for its Machine to come back (no
+ * due time; that wait counts no attempt), the external outcome may be ambiguous
+ * and the existing blocked state preserves that truth for explicit review.
  */
 export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: Readonly<{
     tx: Tx;
@@ -344,6 +345,7 @@ export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(para
         id: string;
         replyHandoffState: string | null;
         replyHandoffAttempt: number;
+        replyHandoffDueAt: Date | null;
     }> = [];
     for (const accountChunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 6 })) {
         candidates.push(...await params.tx.automationRun.findMany({
@@ -358,6 +360,7 @@ export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(para
                 id: true,
                 replyHandoffState: true,
                 replyHandoffAttempt: true,
+                replyHandoffDueAt: true,
             },
         }));
     }
@@ -368,12 +371,14 @@ export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(para
         .filter((candidate) => (
             candidate.replyHandoffState === "ready"
             && candidate.replyHandoffAttempt === 0
+            && candidate.replyHandoffDueAt !== null
         ))
         .map((candidate) => candidate.id);
     const blockIds = candidates
         .filter((candidate) => (
             candidate.replyHandoffState === "handingOff"
             || candidate.replyHandoffAttempt > 0
+            || candidate.replyHandoffDueAt === null
         ))
         .map((candidate) => candidate.id);
 
@@ -388,6 +393,7 @@ export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(para
                 replyHandoffTargetMachineId: params.machineId,
                 replyHandoffState: "ready",
                 replyHandoffAttempt: 0,
+                replyHandoffDueAt: { not: null },
             },
             data: {
                 replyHandoffState: "suppressed",
@@ -408,6 +414,7 @@ export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(para
                 OR: [
                     { replyHandoffState: "handingOff" },
                     { replyHandoffState: "ready", replyHandoffAttempt: { gt: 0 } },
+                    { replyHandoffState: "ready", replyHandoffDueAt: null },
                 ],
             },
             data: {
@@ -482,6 +489,10 @@ async function recordBlockedHandoffTx(
     await tx.automationRunEvent.create({
         data: { runId, ts: now, type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE, payload: { errorCode } },
     });
+}
+
+function readBlockedCode(payload: Prisma.JsonValue | undefined): unknown {
+    return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload.errorCode : undefined;
 }
 
 async function blockInvalidCandidateTx(
@@ -627,7 +638,8 @@ export async function findNextAutomationReplyHandoffDueAt(): Promise<Date | null
  * Present-user recovery for durable blocked custody. The Run remains the sole
  * owner: recovery changes only `blocked -> ready`, retaining the exact frozen
  * result, target, context, and handoff id so the ordinary claim/rejoin path
- * performs the next attempt. A response-loss replay rejoins an already-ready
+ * performs the next attempt, counted anew so that one press gives a full round
+ * of tries. A response-loss replay rejoins an already-ready
  * or currently leased retry instead of creating another obligation.
  *
  * A Run whose frozen handoff facts are themselves invalid is refused rather
@@ -675,6 +687,7 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
             where: handoffCandidateWhere(candidate),
             data: {
                 replyHandoffState: "ready",
+                replyHandoffAttempt: 0,
                 replyHandoffDueAt: now,
                 revision: { increment: 1 },
                 updatedAt: now,
@@ -684,6 +697,7 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
 
         const run = projectAutomationRunItemFromCandidate(candidate, {
             replyHandoffState: "ready",
+            replyHandoffAttempt: 0,
             replyHandoffDueAt: now,
             revision: candidate.revision + 1,
             updatedAt: now,
@@ -862,7 +876,9 @@ function isParkOfflineOutcome(value: unknown): value is Readonly<{ kind: "parkOf
 }
 
 /**
- * Re-arms reply handoffs parked while their target Machine was offline.
+ * Re-arms reply handoffs parked while their target Machine was offline, and
+ * gives those that stopped because they could not reach it one fresh round. A
+ * handoff whose last stop had any other reason stays with the person's Retry.
  * Called from the canonical non-continuing machine-online hook; zero idle work.
  */
 export async function rearmParkedAutomationReplyHandoffsForMachine(params: Readonly<{
@@ -874,26 +890,44 @@ export async function rearmParkedAutomationReplyHandoffsForMachine(params: Reado
     const now = params.now ?? new Date();
     if (!isValidDate(now)) return 0;
     return await inTx(async (tx) => {
-        const updated = await tx.automationRun.updateMany({
-            where: {
-                accountId: params.accountId,
-                state: "succeeded",
-                causeKind: "conversation",
-                replyHandoffTargetMachineId: params.machineId,
-                replyHandoffTargetMachineInstallationId: params.installationId,
-                replyHandoffState: "ready",
-                replyHandoffDueAt: null,
-            },
-            data: {
-                replyHandoffDueAt: now,
-                revision: { increment: 1 },
-                updatedAt: now,
+        const ofThisMachine = {
+            accountId: params.accountId,
+            state: "succeeded",
+            causeKind: "conversation",
+            replyHandoffTargetMachineId: params.machineId,
+            replyHandoffTargetMachineInstallationId: params.installationId,
+        } satisfies Prisma.AutomationRunWhereInput;
+        const parked = await tx.automationRun.updateMany({
+            where: { ...ofThisMachine, replyHandoffState: "ready", replyHandoffDueAt: null },
+            data: { replyHandoffDueAt: now, revision: { increment: 1 }, updatedAt: now },
+        });
+        const blocked = await tx.automationRun.findMany({
+            where: { ...ofThisMachine, replyHandoffState: "blocked" },
+            select: {
+                id: true,
+                events: {
+                    where: { type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE },
+                    orderBy: { ts: "desc" },
+                    take: 1,
+                    select: { payload: true },
+                },
             },
         });
-        if (updated.count > 0) {
+        const unreached = blocked.filter(run => readBlockedCode(run.events[0]?.payload) === "targetUnavailable").map(run => run.id);
+        let rearmed = parked.count;
+        for (const ids of portableQueryChunks({ values: unreached, bindingsPerValue: 1, fixedBindings: 11 })) {
+            rearmed += (await tx.automationRun.updateMany({
+                where: { ...ofThisMachine, id: { in: [...ids] }, replyHandoffState: "blocked" },
+                data: {
+                    replyHandoffState: "ready", replyHandoffAttempt: 0, replyHandoffDueAt: now,
+                    revision: { increment: 1 }, updatedAt: now,
+                },
+            })).count;
+        }
+        if (rearmed > 0) {
             afterTx(tx, emitAutomationReplyHandoffWake);
         }
-        return updated.count;
+        return rearmed;
     }, { transactionClass: "automation-reply-handoff-rearm" });
 }
 
@@ -975,6 +1009,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         let nextReplyHandoffState: AutomationRunItem["replyHandoffState"];
         let nextReplyHandoffDueAt: Date | null;
         let parkedOffline = false;
+        let nextReplyHandoffAttempt = params.claim.attempt;
         let blockedCodeToRecord: AutomationReplyHandoffBlockedCodeV1 | undefined;
         if (parkOffline) {
             const targetMachine = candidate.replyHandoffTargetMachineId
@@ -1004,11 +1039,16 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             } else if (isMachineReachableV1({ machine: serializeMachinePresence(targetMachine), nowMs: params.now.getTime() })) {
                 // Target Machine is already online (either reconnected mid-dispatch or returned
                 // transient targetUnavailable while online). Keep armed at lease boundary so
-                // the handoff is never stranded waiting for a reconnect that already happened.
-                nextReplyHandoffState = "ready";
-                nextReplyHandoffDueAt = candidate.replyHandoffDueAt;
+                // the handoff is never stranded waiting for a reconnect that already happened;
+                // a Machine that is on and still cannot take it ends with the same attempt cap.
+                const exhausted = params.claim.attempt >= MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS;
+                if (exhausted) blockedCodeToRecord = "targetUnavailable";
+                nextReplyHandoffState = exhausted ? "blocked" : "ready";
+                nextReplyHandoffDueAt = exhausted ? null : candidate.replyHandoffDueAt;
             } else {
                 parkedOffline = true;
+                // Waiting for a Machine that is off is no attempt.
+                nextReplyHandoffAttempt = params.claim.attempt - 1;
                 nextReplyHandoffState = "ready";
                 nextReplyHandoffDueAt = null;
             }
@@ -1049,6 +1089,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             },
             data: {
                 replyHandoffState: nextReplyHandoffState,
+                replyHandoffAttempt: nextReplyHandoffAttempt,
                 replyHandoffDueAt: nextReplyHandoffDueAt,
                 updatedAt: params.now,
                 revision: { increment: 1 },
@@ -1079,6 +1120,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         }
         const run = projectAutomationRunItemFromCandidate(candidate, {
             replyHandoffState: nextReplyHandoffState,
+            replyHandoffAttempt: nextReplyHandoffAttempt,
             replyHandoffDueAt: nextReplyHandoffDueAt,
             revision: candidate.revision + 1,
             updatedAt: params.now,

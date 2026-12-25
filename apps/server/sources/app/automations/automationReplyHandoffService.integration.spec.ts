@@ -858,7 +858,7 @@ describe("Automation reply handoff service", () => {
     });
 
     it("retries blocked custody in place without rotating any frozen handoff fact", async () => {
-        await seedReadyHandoff({ state: "blocked", dueAt: null });
+        await seedReadyHandoff({ state: "blocked", dueAt: null, attempt: 12 });
         const before = await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID } });
 
         await expect(retryBlockedAutomationReplyHandoff({
@@ -888,7 +888,7 @@ describe("Automation reply handoff service", () => {
         expect(after).toMatchObject({
             replyHandoffState: "ready",
             replyHandoffDueAt: NOW,
-            replyHandoffAttempt: before.replyHandoffAttempt,
+            replyHandoffAttempt: 0,
             replyHandoffId: before.replyHandoffId,
             replyHandoffActionPluginId: before.replyHandoffActionPluginId,
             replyHandoffActionLocalId: before.replyHandoffActionLocalId,

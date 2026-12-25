@@ -573,7 +573,7 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                         replyHandoffTargetMaterializationId: `mat-suppress-${i}`,
                         replyHandoffId: `handoff-suppress-${i}-${randomUUID()}`,
                         replyHandoffState: "ready",
-                        replyHandoffAttempt: 0,
+                        replyHandoffAttempt: 0, replyHandoffDueAt: now,
                         scheduledAt: now,
                         dueAt: now,
                         startedAt: now,
