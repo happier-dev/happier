@@ -134,7 +134,15 @@ export function registerVoiceBridgeLeaseRoutes(
         if (endedAtMs < startedAtMs) return reply.code(404).send(notFound);
         const found = await inHostedVoiceLeaseWrite(leaseId, "close", async (tx, lease) => {
             if (!matchesSocket(lease, sessionId) || !lease.claimedAt) return false;
-            if (lease.endedAt) return true;
+            if (lease.endedAt) {
+                // The Home ended this call first, from the last report. Its seconds stand; what it used since then is still a cost.
+                if (providerUsage) {
+                    const data = { providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) };
+                    await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
+                    await tx.voiceConversation.updateMany({ where: { leaseId, providerConversationId: sessionId }, data });
+                }
+                return true;
+            }
             const endedAt = new Date(Math.max(lease.claimedAt.getTime(), Math.min(endedAtMs, Date.now(), lease.expiresAt.getTime())));
             const close = await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),

@@ -335,7 +335,12 @@ it("moves a person's running call to their other device, counted once, and never
 
         // The first device's carrier learns at its next report, and cannot come back or be counted again.
         expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 25 })).statusCode).toBe(404);
-        await bridge(phone, "close", { sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now() });
+        const used = { inputTokens: 900, outputTokens: 40, cachedInputTokens: 0, sttAudioBytes: 480_000, ttsCharacters: 120, llmUsageIncomplete: false };
+        for (const providerUsage of [used, used, { ...used, ttsCharacters: 0 }]) {
+            await bridge(phone, "close", { sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now(), providerUsage });
+        }
+        // What the first device's call used since its last report still counts as cost, once.
+        expect(await db.voiceConversation.findMany({ where: { leaseId: phone }, select: { providerUsage: true } })).toEqual([{ providerUsage: used }]);
         expect((await bridge(phone, "claim", { sessionId: "phone-again" })).statusCode).toBe(404);
         expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
         expect(await settled(stranger)).toEqual([]);
