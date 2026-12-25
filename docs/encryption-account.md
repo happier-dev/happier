@@ -2410,7 +2410,7 @@ that only read, and ask its person a question. The person who owns that Machine
 can see which Actions are Off or on Ask.
 
 That Machine can't open the person's Project rows either. When the person opens
-a Project, looks at or changes its setup, starts a declared service, lists, opens or restarts a
+a Project, looks at or changes its setup, runs it or a Script, starts a declared service, lists, opens or restarts a
 terminal there, or starts a background Run on its own, their own device sends what the request needs with it (`requesterPolicy.projectRows`): the folders they
 have on that Machine, and the setup choice, setup steps and secret references
 saved for those Projects. It sends no folder names, no folders on other
@@ -2419,8 +2419,15 @@ Account. It returns the opened folder (`accountRows`), and the person's device
 saves it, only for that Machine. Without these rows an Open is refused before
 anything is cloned or created. An Agent on that Machine sends none, so it can't
 open a Project for the person yet. The person who owns that Machine can see what
-was sent. A service whose Project has setup steps can't start there yet: the
-person's earlier consent to those steps is encrypted for their own devices.
+was sent. The person's earlier consent to a repository's setup steps comes with
+the rows as a digest of the reviewed steps (`trustedSetup`). The Machine works
+out the digest of its own copy and runs the steps only when both are the same,
+for that Project only. Otherwise it asks, and shows the steps. It never uses its
+owner's consent. A consent the person gives there is saved by their own App.
+A Session's start brings the consent too. A Session that runs there without the
+person's sign-in can't ask: on a Restricted Machine, or when it was started with
+an API key. It leaves out tools and setup steps that the person hasn't agreed to
+before.
 
 The list of declared services there is a plain read. It names the Session and the
 id of the person's own Project for its folder (`workspaceRef`); the Machine takes

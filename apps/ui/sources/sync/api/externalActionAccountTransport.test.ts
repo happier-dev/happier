@@ -1,4 +1,4 @@
-import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -2296,6 +2296,9 @@ describe('captured Account Action response decoding', () => {
             const key = { kind: 'workspace-ref' as const, serverId: binding.serverIdentityId, id: value.id };
             return { key, revision: 0, content: projectCipher.seal({ key, value }) };
         }) } });
+        const consent = { project: { serverId: binding.serverIdentityId, projectId: here!.id }, reviewedEffectDigest: 'steps-they-agreed-to', approvedAtMs: 1 };
+        homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [{ project: consent.project, revision: 1, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] } });
         const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
             ioMode: 'request_response', backendTarget: { kind: 'backend', backendId: 'codex' },
             ...(variant === 'saved default' ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
@@ -2339,8 +2342,9 @@ describe('captured Account Action response decoding', () => {
             ...(variant === 'named Pool' ? { pools: [{ service: account.service, groupId: 'pool', accountId: account.accountId }] } : {}),
             accounts: [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
                 payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } }, ...(settings ? { configuration: { ...settings, secretValues: {} } } : {}) } }] });
-        // The computer finds this person's Project of the folder, and hears of no other computer's.
-        expect(opened.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here] });
+        // The computer finds this person's Project of the folder with the setup steps they agreed to, and hears of no other computer's.
+        expect(opened.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{
+            key: { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: here!.id }, value: { trustedSetup: 'steps-they-agreed-to' } }] });
         const carried = JSON.stringify(opened);
         expect(['own-refresh', 'own-client-secret', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
             .some(value => carried.includes(value))).toBe(false);

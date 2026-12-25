@@ -67,7 +67,8 @@ export function createUiProjectAction(account?: LazyActionAccountContext): NonNu
                 if (decision.kind === 'remembered') return { operation: decision.operation };
                 const code = decision.kind === 'changed' ? 'project_setup_effect_changed'
                     : decision.kind === 'unavailable' ? decision.code : 'project_setup_review_unavailable';
-                return { ok: false, errorCode: code, error: code };
+                // Somebody else's computer can't read the yes an encrypted person just saved, so it gets the yes itself below.
+                if (code !== 'project_setup_consent_required') return { ok: false, errorCode: code, error: code };
             }
         }
         if (actionId !== 'projects.trust.list' && actionId !== 'projects.trust.revoke') {

@@ -95,7 +95,7 @@ export type ProjectSetupPreparationInput = Readonly<{
     approvalContext?: ActionExecutorContext;
     /** Unattended checkout destruction consumes remembered lifecycle consent only. */
     requireRememberedConsent?: boolean;
-    /** Nobody asked the person yet about this repository's tools and setup steps: their variables apply, and nothing of it runs. */
+    /** The person hasn't agreed to this repository's tools and setup steps, and nobody can ask them now: their variables apply, and nothing of it runs. */
     withoutSetup?: boolean;
     /** The accepted checkout's requester Trust fact for this teardown operation. */
     checkoutTeardownConsent?: ProjectCheckoutTeardownConsent;
@@ -683,8 +683,10 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
             // Script held while a separately reviewed This time setup completed.
             consent = 'completed';
         } else {
-            const settings = readProjectActionApprovalSettings(input);
-            if (!input.requireRememberedConsent && !isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
+            // A computer that can't read the person's settings counts only the yes their own device sent.
+            const rememberedOnly = input.requester.authorization?.requesterAccountProjection?.projectRequestRows
+                || input.requireRememberedConsent;
+            if (!rememberedOnly && !isApprovalRequiredByActionsSettings('projects.prepare', readProjectActionApprovalSettings(input), input.approvalContext)) {
                 // The person's policy permits this invocation; it does not write a
                 // Project trust grant or turn an agent into an approving user.
                 consent = 'thisTime';

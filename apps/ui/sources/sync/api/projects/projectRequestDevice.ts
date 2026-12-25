@@ -1,5 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectSetupConsentsV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -12,7 +13,8 @@ const readArtifactOf = (account: ReadingAccount, signal?: AbortSignal) => (artif
 
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
 export async function readProjectRequestRowsOnDevice(account: ReadingAccount, machineId: string, actionId: string, signal?: AbortSignal) {
-    const rows = selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId);
+    const rows = await addProjectSetupConsentsV1(actionId, selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
+        () => createProjectTrustClientForAccount(account).list(undefined, signal));
     return await openProjectRequestSetupsV1(actionId, rows, readArtifactOf(account, signal), signal);
 }
 
@@ -20,8 +22,9 @@ export async function readProjectRequestRowsOnDevice(account: ReadingAccount, ma
 export async function readStartProjectOnDevice(account: ReadingAccount & Parameters<typeof readSavedSecretValuesInContext>[0],
     { machineId, custodianAccountId }: Readonly<{ machineId: string; custodianAccountId: string }>, directory: string,
     signal?: AbortSignal): Promise<PreparedStartProjectV1> {
-    return await prepareStartProjectV1({ rows: selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
-        directory, machineId, readArtifact: readArtifactOf(account, signal), signal,
+    return await prepareStartProjectV1({ rows: await addProjectSetupConsentsV1('session.spawn_new',
+        selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
+        () => createProjectTrustClientForAccount(account).list(undefined, signal)), directory, machineId, readArtifact: readArtifactOf(account, signal), signal,
         readSavedSecrets: refs => readSavedSecretValuesInContext(account, refs, custodianAccountId, signal) });
 }
 

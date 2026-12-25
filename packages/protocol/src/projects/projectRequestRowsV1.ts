@@ -1,5 +1,5 @@
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
-import { isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
+import { isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
@@ -18,7 +18,7 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type P
 export function readsProjectRequestRowsV1(actionId: string): boolean {
   return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
     || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start' || isMachineTerminalOpenOrRestartActionIdV1(actionId)
-    || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId);
+    || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId);
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */
@@ -34,6 +34,24 @@ export function selectProjectRequestRowsV1(rows: Readonly<{
         ...(environmentBindings ? { environmentBindings } : {}) } }] : []);
   return { workspaceRefs: here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref)),
     ...(setups.length ? { setups } : {}) };
+}
+
+/** Adds which setup steps the person agreed to, as their own device saved it. Without it that computer asks them. */
+export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectRequestRowsV1,
+  readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
+  // A list of terminals starts nothing.
+  if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list') return rows;
+  const consents = await readConsents().catch(() => []);
+  const setups = [...rows.setups ?? []];
+  for (const { serverId, projectKey } of rows.workspaceRefs.map(projectWorkspaceRefV1)) {
+    // Both are of one Home, whatever name each has for it.
+    const trustedSetup = consents.find(({ project }) => project.projectId === projectKey)?.value.reviewedEffectDigest;
+    if (!trustedSetup) continue;
+    const saved = setups.findIndex(({ key }) => key.serverId === serverId && key.projectKey === projectKey);
+    if (saved === -1) setups.push({ key: { kind: 'project-organization', serverId, projectKey }, value: { trustedSetup } });
+    else setups[saved] = { ...setups[saved]!, value: { ...setups[saved]!.value, trustedSetup } };
+  }
+  return { ...rows, ...(setups.length ? { setups } : {}) };
 }
 
 type SetupPorts = Readonly<{ readArtifact(artifactId: string): Promise<ProjectSetupArtifactV1 | null>; signal?: AbortSignal | undefined }>;
@@ -56,7 +74,7 @@ export async function openProjectRequestSetupsV1(actionId: string, rows: Project
 }
 
 export type PreparedStartProjectV1 = Readonly<{
-  /** For the Session's `startProject` grant. Without `rows.setups` the Project brings nothing of the person's own. */
+  /** For the Session's `startProject` grant. Without `rows.setups` the person saved nothing for it, and only the repository's own setup applies. */
   project: StartProjectV1;
   /** The variables whose saved secret doesn't come along: it can't be read now, or it may not go to that computer. */
   missingSecrets: readonly Readonly<{ name: string; reason: 'unavailable' | 'not_shareable' | 'belongs_to_somebody_else' }>[];

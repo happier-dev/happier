@@ -6,6 +6,7 @@ import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretC
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
 import { createProjectAgentNativeLaunchOwner } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 
 /** What a scoped Session's person brought of their Project in this folder, and this computer's own tools to launch in it. */
 export type ScopedSessionProject = Readonly<{
@@ -19,6 +20,8 @@ export type ScopedSessionProject = Readonly<{
 export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProject & Readonly<{
   cwd: string;
   sessionId?: string;
+  /** This start, which asks its person about setup steps they haven't agreed to. */
+  operation?: ProjectSetupOperationContext;
   signal: AbortSignal;
   /** The variables this start itself sets. They are in the launch environment and win over the Project's secrets. */
   startNames: readonly string[];
@@ -28,7 +31,10 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   const { host, project, authorization } = input;
   const requester = authorization.requesterHttpProjection;
   return createProjectAgentNativeLaunchOwner({
-    cwd: input.cwd, ingress: { signal: input.signal }, withoutSetup: true,
+    cwd: input.cwd, ingress: { signal: input.signal },
+    ...(input.operation ? { operation: input.operation } : {}),
+    // Only a start that brought its person's sign-in comes from an App that can answer this computer.
+    ...(authorization.binding.sealsRequesterSignIn ? {} : { onlyAgreedSetup: true }),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     runtime: {
       serverId: host.serverId, machineId: host.machineId, serverHttpBaseUrl: host.serverHttpBaseUrl,

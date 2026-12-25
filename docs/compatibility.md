@@ -344,8 +344,9 @@ Git then refuses to commit in a repository without a name.
 the start's folder on that Machine, with its opened setup and the values of their own secrets it binds,
 by variable name. Rows and values are never in the start values. The App replaces the grant whole when it
 renews the Session's lent accounts, so a removed variable is gone at the next start. A start that names the
-grant and doesn't find it is refused. The repository's tools and setup steps don't run in such a Session yet,
-because the requester's answer to them doesn't travel. Load the Home first, then daemons, then Apps: an older
+grant and doesn't find it is refused. The repository's tools and setup steps run after the requester agreed to
+them; their earlier answer travels in the grant's rows (`trustedSetup`), and without a matching one the start
+asks. A start that carried no sign-in can't ask and leaves them out. Load the Home first, then daemons, then Apps: an older
 Home refuses the grant, and an older daemon the field.
 
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the

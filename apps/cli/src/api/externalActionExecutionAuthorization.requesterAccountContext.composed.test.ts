@@ -1,3 +1,4 @@
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import '../../../ui/sources/dev/vitestSetup';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1896,7 +1897,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       }
       return respond(answerOtherComputerSignIn(`http://fixture${request.url}`, await text(request), request)?.data);
     }
-    if (options.restrictedProfile && request.url && (request.method === 'GET' || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) {
+    if (options.restrictedProfile && request.url && (request.method === 'GET' || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+      || request.url === `${PROJECT_TRUST_ROUTE_V1}/list`)) {
       const fixture = options.restrictedProfile.read(new URL(request.url, 'http://fixture'), events.includes('dispatch'));
       if (fixture !== undefined) {
         expect(request.headers.authorization).toBe(`Bearer ${token()}`);
@@ -4457,6 +4459,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
     const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
     const [here, elsewhere] = ['alice-machine', 'bob-machine'].map(machineId => ({ id: `project-on-${machineId}`, serverId: homeIdentityId, machineId, rootPath: '/tmp', createdAtMs: 1 }));
+    const consent = { project: { serverId: homeIdentityId, projectId: here!.id }, reviewedEffectDigest: 'steps-they-agreed-to', approvedAtMs: 1 };
     const receiver = await createSignedFixtureInstallation();
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const account = { service, accountId: 'current' };
@@ -4484,6 +4487,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             const key = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: value.id };
             return { key, revision: 0, content: projectCipher.seal({ key, value }) };
           }) }
+          : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [{ project: consent.project, revision: 1, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] }
           : url.pathname === '/v4/connect/qualified/group' && variant === 'named Pool' ? { group: { v: 1, ref: { service, groupId: 'pool' },
             incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: 'current',
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
@@ -4511,8 +4516,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(opened?.runSignIns?.pools).toEqual(variant === 'named Pool' ? [{ service, groupId: 'pool', accountId: 'current' }] : undefined);
     expect(opened?.runSignIns?.accounts).toEqual([{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
         payload: { v: 1, values: { accessToken: 'current-access', expiresAtMs } } } }]);
-    // The computer finds this person's Project of the folder, and hears of no other computer's.
-    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here] });
+    // The computer finds this person's Project of the folder with the setup steps they agreed to, and hears of no other computer's.
+    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{
+      key: { kind: 'project-organization', serverId: homeIdentityId, projectKey: here!.id }, value: { trustedSetup: 'steps-they-agreed-to' } }] });
     const carried = JSON.stringify(opened);
     expect(['current-refresh', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
       .some(value => carried.includes(value))).toBe(false);

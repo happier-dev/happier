@@ -30,7 +30,8 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     sessionId?: string;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
-    withoutSetup?: ProjectAgentLaunchPreparationInput['withoutSetup'];
+    /** Nobody can answer a question on this start: tools and setup steps its person hasn't agreed to stay out. */
+    onlyAgreedSetup?: boolean;
     resolveSecretInputs?: NonNullable<ProjectAgentLaunchPreparationInput['resolveSecretInputs']>;
 }>) {
     const { runtime, ingress } = input;
@@ -87,6 +88,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 signal.throwIfAborted();
                 if (!validation.valid) fail('outside_root');
             }
+            let leavesSetupOut = false;
             const read = (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => prepareProjectAgentLaunch({
                 onPhase: phase => { pendingPhase = phase; },
                 cwd: input.cwd, machineId: runtime.machineId, serverId: runtime.serverId,
@@ -120,10 +122,14 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(environment ? { configEnvironment: environment } : runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
                 ...(runtime.secretEnvironment ? { secretEnvironment: runtime.secretEnvironment } : {}),
                 ...(input.resolveSecretInputs ? { resolveSecretInputs: input.resolveSecretInputs } : {}),
-                ...(input.withoutSetup ? { withoutSetup: true } : {}),
+                ...(leavesSetupOut ? { withoutSetup: true } : {}),
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();
+            if (input.onlyAgreedSetup && prepared.kind === 'prepared' && prepared.outcome.kind === 'pendingApproval') {
+                leavesSetupOut = true;
+                prepared = await read();
+            }
             await assertCurrent(signal);
             if (prepared.kind === 'notAssociated') return undefined;
             if (prepared.kind === 'refused') return fail(prepared.code);

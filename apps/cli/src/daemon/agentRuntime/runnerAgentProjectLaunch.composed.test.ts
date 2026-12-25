@@ -405,8 +405,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
-      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>> }>) {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest', gitIdentity,
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true }>, operation?: ProjectSetupOperationContext) {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), scopedSession: { accountId: 'guest', gitIdentity,
         ...(brought ? { startNames: brought.startNames, readProject: async () => {
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
@@ -416,7 +416,9 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
           return { host, project: brought.project, authorization: { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root',
             binding: { accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'session-home-identity', machineId: 'machine',
               custodianAccountId: 'custodian', installationId: f.installation.installationId, actionId: 'session.spawn_new', requestId: 'guest-start',
-              requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'e2ee' } }),
+              requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'e2ee',
+              restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+              ...(brought.withoutSignIn ? {} : { sealsRequesterSignIn: true }) } }),
             requesterHttpProjection: http } };
         } } : {}) },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
@@ -427,6 +429,27 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         prepareAgentNativeLaunch: admitted.prepareAgentNativeLaunch });
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd, ...(brought?.env ? { env: brought.env } : {}) },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
+    /** The start another person asked for from their App, as this computer keeps it while it waits for them. */
+    async startScopedSession(project: StartProjectV1, creationKey = 'guest-start', withoutSignIn?: true) {
+      let launched: Awaited<ReturnType<typeof this.launchScopedSession>> | undefined;
+      const guest = { accountId: 'guest', machineId: 'machine', sessionId: 'guest-session' };
+      const result = operationRuntime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart(creationKey),
+        sessionId: guest.sessionId, rpcContext: { signal, machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({
+          actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine',
+          installationId: f.installation.installationId, role: 'use', encryptionMode: 'e2ee' }) },
+        execute: async operation => {
+          launched = await this.launchScopedSession(undefined, { project, withoutSignIn }, operation);
+          return { ok: true, result: { type: 'success', disposition: 'created', sessionId: guest.sessionId,
+            executionTarget: { serverId: 'session-home', machineId: 'machine' }, organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { status: 'notRequested' } } };
+        } });
+      const read = () => operationRuntime.store.list(guest).items.find(item => item.setupReview);
+      return { asked: read, launched: result.then(value => {
+        if (!value.ok) throw Object.assign(new Error(value.errorCode), { code: value.errorCode });
+        return launched!;
+      }), decide: (digest: string, skipForInvocation = false) => operationRuntime.decideSetupReview(guest, read()!.operationId,
+        { serverId: 'session-home', machineId: 'machine', workspaceId: 'guest-folder', rootPath: cwd }, 'setup', { reviewedEffectDigest: digest, skipForInvocation }) };
     },
     projectLaunchContext: { requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent }, isCurrent: () => true,
       resolveRuntime: (context: Parameters<typeof factory>[1]) => factory({ operationRuntime, terminalSessions }, context) },
@@ -1099,19 +1122,21 @@ it("starts a background Run of a person whose Account stays closed here without 
 });
 
 it("gives another person's scoped Session their own Project of the folder, and none of its owner's", async () => {
-  const h = await harness({ projectSecret: 'saved', setup: true });
+  const h = await harness({ projectSecret: 'saved' });
   const readsBefore = h.accountReadTokens().length;
+  let trustedSetup: string | undefined;
   const guestProject = (secrets?: Record<string, string>): StartProjectV1 => ({ rows: {
     workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }],
-    setups: [{ key: { kind: 'project-organization', serverId: 'session-home', projectKey: 'guest-project' }, value: {} }] },
+    setups: [{ key: { kind: 'project-organization', serverId: 'session-home', projectKey: 'guest-project' }, value: { ...(trustedSetup ? { trustedSetup } : {}) } }] },
     ...(secrets ? { secrets } : {}) });
+  // The computer's owner agreed to this repository's tools. The guest is asked all the same.
+  const unasked: unknown = await h.launchScopedSession(undefined, { project: guestProject({ TOKEN: 'guest-value' }) }).then(() => null, error => error);
+  expect(unasked).toMatchObject({ code: 'project_setup_consent_required', details: { reviewedEffectDigest: expect.any(String) } });
+  trustedSetup = (unasked as { details: { reviewedEffectDigest: string } }).details.reviewedEffectDigest;
+
   const guest = await h.launchScopedSession({ name: 'Guest Person', email: 'guest@example.test' }, { project: guestProject({ TOKEN: 'guest-value' }) });
   onTestFinished(() => guest.release());
-  expect(guest.env).toMatchObject({ TOKEN: 'guest-value', GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test' });
-  // Nobody asked the guest about this repository's tools and setup steps yet, so nothing of it runs.
-  expect(guest.env).not.toHaveProperty('NATIVE');
-  expect(h.nativeEffects()).toBe(0);
-  expect(h.spawned).toEqual([]);
+  expect(guest.env).toMatchObject({ TOKEN: 'guest-value', NATIVE: 'active', GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test' });
 
   // What this start sets for a variable wins over the Project's secret, also when that one didn't come along.
   const chosen = await h.launchScopedSession(undefined, { project: guestProject({ TOKEN: 'guest-value' }), startNames: ['TOKEN'], env: { TOKEN: 'start-value' } });
@@ -1129,6 +1154,51 @@ it("gives another person's scoped Session their own Project of the folder, and n
   const elsewhere = await h.launchScopedSession(undefined, { project: { rows: { workspaceRefs: [{ ...guestProject().rows.workspaceRefs[0]!, rootPath: '/elsewhere' }] } } });
   onTestFinished(() => elsewhere.release());
   expect(elsewhere.env).not.toHaveProperty('TOKEN');
+});
+
+it("runs a scoped Session's setup steps only after an earlier yes when its person can't be asked there", async () => {
+  const h = await harness({ setup: true });
+  const project = (trustedSetup?: string): StartProjectV1 => ({ rows: {
+    workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }],
+    ...(trustedSetup ? { setups: [{ key: { kind: 'project-organization', serverId: 'session-home', projectKey: 'guest-project' }, value: { trustedSetup } }] } : {}) } });
+  const without = await h.startScopedSession(project(), 'guest-start', true);
+  await (await without.launched).release();
+  expect(without.asked()).toBeUndefined();
+  expect(h.spawned).toHaveLength(0);
+
+  const reviewed: unknown = await h.launchScopedSession(undefined, { project: project() }).then(() => null, error => error);
+  const digest = (reviewed as { details: { reviewedEffectDigest: string } }).details.reviewedEffectDigest;
+  const agreed = await h.startScopedSession(project(digest), 'guest-next-start', true);
+  await expect.poll(() => h.spawned.length).toBe(1);
+  h.spawned[0]!.exit(0);
+  await (await agreed.launched).release();
+});
+
+it.each(['thisTime', 'skip', 'remembered'] as const)("asks another person about the setup steps in their Session's folder (%s)", async decision => {
+  const h = await harness({ setup: true });
+  const project = (trustedSetup?: string): StartProjectV1 => ({ rows: {
+    workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine', rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }],
+    ...(trustedSetup ? { setups: [{ key: { kind: 'project-organization', serverId: 'session-home', projectKey: 'guest-project' }, value: { trustedSetup } }] } : {}) } });
+  let started = await h.startScopedSession(project());
+  void started.launched.catch(() => {});
+  await expect.poll(() => started.asked()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const digest = started.asked()!.setupReview!.reviewedEffectDigest;
+  expect(h.spawned).toHaveLength(0);
+  if (decision === 'remembered') {
+    // Their next start brings the yes they saved meanwhile.
+    await started.decide(digest, true);
+    await (await started.launched).release();
+    started = await h.startScopedSession(project(digest), 'guest-next-start');
+  } else await started.decide(digest, decision === 'skip');
+  if (decision !== 'skip') {
+    await expect.poll(() => h.spawned.length).toBe(1);
+    h.spawned[0]!.exit(0);
+  }
+  const launch = await started.launched;
+  onTestFinished(() => launch.release());
+  expect(h.spawned).toHaveLength(decision === 'skip' ? 0 : 1);
+  expect(launch.env.NATIVE).toBe('active');
+  expect(h.trustWrites()).toBe(1);
 });
 
 it('refuses missing private Session custody before resolving a custodian Project runtime', async () => {

@@ -137,10 +137,11 @@ describe('start values for another person\'s Machine', () => {
     const { reads, result } = prepare({ startProject: { project: ownProject, missingSecrets: [] }, spawnInput: { directory: folder } });
     await expect(result).resolves.toEqual({ ok: true, startValues: { project: true }, startProject: ownProject });
     expect(reads.readStartProject).toHaveBeenCalledExactlyOnceWith('/work/app');
-    // A folder that is no Project of theirs, or one they set nothing for, brings nothing.
+    // One they set nothing for comes too: its repository may bring setup steps of its own. A folder that is no Project of theirs brings nothing.
+    const withoutSettings = { rows: { workspaceRefs: [folderRow] } };
+    await expect(prepare({ startProject: { project: withoutSettings, missingSecrets: [] }, spawnInput: { directory: folder } }).result)
+      .resolves.toEqual({ ok: true, startValues: { project: true }, startProject: withoutSettings });
     await expect(prepare({ spawnInput: { directory: folder } }).result).resolves.toEqual({ ok: true });
-    await expect(prepare({ startProject: { project: { rows: { workspaceRefs: [folderRow] } }, missingSecrets: [] },
-      spawnInput: { directory: folder } }).result).resolves.toEqual({ ok: true });
   });
 
   it("names the variable whose Project secret can't come along, unless the start has its own value for it", async () => {

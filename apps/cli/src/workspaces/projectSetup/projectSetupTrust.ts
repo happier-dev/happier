@@ -51,7 +51,7 @@ type ProjectTrustReviewedEffect = Readonly<ProjectTrustValueV1 & {
     approvalArtifactId?: string;
 }>;
 
-export function resolveProjectTeardownConsent(trust: ProjectTrustValueV1 | null, reviewedEffectDigest: string): ProjectSetupRememberedConsent {
+export function resolveProjectTeardownConsent(trust: Pick<ProjectTrustValueV1, 'reviewedEffectDigest'> | null, reviewedEffectDigest: string): ProjectSetupRememberedConsent {
     return trust?.reviewedEffectDigest === reviewedEffectDigest
         ? { kind: 'trusted', reviewedEffectDigest }
         : { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest };
@@ -220,6 +220,13 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         read: (project: QualifiedProjectTrustProjectV1) => read(project),
         async resolveConsent(project: QualifiedProjectTrustProjectV1, reviewedEffectDigest: string): Promise<ProjectSetupRememberedConsent> {
             if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
+            const sent = input.authorization?.requesterAccountProjection?.projectRequestRows?.sent;
+            if (sent) {
+                // This computer can't open the person's saved yes, so their own device sent it for this Project.
+                await assertCurrent();
+                const trusted = sent.setups?.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectId)?.value.trustedSetup;
+                return resolveProjectTeardownConsent(trusted ? { reviewedEffectDigest: trusted } : null, reviewedEffectDigest);
+            }
             const row = await read(project);
             return resolveProjectTeardownConsent(row.status === 'present' ? row.value : null, reviewedEffectDigest);
         },

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
-import { openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { addProjectSetupConsentsV1, openProjectRequestSetupsV1, prepareStartProjectV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { ProjectRequestRowsV1Schema } from './projectAccountRowsV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
@@ -82,6 +82,32 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     expect(saved.refs).toEqual([elsewhere, expect.objectContaining({ id: 'a', projectKey: 'b' })]);
     expect(saved.listed).toEqual(['b']);
     expect(saved.result.ok).toBe(true);
+  });
+
+  it('says which setup steps the person agreed to, also for a Project without saved setup', async () => {
+    const key = (projectKey: string) => ({ kind: 'project-organization' as const, serverId: 'home', projectKey });
+    const environmentBindings = { v: 1 as const, bindings: { TOKEN: { ref: 'secret-ref' } } };
+    const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b'), folder('c', 'machine', '/c')],
+      organizations: [{ key: key('a'), value: { environmentBindings } }] }, 'machine');
+    let reads = 0;
+    // The device may know this Home by another name than the rows do.
+    const readConsents = async () => { reads += 1; return ['a', 'b', 'elsewhere'].map(projectId => ({
+      project: { serverId: 'home-by-another-name', projectId }, value: { reviewedEffectDigest: `steps-of-${projectId}` } })); };
+    const added = await addProjectSetupConsentsV1('localServices.launcher.start', rows, readConsents);
+    expect(ProjectRequestRowsV1Schema.parse(added).setups).toEqual([
+      { key: key('a'), value: { environmentBindings, trustedSetup: 'steps-of-a' } },
+      { key: key('b'), value: { trustedSetup: 'steps-of-b' } }]);
+    expect(await addProjectSetupConsentsV1('machines.terminal.list', rows, readConsents)).toEqual(rows);
+    expect(reads).toBe(1);
+    // Unread, that computer asks as if there were none.
+    expect(await addProjectSetupConsentsV1('projects.open', rows, async () => { throw new Error('offline'); })).toEqual(rows);
+    const started = await prepareStartProjectV1({ rows: added, directory: '/b', machineId: 'machine', readArtifact: async () => null,
+      readSavedSecrets: async () => new Map() });
+    expect(started.project.rows).toEqual({ workspaceRefs: [folder('b', 'machine', '/b')], setups: [{ key: key('b'), value: { trustedSetup: 'steps-of-b' } }] });
+  });
+
+  it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec'])('goes along with %s', actionId => {
+    expect(readsProjectRequestRowsV1(actionId)).toBe(true);
   });
 
   it('keeps the name of a folder the person already has, and ignores rows about other computers', async () => {

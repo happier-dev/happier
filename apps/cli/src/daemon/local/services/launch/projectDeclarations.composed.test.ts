@@ -1,3 +1,5 @@
+import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
 import axios from 'axios';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -57,7 +59,7 @@ import { createProjectServiceRelocationRoute } from '../actions/projectServiceRe
 import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, createLocalServiceActionConfirmationNonceV1, createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ApiClient } from '@/api/api';
 import { createMachineFinitePolicyClient } from '@/api/machine/machineFinitePolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
@@ -2451,13 +2453,14 @@ describe('accepted Project Service declaration starter', () => {
         await handle.stop();
     });
 
-    it('starts a Service for an encrypted guest from the folders and saved setup their own device sent', async () => {
-        const h = await fixture();
+    /** An encrypted guest's request on this computer, with what their own device sent of their Projects. */
+    async function asEncryptedGuest(h: Awaited<ReturnType<typeof fixture>>, projectRows: ProjectRequestRowsV1,
+        actionId: 'localServices.launcher.start' | 'projects.prepare' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
         const channel = await createRequesterCurrentnessSocketHarness();
         cleanups.push(() => channel.close());
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
             accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'owner', accountEncryptionMode: 'e2ee',
-            serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation', actionId: 'localServices.launcher.start',
+            serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation', actionId,
             requestId: 'service-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         } });
         vi.mocked(axios.get).mockImplementation(async url => String(url).endsWith('/v1/account/profile')
@@ -2469,11 +2472,10 @@ describe('accepted Project Service declaration starter', () => {
             if (String(url).endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) throw new Error('Their Project rows are closed on this computer');
             return await rowPost(url, body, options);
         });
-        const { lastOpenedAtMs: _recency, ...folder } = { lastOpenedAtMs: 1, ...h.workspace };
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
-                actionId: 'localServices.launcher.start', requestId: 'service-request', approvalRequired: false, projectRows: { workspaceRefs: [folder] } } } });
+                actionId, requestId: 'service-request', approvalRequired: false, projectRows } } });
         if (!admitted) throw new Error('Requester custody not admitted');
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
@@ -2485,11 +2487,51 @@ describe('accepted Project Service declaration starter', () => {
         Object.assign(h.runtime, { accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent });
         const ingress = { ...h.ingress, callerInputAuthorization: carrier,
             machineAdmission: { ...h.ingress.machineAdmission!, actorAccountId: 'bob', role: 'use' as const } };
+        return ingress;
+    }
+
+    it('starts a Service for an encrypted guest from the folders and saved setup their own device sent', async () => {
+        const h = await fixture();
+        const ingress = await asEncryptedGuest(h, { workspaceRefs: [h.workspace] });
         const started = await h.routes.startTarget!(h.request, ingress, { ...h.context, authority: 'present_user' });
         expect(started).toMatchObject({ status: 'succeeded' });
         const service = h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob');
         expect(service?.snapshot().state).toBe('running');
         await service?.stop();
+    });
+
+    it("runs a Project's setup steps for an encrypted guest only with their own yes to these steps", async () => {
+        const h = await fixture(true);
+        const start = async (setups: NonNullable<ProjectRequestRowsV1['setups']>) => h.starter.resolveStartTarget(h.request,
+            await asEncryptedGuest(h, { workspaceRefs: [h.workspace], setups }), { ...h.context, authority: 'present_user' });
+        const yes = (trustedSetup: string, projectKey = 'project') => [{ key: { kind: 'project-organization' as const, serverId: 'home', projectKey }, value: { trustedSetup } }];
+        const asked = await start([]);
+        expect(asked).toMatchObject({ ok: false, reasonCode: 'project_setup_consent_required', reviewedEffectDigest: expect.any(String) });
+        if (asked.ok || !asked.reviewedEffectDigest) throw new Error('Expected the setup steps to look at');
+        // The yes of the computer's owner is not the guest's.
+        h.trustSetupDigest(asked.reviewedEffectDigest);
+        for (const setups of [[], yes('other-steps'), yes(asked.reviewedEffectDigest, 'other-project')]) {
+            expect(await start(setups)).toMatchObject({ ok: false, reasonCode: 'project_setup_consent_required', reviewedEffectDigest: asked.reviewedEffectDigest });
+        }
+        expect(await start(yes(asked.reviewedEffectDigest))).toMatchObject({ ok: true });
+        expect(h.setupProcesses).toEqual([]);
+    });
+
+    it("goes on with an encrypted guest's setup after a yes that their own App saved", async () => {
+        const h = await fixture(true);
+        const ingress = await asEncryptedGuest(h, { workspaceRefs: [h.workspace] }, 'projects.prepare');
+        const prepare = async (input: object, requestId: string) => createProjectFiniteAction(h.runtime, { ...ingress, transportRequestId: requestId })({
+            actionId: 'projects.prepare', input: { workspace: h.request.workspace, phase: 'setup', ...input },
+            context: { surface: 'ui', authority: 'present_user', serverId: 'home', actionRequestId: requestId } });
+        const asked = ProjectCommandActionOutputV1Schema.parse(await prepare({}, 'guest-setup'));
+        const review = () => h.operationRuntime.store.get({ accountId: 'bob', machineId: 'machine' }, asked.operation.operationId)?.setupReview;
+        await expect.poll(() => review()?.code).toBe('project_setup_consent_required');
+        expect(h.setupProcesses).toEqual([]);
+        expect(await prepare({ heldOperationId: asked.operation.operationId, expectedEffectDigest: review()!.reviewedEffectDigest, consentScope: 'untilChanged' }, 'guest-yes'))
+            .toMatchObject({ operation: { operationId: asked.operation.operationId } });
+        await h.setupStarted;
+        h.setupProcesses[0]!.pty.exit(0);
+        expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {

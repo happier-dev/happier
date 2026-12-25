@@ -96,7 +96,9 @@ details; this list is the overview.
 - **What your Agents may do on somebody else's computer arrives on the Home's
   word, like the start itself.** With an encrypted Account your own device sends
   your Action choices there. A dishonest Home could loosen them on that
-  computer, never on your own computers.
+  computer, never on your own computers. The same holds for the setup steps of a
+  repository that you agreed to: a dishonest Home could make that computer run
+  other steps for you there.
 - **The owner of somebody else's computer can read the prompts and memory your Session
   uses there.** Your own device opens them and sends their text with the start, sealed
   to that computer. The Home can't read it. Memory stays out when it is off for the

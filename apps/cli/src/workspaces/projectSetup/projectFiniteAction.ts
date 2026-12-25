@@ -322,7 +322,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             ? Date.now() : undefined;
         // Remembered consent is an approving-Account effect. Native preparation
         // cannot reinterpret it as This time or become a second Trust writer.
-        if (request.actionId === 'projects.prepare' && request.input.consentScope === 'untilChanged') {
+        // A computer that can't read what the person's own App saved gets that yes here, for the setup that waits.
+        if (request.actionId === 'projects.prepare' && request.input.consentScope === 'untilChanged'
+            && !runtime.accountAuthorization?.requesterAccountProjection?.projectRequestRows) {
             return failure('project_setup_consent_invalid');
         }
         const nativeInvocations = new Set<ProjectNativeEffectCaptureForHost>();

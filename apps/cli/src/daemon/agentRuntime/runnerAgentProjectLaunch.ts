@@ -168,6 +168,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             const { gitIdentity, startNames = [], readProject } = input.scopedSession;
             owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
                 cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
+                ...(input.operation ? { operation: input.operation } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
             return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };

@@ -88,6 +88,8 @@ export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
         value: z.extend(z.pick(ProjectAccountOrganizationV1Schema, { setupSelection: true, setupContent: true, environmentBindings: true }), {
             /** What `setupContent` points to. That computer can't open the document, so the person's device did. */
             openedSetup: z.optional(z.omit(ProjectSetupContentV1Schema, { kind: true })),
+            /** The digest of the setup steps the person agreed to. That computer computes the digest of the steps it finds and compares. */
+            trustedSetup: z.optional(z.string().check(z.minLength(1))),
         }) }))),
 }));
 export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;

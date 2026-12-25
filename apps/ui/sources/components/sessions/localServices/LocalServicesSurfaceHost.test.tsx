@@ -331,7 +331,7 @@ describe('LocalServicesSurfaceHost', () => {
     } finally { await screen.unmount(); rpc.mockRestore(); }
   });
 
-  it.each(['accept', 'acceptOnce', 'decline', 'retire', 'askFirstReject'] as const)('continues an untrusted Service Start through the shared Setup decision owner only after observed completion (%s)', async decision => {
+  it.each(['accept', 'acceptOnSharedComputer', 'acceptOnce', 'decline', 'retire', 'askFirstReject'] as const)('continues an untrusted Service Start through the shared Setup decision owner only after observed completion (%s)', async decision => {
     const homeId = await home.addHome({ localServicesEnabled: true, name: 'Service Setup Home', serverUrl: `https://services-setup-${decision}.test`,
       serverIdentityId: `srv_${'5'.repeat(32)}`, accountId: 'initiating-account', currentAccount: true });
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -355,7 +355,8 @@ describe('LocalServicesSurfaceHost', () => {
     home.answer(serverId, '/v1/account/project-trust/read', { body: { status: 'absent' } });
     home.answer(serverId, '/v1/projects/execution/config/read', { body: { status: 'absent' } });
     home.answer(serverId, '/v1/account/project-trust/mutate', { body: { status: 'updated', revision: 1, cursor: 1 } });
-    const confirmSetup = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => decision === 'accept');
+    const remembers = decision === 'accept' || decision === 'acceptOnSharedComputer';
+    const confirmSetup = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => remembers);
     const consent: ProjectSetupConsentFailureDetailsV1 = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'setup-digest',
       reviewedEffect: { v: 1, purpose: 'setup', commands: [{ source: { kind: 'command', command: 'prepare-project' }, executable: 'prepare-project', args: [] }] } };
     const held: ActionOperationSnapshotV1 = { version: 1, operationId: 'held-service-setup', revision: 1,
@@ -364,10 +365,13 @@ describe('LocalServicesSurfaceHost', () => {
       domainRef: { kind: 'projectCommand', purpose: 'setup', serverId, machineId: workspace.machineId,
         workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: workspace } };
     const running: ActionOperationSnapshotV1 = { ...held, revision: 2, state: 'running', startedAt: 2, setupReview: undefined };
+    let nativePrepares = 0;
     // Only authenticated daemon RPC and Home HTTP leave the process; client, controller, retained
     // operation store, shared review card and canonical Remember decision stay real.
     const rpc = vi.spyOn(operationMachineRpc, 'machineRpcWithServerScope').mockImplementation(async <Response,>(request: Parameters<typeof operationMachineRpc.machineRpcWithServerScope>[0]) => {
-      const snapshot = home.requests.some(value => value.path === '/v1/account/project-trust/mutate') ? running : held;
+      const snapshot = (decision === 'acceptOnSharedComputer'
+        // An encrypted person's saved yes stays closed on somebody else's computer, so it goes on waiting until it gets the decision.
+        ? nativePrepares > 1 : home.requests.some(value => value.path === '/v1/account/project-trust/mutate')) ? running : held;
       const response: unknown = request.method === ACTION_OPERATION_RPC_METHODS_V2.get ? { kind: 'found', operation: snapshot }
         : request.method === ACTION_OPERATION_RPC_METHODS_V2.list ? { items: [snapshot], nextCursor: null } : { kind: 'requested' };
       // Authenticated RPC is the genuinely generic transport boundary; real readers parse its DTO.
@@ -385,10 +389,10 @@ describe('LocalServicesSurfaceHost', () => {
       import('@/sync/ops/actions/projectActionDeps'),
       import('@happier-dev/protocol/actions/executor/actionOperationActions'),
     ]);
-    let nativePrepares = 0;
+    const delivered: unknown[] = [];
     const native = await answerExternalActionAccountForHome(home, serverId, {
       machineId: workspace.machineId, actionId: 'projects.prepare', tokenEpoch: 0, requesterInvocation: 'optional',
-      execute: () => ({ operation: ++nativePrepares > 1 ? running : held }),
+      execute: input => { delivered.push(input); return { operation: ++nativePrepares > 1 ? running : held }; },
     });
     home.answer(serverId, '/v1/machines', { body: [native.machine] });
     const account = await captureLazyActionAccountContext(serverId);
@@ -439,9 +443,9 @@ describe('LocalServicesSurfaceHost', () => {
       } else if (decision === 'decline') {
         act(() => screen.pressByTestId('service-setup-setup-review-reject'));
         await flushHookEffects();
-      } else if (decision === 'accept' || decision === 'acceptOnce') {
+      } else if (remembers || decision === 'acceptOnce') {
         // This time is the default; remembering is the person's explicit choice.
-        if (decision === 'accept') act(() => { screen.pressByTestId('service-setup-setup-review.scope:untilChanged'); });
+        if (remembers) act(() => { screen.pressByTestId('service-setup-setup-review.scope:untilChanged'); });
         act(() => { screen.pressByTestId('service-setup-setup-review-approve'); });
         // Await the real decision's visible pending state, not the desired Trust write. A refusal
         // finishes that state too, so the following assertion reports it instead of timing out.
@@ -451,12 +455,14 @@ describe('LocalServicesSurfaceHost', () => {
         });
         expect(home.requests.filter(value => value.path === '/v1/account/project-trust/mutate'),
           JSON.stringify({ rpc: rpc.mock.calls.map(([request]) => ({ method: request.method, payload: request.payload })),
-            paths: home.requests.map(value => value.path) })).toHaveLength(decision === 'accept' ? 1 : 0);
+            paths: home.requests.map(value => value.path) })).toHaveLength(remembers ? 1 : 0);
         await flushHookEffects();
         // Both choices re-enter projects.prepare; Until changed writes Trust at its
         // Account owner, while This time resumes the daemon's existing operation.
         expect(requests.map(value => value.actionId)).toEqual(['localServices.launcher.start', 'projects.prepare', 'projects.prepare']);
         expect(nativePrepares).toBe(decision === 'accept' ? 1 : 2);
+        if (decision === 'acceptOnSharedComputer') expect(delivered.at(-1)).toEqual({ workspace, phase: 'setup',
+          expectedEffectDigest: consent.reviewedEffectDigest, consentScope: 'untilChanged', heldOperationId: held.operationId });
         if (decision === 'acceptOnce') expect(requests[2]?.input).toEqual({ workspace, phase: 'setup',
           expectedEffectDigest: consent.reviewedEffectDigest, consentScope: 'thisTime', heldOperationId: held.operationId });
         const afterDecision = requests.length;
@@ -472,11 +478,11 @@ describe('LocalServicesSurfaceHost', () => {
           JSON.stringify({ operation: [...actionOperationStore.getSnapshot().operationsByKey.values()],
             requests: requests.map(value => value.actionId) })).toHaveLength(2);
         expect(requests[afterDecision]?.input).toEqual(requests[0]?.input);
-        if (decision === 'accept') expect(home.requests.find(value => value.path === '/v1/account/project-trust/mutate')?.input).toMatchObject({
+        if (remembers) expect(home.requests.find(value => value.path === '/v1/account/project-trust/mutate')?.input).toMatchObject({
           project: { serverId, projectId: 'accepted-project' }, content: { t: 'plain', v: { reviewedEffectDigest: consent.reviewedEffectDigest } },
         });
       }
-      if (decision !== 'accept' && decision !== 'acceptOnce') {
+      if (!remembers && decision !== 'acceptOnce') {
         expect(requests.filter(value => value.actionId === 'localServices.launcher.start')).toHaveLength(1);
         expect(home.requests.filter(value => value.path === '/v1/account/project-trust/mutate')).toHaveLength(0);
       }

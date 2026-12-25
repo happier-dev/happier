@@ -476,7 +476,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     const undelivered = prepared.missingSecrets.find(({ name }) => readSelectedRef(name) === undefined
       && !Object.hasOwn(secretEnvironment, name) && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name));
     if (undelivered) return refuseSavedSecret(undelivered.name, undelivered.reason);
-    if (prepared.project.rows.setups) startProject = prepared.project;
+    if (prepared.project.rows.workspaceRefs.length > 0) startProject = prepared.project;
   }
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 
