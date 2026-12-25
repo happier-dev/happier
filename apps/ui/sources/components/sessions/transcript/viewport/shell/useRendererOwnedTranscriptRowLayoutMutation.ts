@@ -5,7 +5,7 @@ import type {
     TranscriptRowLayoutMutationHandler,
 } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 
-import { resolveRowLayoutMutationViewportOwnershipAction } from './rowLayoutMutationViewportOwnership';
+import { prepareListForRowLayoutMutation } from './rowLayoutMutationViewportOwnership';
 import type { TranscriptListShellRef } from './TranscriptListShell';
 
 export function useRendererOwnedTranscriptRowLayoutMutation<TItem>(): Readonly<{
@@ -14,12 +14,7 @@ export function useRendererOwnedTranscriptRowLayoutMutation<TItem>(): Readonly<{
 }> {
     const listRef = React.useRef<TranscriptListShellRef<TItem> | null>(null);
     const prepareRowLayoutMutation = React.useCallback((mutation: TranscriptRowLayoutMutation): void => {
-        const ownershipAction = resolveRowLayoutMutationViewportOwnershipAction({
-            reason: mutation.reason,
-        });
-        if (ownershipAction === 'arm-visible-anchor-hold') {
-            listRef.current?.armVisibleAnchorHold?.();
-        }
+        prepareListForRowLayoutMutation(listRef.current, mutation.reason);
     }, []);
 
     return {

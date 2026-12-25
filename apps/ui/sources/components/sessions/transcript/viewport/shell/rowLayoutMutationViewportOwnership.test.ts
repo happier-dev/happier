@@ -12,6 +12,7 @@ describe('resolveRowLayoutMutationViewportOwnershipAction', () => {
     // change (streaming re-signature) must never arm, or tail-follow and MVCP fight a hold.
     it.each([
         { reason: 'expand', action: 'arm-visible-anchor-hold' },
+        { reason: 'open-to-read', action: 'leave-tail-and-hold' },
         { reason: 'collapse', action: 'arm-visible-anchor-hold' },
         { reason: 'content-change', action: 'arm-visible-anchor-hold' },
         { reason: 'signature-change', action: 'none' },

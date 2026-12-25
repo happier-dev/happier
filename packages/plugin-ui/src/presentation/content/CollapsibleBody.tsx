@@ -1,5 +1,6 @@
 import {
   useId,
+  useLayoutEffect,
   useState,
   type ComponentType,
   type ReactElement,
@@ -37,6 +38,10 @@ export type HappierCollapsibleBodyProps = Readonly<{
   contentTestID?: string;
   /** On the Show more / Show less control. */
   actionTestID?: string;
+  /** Told just before the body opens or closes, so a list holding it can keep the reader's place. */
+  onToggle?: (expanded: boolean) => void;
+  /** Opens the body each time this changes (Find stepping to a word the clip hides). */
+  revealRequest?: number;
   children: ReactNode;
 }>;
 
@@ -53,10 +58,19 @@ export type HappierCollapsibleBodyProps = Readonly<{
 export function HappierCollapsibleBody(
   props: HappierCollapsibleBodyProps,
 ): ReactElement {
-  const { Action } = props;
+  const { Action, onToggle, revealRequest } = props;
   const [expanded, setExpanded] = useState(false);
   const [naturalHeight, setNaturalHeight] = useState<number | null>(null);
   const bodyId = useId();
+  const setOpen = (next: boolean) => {
+    onToggle?.(next);
+    setExpanded(next);
+  };
+  useLayoutEffect(() => {
+    if (revealRequest !== undefined) setOpen(true);
+    // Only a new request opens it; the reader may close it again afterwards.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealRequest]);
   const overflowing =
     naturalHeight !== null &&
     naturalHeight > props.maxHeight + (props.slack ?? 0);
@@ -81,7 +95,7 @@ export function HappierCollapsibleBody(
         }
         // Focus moving into a clipped body opens it, so the focused control is never hidden under the clip.
         {...(overflowing && !expanded
-          ? { onFocus: () => setExpanded(true) }
+          ? { onFocus: () => setOpen(true) }
           : {})}
       >
         <View
@@ -111,7 +125,7 @@ export function HappierCollapsibleBody(
               label={expanded ? props.showLess : props.showMore}
               expanded={expanded}
               controls={bodyId}
-              onPress={() => setExpanded((value) => !value)}
+              onPress={() => setOpen(!expanded)}
               {...(props.actionTestID === undefined
                 ? {}
                 : { testID: props.actionTestID })}

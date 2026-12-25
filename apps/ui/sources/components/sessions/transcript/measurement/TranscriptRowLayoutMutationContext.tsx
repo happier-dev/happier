@@ -2,7 +2,11 @@ import * as React from 'react';
 
 import type { TranscriptItemHeightValiditySignature } from './transcriptItemHeightCache';
 
-export type TranscriptRowLayoutMutationReason = 'expand' | 'collapse' | 'content-change' | 'signature-change';
+/**
+ * `open-to-read`: the reader opened a long text to read it from where they are, so a list that follows its newest
+ * line stops following, as when they scroll up. Every other reason leaves following as it is.
+ */
+export type TranscriptRowLayoutMutationReason = 'expand' | 'open-to-read' | 'collapse' | 'content-change' | 'signature-change';
 
 export type TranscriptRowLayoutMutation = Readonly<{
     reason: TranscriptRowLayoutMutationReason;

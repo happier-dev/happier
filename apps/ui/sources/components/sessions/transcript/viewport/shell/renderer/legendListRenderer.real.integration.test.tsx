@@ -10,6 +10,7 @@ import { createWebDomScrollObservation } from '@/components/sessions/transcript/
 import { resetTranscriptViewportDiagnosticsForTests } from '@/components/sessions/transcript/viewport/driver/transcriptViewportWriteDiagnostics';
 import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from '../transcriptListShellCapabilities';
 import { legendListRenderer } from './legendListRenderer';
+import { prepareListForRowLayoutMutation } from '../rowLayoutMutationViewportOwnership';
 import { LEGEND_HELD_INTENT_SETTLE_MS } from './legend/heldIntent';
 import { resolveReadOnlyTranscriptListShellFrame } from '../transcriptListShellCapabilities';
 import type {
@@ -1644,6 +1645,40 @@ describe('Legend installed web-package cleanup', () => {
             })}`,
         ).toBeLessThanOrEqual(1);
         expect(directScrollTopWrites).toHaveLength(0);
+    });
+
+    it.each([
+        { reason: 'expand', kept: false },
+        { reason: 'open-to-read', kept: true },
+    ] as const)('at the live tail, a row that grows for $reason keeps the reader in place: $kept', async ({ reason, kept }) => {
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        useMeasuredLegendGeometry = true;
+        const initialRows = rows(20, 'open-to-read');
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: true, maintainScrollAtEndThreshold: 0.1, nativeID: 'installed-pinned-host', platformOS: 'web',
+        });
+        const webDomObservation = createWebDomScrollObservation();
+        const render = (data: readonly Row[]) => <Renderer data={data} dataKey="open-to-read-session" frame={frame}
+            keyExtractor={(item: Row) => item.id} ref={listRef} renderItem={renderRow} webDomObservation={webDomObservation} />;
+        await act(async () => { root.render(render(initialRows)); });
+        await flushLegendWork();
+        const scroller = listRef.current!.getScrollableNode!() as HTMLElement;
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        const openedTop = () => scroller.querySelector('[data-testid="real-legend-row-open-to-read-19"]')!.parentElement!.getBoundingClientRect().top
+            - scroller.getBoundingClientRect().top;
+        const before = openedTop();
+
+        // The newest row is a report: "Show more" makes it far taller than the viewport.
+        await act(async () => {
+            prepareListForRowLayoutMutation(listRef.current, reason);
+            root.render(render(initialRows.map((row, index) => index === 19 ? { ...row, height: 4_000 } : row)));
+        });
+        await flushLegendWork();
+        await act(async () => { flushResizeObservers(); });
+        await flushLegendWork();
+        if (kept) expect(openedTop()).toBe(before);
+        else expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
     });
 
     it('preserves explicit index ownership through MVCP when end maintenance is disabled', async () => {

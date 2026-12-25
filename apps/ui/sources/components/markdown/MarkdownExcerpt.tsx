@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -70,10 +71,19 @@ export function ClippedMarkdown(
     textStyle?: TextStyle;
     /** The preview's own text can be selected (off where it only quotes something). */
     selectable?: boolean;
+    /** What Find in the chat marks in this text; a new `revealRequest` opens the text for a match under the clip. */
+    find?: Pick<
+      React.ComponentProps<typeof MarkdownView>,
+      'findSourceRanges' | 'findActive'
+    > &
+      Readonly<{ revealRequest?: number }>;
     testID?: string;
+    /** On the Markdown itself, inside the clip. */
+    markdownTestID?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
+  const mutateLayout = useTranscriptRowLayoutMutation();
   const lineHeight = props.textStyle?.lineHeight ?? EXCERPT_LINE_HEIGHT;
   return (
     <HappierCollapsibleBody
@@ -84,6 +94,13 @@ export function ClippedMarkdown(
       Action={ExcerptAction}
       fadeLineHeight={lineHeight}
       gap={theme.space.s6}
+      onToggle={(expanded) =>
+        mutateLayout({
+          reason: expanded ? 'open-to-read' : 'collapse',
+          sourceId: props.testID ?? 'clipped-markdown',
+        })
+      }
+      revealRequest={props.find?.revealRequest}
       {...(props.testID
         ? {
             testID: `${props.testID}.body`,
@@ -92,10 +109,13 @@ export function ClippedMarkdown(
         : {})}
     >
       <MarkdownView
+        testID={props.markdownTestID}
         markdown={props.markdown}
         profile="document"
         selectable={props.selectable ?? false}
         textStyle={props.textStyle}
+        findSourceRanges={props.find?.findSourceRanges}
+        findActive={props.find?.findActive}
       />
     </HappierCollapsibleBody>
   );

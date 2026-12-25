@@ -76,7 +76,7 @@ import {
     TranscriptRowLayoutMutationProvider,
     type TranscriptRowLayoutMutation,
 } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
-import { resolveRowLayoutMutationViewportOwnershipAction } from '@/components/sessions/transcript/viewport/shell/rowLayoutMutationViewportOwnership';
+import { prepareListForRowLayoutMutation } from '@/components/sessions/transcript/viewport/shell/rowLayoutMutationViewportOwnership';
 
 import type { TranscriptOlderPageLoadResult } from "@happier-dev/session-core/messages";
 
@@ -303,8 +303,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     // items memo: N2c per-unit decomposition derives the list rows from it).
     const listRef = React.useRef<TranscriptListShellRef<ChainTranscriptListItem> | null>(null);
     const prepareRowLayoutMutation = React.useCallback((mutation: TranscriptRowLayoutMutation): void => {
-        const ownershipAction = resolveRowLayoutMutationViewportOwnershipAction({ reason: mutation.reason });
-        if (ownershipAction === 'arm-visible-anchor-hold') listRef.current?.armVisibleAnchorHold?.();
+        prepareListForRowLayoutMutation(listRef.current, mutation.reason);
     }, []);
     const { expandedToolCallsAnchorMessageIds, applyToolCallsGroupExpanded, shownToolStepsTurnIds, showToolSteps } = useTranscriptToolCallsExpansionState({
         showToolCalls: toolVisibility.showToolCalls,

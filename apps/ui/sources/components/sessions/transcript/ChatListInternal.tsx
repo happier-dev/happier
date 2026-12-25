@@ -158,7 +158,7 @@ import {
     TranscriptListShell,
     type TranscriptListShellRef,
 } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
-import { resolveRowLayoutMutationViewportOwnershipAction } from '@/components/sessions/transcript/viewport/shell/rowLayoutMutationViewportOwnership';
+import { prepareListForRowLayoutMutation } from '@/components/sessions/transcript/viewport/shell/rowLayoutMutationViewportOwnership';
 import type { TranscriptBlankRecoveryEffect } from '@/components/sessions/transcript/viewport/visibility/blankRecoveryOwner';
 import {
     deriveTranscriptNavigationRuntimeAnchors,
@@ -685,17 +685,12 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const prepareLocalHeightChange = React.useCallback((
         mutation: TranscriptRowLayoutMutation,
     ): 'anchor' | 'bottom' | 'none' => {
-        const ownershipAction = resolveRowLayoutMutationViewportOwnershipAction({
-            reason: mutation.reason,
-        });
-        if (ownershipAction === 'arm-visible-anchor-hold') {
-            // Renderer-owned local height changes (Legend): arm the renderer's ONE keyed
-            // visible-anchor hold before the expansion commit. Legend MVCP alone re-anchors
-            // its mounted window across the expansion item replacement (live S-C, web +
-            // native 2026-07-11); the armed hold keeps the visible row still and the
-            // tail-follow/pinned case stays owned by the held-'end' machinery inside the arm.
-            listRef.current?.armVisibleAnchorHold?.();
-        }
+        // Renderer-owned local height changes (Legend): arm the renderer's ONE keyed
+        // visible-anchor hold before the expansion commit. Legend MVCP alone re-anchors
+        // its mounted window across the expansion item replacement (live S-C, web +
+        // native 2026-07-11); the armed hold keeps the visible row still and the
+        // tail-follow/pinned case stays owned by the held-'end' machinery inside the arm.
+        prepareListForRowLayoutMutation(listRef.current, mutation.reason);
         return 'none';
     }, []);
     const {
@@ -1574,12 +1569,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         mutation: TranscriptRowLayoutMutation;
         rowKind: string;
     }>) => {
-        const ownershipAction = resolveRowLayoutMutationViewportOwnershipAction({
-            reason: rowMutation.mutation.reason,
-        });
-        if (ownershipAction === 'arm-visible-anchor-hold') {
-            listRef.current?.armVisibleAnchorHold?.();
-        }
+        prepareListForRowLayoutMutation(listRef.current, rowMutation.mutation.reason);
     }, []);
     const returnFocusToTranscriptViewport = React.useCallback(() => {
         if (Platform.OS === 'web') {

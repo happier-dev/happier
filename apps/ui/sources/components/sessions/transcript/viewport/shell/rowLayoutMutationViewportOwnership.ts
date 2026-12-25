@@ -1,6 +1,7 @@
 import type { TranscriptRowLayoutMutationReason } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import type { TranscriptListShellRef } from './TranscriptListShell';
 
-export type RowLayoutMutationViewportOwnershipAction = 'arm-visible-anchor-hold' | 'none';
+export type RowLayoutMutationViewportOwnershipAction = 'arm-visible-anchor-hold' | 'leave-tail-and-hold' | 'none';
 
 /**
  * Viewport-ownership decision for an app-initiated row-local layout mutation.
@@ -20,14 +21,29 @@ export type RowLayoutMutationViewportOwnershipAction = 'arm-visible-anchor-hold'
  * Bounded async content replacements/growth (`content-change`) also arm before their owning
  * state commit. `signature-change` mutations are streaming re-signatures, not bounded row
  * replacements — they never arm (the tail-follow and MVCP own those).
+ *
+ * `open-to-read` also lets go of the live tail first: following it would carry the reader past the whole text
+ * they just opened.
  */
 export function resolveRowLayoutMutationViewportOwnershipAction(params: Readonly<{
     reason: TranscriptRowLayoutMutationReason;
 }>): RowLayoutMutationViewportOwnershipAction {
+    if (params.reason === 'open-to-read') return 'leave-tail-and-hold';
     if (
         params.reason !== 'expand'
         && params.reason !== 'collapse'
         && params.reason !== 'content-change'
     ) return 'none';
     return 'arm-visible-anchor-hold';
+}
+
+/** Every transcript list applies the decision here, before the row commits its new height. */
+export function prepareListForRowLayoutMutation(
+    list: Pick<TranscriptListShellRef<never>, 'armVisibleAnchorHold' | 'releaseWebHeldIntent'> | null,
+    reason: TranscriptRowLayoutMutationReason,
+): void {
+    const action = resolveRowLayoutMutationViewportOwnershipAction({ reason });
+    if (action === 'none') return;
+    if (action === 'leave-tail-and-hold') list?.releaseWebHeldIntent?.();
+    list?.armVisibleAnchorHold?.();
 }

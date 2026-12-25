@@ -16,6 +16,10 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { TranscriptRowLayoutMutationProvider } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
+import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
+import { StructuredFindMessageProvider } from '@/components/sessions/transcript/structured/structuredFindText';
 import { WorkerUpdateCard, describeWorkerFollowLine, projectWorkerUpdateFindText } from './WorkerUpdateCard';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -42,6 +46,9 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 afterEach(async () => { await standardCleanup(); readerBoundaries.fetch.mockReset(); readerBoundaries.machineRpc.mockReset(); vi.restoreAllMocks(); });
+
+// The destination loads a Session's scope on demand; the App has it before a card is drawn.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
 describe('WorkerUpdateCard deliverable readers', () => {
     it('renders reported evidence and notes without reading any deliverable bodies', async () => {
@@ -227,6 +234,44 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(result(update)).toBe(answer.overviewMarkdown);
         expect(result({ ...update, result: update.result!.slice(0, 90), truncated: true })).toBeUndefined();
         expect(result({ ...update, result: 'Done. [Notes](notes.md)' })).toBe('Done. [Notes](notes.md)');
+    });
+
+    it.each(['execution_run', 'session'] as const)('folds a long answer of a %s, keeps what stands around it, and tells the chat before it moves', async (workerKind) => {
+        const moves: string[] = [];
+        const store = createTranscriptFindRowStore();
+        const screen = await renderScreen(<TranscriptRowLayoutMutationProvider value={(move) => { moves.push(move.reason); }}>
+            <TranscriptFindProvider store={store}><StructuredFindMessageProvider messageId="report"><DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead' } }}
+                pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}><AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
+                <WorkerUpdateCard update={{ v: 1, workerKind, workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
+                    headline: 'Checked every file', result: 'Line of the answer.\n\n'.repeat(80), truncated: true, canInspect: false }} />
+            </AppSessionTranscriptSourceProvider></DestinationInstanceHost></StructuredFindMessageProvider></TranscriptFindProvider>
+        </TranscriptRowLayoutMutationProvider>);
+        const measure = async (height: number) => {
+            const body = screen.findByTestId('worker-update-result.body');
+            const measured = body!.findAll((node) => typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => { measured.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height } } }); });
+        };
+        const fold = () => screen.findByTestId('worker-update-result.fold');
+        try {
+            // An answer that fits is drawn whole, with nothing to press.
+            await measure(90);
+            expect(fold()).toBeNull();
+            await measure(2_255);
+            expect(fold()?.props.accessibilityState?.expanded ?? fold()?.props['aria-expanded']).toBe(false);
+            expect(screen.getTextContent()).toContain('session.returnedAnswer.showMore');
+            expect(screen.findByTestId('worker-update-truncated')).not.toBeNull();
+            expect(moves).toEqual([]);
+            await screen.pressByTestIdAsync('worker-update-result.fold');
+            expect(screen.getTextContent()).toContain('session.returnedAnswer.showLess');
+            expect(moves).toEqual(['open-to-read']);
+            await screen.pressByTestIdAsync('worker-update-result.fold');
+            expect(screen.getTextContent()).toContain('session.returnedAnswer.showMore');
+            expect(moves).toEqual(['open-to-read', 'collapse']);
+            // Find in this chat steps to a word below the fold: the answer opens there.
+            await act(async () => { store.publish(new Map([['report', { blocks: [{ id: 'structured-worker-result', sourceRanges: [{ start: 40, end: 44, current: true }] }],
+                reveal: { blockId: 'structured-worker-result', requestId: 1 } }]])); });
+            expect(screen.getTextContent()).toContain('session.returnedAnswer.showLess');
+        } finally { await screen.unmount(); }
     });
 
     it('replaces only the default result with supplied findings while retaining the card and inspection', async () => {

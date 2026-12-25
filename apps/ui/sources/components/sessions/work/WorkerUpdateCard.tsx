@@ -29,6 +29,7 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useActiveServerAccountScope, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
+import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -452,7 +453,10 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const resultBody = props.children === undefined
         ? (content.result || review ? <>
             {review}
-            {content.result ? written('result', content.result) : null}
+            {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
+                showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
+                find={{ findSourceRanges: find.ranges('structured-worker-result'), findActive: find.findActive,
+                    revealRequest: find.revealBlockId === 'structured-worker-result' ? find.revealRequestId : undefined }} /> : null}
         </> : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
