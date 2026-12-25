@@ -4330,7 +4330,9 @@ dispatching a second receipt. Replacement, exact replay and take use the existin
 Environment transaction and Artifact mode/currentness checks. Settlement and
 offline cancellation publish the existing Environment hint; a new receipt takes
 the field atomically, runtime-link replacement clears it, and adding a data link
-preserves it. Pending content mode follows the Environment Artifact's owning
+preserves it. When nothing runs, any newly admitted deploy (ordinary, "Deploy when
+finished" or a push) replaces a wait that was left behind and starts. A replaced
+push stays in the history as skipped, and an older push never replaces a newer one. Pending content mode follows the Environment Artifact's owning
 Account, not an independently owned Team receipt Artifact. Re-admission refreshes
 the outer row/link CAS while retaining the exact protected reviewed intent;
 successful settlement may have advanced the same link's serving revision.

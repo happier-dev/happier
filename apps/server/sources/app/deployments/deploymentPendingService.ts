@@ -149,11 +149,12 @@ export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironm
     const retained = readDeploymentPendingContent(row);
     if (!retained.ok) return retained;
     const pending = input.pendingDeploy;
-    if (!pending) return busy ? deploymentFailure('deployment_invalid')
-        : retained.pendingDeploy ? deploymentFailure('deployment_conflict') : { ok: true as const, take: false };
-    if ('pendingAdmission' in retained && retained.pendingAdmission
-        && isDeepStrictEqual(retained.pendingDeploy, pending)) {
-        const captured = retained.pendingAdmission;
+    if (!pending && busy) return deploymentFailure('deployment_invalid');
+    const previousPush = 'pendingPush' in retained ? retained.pendingPush : undefined;
+    const previousAdmission = 'pendingAdmission' in retained ? retained.pendingAdmission : undefined;
+    const resumesRetained = pending !== undefined && isDeepStrictEqual(retained.pendingDeploy, pending);
+    if (previousAdmission && resumesRetained) {
+        const captured = previousAdmission;
         if (captured.requesterAccountId !== actorAccountId) return deploymentFailure('deployment_access_denied');
         if (captured.serverId !== input.serverId || captured.requestKey !== input.requestKey
             || captured.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_conflict');
@@ -168,22 +169,26 @@ export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironm
             environmentId: row.id, revision: row.revision, kind: 'pending' as const, actionOperationId: captured.actionOperationId } };
     }
     // A body claim confers no authority. Read the admitted Workflow Run cause.
-    if (pending.t === 'plain' && pending.v.triggerOccurrence) return deploymentFailure('unsupported_action');
+    if (pending?.t === 'plain' && pending.v.triggerOccurrence) return deploymentFailure('unsupported_action');
     if (!busy) {
         if (row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
         // A controller re-admits the exact protected intent under current grants
         // and row/link/Artifact CAS before this field is taken with receipt create.
-        if (retained.pendingDeploy && !isDeepStrictEqual(retained.pendingDeploy, pending)) return deploymentFailure('deployment_conflict');
-        return { ok: true as const, take: retained.pendingDeploy !== undefined };
+        if (resumesRetained || !retained.pendingDeploy) return { ok: true as const, take: resumesRetained };
+        // The waiting request's own identity is not a new deploy: its requester may start it without repeating the
+        // wait, but nobody may change its intent.
+        if (previousAdmission ? previousAdmission.requestKey === input.requestKey
+            || previousAdmission.actionOperationId === input.actionOperationId : pending) {
+            return pending || previousAdmission?.requesterAccountId !== actorAccountId
+                ? deploymentFailure('deployment_conflict') : { ok: true as const, take: true };
+        }
     }
     const push = await readPendingPushInTx(tx, input, binding);
-    const previousPush = 'pendingPush' in retained ? retained.pendingPush : undefined;
-    const previousAdmission = 'pendingAdmission' in retained ? retained.pendingAdmission : undefined;
     // A simultaneous push may have read the same Environment before an
     // intervening slot write. A definition or Link edit breaks that sequence.
     const baseRevision = push && previousPush && previousAdmission?.environmentRevision === row.revision
         ? previousPush.baseRevision : row.revision;
-    if (input.expectedRevision < baseRevision || input.expectedRevision > row.revision) {
+    if (busy && (input.expectedRevision < baseRevision || input.expectedRevision > row.revision)) {
         return deploymentFailure('deployment_conflict');
     }
     if (push && previousPush && push.occurredAtMs < previousPush.occurredAtMs) {
@@ -192,6 +197,11 @@ export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironm
         });
         return { ok: true, skipped };
     }
+    // Every newly admitted deploy replaces the wait. With nothing running it starts at once: a wait can be left
+    // behind by a restart, or by a person who may no longer deploy here or cancel it.
+    const skipped = previousPush && previousAdmission
+        ? await recordSkippedPushInTx(tx, row.id, previousPush, previousAdmission) : undefined;
+    if (!pending || !busy) return { ok: true as const, take: true };
     const revision = row.revision + 1;
     // Only a successful locked CAS commits this exact revision and stamp.
     const admission: DeploymentPendingAdmissionV1 | undefined = binding ? DeploymentPendingAdmissionV1Schema.parse({
@@ -203,8 +213,6 @@ export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironm
         data: { pendingDeployContent: { pendingDeploy: pending, ...(admission ? { admission } : {}),
             ...(push ? { push: { ...push, baseRevision } } : {}) }, revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during pending replacement');
-    const skipped = push && previousPush && previousAdmission
-        ? await recordSkippedPushInTx(tx, row.id, previousPush, previousAdmission) : undefined;
     return { ok: true as const, changed: true as const, ...(skipped ? { skipped } : {}), result: { ok: true as const, environmentId: row.id,
         revision, kind: 'pending' as const, actionOperationId: input.actionOperationId } };
 }

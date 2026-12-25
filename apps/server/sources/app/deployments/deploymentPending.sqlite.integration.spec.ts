@@ -37,7 +37,10 @@ import { commitMachineRecipientKeyEnvelopesInTx, resolveMachineAdmission } from 
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { normalizeGitlabWebhookDelivery } from '../../../../../packages/plugins/scm-gitlab/src/events';
 import { sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
-import { createDeploymentInTx } from './deploymentService';
+import { createDeploymentInTx, requestCancelDeploymentInTx } from './deploymentService';
+import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { cancelDeploymentPendingOperationInTx } from './deploymentPendingService';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
 // Hop-local server admission test; the sole cross-component composed journey stays with S0.
 describe('protected deployment pending storage', () => {
@@ -704,5 +707,163 @@ describe('protected deployment pending storage', () => {
             expect(settledHistory.json().items.filter((row: { state: string }) => row.state === 'queued'))
                 .toEqual([expect.objectContaining({ requestKey: winner.input.requestKey })]);
         });
+    });
+
+    const createSharedEnvironment = async () => {
+        const [owner, person] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        await makeShareEligibleForTest(owner!.id, [person!.id]);
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner!.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Left behind', audience: [{ principal: { kind: 'account', accountId: person!.id }, level: 'view' }] }));
+        if (!source.ok) throw new Error(source.error);
+        const machineId = crypto.randomUUID();
+        const installationId = crypto.randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner!.id, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId } });
+        const content = async (authorId: string, kind: string, body: unknown) => {
+            const created = await createArtifact({ actorUserId: authorId, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Left behind' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(body) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!created.ok) throw new Error(created.error);
+            const [reader, accessLevel] = authorId === owner!.id ? [person!, 'view' as const] : [owner!, 'admin' as const];
+            await db.artifactGrant.create({ data: { artifactId: created.artifact.id, principalKind: 'account',
+                accountId: reader.id, accessLevel, createdByAccountId: authorId } });
+            return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environment = createDeploymentEnvironmentV1();
+        const receipt = createDeploymentV1();
+        if (environment.content.t !== 'plain' || receipt.content.t !== 'plain') throw new Error('Expected public plain fixtures');
+        const definition = await content(owner!.id, 'deployment-environment.v1', environment.content.v);
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner!.id, { ...definition, serverId,
+            projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'chosen', deployerPrincipals: [{ kind: 'account', accountId: person!.id }],
+            controllerMachineId: machineId, buildMachineId: machineId }));
+        if (!created.ok) throw new Error(created.error);
+        const { environmentId } = created;
+        const link = await db.deploymentTargetLink.create({ data: { environmentId, createdByAccountId: owner!.id, role: 'runtime',
+            sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+            machines: { create: { machineId, installationId, position: 0, state: 'active' } },
+            ...await content(owner!.id, 'deployment-target-link.v1', {}) } });
+        await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { runtimeTargetLinkId: link.id } });
+        const revision = async () => (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } })).revision;
+        const binding = (accountId: string, actionId: 'deployments.deploy' | 'action.operations.cancel', runId?: string) => {
+            const requestId = crypto.randomUUID();
+            const target = { kind: 'machine' as const, machineId };
+            return ExternalActionExecutionAuthorizationV1Schema.shape.binding.parse({ serverIdentityId: serverId, accountId,
+                authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId, target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: {} }),
+                machineId, installationId, custodianAccountId: owner!.id, accountEncryptionMode: 'plain',
+                ...(runId ? { workflowActionOrigin: { runId, requestId } } : {}) });
+        };
+        /** The Run a repository push started, as the Automation owner stores it. */
+        const createPush = async (occurredAt: number) => {
+            const event = normalizeGithubWebhookDelivery({ providerDeliveryId: crypto.randomUUID(), receivedAtMs: occurredAt,
+                eventType: 'push', rawBody: new TextEncoder().encode(JSON.stringify({ repository: { id: 77, full_name: 'acme/pending' },
+                    ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40) })) }).automationEvent;
+            if (!event) throw new Error('Expected normalized push event');
+            const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef: event.eventRef, sourceSelectorId,
+                occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: event.payload });
+            const requestKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+            const automation = await db.automation.create({ data: { accountId: owner!.id, name: 'Deploy on push',
+                deploymentEnvironmentId: environmentId, templateCiphertext: '{}' } });
+            const at = new Date(event.occurredAtMs);
+            const run = await db.automationRun.create({ data: { automationId: automation.id, accountId: owner!.id,
+                linkedAccountId: owner!.id, ...encodeAutomationRunCause({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId,
+                    triggerRevision: 1, occurredAt: at.getTime(), occurrenceKey: requestKey,
+                    evidence: { eventRef: event.eventRef, sourceSelectorId } }),
+                triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), occurrenceEvidenceEqualityTag: null,
+                scheduledAt: at, dueAt: at, state: 'running', workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: '{}', claimedByMachineId: machineId } });
+            return { requestKey, runId: run.id };
+        };
+        const deploy = async (accountId: string, wait = false, pushedAt?: number,
+            repeated?: Readonly<{ requestKey?: string; actionOperationId?: string; push?: Awaited<ReturnType<typeof createPush>> }>) => {
+            const push = repeated ? repeated.push : pushedAt === undefined ? undefined : await createPush(pushedAt);
+            const requestKey = repeated?.requestKey ?? push?.requestKey ?? crypto.randomUUID();
+            const actionOperationId = repeated?.actionOperationId ?? crypto.randomUUID();
+            const input: DeploymentDeployAdmissionInputV1 = { serverId, environmentId, expectedRevision: await revision(),
+                targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey, actionOperationId,
+                ...await content(accountId, 'deployment-receipt.v1', receipt.content.v),
+                ...(wait ? { whenBusy: 'supersede', pendingDeploy: { t: 'plain', v: { sourceIntent: receipt.content.v.sourceIntent,
+                    requestKey, targetLinkId: link.id, actionOperationId } } } : {}) };
+            const result = await inTx(tx => createDeploymentInTx(tx, accountId, input, 'deploy', {}, binding(accountId, 'deployments.deploy', push?.runId)));
+            return { result, actionOperationId, requestKey, push };
+        };
+        const stop = async (running: Awaited<ReturnType<typeof deploy>>['result']) => {
+            if (!running.ok || !('deploymentId' in running)) throw new Error('Expected a running deployment');
+            expect(await inTx(tx => requestCancelDeploymentInTx(tx, owner!.id, { serverId, environmentId,
+                deploymentId: running.deploymentId, expectedReceiptRevision: running.deploymentRevision }))).toMatchObject({ ok: true });
+        };
+        const readPending = async () => (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } })).pendingDeployContent;
+        return { owner: owner!, person: person!, definition, environmentId, machineId, revision, binding, deploy, stop, readPending };
+    };
+
+    it('lets the owner deploy after a chosen person whose deploy still waited may no longer deploy', async () => {
+        const { owner, person, definition, environmentId, machineId, revision, binding, deploy, stop, readPending } = await createSharedEnvironment();
+        const running = (await deploy(owner.id)).result;
+        expect(running).toMatchObject({ ok: true, state: 'queued' });
+        const waiting = await deploy(person.id, true);
+        expect(waiting.result).toMatchObject({ ok: true, kind: 'pending' });
+        const expectedRevision = await revision();
+        expect(await inTx(tx => updateDeploymentEnvironmentInTx(tx, owner.id, { ...definition, serverId, environmentId,
+            expectedRevision, patch: { deployerPrincipals: [] } }))).toMatchObject({ ok: true });
+        await stop(running);
+
+        // The wait shows on the Environment, but neither the person nor the owner can cancel it.
+        const address = { serverId, machineId, operationId: waiting.actionOperationId };
+        expect(await inTx(tx => cancelDeploymentPendingOperationInTx(tx, person.id, address, binding(person.id, 'action.operations.cancel'))))
+            .toEqual({ ok: false, error: 'deployment_access_denied' });
+        expect(await inTx(tx => cancelDeploymentPendingOperationInTx(tx, owner.id, address, binding(owner.id, 'action.operations.cancel'))))
+            .toEqual({ kind: 'not_found' });
+        expect((await deploy(person.id)).result).toEqual({ ok: false, error: 'deployment_access_denied' });
+
+        expect((await deploy(owner.id)).result).toMatchObject({ ok: true, state: 'queued' });
+        expect(await readPending()).toBeNull();
+    });
+
+    it('starts a new push or "Deploy when finished" in place of a wait left behind while nothing runs', async () => {
+        const { owner, deploy, stop, readPending, environmentId } = await createSharedEnvironment();
+        const now = Date.now();
+        const first = (await deploy(owner.id)).result;
+        expect((await deploy(owner.id, true)).result).toMatchObject({ ok: true, kind: 'pending' });
+        await stop(first);
+
+        const push = (await deploy(owner.id, true, now + 1_000)).result;
+        expect(push).toMatchObject({ ok: true, state: 'queued' });
+        expect(await readPending()).toBeNull();
+
+        const waitingPush = await deploy(owner.id, true, now + 3_000);
+        expect(waitingPush.result).toMatchObject({ ok: true, kind: 'pending' });
+        await stop(push);
+        // An older push that arrives late neither starts nor takes the newer one's place.
+        expect((await deploy(owner.id, true, now + 2_000)).result).toMatchObject({ ok: true, state: 'skipped' });
+        expect(await readPending()).toMatchObject({ admission: { requestKey: waitingPush.requestKey } });
+
+        expect((await deploy(owner.id, true)).result).toMatchObject({ ok: true, state: 'queued' });
+        expect(await readPending()).toBeNull();
+        expect(await db.deployment.findMany({ where: { environmentId, requestKey: waitingPush.requestKey } }))
+            .toMatchObject([{ state: 'skipped' }]);
+    });
+
+    it.each(['requestKey', 'actionOperationId'] as const)('starts a waiting push whose step is repeated without its wait (same %s)', async identity => {
+        const { owner, person, deploy, stop, readPending, environmentId } = await createSharedEnvironment();
+        const running = (await deploy(owner.id)).result;
+        const waiting = await deploy(owner.id, true, Date.now());
+        expect(waiting.result).toMatchObject({ ok: true, kind: 'pending' });
+        await stop(running);
+        const same = { [identity]: waiting[identity] };
+
+        // The identity belongs to its requester; somebody else can't start or replace the wait with it.
+        expect((await deploy(person.id, false, undefined, same)).result).toEqual({ ok: false, error: 'deployment_conflict' });
+        expect(await readPending()).toMatchObject({ admission: { requestKey: waiting.requestKey } });
+
+        const repeated = await deploy(owner.id, false, undefined,
+            identity === 'requestKey' ? { ...same, push: waiting.push } : same);
+        expect(repeated.result).toMatchObject({ ok: true, state: 'queued' });
+        expect(await readPending()).toBeNull();
+        // The push itself starts, so the history doesn't also call it skipped.
+        expect(await db.deployment.findMany({ where: { environmentId, state: 'skipped' } })).toEqual([]);
     });
 });
