@@ -25499,6 +25499,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         sourceUnavailable: 'Dieser Workflow ist nicht verfügbar, deshalb können seine Trigger nicht ausgeführt werden.',
         placementCannotReadPrivateSessionPreset: 'Wähle einen Rechner, der die private Session-Vorlage dieses Workflows öffnen kann.',
         placementCannotRunStep: "Dieser Workflow hat einen Schritt, der eine Aktion oder einen anderen Workflow ausführt. Ein Rechner, der ohne die Schlüssel deines Accounts startet, kann das noch nicht. Wähle einen anderen Rechner.",
+        placementCannotOpenSetupSecrets: "Die Einrichtung dieser Vorlage verwendet gespeicherte Geheimnisse. Ein Rechner, der ohne die Schlüssel deines Accounts startet, kann sie nicht öffnen. Entferne sie aus der Einrichtung oder wähle einen anderen Rechner.",
+        machineSetupFailed: "Die Einrichtung des Rechners ist fehlgeschlagen. Prüfe die Einrichtungsschritte und versuche es erneut.",
         placementRequiresSessionMachine: 'Wähle den Rechner der Session für Schritte, die deren Inhalt lesen.',
         legacyConversionUnsupported: 'Dieser Workflow kann hier noch nicht geändert werden. Er läuft unverändert weiter.',
         nativeGoalOwner: 'Der Agent arbeitet in dieser Session bereits selbstständig weiter an Zielen.',

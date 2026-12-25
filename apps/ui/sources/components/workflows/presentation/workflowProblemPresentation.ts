@@ -161,6 +161,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_run_step: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_cannot_open_setup_secrets: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
@@ -586,7 +587,8 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     });
     const cause = describeMachinePoolRefusal(code) ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
         // The Run waited for a computer that could not be made ready.
-        ?? describeManagedCreationFailureCode({ code });
+        ?? describeManagedCreationFailureCode({ code })
+        ?? (code.startsWith('machine_setup_') ? t('workflows.problem.machineSetupFailed') : undefined);
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
 

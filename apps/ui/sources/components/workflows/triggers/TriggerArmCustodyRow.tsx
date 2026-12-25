@@ -9,7 +9,7 @@ import {
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
+import { readHeldWorkflowSetupRefusalV1, readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
@@ -88,7 +88,7 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
-  /** A step certainly can't run there, so the trigger can't be turned on; the description names the step. */
+  /** A step or the preset's setup certainly can't run there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry'; title: string; loading: boolean; onPress: () => void }> | null;
 }>;
@@ -238,7 +238,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
   // A computer that Happier starts holds no Account key. One started by the person's own computer usually may.
-  const readRefusal = () => kind === 'hosted-workflow' ? readStepRefusal(props.definitionSource?.get() ?? props.definition) : null;
+  const readRefusal = () => kind !== 'hosted-workflow' ? null
+    : readHeldWorkflowSetupRefusalV1(preset?.setup) ? t('workflows.problem.placementCannotOpenSetupSecrets')
+      : readStepRefusal(props.definitionSource?.get() ?? props.definition);
   const refusal = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNothing, readRefusal, readRefusal);
   return refusal === null ? custody
     : { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };

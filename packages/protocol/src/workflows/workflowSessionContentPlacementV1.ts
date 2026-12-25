@@ -1,6 +1,7 @@
 import { ActionIdSchema, isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
 import { listWorkflowActionFieldReferencesV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
+import type { MachineSetupV1 } from '../machines/managed/machineSetupV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1 } from './workflowProgressV1.js';
 import { collectWorkflowConditionValueReferences, type WorkflowValueReference } from './workflowReferenceV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -51,4 +52,9 @@ export function readWorkflowSessionContentPlacementRefusalV1(
       if (selection.profileId) return { code: 'placement_cannot_read_private_session_preset', blockId: leaf.id };
     }
   }
+}
+
+/** A computer made for a held Workflow gets the preset's setup and no Account key, so it can't open the setup's saved secrets. */
+export function readHeldWorkflowSetupRefusalV1(setup: Pick<MachineSetupV1, 'secretRefs'> | undefined): 'placement_cannot_open_setup_secrets' | undefined {
+  return Object.keys(setup?.secretRefs?.bindings ?? {}).length > 0 ? 'placement_cannot_open_setup_secrets' : undefined;
 }

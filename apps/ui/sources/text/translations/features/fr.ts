@@ -26060,6 +26060,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         sourceUnavailable: 'Ce flux de travail n’est pas disponible, donc ses déclencheurs ne peuvent pas s’exécuter.',
         placementCannotReadPrivateSessionPreset: 'Choisis une machine qui peut ouvrir le préréglage de session privé utilisé dans ce flux de travail.',
         placementCannotRunStep: "Ce flux de travail a une étape qui exécute une action ou un autre flux de travail. Une machine qui démarre sans les clés de ton compte ne peut pas encore le faire. Choisis une autre machine.",
+        placementCannotOpenSetupSecrets: "La configuration de ce préréglage utilise des secrets enregistrés. Une machine qui démarre sans les clés de ton compte ne peut pas les ouvrir. Retire-les de la configuration ou choisis une autre machine.",
+        machineSetupFailed: "La configuration de la machine a échoué. Vérifie les étapes de configuration, puis réessaie.",
         placementRequiresSessionMachine: 'Choisis la machine de la session pour les étapes qui lisent son contenu.',
         legacyConversionUnsupported: 'Ce workflow ne peut pas encore être modifié ici. Il continue de fonctionner tel quel.',
         nativeGoalOwner: 'L’agent continue déjà à travailler vers les objectifs de façon autonome dans cette session.',

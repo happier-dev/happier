@@ -25968,6 +25968,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
         placementCannotReadPrivateSessionPreset: 'Escolhe uma máquina que possa abrir a predefinição privada de sessão usada neste fluxo de trabalho.',
         placementCannotRunStep: "Este fluxo de trabalho tem um passo que executa uma ação ou outro fluxo de trabalho. Uma máquina que inicia sem as chaves da tua conta ainda não consegue fazer isso. Escolhe outra máquina.",
+        placementCannotOpenSetupSecrets: "A configuração desta predefinição usa segredos guardados. Uma máquina que inicia sem as chaves da tua conta não os consegue abrir. Remove-os da configuração ou escolhe outra máquina.",
+        machineSetupFailed: "A configuração da máquina falhou. Verifica os passos da configuração e tenta novamente.",
         placementRequiresSessionMachine: 'Escolha a máquina da sessão para os passos que leem o conteúdo dela.',
         legacyConversionUnsupported: 'Este fluxo de trabalho ainda não pode ser alterado aqui. Continua a funcionar como está.',
         nativeGoalOwner: 'O agente já continua a trabalhar para atingir os objetivos por si próprio nesta sessão.',

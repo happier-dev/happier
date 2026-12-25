@@ -122,6 +122,7 @@ describe('workflowProblemPresentation', () => {
         ['resource_absent_under_current_key', 'managedMachines.creation.absentUnderCurrentKey'],
         ['machine_registration_unconfirmed', 'managedMachines.creation.registrationUnconfirmed'],
         ['plan_changed', 'managedMachines.creation.setupChanged'],
+        ['machine_setup_setup_failed', 'workflows.problem.machineSetupFailed'],
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],

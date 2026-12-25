@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -115,7 +116,8 @@ afterEach(async () => {
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
     controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
-    serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true, cloudKeyResourceId?: string) {
+    serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true, cloudKeyResourceId?: string,
+    setupSecretRefs?: MachineSetupV1['secretRefs']) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -153,7 +155,8 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     });
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
-    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }] },
+    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }],
+        ...(setupSecretRefs ? { secretRefs: setupSecretRefs } : {}) },
         ...(cloudKeyResourceId ? {
             launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
             hostedProviderSecretRef: { resourceId: cloudKeyResourceId, resourceRevision: 3 },
@@ -387,6 +390,32 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 expect(screen.getTextContent()).not.toContain(reason);
                 expect(screen.findByTestId(toggle)?.props.disabled).toBe(false);
             }
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('refuses a preset whose setup names saved secrets, before the save and at it', async () => {
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, undefined,
+            { v: 1, bindings: { NPM_TOKEN: { ref: 'personal-secret' } } });
+        storeHostedEscrow(home.serverId, true);
+        const reason = t('workflows.problem.placementCannotOpenSetupSecrets');
+        const definition = createWorkflowDefinitionFixture({
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+        try {
+            const editor = await renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} status="ready"
+                draft={{ adds: [{ clientId: 'daily', trigger: { ...schedule, enabled: false } }], updates: {}, removes: [] }}
+                onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} definition={definition} />);
+            await vi.waitFor(() => expect(editor.getTextContent()).toContain(reason));
+            expect(editor.findByTestId('editor-trigger:new:daily-toggle')?.props.disabled).toBe(true);
+
+            // An Agent or another screen saves without that row: the same reason, and nothing leaves this device.
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition }, project, trigger: schedule })
+                .then(() => null, (error: unknown) => error);
+            expect(refused).toMatchObject({ rawCode: 'placement_cannot_open_setup_secrets' });
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'placement_cannot_open_setup_secrets' });
+            expect(home.writes).toEqual([]);
+            expectNoMaterialSent();
         } finally {
             home.encryption.retireAccountMaterial();
         }

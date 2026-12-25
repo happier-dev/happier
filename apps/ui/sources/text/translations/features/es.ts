@@ -25922,6 +25922,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         sourceUnavailable: 'Este flujo de trabajo no está disponible, por lo que sus disparadores no pueden ejecutarse.',
         placementCannotReadPrivateSessionPreset: 'Elige una máquina que pueda abrir el preajuste de sesión privado que usa este flujo de trabajo.',
         placementCannotRunStep: "Este flujo de trabajo tiene un paso que ejecuta una acción u otro flujo de trabajo. Una máquina que se inicia sin las claves de tu cuenta todavía no puede hacerlo. Elige otra máquina.",
+        placementCannotOpenSetupSecrets: "La configuración de este preajuste usa secretos guardados. Una máquina que se inicia sin las claves de tu cuenta no puede abrirlos. Quítalos de la configuración o elige otra máquina.",
+        machineSetupFailed: "La configuración de la máquina ha fallado. Revisa los pasos de configuración y vuelve a intentarlo.",
         placementRequiresSessionMachine: 'Elige la máquina de la sesión para los pasos que leen su contenido.',
         legacyConversionUnsupported: 'Este flujo de trabajo todavía no se puede cambiar aquí. Sigue ejecutándose como está.',
         nativeGoalOwner: 'El agente ya continúa trabajando hacia los objetivos por su cuenta en esta sesión.',

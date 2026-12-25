@@ -26011,6 +26011,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementCannotRunStep: "Ten przepływ pracy ma krok, który uruchamia akcję lub inny przepływ pracy. Maszyna, która startuje bez kluczy Twojego konta, jeszcze tego nie potrafi. Wybierz inną maszynę.",
+        placementCannotOpenSetupSecrets: "Konfiguracja tego ustawienia używa zapisanych sekretów. Maszyna, która startuje bez kluczy Twojego konta, nie może ich otworzyć. Usuń je z konfiguracji albo wybierz inną maszynę.",
+        machineSetupFailed: "Konfiguracja maszyny nie powiodła się. Sprawdź kroki konfiguracji i spróbuj ponownie.",
         placementRequiresSessionMachine: 'Wybierz maszynę sesji dla kroków, które odczytują jej zawartość.',
         legacyConversionUnsupported: 'Tego przepływu pracy nie można jeszcze tutaj zmienić. Nadal działa bez zmian.',
         nativeGoalOwner: 'Agent już samodzielnie kontynuuje pracę nad celami w tej sesji.',

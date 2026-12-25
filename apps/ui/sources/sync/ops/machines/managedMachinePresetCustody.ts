@@ -1,4 +1,5 @@
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { readHeldWorkflowSetupRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import {
     projectArmedWorkflowRunMaterialV1,
     type ProjectArmedWorkflowRunMaterialV1Input,
@@ -381,6 +382,8 @@ export async function prepareHostedWorkflowAutomationArmV1(
     }
     assertCurrent();
     if (!content) return null;
+    const refusal = readHeldWorkflowSetupRefusalV1(content.setup);
+    if (refusal) throw Object.assign(new Error(refusal), { code: refusal });
     const wake = authoring.privateBroker
         ? content.hostedProviderSecretRef ? null : { content, resources: authoring.resources, hostedWakeCredential: undefined }
         : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
