@@ -14,6 +14,8 @@ import { applyReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesC
 import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import type { ApiClient } from '@/api/api';
 import {
   ApiSessionClient,
@@ -36,6 +38,10 @@ import {
   createDeferredStartupBootstrap,
   type DeferredStartupBackendApi,
 } from './createDeferredStartupBootstrap';
+
+/** Happier's own Skills come with every Session; these cases follow the person's. */
+const deliveredSkillIds = (resolved: Awaited<ReturnType<typeof resolveRunnerSkills>>) =>
+  (resolved.delivery?.items ?? []).map(item => item.skillId).filter(skillId => !skillId.startsWith('happier:'));
 
 describe('createDeferredStartupBootstrap', () => {
   it.each(['available', 'own-bundle-unavailable', 'private-captured', 'private-ordinary-captured', 'doc-only', 'doc-only-own-unavailable', 'coding-unavailable'] as const)('migrates retained skill custody through deferred attach before strict Session consumers read it (%s)', async availability => {
@@ -65,25 +71,30 @@ describe('createDeferredStartupBootstrap', () => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-        if (patch.mode !== 'owner_migration' || patch.target.ownerMetadata.t !== 'plain') {
-          throw new Error('Expected plain retained owner migration');
-        }
+        // The first write migrates the retained owner fields; later ones record the running Session.
+        const written = patch.mode === 'owner_migration' ? patch.target : patch.mode === 'owner' ? patch : null;
+        if (written?.ownerMetadata.t !== 'plain') throw new Error('Expected a plain owner write');
         // The genuine HTTP persistence boundary consumes the real writer's strict owner tuple.
         persistedMetadata = projectSessionOwnerCompatibilityViewV1({
-          sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(patch.target.sharedMetadata.ciphertext)),
-          ownerMetadata: SessionOwnerMetadataV1Schema.parse(patch.target.ownerMetadata.v),
+          sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(written.sharedMetadata.ciphertext)),
+          ownerMetadata: SessionOwnerMetadataV1Schema.parse(written.ownerMetadata.v),
         }) as Metadata;
         revision++;
         response.end(JSON.stringify(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
           metadataLayoutVersion: 1, sharedMetadata: { version: revision }, agentState: { version: 1 } })));
         return;
       }
-      if (path === '/v1/artifacts/session-skill' && (availability === 'own-bundle-unavailable' || availability === 'doc-only-own-unavailable')) {
-        response.statusCode = 503; response.end(JSON.stringify({ error: 'unavailable' }));
+      if (path === '/v1/artifacts/read') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const read = artifactReadResponse(JSON.parse(Buffer.concat(chunks).toString()), id =>
+          id === 'unreadable-doc' ? null : artifact(id)).data as { items: { artifactId: string }[] };
+        const ownUnavailable = availability === 'own-bundle-unavailable' || availability === 'doc-only-own-unavailable';
+        response.end(JSON.stringify({ ...read, items: read.items.map(item => ownUnavailable && item.artifactId === 'session-skill'
+          ? { artifactId: item.artifactId, ok: false, error: 'artifact_not_found', status: 500, retryable: true } : item) }));
       }
       else if (path === '/v1/artifacts') response.end(JSON.stringify([artifact('session-skill'), artifact('account-skill'),
         ...(availability === 'own-bundle-unavailable' ? [artifact('other-skill')] : [])]));
-      else if (path.startsWith('/v1/artifacts/')) response.end(JSON.stringify(artifact(path.split('/').at(-1)!)));
       else if (path === '/v1/account/project-rows/list') response.end(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [] }));
       else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
       else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7,
@@ -95,6 +106,9 @@ describe('createDeferredStartupBootstrap', () => {
       else { response.statusCode = 404; response.end(JSON.stringify({ error: 'not_found' })); }
     });
     const io = new Server(http, { path: '/v1/updates/' });
+    io.on('connection', socket => {
+      socket.on(SOCKET_RPC_EVENTS.REGISTER, (request: unknown) => socket.emit(SOCKET_RPC_EVENTS.REGISTERED, request));
+    });
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
@@ -165,13 +179,13 @@ describe('createDeferredStartupBootstrap', () => {
           contributes: { catalogEntriesById: { test: { skills: { delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported' } } } },
         }, { ensureSessionDir: input => skillStore.ensureSkillSessionDir(input) });
         const control = await resolveSkills('control', createTestMetadata({ machineId: 'machine', path: taskHome }));
-        expect(control.delivery?.items.map(item => item.skillId)).toEqual(availability === 'own-bundle-unavailable'
+        expect(deliveredSkillIds(control)).toEqual(availability === 'own-bundle-unavailable'
           ? ['account-skill', 'other-skill'] : ['account-skill']);
         if (!control.delivery) throw new Error('Control skill was not delivered');
         expect(await readFile(join(control.delivery.skillsRoot, 'account-skill', 'SKILL.md'), 'utf8')).toContain('Instructions');
         const delivered = await resolveSkills('retained-session', operationContext ? retained : persistedMetadata);
         if (operationContext) expect(getActiveAccountSettingsSnapshot()).toBe(daemonSnapshot);
-        expect(delivered.delivery?.items.map(item => item.skillId) ?? []).toEqual(availability === 'own-bundle-unavailable'
+        expect(deliveredSkillIds(delivered)).toEqual(availability === 'own-bundle-unavailable'
           ? ['other-skill'] : availability === 'coding-unavailable' ? [] : docOnly ? ['account-skill'] : ['session-skill']);
         if (availability === 'coding-unavailable') {
           expect(delivered.unavailable).toBe(true);
@@ -213,7 +227,7 @@ describe('createDeferredStartupBootstrap', () => {
             expect(persistedMetadata.skillSelectionV1?.forceIncludeSkillIds).toEqual([]);
             expect(persistedMetadata.skillSelectionV1?.forceExcludeSkillIds).toEqual(['account-skill']);
             const reloaded = await resolveSkills('retained-session', persistedMetadata);
-            expect(reloaded.delivery?.items ?? []).toEqual([]);
+            expect(deliveredSkillIds(reloaded)).toEqual([]);
           }
         }
       });

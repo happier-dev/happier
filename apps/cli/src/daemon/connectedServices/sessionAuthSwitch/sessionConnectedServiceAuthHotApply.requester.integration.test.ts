@@ -1,3 +1,4 @@
+import * as undici from 'undici';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,6 +43,8 @@ import { createClaudeConnectedAccountNativeAuthCodec } from '../../../../../../p
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from '../../../../../../packages/plugins/claude/src/connectedAccounts/claudeSubscriptionProfile';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
+
 describe('requester native subscription hot apply', () => {
     const scopes = ['user:inference', 'user:profile', 'user:sessions:claude_code'];
     let providerRequests: Array<unknown> = [];
@@ -60,9 +63,8 @@ describe('requester native subscription hot apply', () => {
   describe('Bot requester warm continuity', () => {
     beforeEach(() => { providerRequests = []; });
     it('refreshes and switches a Bot subscription across reconnect and refuses revoked requester recovery', async () => {
-    // The canonical plugin HTTP owner now uses global fetch; the retired
-    // pinned-stream option no longer substitutes the provider network edge.
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+    // Plugin HTTP sends through undici: this is the provider's network edge.
+    const requesterFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const request = new Request(input, init);
       if (request.url === CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.tokenUrl) {
         providerRequests.push(await request.text());
@@ -71,7 +73,10 @@ describe('requester native subscription hot apply', () => {
       }
       if (request.url === 'https://api.anthropic.com/api/oauth/profile') return new Response(null, { status: 404 });
       throw new Error(`Unexpected requester fetch: ${new URL(request.url).pathname}`);
-    }));
+    };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(requesterFetch));
+    vi.mocked(undici.fetch).mockImplementation(async (input, init) =>
+      await requesterFetch(String(input), init as RequestInit) as unknown as undici.Response);
     const channel = await createRequesterCurrentnessSocketHarness();
     let requester: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
     let host: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | null = null;
