@@ -13,8 +13,9 @@ it('keeps portable CLI approval custody local when its contextual Machine is not
     const origin = 'http://cli-portable-approval.test';
     const accountId = 'portable-cli-approval-owner';
     const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, { accountId });
-    // Retain the ordinary Ask policy rather than the direct-policy fixture's waiver.
-    fixture.settings.actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1 });
+    // The person chose Ask for typed commands too; without it, typing the command is their yes.
+    fixture.settings.actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'connectedServices.authentication.beginConnect': { approvalRequiredSurfaces: ['cli'] } } });
     const credentials = { ...fixture.credentials, credentialProvenance: 'stored_session' as const,
         token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
             provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature` };

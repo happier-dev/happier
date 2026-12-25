@@ -229,8 +229,10 @@ describe('Triage attachment context through real provider preparation (QB43 char
 
       // A first-only resolver or silently omitted peer must fail even if the
       // surviving fragment looks like a valid individual reference.
+      // Sources are read side by side, so only the set of reads is fixed; the resolved order below is the person's.
+      expect(fixture.getCalls).toHaveLength(fixture.attachments.length);
       expect(fixture.getCalls.map(input => ({ source: input.instance.instance.source, ...input.localRef })))
-        .toEqual(fixture.attachments.map(item => (item.value as { entryRef: unknown }).entryRef));
+        .toEqual(expect.arrayContaining(fixture.attachments.map(item => (item.value as { entryRef: unknown }).entryRef)));
       expect(resolved.map(item => item.attachment.instanceId)).toEqual(fixture.attachments.map(item => item.instanceId));
       const projection = projectSessionInputReferencesV1({ text: '', references: { composerAttachments: resolved } });
       const measurement = {

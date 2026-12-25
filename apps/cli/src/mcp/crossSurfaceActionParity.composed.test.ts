@@ -57,7 +57,7 @@ describe('Cross-Surface Action Parity (CLI × Code Mode × Internal Session MCP)
       // while operator moderation actions remain surfaces.agent = false.
       { actionId: 'community.following.list', cliPath: ['store', 'following', 'list'], expectedMcpToolName: null, expectedAgentSurface: true },
       { actionId: 'store.listing.report', cliPath: ['store', 'listing', 'report'], expectedMcpToolName: null, expectedAgentSurface: true },
-      { actionId: 'store.listing.appeal', cliPath: ['store', 'listing', 'appeal'], expectedMcpToolName: null, expectedAgentSurface: true },
+      { actionId: 'store.listing.appeal', cliPath: ['store', 'listing', 'appeal'], expectedMcpToolName: null, expectedAgentSurface: false },
       { actionId: 'operator.community_index.reports.list', cliPath: ['operator', 'community-index', 'reports', 'list'], expectedMcpToolName: null, expectedAgentSurface: false },
       // Plan B Folders
       { actionId: 'artifact.folders.list', cliPath: ['artifact', 'folders', 'list'], expectedMcpToolName: 'artifact_folders_list', expectedAgentSurface: true },

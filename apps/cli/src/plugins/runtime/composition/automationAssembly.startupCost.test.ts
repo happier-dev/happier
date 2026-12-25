@@ -124,36 +124,38 @@ it('skips redundant native presence source-status/report when refreshSourceDefin
         release: { pluginId, version: '1.0.0' },
         archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
     };
-    const binding = {
-        v: 1 as const,
-        automationId: 'presence',
-        triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
-        triggerRevision: 1,
-        triggerKind: 'pluginEvent' as const,
-        eventRef: { pluginId, localId: 'machine-offline' },
-        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
-    };
-    const definition = {
-        automationId: binding.automationId,
-        triggerId: binding.triggerId,
-        triggerRevision: binding.triggerRevision,
-        eventRef: binding.eventRef,
-        sourceSelectorId: binding.sourceSelectorId,
-        sourceContractVersion: 1,
-        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
-        payloadSchema: { type: 'object', additionalProperties: true },
-        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            mode: 'plain',
-            binding,
-            definition: {
-                v: 1,
-                sourceInstanceId: 'presence-source',
-                sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
-                displayLabel: 'Producer',
-                filter: null,
-                maximumObservationAgeMs: null,
-            },
-        }),
+    const definitionAt = (triggerRevision: number) => {
+        const binding = {
+            v: 1 as const,
+            automationId: 'presence',
+            triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+            triggerRevision,
+            triggerKind: 'pluginEvent' as const,
+            eventRef: { pluginId, localId: 'machine-offline' },
+            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
+        };
+        return {
+            automationId: binding.automationId,
+            triggerId: binding.triggerId,
+            triggerRevision: binding.triggerRevision,
+            eventRef: binding.eventRef,
+            sourceSelectorId: binding.sourceSelectorId,
+            sourceContractVersion: 1,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+            payloadSchema: { type: 'object', additionalProperties: true },
+            storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding,
+                definition: {
+                    v: 1,
+                    sourceInstanceId: 'presence-source',
+                    sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+                    displayLabel: 'Producer',
+                    filter: null,
+                    maximumObservationAgeMs: null,
+                },
+            }),
+        };
     };
 
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({
@@ -200,7 +202,7 @@ it('skips redundant native presence source-status/report when refreshSourceDefin
                     kind: 'page',
                     revision,
                     eventDeclarationRelease: release,
-                    definitions: [definition],
+                    definitions: [definitionAt(revision === '7' ? 1 : 2)],
                     nextCursor: null,
                 },
             };
@@ -231,7 +233,7 @@ it('skips redundant native presence source-status/report when refreshSourceDefin
     expect(storedDefinitionReadCount).toBe(2);
     expect(statusReportCount).toBe(1);
 
-    // A genuine revision advance re-adopts and reports observing status.
+    // A changed trigger is adopted and reported. An unchanged one would not be: its last report still holds.
     revision = '8';
     assembly.invalidateSourceDefinitions();
     await assembly.refreshSourceDefinitions();
@@ -248,36 +250,38 @@ it('reports native presence after a 2-pass reconcileCatalog returning unchanged 
         release: { pluginId, version: '1.0.0' },
         archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
     };
-    const binding = {
-        v: 1 as const,
-        automationId: 'presence',
-        triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
-        triggerRevision: 1,
-        triggerKind: 'pluginEvent' as const,
-        eventRef: { pluginId, localId: 'machine-offline' },
-        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
-    };
-    const definition = {
-        automationId: binding.automationId,
-        triggerId: binding.triggerId,
-        triggerRevision: binding.triggerRevision,
-        eventRef: binding.eventRef,
-        sourceSelectorId: binding.sourceSelectorId,
-        sourceContractVersion: 1,
-        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
-        payloadSchema: { type: 'object', additionalProperties: true },
-        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            mode: 'plain',
-            binding,
-            definition: {
-                v: 1,
-                sourceInstanceId: 'presence-source',
-                sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
-                displayLabel: 'Producer',
-                filter: null,
-                maximumObservationAgeMs: null,
-            },
-        }),
+    const definitionAt = (triggerRevision: number) => {
+        const binding = {
+            v: 1 as const,
+            automationId: 'presence',
+            triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+            triggerRevision,
+            triggerKind: 'pluginEvent' as const,
+            eventRef: { pluginId, localId: 'machine-offline' },
+            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
+        };
+        return {
+            automationId: binding.automationId,
+            triggerId: binding.triggerId,
+            triggerRevision: binding.triggerRevision,
+            eventRef: binding.eventRef,
+            sourceSelectorId: binding.sourceSelectorId,
+            sourceContractVersion: 1,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+            payloadSchema: { type: 'object', additionalProperties: true },
+            storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding,
+                definition: {
+                    v: 1,
+                    sourceInstanceId: 'presence-source',
+                    sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+                    displayLabel: 'Producer',
+                    filter: null,
+                    maximumObservationAgeMs: null,
+                },
+            }),
+        };
     };
 
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({
@@ -330,7 +334,7 @@ it('reports native presence after a 2-pass reconcileCatalog returning unchanged 
             }
             return {
                 status: 200,
-                data: { kind: 'page', revision, eventDeclarationRelease: release, definitions: [definition], nextCursor: null },
+                data: { kind: 'page', revision, eventDeclarationRelease: release, definitions: [definitionAt(revision === '7' ? 1 : 2)], nextCursor: null },
             };
         }
         return { status: 200, data: {} };

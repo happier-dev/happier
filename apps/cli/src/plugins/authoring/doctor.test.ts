@@ -170,14 +170,15 @@ describe('plugin author doctor', () => {
         diagnostics: [{
           code: 'plugin_author_evaluation_failed',
           message: 'Plugin author evaluation failed: Failed to load plugin author source module',
-          details: { cause: { phase: 'evaluate', code: 'UNKNOWN', retryable: 'unknown' } },
+          // The author sees what their own module threw, without the paths in it.
+          details: { cause: { phase: 'evaluate', code: 'UNKNOWN', retryable: 'unknown',
+            exception: { name: 'Error', message: 'top-level boom at [REDACTED_PATH]' } } },
           location: expect.objectContaining({ file: 'src/index.ts', line: expect.any(Number) }),
         }],
       });
       const serialized = JSON.stringify(result);
       expect(serialized).not.toContain(root);
       expect(serialized).not.toContain('/private/runtime-secret.ts');
-      expect(serialized).not.toContain('top-level boom');
       expect(serialized).not.toContain('    at ');
     });
   });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, StopSessionResultSchema } from '@happier-dev/protocol';
+import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -57,7 +58,7 @@ it.each([
       const result = await runtime.spawnSessionForInternalResume({ directory: homeDir, existingSessionId: 'planned-session',
         executionAuthorization: { provenance: 'user_request', requestId: 'retained-pending', requestedAt: 1 } },
         pendingDemand ? { requestId: 'retained-pending', requestedAt: 1 } : undefined);
-      expect(result).toMatchObject(stopped ? { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' }
+      expect(result).toMatchObject(stopped ? { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { code: 'held_by_person' } }
         : pendingDemand ? { type: 'success', sessionId: 'planned-session' } : { type: 'error' });
     } finally { await runtime.stopControlServer(); await custody.close(); }
   });
@@ -89,17 +90,16 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'foreign-account'
     vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
       if (wiring === 'explicit-intent-refused') throw Object.assign(new Error('Home refused Stop intent'), { response: { status: 403 } });
       const patch = SessionMetadataTuplePatchV1Schema.parse(body);
-      if (!explicitIntent && wiring === 'explicit-owner') {
-        expect(patch).toMatchObject({ mode: 'owner_migration', target: {
-          ownerMetadata: { t: 'plain', v: { runtime: { sessionExplicitStopV1: { cause: 'explicit_stop' } } } } } });
-        explicitIntent = true;
-      } else {
-        expect(patch).toMatchObject({ mode: 'owner_migration', target: {
-          ownerMetadata: { t: 'plain', v: { runtime: { terminal: { controlServiceabilityV1: { retired: true } } } } } } });
-        retired = true;
-      }
+      if (patch.mode === 'shared_editor') throw new Error('Unexpected Session metadata patch');
+      const owner = patch.mode === 'owner_migration' ? patch.target : patch;
+      const { runtime } = owner.ownerMetadata.t === 'plain' ? SessionOwnerMetadataV1Schema.parse(owner.ownerMetadata.v) : {};
+      explicitIntent ||= runtime?.sessionExplicitStopV1?.cause === 'explicit_stop';
+      retired ||= runtime?.terminal?.controlServiceabilityV1?.retired === true;
+      // The Home keeps each accepted tuple; the next write states what it saw.
+      raw = { ...raw!, metadataLayoutVersion: 1, metadata: owner.sharedMetadata.ciphertext, metadataVersion: raw!.metadataVersion + 1,
+        ownerMetadata: owner.ownerMetadata, share: null };
       return { status: 200, data: { success: true, metadataLayoutVersion: 1,
-        sharedMetadata: { version: 2 }, agentState: { version: 0 } } };
+        sharedMetadata: { version: raw.metadataVersion }, agentState: { version: 0 } } };
     });
     const runtime = await startDaemonSessionControlRuntime({
       machineId: 'machine', serverId: configuration.activeServerId, serverBaseUrl: configuration.apiServerUrl,
