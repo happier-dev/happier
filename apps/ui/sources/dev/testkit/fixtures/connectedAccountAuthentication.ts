@@ -1,5 +1,6 @@
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 import { CONNECTED_ACCOUNT_ATTEMPT_TRANSACTION_LIFETIME_MS } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
@@ -93,6 +94,9 @@ export async function prepareAuthenticationInventory(packaged: ConnectedAccountA
             resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
                 ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
         });
+        // The compiled code requires these from the App. Node would look for their built copies, which only a build makes.
+        await Promise.all(compiled.externalSpecifiers.filter(specifier => packages.has(packageNameOfSpecifier(specifier)))
+            .map(loadVitestPackageForNodeRequire));
         const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: compiled.artifactId, tier: 'reactNative',
             entry: compiled.relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: compiled.relativePath, bytes: compiled.bytes }]),
             files: [{ relativePath: compiled.relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.length }],
