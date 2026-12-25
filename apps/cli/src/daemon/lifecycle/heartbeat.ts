@@ -153,6 +153,11 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   };
 
   const observeHealthySession = async (tracked: TrackedSession): Promise<void> => {
+    // A Session in the shared host ends without its process, which is still healthy.
+    if (tracked.hostedSession?.hasReportedCommandEnd()) {
+      await replayHostedEnd(tracked, tracked.hostedSession);
+      return;
+    }
     if (isCurrentTrackedSession(trackedSessionsByKey, tracked)
       && isShuttingDown?.() !== true
       && typeof tracked.stopRequestedAtMs !== 'number'
@@ -298,11 +303,6 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           } else {
             logger.infoFile('[DAEMON RUN] Pending Windows runner presence unresolved; retaining startup custody', { pid });
           }
-          continue;
-        }
-        // A Session in the shared host ends without its process, which the checks below would find healthy.
-        if (tracked.hostedSession?.hasReportedCommandEnd()) {
-          await replayHostedEnd(tracked, tracked.hostedSession);
           continue;
         }
         const childProcess = tracked.childProcess;
