@@ -4,6 +4,11 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { discussionSessionLabel, discussionWaitingSessionName } from './discussionSessionLabel';
 
+it('names no one while nobody has read the Session yet, instead of the bare word "Session"', () => {
+    const unread = { ...createSessionFixture({ id: 'unread' }), metadata: null, encryptionMode: 'e2ee' as const, encryptedContentAvailability: undefined };
+    expect(discussionWaitingSessionName(unread)).toBeNull();
+});
+
 it('suppresses incidental Discussion Session identities while retaining the addressed Session', async () => {
     const previous = storage.getState();
     const session = createSessionFixture({ id: 'discussion-private', serverId: 'home-private', metadata: { name: 'Confidential launch', path: '/secret', host: 'tester.local' } });

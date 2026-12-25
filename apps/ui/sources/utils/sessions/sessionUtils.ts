@@ -604,6 +604,11 @@ export function readLockedSessionName(): string {
     return t('session.access.lockedTitleFallback');
 }
 
+/** What a Session is called until its content is first read; like the locked name, it names no Session. */
+export function readUnreadSessionName(): string {
+    return t('message.provenanceSession');
+}
+
 /**
  * A Session's name where a held title stays private until its content is read (Inbox, Activity and what follows them:
  * the pet's bubble, notifications, the notch, widgets). The one place that decides it: read content gives the name,
@@ -612,7 +617,7 @@ export function readLockedSessionName(): string {
  */
 export function readSessionNameOnceRead(session: SessionContentNameSource, serverId?: string | null): string {
     if (isSessionContentReadable(readSessionContentAvailability(session))) return getSessionName(session, serverId);
-    return isSessionContentUnsettled(session) ? t('message.provenanceSession') : readLockedSessionName();
+    return isSessionContentUnsettled(session) ? readUnreadSessionName() : readLockedSessionName();
 }
 
 /**
