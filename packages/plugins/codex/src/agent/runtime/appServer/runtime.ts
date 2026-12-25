@@ -2488,7 +2488,7 @@ export function createCodexAppServerRuntime(
         ...(lastUseAtMs === undefined ? {} : { promptCache: { lastUseAtMs, ...(ttlMs === undefined ? {} : { ttlMs }) } }),
       });
     };
-    if (params.happierSessionId !== undefined) nextClient.registerNotificationHandler('rawResponse/completed', (notificationParams) => {
+    nextClient.registerNotificationHandler('rawResponse/completed', (notificationParams) => {
       const record = readRecord(notificationParams);
       const responseId = trimStringValue(record?.responseId);
       const nativeTurnId = readTurnId(notificationParams);

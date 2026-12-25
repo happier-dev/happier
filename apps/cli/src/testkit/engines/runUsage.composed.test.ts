@@ -7,12 +7,23 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { withClaudeEngine } from './claude';
+import { withCodexEngine } from './codex';
 import { startRun } from './host';
 import { withPiEngine } from './pi';
 import type { SimulatedEngine } from './types';
 
+// Isolate only the OS-user startup lock of the Codex client.
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: actual.tmpdir() }) };
+});
+
 type WithEngine = (run: (engine: SimulatedEngine) => Promise<void>) => Promise<void>;
-const engines: readonly (readonly [string, WithEngine])[] = [['Claude', withClaudeEngine], ['Pi', withPiEngine]];
+const engines: readonly (readonly [string, WithEngine])[] = [
+  ['Claude', withClaudeEngine],
+  ['Codex', withCodexEngine],
+  ['Pi', withPiEngine],
+];
 const USE = { input: 8, output: 4 };
 
 let home: string;
