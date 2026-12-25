@@ -16,6 +16,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScopeLifetime, useMachineField } from '@/sync/store/hooks';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
@@ -25,14 +26,23 @@ import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type Pu
 import { installedPluginSetupDismissals, skipInstalledPluginSetupStep } from './installedPluginSetupDismissals';
 import { buildPluginDetailRoute, type PluginsSurfaceHost } from './pluginsSurfaceRoutes';
 
-/** The daemon declaration wins; the Account declaration is the same fallback in listing and detail. */
+/** The daemon declaration wins; the Account declaration is the same fallback in listing and detail. `demand` waits while a Machine is still being read. */
 export function usePluginSetupSettingsDeclaration(pluginId: string, projection: PluginProjectionEntry | null,
-    reader: PluginAccountAvailabilityReader | null): PluginPortableReleaseManifestV1 | null {
-    return React.useMemo(() => {
+    reader: PluginAccountAvailabilityReader | null, demand = true): PluginPortableReleaseManifestV1 | null {
+    const declaration = React.useMemo(() => {
         if (projection || !pluginId || !reader) return null;
         const admission = reader.readCurrentSettingsDeclaration({ pluginId });
         return admission.kind === 'available' ? admission.declaration : null;
     }, [pluginId, projection, reader]);
+    // A plugin that comes with the App brings its settings when asked, so an Account key needs no computer online.
+    const wanted = demand && declaration === null && projection === null && pluginId !== '';
+    React.useEffect(() => {
+        const execution = wanted ? reader?.readCurrentAccountExecution(pluginId) : undefined;
+        if (reader && execution?.kind === 'unavailable' && execution.code === 'plugin_ui_declaration_pending') {
+            fireAndForget(reader.ensureCurrentAccountExecution(pluginId), { tag: 'pluginSetup.settingsDeclaration' });
+        }
+    }, [pluginId, reader, wanted]);
+    return declaration;
 }
 
 /** Collect presence-only publications for the mounted Settings sources. Cleanup withdraws retired facts. */

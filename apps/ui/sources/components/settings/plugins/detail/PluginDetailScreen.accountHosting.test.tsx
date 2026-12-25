@@ -26,6 +26,10 @@ const accountAvailabilityReader = vi.hoisted(() => ({
         kind: 'unavailable' as const,
         code: 'account_availability_not_loaded' as const,
     })),
+    readCurrentAccountExecution: vi.fn(() => ({
+        kind: 'unavailable' as const,
+        code: 'account_availability_not_loaded' as const,
+    })),
     readMaterializations: vi.fn(() => ({
         kind: 'unavailable' as const,
         code: 'account_availability_not_loaded' as const,

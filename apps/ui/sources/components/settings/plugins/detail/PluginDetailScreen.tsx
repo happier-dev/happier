@@ -354,7 +354,11 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId, { exact: true });
     const installed = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
     const projection = props.pluginId ? (state.pluginProjectionById[props.pluginId] ?? null) : null;
-    const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability);
+    // The installed record can arrive before the plugin's current facts. Drawing the page then would push it
+    // down when its notice lands, so a read still under way keeps the page's own loading.
+    const readUnderWay = !state.pluginTruthSettled
+        && (state.readOnlySnapshotNotice === null || state.readOnlySnapshotNotice.reason === 'refreshing');
+    const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability, !readUnderWay);
     const accountRecoveryPluginId = React.useMemo(() => {
         if (installed || projection || !props.pluginId) return null;
         if (!accountAvailability) return null;
@@ -371,10 +375,6 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
         ?? installed?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 
-    // The installed record can arrive before the plugin's current facts. Drawing the page then would push it
-    // down when its notice lands, so a read still under way keeps the page's own loading.
-    const readUnderWay = !state.pluginTruthSettled
-        && (state.readOnlySnapshotNotice === null || state.readOnlySnapshotNotice.reason === 'refreshing');
     if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {
         return props.presentation === 'page'
             ? <PluginDetailPageLoading serverId={state.executionServerId ?? state.selectedServerIdentityId} />
