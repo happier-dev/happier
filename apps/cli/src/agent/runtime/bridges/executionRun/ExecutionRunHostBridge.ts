@@ -4732,6 +4732,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.boundedRecoveryInputs.set(runId, entry);
     let observe: (outcome: SessionProviderInputOutcome) => void = () => {};
     const isCurrent = () => !this.disposePromise && this.boundedRecoveryInputs.get(runId) === entry;
+    const retireRecoveryInput = () => {
+      if (!isCurrent()) return;
+      this.boundedRecoveryInputs.delete(runId);
+      void entry.consumer?.dispose();
+      // The recovered Run takes further messages through its ordinary Pending binding.
+      const controller = this.controllers.get(runId);
+      if (controller?.kind === 'backend' && controller.boundedInput && !controller.cancelled) {
+        this.attachBoundedRunSessionInput(runId, controller, false);
+      }
+    };
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId }, sidechainId,
       bindPendingInput: binding => session.bindExecutionRunPendingInput!(binding),
@@ -4741,7 +4751,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
-      onInputRefused: (outcome) => this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code),
+      onInputRefused: (outcome) => {
+        this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code);
+        if (outcome.localId === localId) retireRecoveryInput();
+      },
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async input => {
@@ -4752,16 +4765,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const acceptance = consumer.awaitAcceptedUserAnchor(localId);
           // Begin observation only after this input is claimed. A queued row
           // correctly reads not_accepted and must not retire its binding early.
-          void acceptance.then(() => {
-            if (!isCurrent()) return;
-            this.boundedRecoveryInputs.delete(runId);
-            void consumer.dispose();
-            // The recovered Run works again and takes further messages like any other.
-            const controller = this.controllers.get(runId);
-            if (controller?.kind === 'backend' && controller.boundedInput && !controller.cancelled) {
-              this.attachBoundedRunSessionInput(runId, controller, false);
-            }
-          });
+          void acceptance.then(retireRecoveryInput);
           const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true,
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),

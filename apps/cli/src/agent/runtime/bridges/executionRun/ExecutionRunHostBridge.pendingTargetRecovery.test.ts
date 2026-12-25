@@ -476,6 +476,63 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'failed', error: { code: 'agent_isolation_unavailable' } });
   });
 
+  it('accepts a new bounded recovery message after refusing a token-limited message', async () => {
+    const harness = createHarness();
+    const runId = 'run-1';
+    harness.runs.set(runId, runState({
+      runClass: 'bounded', status: 'failed',
+      error: { code: 'execution_run_host_lost', message: 'Execution host lost' },
+    }));
+    let sequence = 0;
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(listener) {
+          emit = listener;
+          emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+          return { dispose() { emit = undefined; } };
+        },
+        async send(input) {
+          const turnId = input.delivery.turnId;
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+          emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: 'Recovered' });
+          emit?.({ ...event(), kind: 'turn-complete', turnId });
+          return { status: 'admitted' };
+        },
+        async dispose() { emit = undefined; },
+      };
+    });
+    const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
+    const queueRecovery = async (localId: string, inputAdmissionReceipt: ExecutionRunAdmittedPendingInputV1['inputAdmissionReceipt']) => {
+      harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
+        { localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction },
+      ]);
+      harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'Continue the work' }, localId,
+        authorAccountId: 'account-1', inputAdmissionReceipt, pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
+      await harness.notifyPendingTarget(runId);
+    };
+    expect(harness.manager.getPublic(runId)).toMatchObject({ lifecycle: { state: 'recoverable_with_input' } });
+    await queueRecovery('refused-input', SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner',
+      callerInputConstraints: { models: null, permissionModes: ['yolo'] },
+      admittedTarget: { homeId: 'home', accountId: 'account-1', sessionId: 'session-1',
+        machineId: 'machine-1', installationId: 'test-installation' },
+    }));
+    await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
+      localId: 'refused-input', kind: 'rejected_before_effect', diagnostic: { code: 'permission_mode_not_granted', severity: 'error' },
+    })));
+    expect(nativeOpen).not.toHaveBeenCalled();
+    await queueRecovery('accepted-input', null);
+    await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
+      localId: 'accepted-input', kind: 'accepted',
+    })));
+    expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject([
+      { kind: 'resume', providerSessionId: 'provider-session-1' },
+    ]);
+  });
+
   it.each([
     'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry',
     'attached_bounded_recovery', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
