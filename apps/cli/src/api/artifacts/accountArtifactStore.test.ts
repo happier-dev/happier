@@ -1024,7 +1024,7 @@ describe('createAccountArtifactStore', () => {
     const artifactId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     const stored = { id: artifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
       encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-      header: encodePlainArtifactStoredContent({ ...content, kind: 'account_notice.v1', title: 'db', status: 'open', readAt: 123 }),
+      header: encodePlainArtifactStoredContent({ ...content, kind: 'account_notice.v1', title: 'db', status: 'open', readAt: 123, remindAt: 5_000 }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
       headerVersion: 3, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1 };
     mockGet.mockImplementation(async (url: string) => new URL(url).pathname === '/v1/artifacts'
@@ -1043,7 +1043,7 @@ describe('createAccountArtifactStore', () => {
     expect(await store.writeNotice(input)).toMatchObject({ artifactId, changed: false });
     expect(mockPost).not.toHaveBeenCalled();
     expect(await store.writeNotice({ ...input, body: 'Connection refused' })).toMatchObject({ artifactId, changed: true });
-    expect(decodePlainArtifactStoredContent(stored.header)).toMatchObject({ readAt: 123 });
+    expect(decodePlainArtifactStoredContent(stored.header)).toMatchObject({ readAt: 123, remindAt: 5_000 });
     const rowAge = () => projectAccountNoticeInboxItemV1({ artifactId, serverId: 'home', createdAt: stored.createdAt, pageRoute: '/inbox',
       header: AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(stored.header)) })?.createdAt;
     expect(rowAge(), 'more evidence for the same outage keeps its age').toBe(1);
@@ -1054,6 +1054,8 @@ describe('createAccountArtifactStore', () => {
     const recovered = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(stored.header));
     expect(recovered).toMatchObject({ healthPhase: 'recovered', type: 'update', resolved: false, status: 'open' });
     expect(recovered).not.toHaveProperty('readAt');
+    // Snoozing one failure must not silence its recovery or the next failure.
+    expect(recovered).not.toHaveProperty('remindAt');
     expect(decodePlainArtifactStoredContent(stored.body)).toMatchObject({ body: expect.stringContaining('"healthPhase":"recovered"') });
     const writes = mockPost.mock.calls.length;
     expect(await store.writeNotice({ ...input, healthPhase: 'recovered', body: 'Healthy' })).toMatchObject({ changed: false });

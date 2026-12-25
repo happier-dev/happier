@@ -226,7 +226,7 @@ export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictO
 export type AccountNoticeArtifactHeaderV1 = z.infer<typeof AccountNoticeArtifactHeaderV1Schema>;
 
 export function canSetAccountNoticeReminderV1(header: AccountNoticeArtifactHeaderV1): boolean {
-  return header.source.kind === 'plugin' && header.status === 'open' && !header.resolved;
+  return header.status === 'open' && !header.resolved;
 }
 
 /** Reminder state belongs to the recipient's private notice, outside source-authored content. */

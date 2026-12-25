@@ -1637,7 +1637,9 @@ retain their existing authority checks.
 
 The recipient-private `account_notice.v1` header accepts optional `remindAt`.
 Source-authored notice content stays unchanged; source refreshes retain the
-recipient's reminder until the notice resolves. `inbox.notice.reminder.set`
+recipient's reminder until the notice resolves or a health notice changes phase.
+Every open notice takes a reminder, a plugin's or Happier's own.
+`inbox.notice.reminder.set`
 sets or clears this field through the existing Account Artifact mutation.
 Inbox projections expose a scheduled reminder in Updates and restore its
 normal attention view when due. Session and notice reminders share the same

@@ -10,7 +10,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAutomationRunFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createInboxAttentionFixture, createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createAccountNoticeArtifactFixture, createServiceHealthNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -325,9 +325,10 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(screen.findByTestId('inbox.automation_more')).toBeTruthy();
         expect(screen.findByTestId('inbox.section.automations')).toBeNull();
     });
-    it('offers the shared reminder presets on a notice row and saves the selected instant', async () => {
+    it.each([['a plugin', createAccountNoticeArtifactFixture, 'decision'], ["Happier's own", (overrides: Parameters<typeof createAccountNoticeArtifactFixture>[0]) => createServiceHealthNoticeArtifactFixture('server-a', overrides), 'blocked']] as const)(
+        'offers the shared reminder presets on %s notice row and saves the selected instant', async (_source, createNotice, type) => {
         const { InboxContent } = await import('./InboxContent');
-        const artifact = createAccountNoticeArtifactFixture({ header: { type: 'decision' } });
+        const artifact = createNotice({ header: { type } });
         const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
         const items = buildInboxItems({ workGroups: [], sessionPresentation: createModel().sessionPresentation,
             workflowServerId: 'server-a', accountServerId: 'server-a', notices: [entry] });
@@ -339,7 +340,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
             const notice = items.find(item => item.focus.id === artifact.id)!;
             await chooseDropdownMenuItem(screen, `inbox.item.${notice.key}.dismiss`, 'attention-reminder:3600000');
             expect(setAccountNoticeReminder).toHaveBeenCalledWith(entry, NOW + 3_600_000);
-            const scheduledArtifact = createAccountNoticeArtifactFixture({ header: { type: 'decision', remindAt: NOW + 3_600_000 } });
+            const scheduledArtifact = createNotice({ header: { type, remindAt: NOW + 3_600_000 } });
             const scheduled = { artifact: scheduledArtifact, header: AccountNoticeArtifactHeaderV1Schema.parse(scheduledArtifact.header) };
             const scheduledItems = buildInboxItems({ workGroups: [], sessionPresentation: createModel().sessionPresentation,
                 workflowServerId: 'server-a', accountServerId: 'server-a', notices: [scheduled] });
