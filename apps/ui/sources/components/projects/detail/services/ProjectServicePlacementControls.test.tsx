@@ -1857,6 +1857,31 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     expect(observers).toBe(discoveryObservers);
   });
 
+  it.each([
+    { startedAtMs: 2, showsFailure: true },
+    { startedAtMs: 4, showsFailure: false },
+  ])('shows a retained Start failure only until a replacement service starts ($startedAtMs)', async ({ startedAtMs, showsFailure }) => {
+    const h = await setup({ running: true, sharedObservation: true, withRow: true, startedAtMs });
+    const operation = ActionOperationSnapshotV1Schema.parse({
+      version: 1, operationId: 'failed-background-start', revision: 1, actionId: 'localServices.launcher.start',
+      state: 'failed', scope: { accountId: 'artifact-account', machineId: 'devbox' }, title: 'Start server',
+      createdAt: 1, startedAt: 1, settledAt: 3, cancellation: 'unsupported',
+      domainRef: { kind: 'projectService', purpose: 'start', sourceWorkspace: { serverId: h.serverId, refId: 'checkout' },
+        workspace: { serverId: h.serverId, machineId: 'devbox', workspaceId: 'checkout', rootPath: '/src/happier' },
+        declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'server' } } },
+      error: { errorCode: 'plugin_managed_service_establishment_failed', error: 'Service establishment failed',
+        details: { establishmentFailure: { cause: 'program_left_in_background', exitCode: 0 } } },
+    });
+    try {
+      await act(async () => {
+        publishActionOperationObservation({ serverId: h.serverId, machineId: 'devbox', observation: 'available', snapshots: [operation] });
+        h.attach(operation);
+      });
+      expect(h.screen.findByTestId('service-row-status-running')).toBeTruthy();
+      expect(Boolean(h.screen.findByTestId('service-row-failure'))).toBe(showsFailure);
+    } finally { await h.screen.unmount(); }
+  });
+
   it.each(['projects.service.relocate', 'localServices.launcher.start'] as const)(
     'reconciles a retained %s receipt to canonical placement when worker history drops the operation', async actionId => {
       const h = await setup({ running: false, sharedObservation: true, withRow: true });

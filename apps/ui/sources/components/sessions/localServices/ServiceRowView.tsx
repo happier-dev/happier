@@ -521,7 +521,7 @@ export function ServiceRowView(props: Readonly<{
     const relocation = useProjectServicePlacementObservation(declaration?.selection.kind === 'manifest' ? declaration.selection.name : '',
         undefined, { declarationWorkspaceRefId: declaration?.workspaceRefId, absent: row.status === 'stopped',
             bindingPending: row.reasonCode === 'project_service_binding_pending',
-            machineId: row.target.machineId,
+            machineId: row.target.machineId, startedAtMs: row.target.startedAtMs,
             managedServiceId: row.target.sourceClass?.kind === 'managed_service' ? row.target.sourceClass.managedServiceId : undefined });
     const recoverable = relocation.stoppedBeforeStart;
     const operationActive = relocation.active || relocation.awaitingBinding;
@@ -637,7 +637,7 @@ export function ServiceRowView(props: Readonly<{
 
     // A Start accepted and then failed is retained as an operation: its typed cause reads in the same
     // notice as a refused Start, and Retry starts it again from a cleared receipt.
-    const retainedStart = relocation.failedBeforeStop ? relocation.operation?.snapshot ?? null : null;
+    const retainedStart = relocation.retainedStartFailure;
     const retainedFailure = React.useMemo((): LocalServiceActionFailure | null => {
         const presented = retainedStart ? describeRetainedLocalServiceStartFailure(retainedStart) : null;
         return presented ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),

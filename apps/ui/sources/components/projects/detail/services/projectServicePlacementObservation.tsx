@@ -366,7 +366,7 @@ export function ProjectServicePlacementObservationProvider(props: Readonly<{
 }
 
 export function useProjectServicePlacementObservation(serviceName: string, managedScopeKey?: string,
-  native?: Readonly<{ declarationWorkspaceRefId?: string; absent: boolean; bindingPending?: boolean; machineId?: string; managedServiceId?: string }>) {
+  native?: Readonly<{ declarationWorkspaceRefId?: string; absent: boolean; bindingPending?: boolean; machineId?: string; managedServiceId?: string; startedAtMs?: number }>) {
   const context = React.useContext(Context);
   const attach = React.useCallback((attachment: ProjectServicePlacementOperationAttachment) => context?.attach(serviceName, attachment),
     [context?.attach, serviceName]);
@@ -416,6 +416,10 @@ export function useProjectServicePlacementObservation(serviceName: string, manag
     && snapshot?.error?.errorCode !== 'outcome_uncertain';
   const failedBeforeStop = operation?.observation === 'available'
     && (snapshot?.state === 'failed' || snapshot?.state === 'cancelled') && (starting || phase === null);
+  // A later occurrence on this machine owns its result, even if its Start receipt has not reached the App.
+  const replacedStart = native?.managedServiceId !== undefined && native.machineId === snapshot?.scope.machineId
+    && native.startedAtMs !== undefined && snapshot?.settledAt !== undefined && native.startedAtMs > snapshot.settledAt;
+  const retainedStartFailure = starting && snapshot?.state === 'failed' && failedBeforeStop && !replacedStart ? snapshot : null;
   // Attachments retain inspection/recovery history. Only unresolved operations
   // overrides native row facts; a succeeded operation's last phase is historical.
   const active = entry !== undefined && snapshot?.state !== 'succeeded' && !stoppedBeforeStart && !failedBeforeStop;
@@ -449,7 +453,7 @@ export function useProjectServicePlacementObservation(serviceName: string, manag
     if (managedScopeKey) context?.selectManaged(serviceName, managedScopeKey, draft, purpose);
   }, [context?.selectManaged, managedScopeKey, serviceName]);
   return { hasOwner: context !== null, attachment: starting || snapshot?.state === 'succeeded' ? null : entry?.attachment ?? null,
-    operation: operation ?? null, active: active || startPending, awaitingBinding, relocating, progressText, stoppedBeforeStart, failedBeforeStop, stop: entry?.observation?.stop ?? null, attach, clear,
+    operation: operation ?? null, active: active || startPending, awaitingBinding, relocating, progressText, stoppedBeforeStart, failedBeforeStop, retainedStartFailure, stop: entry?.observation?.stop ?? null, attach, clear,
     executeMove, requestPending: context?.pendingRequests.has(serviceName) ?? false,
     managed, selectManaged, runtimeActionExecute: context?.runtimeActionExecute };
 }

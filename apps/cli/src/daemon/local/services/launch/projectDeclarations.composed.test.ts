@@ -544,6 +544,92 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         } finally { if (pid !== null) try { process.kill(pid, 'SIGKILL'); } catch { /* already ended */ } }
     });
 
+    it.skipIf(process.platform === 'win32').each(['project', 'session'] as const)(
+        'restarts a failed background command from %s with the corrected foreground declaration', async scope => {
+            const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+            const port = 45_552;
+            const server = join(h.root, 'server.cjs');
+            const ready = join(h.root, 'listening');
+            await writeFile(server, `require('node:http').createServer((request, response) => {
+    response.end('foreground');
+    if (request.url === '/crash') {
+        console.error('foreground service crashed');
+        setImmediate(() => process.exit(17));
+    }
+}).listen(${port}, '127.0.0.1', () => require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ready'));`);
+            const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(server)}`;
+            const declare = (sourceCommand: string) => writeFile(join(h.root, '.happier/project.json'), JSON.stringify({
+                ...h.manifest, services: { worker: { port, source: { kind: 'command', command: sourceCommand } } },
+            }));
+            await declare(`${command} > dev.log 2>&1 & while [ ! -s "${ready}" ]; do sleep 0.05; done`);
+            const firstReview = await h.selectStart();
+            expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: firstReview.reviewedEffectDigest }, h.ingress, h.context))
+                .toMatchObject({ status: 'failed', establishmentFailure: { cause: 'program_left_in_background' } });
+            const failed = h.owner.listProjectServices()[0]!;
+            const sessionFeed = createLocalServiceLauncherFeed({ machineId: h.workspace.machineId, projectManagedServices: h.owner,
+                inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry(),
+                resolveSessionWorkspacePaths: sessionId => sessionId === 'service-session' ? [h.root] : [] });
+            const readProjectAndSession = async () => {
+                const snapshots = await Promise.all([
+                    h.routes.getSnapshot({ workspaceRoot: h.root }),
+                    sessionFeed.getSnapshot({ requesterManagedServices: { serverId: 'home', accountId: 'owner',
+                        ownSession: { sessionId: 'service-session', account: { account: { credentials: h.runtime.credentials },
+                            serverHttpBaseUrl: h.runtime.serverHttpBaseUrl } } } }),
+                ]);
+                return snapshots.map(snapshot => snapshot.targets.find(target => target.id === h.request.targetId));
+            };
+            for (const current of await readProjectAndSession()) {
+                expect(current).toMatchObject({ serviceState: 'failed', sourceClass: { managedServiceId: failed.instanceId },
+                    diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'program_left_in_background' })]) });
+            }
+            await declare(`exec ${command}`);
+
+            const actionRoutes = createLocalServiceActionRoutes({ machineId: 'machine', projectManagedServices: h.owner,
+                inventoryRegistry: createLocalServiceInventoryRegistry(), restartManagedService: h.starter.restartManagedService,
+                prepareRestartManagedService: h.starter.prepareRestartManagedService,
+                verifyConfirmationNonce: request => request.confirmationNonce === createLocalServiceActionConfirmationNonceV1(request) });
+            const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+                features: FeaturesResponseSchema.parse({ features: { localServices: { enabled: true, inventory: { enabled: true },
+                    managed: { enabled: true }, actions: { enabled: true }, launcher: { enabled: true } },
+                        browser: { enabled: true, viewTargets: { enabled: true } } }, capabilities: {} }) }) });
+            await featureGate.refresh();
+            const actionsSettings = normalizeActionsSettingsV1(null);
+            const executor = createActionExecutor({
+                ...createCliActionDeps({ token: h.runtime.credentials.token, credentials: h.runtime.credentials,
+                    serverId: 'home', serverHttpBaseUrl: 'https://home.example', sessionId: 'cli-global', mode: 'plain', ctx: null }),
+                prepareHostReviewedChildren: createLocalServicesDaemonRestartPreparation({ featureGate, ingress: h.ingress,
+                    routes: { launcherRoutes: h.routes, actionRoutes } }),
+                prepareLocalServiceStartApproval: ({ input, context, executeCanonicalAction }) =>
+                    h.routes.prepareStartApproval!(input, h.ingress, context, executeCanonicalAction),
+                runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ featureGate, ingress: h.ingress,
+                    routes: { launcherRoutes: h.routes, actionRoutes } }),
+                readActionsSettings: () => actionsSettings });
+            const restart = { requestId: 'restart-corrected-service', action: 'restart_managed' as const, force: false,
+                target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: failed.instanceId,
+                    workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
+            expect(await executor.execute('localServices.actions.restartManaged',
+                { ...restart, confirmationNonce: createLocalServiceActionConfirmationNonceV1(restart) },
+                { ...h.context, surface: 'ui', authority: 'present_user', serverIdentityId: h.serverIdentityId,
+                    runtimeAccountId: 'owner', actionRequestId: restart.requestId, actionsSettings,
+                    ...(scope === 'session' ? { defaultSessionId: 'service-session' } : {}) }))
+                .toMatchObject({ ok: true, result: { status: 'succeeded' } });
+
+            for (const current of await readProjectAndSession()) {
+                expect(current).toMatchObject({ serviceState: 'healthy', sourceClass: { kind: 'managed_service' } });
+                expect(current?.sourceClass).not.toMatchObject({ managedServiceId: failed.instanceId });
+                expect(current?.diagnostics).toBeUndefined();
+            }
+            expect(await fetch(`http://127.0.0.1:${port}/`).then(response => response.text())).toBe('foreground');
+            await fetch(`http://127.0.0.1:${port}/crash`).then(response => response.text());
+            const crash = expect.arrayContaining([
+                expect.objectContaining({ code: 'plugin_managed_server_process_exited', message: expect.stringContaining('foreground service crashed') }),
+            ]);
+            await expect.poll(async () => (await readProjectAndSession()).map(target => target?.diagnostics)).toEqual([crash, crash]);
+            for (const current of await readProjectAndSession()) {
+                expect(current?.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'program_left_in_background' })]));
+            }
+        });
+
     it('starts with required Project Saved Secret bindings', async () => {
         const h = await fixture();
         const marker = join(h.targetRoot, 'secret-matched');
