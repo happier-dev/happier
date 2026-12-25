@@ -2971,8 +2971,6 @@ test('source reload and required startup reuse agree on a shared Postgres provid
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-shared-postgres-', registerCleanup: false });
   t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
-  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root)
-    : { prepareReload: prepareSourceRuntimeReload, env: process.env };
   const sourceAfter = new Date().toISOString();
   const repoDir = fixture.path('repo');
   const serverDir = join(repoDir, 'apps/server');
@@ -3018,7 +3016,7 @@ test('source reload and required startup reuse agree on a shared Postgres provid
 
   // Exercise real preparation, the replacement's own health check and activation.
   const stackBaseDir = fixture.path('stacks/consumer');
-  const { env } = sourceProducerFixtureOptions({ stackBaseDir, env: { ...native.env,
+  const { env } = sourceProducerFixtureOptions({ stackBaseDir, env: { ...process.env,
     HAPPIER_STACK_REPO_DIR: repoDir,
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
     HAPPIER_STACK_DAEMON: '0',
@@ -3026,7 +3024,7 @@ test('source reload and required startup reuse agree on a shared Postgres provid
     HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'producer',
     HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: sourceEnvPath,
   } });
-  await native.prepareReload({ stackName: 'consumer', stackBaseDir, repoDir,
+  await prepareSourceRuntimeReload({ stackName: 'consumer', stackBaseDir, repoDir,
     args: ['--no-daemon', '--no-ui', `--source-after=${sourceAfter}`], env, onHost: true });
 
   const selection = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-server.json'), 'utf8'));

@@ -18,7 +18,8 @@ const requireServer = createRequire(join(canonicalServer, 'package.json'));
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('shared DB launch admission on ephemeral PostgreSQL', () => {
   it('executes the source reload and required startup provider-agreement journey against the real ledger', async () => {
     assert.ok(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID, 'requires the ephemeral Docker contract runner');
-    const result = await runNodeCapture(['--test', '--test-reporter=tap',
+    // Ends before this case's own limit, so that a journey that hangs shows its last output.
+    const result = await runNodeCapture(['--test', '--test-reporter=tap', '--test-timeout=220000',
       '--test-name-pattern=^source reload and required startup reuse agree on a shared Postgres provider$',
       'apps/stack/scripts/build/build_source_runtime.test.mjs'], { cwd: repoDir, env: process.env });
     if (result.code !== 0) {
