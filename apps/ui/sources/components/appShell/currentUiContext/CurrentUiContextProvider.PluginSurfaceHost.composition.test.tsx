@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
-import { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { readFile } from 'node:fs/promises';
 
@@ -10,11 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
-import {
-    DaemonPluginActionSchemasReadResponseSchema,
-    DaemonPluginStructuredMessageActionExecuteResponseSchema,
-} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DaemonPluginActionSchemasReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
     PluginProjectionV2Schema,
     DaemonPluginUiComposerSurfaceCatalogEntryV1Schema,
@@ -45,6 +44,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -114,7 +114,11 @@ import { executeCurrentUiContextAction, registerCurrentUiContextActionPort } fro
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const daemonRpcBoundary = vi.hoisted(() => vi.fn<(method: string, payload: unknown) => Promise<unknown>>());
-const artifactTransfers = createPluginArtifactTransferBoundary(request => daemonRpcBoundary(request.method, request.payload));
+const releaseArtifactHome = { homeId: 'srv_current_ui_context_client_action', accountId: 'mounted-release-current-context-account' };
+const artifactTransfers = createPluginArtifactTransferBoundary(
+    request => daemonRpcBoundary(request.method, request.payload),
+    releaseArtifactHome,
+);
 // Static surface imports reach Sync, so install the external Socket boundary before that graph loads.
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -336,7 +340,7 @@ if (destinationBinding === null) {
 }
 
 const CLIENT_ACTION_ORIGIN = Object.freeze({
-    serverIdentityId: 'srv_current_ui_context_client_action',
+    serverIdentityId: releaseArtifactHome.homeId,
     materializationRef: Object.freeze({
         pluginId: destinationBinding.destination.pluginId,
         machineId: 'machine-current-ui-context-client-action',
@@ -623,7 +627,7 @@ function renderComposedSurface(input: Readonly<{
 async function establishActiveServer(
     serverId: string,
     accountId: string,
-    nativeBundles = false,
+    accountActionBoundary?: ExternalActionAccountHttpBoundary,
     additionalRequestOrigins?: readonly string[],
 ): Promise<void> {
     const profile = getServerProfileById(serverId);
@@ -631,13 +635,22 @@ async function establishActiveServer(
     connection = await restoreServerAccountForTest({
         serverUrl: profile.serverUrl,
         accountId,
+        ...(accountActionBoundary ? { serverIdentityId: releaseArtifactHome.homeId,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) } } : {}),
         ...(additionalRequestOrigins ? { additionalRequestOrigins } : {}),
         request: async (url, init) => {
-            const path = new URL(String(url)).pathname;
+            const endpoint = new URL(String(url));
+            if (accountActionBoundary && endpoint.pathname === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(init?.body, id => id === accountActionBoundary.machine.id
+                    ? accountActionBoundary.projectMachineRow(init) : null);
+            }
+            const response = await accountActionBoundary?.handle(endpoint, init);
+            if (response) return response;
+            const path = endpoint.pathname;
             if (path === '/health') return Response.json({ status: 'ok' });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse(nativeBundles ? {
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse(accountActionBoundary ? {
                 features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } }, plugins: { enabled: true, webhooks: { enabled: false }, ui: { enabled: true,
                     hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
             } : {}));
@@ -655,8 +668,10 @@ async function establishActiveServer(
     storage.getState().applyMachines([createHydratedPlainMachineFixture({
         id: CLIENT_ACTION_ORIGIN.materializationRef.machineId,
         accountId,
-        machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState },
-    })], true, { sourceServerId: serverId });
+        machine: { ...accountActionBoundary?.machineProjection, activeAt: Date.now(),
+            ...(accountActionBoundary ? { access: accountActionBoundary.machine.access } : {}),
+            daemonState: pluginArtifactTransferDaemonState },
+    })], true, { sourceServerId: accountActionBoundary ? releaseArtifactHome.homeId : serverId });
 }
 
 async function loadPackedExternalVoiceFixtureRenderSurface(): Promise<(
@@ -779,10 +794,37 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
         routeIdentity.pluginId = GITHUB_PLUGIN_ID;
         routeIdentity.localId = 'releases';
         const profile = await upsertServerProfile({ serverUrl: 'https://mounted-release-current-context.test', name: 'Mounted release command' });
-        await establishActiveServer(profile.id, 'mounted-release-current-context-account', true);
-        storage.getState().activateProfileScope({ serverId: profile.id, accountId: 'mounted-release-current-context-account' });
-        const declaration = GITHUB_RELEASE_ACTIONS_V1[GITHUB_RELEASE_MOUNTED_ACTION_ID_V1];
         const occurrenceId = createPluginRuntimeOccurrenceId(GITHUB_PLUGIN_ID);
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
+        const readInvocations: string[] = [];
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const accountActionBoundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: profile.serverUrl, serverIdentityId: releaseArtifactHome.homeId, accountId: releaseArtifactHome.accountId,
+            machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId, installationId: 'release-fixture-installation',
+            actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+            machine: { daemonState: pluginArtifactTransferDaemonState },
+            execute(input, { invocation }) {
+                const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(input);
+                expect(invocation?.surface).toBe('ui');
+                expect(request.expectedContributorOccurrenceId).toBe(occurrenceId);
+                expect(request.action.pluginId).toBe(GITHUB_PLUGIN_ID);
+                readInvocations.push(request.action.localId);
+                if (request.action.localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) {
+                    expect(ForgeReleaseActionInputSchemasV1.listReleases.parse(request.input)).toEqual({ repository });
+                    return ForgeReleaseActionResultSchemasV1.listReleases.parse({ kind: 'value', value: {
+                        rows: [], omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
+                    } });
+                }
+                if (request.action.localId === GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease) {
+                    expect(ForgeReleaseActionInputSchemasV1.readLatestRelease.parse(request.input)).toEqual({ repository });
+                    return ForgeReleaseActionResultSchemasV1.readLatestRelease.parse({ kind: 'value', value: null });
+                }
+                throw new Error(`Unexpected release provider Action: ${request.action.localId}`);
+            },
+        });
+        await establishActiveServer(profile.id, releaseArtifactHome.accountId, accountActionBoundary);
+        const serverId = releaseArtifactHome.homeId;
+        const declaration = GITHUB_RELEASE_ACTIONS_V1[GITHUB_RELEASE_MOUNTED_ACTION_ID_V1];
         // Projection carries declarations; the real daemon schema-read boundary below supplies schemas.
         const { inputSchema: _inputSchema, resultSchema: _resultSchema, ...projectedDeclaration } = declaration;
         const fixture = await createMountedClientActionFixture(async () => { throw new Error('Unused synthetic handler'); }, {
@@ -798,7 +840,6 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
             throw new Error('Expected the real producer Releases destination placement');
         replacePluginAccountAvailabilityProjection({ scope: captureActiveServerAccountScopeLifetime()!.scope,
             snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } });
-        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
         // Module loading is the physical boundary. The real authored renderer owns
         // the page, editor, mounted binder, context publication and visible Preview.
         const backend: PluginReactNativeLoaderBackend = { backendId: 'commonJs', available: true,
@@ -809,7 +850,7 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
         if (!target) throw new Error('Expected the canonical release client executable target');
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the actual admitted Account activation lifetime');
-        expect(accountLifetime.scope).toEqual({ serverId: profile.id, accountId: 'mounted-release-current-context-account' });
+        expect(accountLifetime.scope).toEqual({ serverId, accountId: releaseArtifactHome.accountId });
         const [activation] = await fixture.composition.reconcile([{ ...fixture.activation, backend, accountLifetime,
             contributes: target.contributes, target: target.target, executionOrigin: target.executionOrigin,
             authority: target.authority, identity: target.cacheIdentity, moduleReference: target.moduleReference }]);
@@ -817,13 +858,6 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
         const originalRpc = daemonRpcBoundary.getMockImplementation()!;
         const actionDeclarations = new Map<string, typeof GITHUB_RELEASE_ACTIONS_V1[keyof typeof GITHUB_RELEASE_ACTIONS_V1]>(Object.entries(GITHUB_RELEASE_ACTIONS_V1)
             .map(([localId, action]) => [`${GITHUB_PLUGIN_ID}/${localId}`, action] as const));
-        const releasePageResponse = DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true,
-            result: ForgeReleaseActionResultSchemasV1.listReleases.parse({ kind: 'value', value: {
-                rows: [], omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
-            } }) });
-        const latestReleaseResponse = DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true,
-            result: ForgeReleaseActionResultSchemasV1.readLatestRelease.parse({ kind: 'value', value: null }) });
-        const readInvocations: string[] = [];
         daemonRpcBoundary.mockImplementation(async (method, payload) => {
             if (method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) return DaemonPluginUiArtifactBytesReadResponseSchema.parse({ ok: true, artifactFamily: 'reactNative',
                 cacheIdentity: { artifactDigest: fixture.artifact.digest }, artifact: { artifactKind: 'reactNativeBundle',
@@ -840,29 +874,14 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
                 return DaemonPluginActionSchemasReadResponseSchema.parse({ ok: true,
                     inputSchema: action.inputSchema, outputSchema: action.resultSchema });
             }
-            if (method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(payload);
-                expect(request.expectedContributorOccurrenceId).toBe(occurrenceId);
-                expect(request.executionSurface).toBe('ui');
-                readInvocations.push(request.qualifiedActionId);
-                if (request.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${GITHUB_RELEASE_ACTION_IDS_V1.listReleases}`) {
-                    expect(ForgeReleaseActionInputSchemasV1.listReleases.parse(request.input)).toEqual({ repository });
-                    return releasePageResponse;
-                }
-                if (request.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease}`) {
-                    expect(ForgeReleaseActionInputSchemasV1.readLatestRelease.parse(request.input)).toEqual({ repository });
-                    return latestReleaseResponse;
-                }
-                throw new Error(`Unexpected release provider Action: ${request.qualifiedActionId}`);
-            }
             return originalRpc(method, payload);
         });
         let reader: CurrentUiContextReader | null = null;
-        const projectContext = createPluginProjectContextFixture({ serverId: profile.id,
+        const projectContext = createPluginProjectContextFixture({ serverId,
             machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId, repositoryIdentity: repository });
         expect(projectContext.target?.repository).toEqual(repository);
         expect(evaluatePluginUiPolicy(releasePlacement, projectContext.policyContext)).toMatchObject({ visible: true, enabled: true });
-        const screen = await renderScreen(renderComposedSurface({ serverId: profile.id, subPath: 'compose',
+        const screen = await renderScreen(renderComposedSurface({ serverId, subPath: 'compose',
             pluginUiProjection: releaseProjection, native: { placement: releasePlacement, backend,
                 projectContext }, onReader: value => { reader = value; } }));
         const currentReader = requireReader(reader);
@@ -904,8 +923,8 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
                 && node.children.includes('Start the notes')).length).toBeGreaterThan(0));
             const readsBeforePreview = [...readInvocations];
             expect(readsBeforePreview).toEqual(expect.arrayContaining([
-                `${GITHUB_PLUGIN_ID}/${GITHUB_RELEASE_ACTION_IDS_V1.listReleases}`,
-                `${GITHUB_PLUGIN_ID}/${GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease}`,
+                GITHUB_RELEASE_ACTION_IDS_V1.listReleases,
+                GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease,
             ]));
             await act(async () => {
                 expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: command.id },
@@ -1548,7 +1567,7 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
             serverUrl: 'https://acme.current-ui-active-a.test',
             name: 'Active Home A',
         });
-        await establishActiveServer(profileA.id, 'account-active-a', false, [profileB.serverUrl]);
+        await establishActiveServer(profileA.id, 'account-active-a', undefined, [profileB.serverUrl]);
         const homeAScope = Object.freeze({ serverId: profileA.id, accountId: 'account-active-a' });
         storage.getState().activateProfileScope(homeAScope);
         storage.getState().applyMachines([createHydratedPlainMachineFixture({
