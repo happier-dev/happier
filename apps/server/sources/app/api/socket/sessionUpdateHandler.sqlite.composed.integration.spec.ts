@@ -1769,6 +1769,42 @@ describe("session update handler on SQLite", () => {
         })).resolves.toBe(sockets.length);
     });
 
+    it("stores the heartbeat of a living Session while another Session's is held up", async () => {
+        let clockMs = Date.parse("2026-07-22T08:00:00.000Z");
+        const presence = createSessionPublisherPresence({ now: () => new Date(clockMs) });
+        const slow = await createReleasedAliveSession(() => clockMs, presence);
+        const living = await createReleasedAliveSession(() => clockMs, presence);
+        const now = vi.spyOn(Date, "now").mockImplementation(() => clockMs);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => { entered = resolve; });
+        try {
+            await slow.heartbeat();
+            await living.heartbeat();
+            const holder = presence.runAsCurrentPublisher({ socket: slow.socket, operation: async () => {
+                entered();
+                await held;
+            } });
+            await started;
+            clockMs += 60_000;
+            const slowAlive = slow.heartbeat();
+            const livingAlive = living.heartbeat();
+            // With hundreds of Sessions one common line took longer than the timeout, and working Sessions went inactive.
+            await vi.waitFor(async () => {
+                await expect(db.session.findUniqueOrThrow({ where: { id: living.sessionId }, select: { lastActiveAt: true } }))
+                    .resolves.toEqual({ lastActiveAt: new Date(clockMs) });
+            });
+            release();
+            await Promise.all([holder, slowAlive, livingAlive]);
+            await expect(db.session.findUniqueOrThrow({ where: { id: slow.sessionId }, select: { lastActiveAt: true } }))
+                .resolves.toEqual({ lastActiveAt: new Date(clockMs) });
+        } finally {
+            release();
+            now.mockRestore();
+        }
+    });
+
     it("orders exact close behind an already accepted released alive backlog", async () => {
         const owner = await db.account.create({
             // A Session-owning Account is current: terminal turn settlement

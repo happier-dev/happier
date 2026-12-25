@@ -181,7 +181,7 @@ describe("sessionUpdateHandler", () => {
     let registerSessionUpdateHandler: (userId: string, socket: any, connection: any, publisher?: any) => void;
 
     const trustedPublisher = {
-        presence: { publishSnapshot, touchPublisher, registerPublisher, closePublisher, runAsCurrentPublisher },
+        presence: { publishSnapshot, extendPublisher: () => null, touchPublisher, registerPublisher, closePublisher, runAsCurrentPublisher },
         binding: { accountId: "user-1", machineId: "machine-1", sessionId: "s-1" },
     };
 

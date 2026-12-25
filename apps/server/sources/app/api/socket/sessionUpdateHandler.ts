@@ -282,6 +282,7 @@ function resolveReleasedAliveFailureHoldMs(failureStreak: number, maxBackoffMs: 
     );
 }
 
+/** One transition of a publisher at a time on this Server: each takes a transaction, and SQLite has one connection for them. */
 async function serializeReleasedAlivePersistence<T>(
     presence: TrustedSessionPublisher["presence"],
     operation: () => Promise<T>,
@@ -1695,7 +1696,11 @@ export function sessionUpdateHandler(
         legacyAliveInFlight = true;
         let legacyAlivePersisted = false;
         try {
-            const presenceResult = await serializeReleasedAlivePersistence(
+            clearPendingLegacyAlive();
+            const extension = publisher.presence.extendPublisher({ socket, observedAt: new Date(observation.observedAtMs) });
+            const extended = extension && await extension;
+            // Only a transition takes the common line: with hundreds of Sessions a round of it outlasts the timeout.
+            const presenceResult = extended ?? await serializeReleasedAlivePersistence(
                 publisher.presence,
                 async () => {
                     if (legacyAliveStopped) return { status: "superseded" } as const;

@@ -1129,6 +1129,49 @@ export function createSessionPublisherPresence(options: Readonly<{
         snapshot: SessionRuntimeActivitySnapshot,
     ): Promise<RegisterSessionPublisherResult> => registerWithContentionRetry(binding, snapshot);
 
+    /**
+     * Extends the liveness of a registered publisher that is still active, with one guarded write. Null when
+     * that no longer holds: the caller then takes the transaction of `touchPublisher`. Call only inside `serialize`.
+     */
+    const extendActivePublisher = async (socket: object, observedAt?: Date): Promise<Extract<TouchSessionPublisherResult, { status: "touched" }> | null> => {
+        const registration = registrations.get(socket);
+        if (closeResults.has(socket) || !registration || typeof db.$executeRaw !== "function"
+            || observedAt && observedAt.getTime() <= registration.committedFence.getTime()) return null;
+        const committedFence = new Date(Math.max((observedAt ?? now()).getTime(), registration.committedFence.getTime() + 1));
+        const updated = await touchActiveSessionPublisherFence({
+            sessionId: registration.binding.sessionId,
+            expectedFence: registration.committedFence,
+            publisherGeneration: registration.publisherGeneration,
+            committedFence,
+        });
+        if (updated !== 1) return null;
+        schedulePresenceDeadline({
+            kind: "session",
+            accountId: registration.binding.accountId,
+            id: registration.binding.sessionId,
+            activeAt: committedFence.getTime(),
+        });
+        rememberRegistration(socket, {
+            binding: registration.binding,
+            committedFence,
+            publisherGeneration: registration.publisherGeneration,
+        });
+        return sessionRecipientPublicationResult({
+            status: "touched",
+            committedFence,
+            activeAt: committedFence,
+            recipientCursors: [],
+            badgeAttentionChanged: false,
+        });
+    };
+
+    /**
+     * The ordinary heartbeat. It needs no transaction, so it never waits for another Session's. A socket that
+     * hasn't registered is answered at once, so that its registration keeps its place before a later close.
+     */
+    const extendPublisher = (params: Readonly<{ socket: object; observedAt: Date }>) => registrations.has(params.socket)
+        ? serialize(params.socket, async () => await extendActivePublisher(params.socket, params.observedAt)) : null;
+
     const touchPublisher = async (params: Readonly<{ socket: object; observedAt?: Date }>): Promise<TouchSessionPublisherResult> => await serialize(
         params.socket,
         async (): Promise<TouchSessionPublisherResult> => {
@@ -1138,36 +1181,9 @@ export function createSessionPublisherPresence(options: Readonly<{
             if (params.observedAt && params.observedAt.getTime() <= registration.committedFence.getTime()) {
                 return { status: "stale_observation" };
             }
+            const extended = await extendActivePublisher(params.socket, params.observedAt);
+            if (extended) return extended;
             const observationTime = (params.observedAt ?? now()).getTime();
-            if (typeof db.$executeRaw === "function") {
-                const fastCommittedFence = new Date(Math.max(observationTime, registration.committedFence.getTime() + 1));
-                const updated = await touchActiveSessionPublisherFence({
-                    sessionId: registration.binding.sessionId,
-                    expectedFence: registration.committedFence,
-                    publisherGeneration: registration.publisherGeneration,
-                    committedFence: fastCommittedFence,
-                });
-                if (updated === 1) {
-                    schedulePresenceDeadline({
-                        kind: "session",
-                        accountId: registration.binding.accountId,
-                        id: registration.binding.sessionId,
-                        activeAt: fastCommittedFence.getTime(),
-                    });
-                    rememberRegistration(params.socket, {
-                        binding: registration.binding,
-                        committedFence: fastCommittedFence,
-                        publisherGeneration: registration.publisherGeneration,
-                    });
-                    return sessionRecipientPublicationResult({
-                        status: "touched",
-                        committedFence: fastCommittedFence,
-                        activeAt: fastCommittedFence,
-                        recipientCursors: [],
-                        badgeAttentionChanged: false,
-                    });
-                }
-            }
             const result = await inTx(async (tx): Promise<PresenceInTxResult<TouchSessionPublisherResult>> => {
                 // The Session row lock precedes the read: the guarded write below
                 // retains the read content clock, so it must be the committed one.
@@ -1666,6 +1682,7 @@ export function createSessionPublisherPresence(options: Readonly<{
     return {
         registerPublisher,
         registerHomePublisher,
+        extendPublisher,
         touchPublisher,
         closePublisher,
         closeHomePublisher,
