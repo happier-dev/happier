@@ -36,7 +36,6 @@ describe('loadCommittedTranscriptLocalIdBaseline', () => {
 
   it.each([
     { segmentState: 'streaming' },
-    { segmentState: 'interrupted' },
     { segmentLocalId: 'another-row' },
     { sourceMessageId: '   ' },
     { sourceMessageId: 42 },
@@ -48,6 +47,15 @@ describe('loadCommittedTranscriptLocalIdBaseline', () => {
       } } }], hasMore: false, nextBeforeSeq: null }),
     });
     expect(result.localIds).toEqual(new Set(['segment-1']));
+  });
+
+  it("keeps the Agent's own id of a stopped answer, so waking the Session doesn't add it again", async () => {
+    const result = await loadCommittedTranscriptLocalIdBaseline({
+      fetchPage: async () => ({ messages: [{ localId: 'segment-1', meta: { happierStreamSegmentV1: {
+        v: 1, segmentKind: 'assistant', segmentState: 'interrupted', segmentLocalId: 'segment-1', sourceMessageId: 'native-1',
+      } } }], hasMore: false, nextBeforeSeq: null }),
+    });
+    expect(result.localIds).toEqual(new Set(['segment-1', 'native-1']));
   });
 
   it('completes an identity baseline beyond 5,000 rows', async () => {
