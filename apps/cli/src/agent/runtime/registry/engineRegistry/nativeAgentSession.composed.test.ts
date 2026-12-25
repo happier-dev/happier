@@ -15941,7 +15941,7 @@ describe('native Agent session host adapter', () => {
                     delivery: request.delivery,
                 });
                 listener({
-                    sequence: 2,
+                    sequence: ++sequence,
                     sessionId: 'session-1',
                     emittedAtMs: 2,
                     kind: 'turn-start',
@@ -16008,7 +16008,7 @@ describe('native Agent session host adapter', () => {
                     delivery: request.delivery,
                 });
                 listener({
-                    sequence: ++sequence,
+                    sequence: 2,
                     sessionId: 'session-1',
                     emittedAtMs: 2,
                     kind: 'turn-start',
