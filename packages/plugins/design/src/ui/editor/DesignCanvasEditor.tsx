@@ -1847,9 +1847,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(threadPopover) && !sheet;
     const covered = Boolean(sheet || threadOpen || inserting);
-    // While drawing, the marks' own bar stands in for the selection's; afterwards both are there.
-    const quickBar = selectedId && live && !(strokes.length && tool === 'draw');
-    const lastStroke = !covered && tool === 'draw' ? strokes.at(-1) : undefined;
+    // The pencil has the room to itself: a part's actions and a waiting proposal are back when it is put down.
+    const drawing = tool === 'draw';
+    const quickBar = selectedId && live && !drawing;
+    const lastStroke = !covered && drawing ? strokes.at(-1) : undefined;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       || collaboration || props.checkout?.onOpenFile
@@ -1921,7 +1922,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {covered ? null : markupBar}
           {sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
         </Canvas>
-        {proposalChip}
+        {drawing ? null : proposalChip}
         {proposalReview}
         {/* A sheet covers these two; they stay mounted, so closing it gives focus back to the button that opened it. */}
         <div hidden={covered}>

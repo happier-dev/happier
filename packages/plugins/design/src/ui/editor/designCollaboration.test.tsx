@@ -395,6 +395,11 @@ describe('Design collaboration', () => {
             changes: [{ nodeId: cta, label: 'Start a Team', detail: 'Contrast' }],
         };
         const editor = await mount({ work, chrome: 'touch', proposals: [proposal], canEdit: true, onDecideProposal: vi.fn(), initialSelection: null });
+        // The pencil's inks stand where the proposal's note does; it is back when the pencil is put down.
+        await act(async () => editor.button('Draw')!.click());
+        expect(editor.container.querySelector('.dce-penpill')).not.toBeNull();
+        expect(editor.container.querySelector('.dce-propchip')).toBeNull();
+        await act(async () => editor.button('Done')!.click());
         await act(async () => editor.button('proposed a change')!.click());
         const review = editor.container.querySelector<HTMLElement>('[aria-label="Proposal"]')!;
         expect(review.contains(document.activeElement)).toBe(true);

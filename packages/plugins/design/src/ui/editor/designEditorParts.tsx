@@ -1409,4 +1409,11 @@ input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--
 .dce-penpill{top:64px}
 .dce-penpill .lbl,.dce-penpill .lbl+.dce-dv{display:none}
 }
+/* A Board card on a phone: every ink and every word stays inside it. */
+@media (max-width:360px){
+.dce-penpill .sw,.dce-penpill .wd{width:24px;height:24px}
+.dce-penpill .dce-dv{margin:0 3px}
+.dce-tquick button{flex:1 1 auto}
+.dce-tquick button:not(.ask):not(.more) svg{display:none}
+}
 `;
