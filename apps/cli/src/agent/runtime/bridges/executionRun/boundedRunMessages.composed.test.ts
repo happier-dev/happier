@@ -182,6 +182,50 @@ it.each([
     });
 });
 
+it.each([
+    { startedBy: 'alice', ioMode: 'request_response' },
+    { startedBy: 'alice', ioMode: 'streaming' },
+    { startedBy: 'bob', ioMode: 'request_response' },
+] as const)('writes each step of a kept Run once, on its page only, also after it was reopened (started by $startedBy, $ioMode)', { timeout: 90_000 }, async ({ startedBy, ioMode }) => {
+    await withHandedOffTask({ kept: true, ioMode, startedBy, first: { intent: 'agent', instructions: 'Check the notes.', intentInput: {} } }, async task => {
+        const work = async (step: string) => {
+            task.native.emit({ kind: 'tool-call', toolCallId: step, path: `${step}.md` });
+            task.native.emit({ kind: 'tool-result', toolCallId: step, output: `<file>\n00001| ${step} found\n00002| ${'x'.repeat(50_000)}\n</file>` });
+            task.native.complete(`${step} done.`);
+            await vi.waitFor(() => expect(task.stored(`${step} done.`)).toBe(1), { timeout: 10_000 });
+            await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 10_000 });
+            await vi.waitFor(() => expect([task.stored(`${step}.md`), task.stored(`${step} found`)]).toEqual([1, 1]), { timeout: 10_000 });
+            // Every row names the Run, so none of it is part of the Session's own conversation.
+            for (const row of task.sent(step)) expect(row).toContain(`"sidechainId":"${task.sidechainId}"`);
+            // The Session's own writer reads the output and shortens the Agent's raw copy beside it.
+            for (const row of task.sent(`${step} found`)) expect(row).toContain('…(truncated');
+        };
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        await work('first');
+
+        const bridge = task.fixture.bridge!;
+        expect(await bridge.stop(task.runId)).toMatchObject({ ok: true });
+        expect(await bridge.ensure(task.runId, { resume: true })).toMatchObject({ ok: true });
+        await task.send('Go on');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        expect(task.native.opens.at(-1)).toMatchObject({ kind: 'resume' });
+        await task.accepted('Go on');
+        await work('second');
+    });
+});
+
+it('keeps the steps of a one-off "agent" Run out of the transcript', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ first: { intent: 'agent', instructions: 'Check the notes.', intentInput: {} } }, async task => {
+        task.native.emit({ kind: 'tool-call', toolCallId: 'first', path: 'first.md' });
+        task.native.emit({ kind: 'tool-result', toolCallId: 'first', output: { found: 'first found' } });
+        task.native.complete('All checked.');
+        await task.waitForEnd();
+        expect(task.stored('All checked.')).toBeGreaterThan(0);
+        expect(task.sent('first.md')).toEqual([]);
+        expect(task.sent('first found')).toEqual([]);
+    });
+});
+
 it('stores one answer when the computer loses its Home while a kept Run is writing', { timeout: 90_000 }, async () => {
     await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Tell a long story.', intentInput: {} } }, async task => {
         await task.accepted(task.native.inputs[0]!.inputIds[0]!);

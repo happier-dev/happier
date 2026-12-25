@@ -78,7 +78,7 @@ import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/regi
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
-import { createExecutionRunSidechainStreamText, streamsExecutionRunAnswer } from './sidechainStreamText';
+import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import {
   areExecutionRunBackendTargetsEqual,
   resolveExecutionRunRuntimeBackendId,
@@ -790,9 +790,8 @@ async function startAdmittedExecutionRunInWorkspace(
     args = { ...args, params: { ...args.params, readNativeOfferedModel: undefined } };
   }
   const nativeReviewSupport = admittedNativeReviewSupport;
-  const shouldMaterializeInTranscript = args.params.sessionId !== null
-    && profile.transcriptMaterialization === 'full';
-  const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript ? args.sendAcp : async () => {};
+  const pageOutput = resolveExecutionRunPageOutput(profile, args.params);
+  const sendAcp: ExecutionRunTranscriptPublisher = pageOutput.writesSteps ? args.sendAcp : async () => {};
   const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
   const controllerOccurrenceId = randomUUID();
@@ -1129,7 +1128,7 @@ async function startAdmittedExecutionRunInWorkspace(
         sidechainStreamBuffer: '',
         sidechainStreamKey: '',
         streamWriter:
-          args.streamedTranscriptSession && streamsExecutionRunAnswer(profile, args.params)
+          args.streamedTranscriptSession && pageOutput.streamsAnswer
             ? createStreamedTranscriptWriter({
                 provider: args.parentProvider,
                 session: args.streamedTranscriptSession,
@@ -1481,7 +1480,7 @@ async function startAdmittedExecutionRunInWorkspace(
           sidechainId,
           computeSidechainStreamText,
           sendAcp,
-          liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,
+          liveTranscript: pageOutput.writesSteps ? args.streamedTranscriptSession : null,
           parentProvider: args.parentProvider,
           runs: args.runs,
           backendSupportsResume: supportsResume,

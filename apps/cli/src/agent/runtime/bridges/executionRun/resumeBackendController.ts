@@ -16,7 +16,7 @@ import {
   resolveExecutionRunIntentProfileFromCatalog,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
-import { createExecutionRunSidechainStreamText, streamsExecutionRunAnswer } from './sidechainStreamText';
+import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
@@ -265,7 +265,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
             args.run.profileSourceCustody,
           )
         : resolveExecutionRunIntentProfile(args.run.intent);
-      return args.streamedTranscriptSession && streamsExecutionRunAnswer(profile, args.run)
+      return args.streamedTranscriptSession && resolveExecutionRunPageOutput(profile, args.run).streamsAnswer
         ? createStreamedTranscriptWriter({
             provider: args.parentProvider,
             session: args.streamedTranscriptSession,
@@ -349,9 +349,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
           args.run.profileSourceCustody,
         )
       : resolveExecutionRunIntentProfile(args.run.intent);
-    const shouldMaterializeInTranscript = args.run.sessionId !== null
-      && profile.transcriptMaterialization === 'full';
-    const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript
+    const { writesSteps } = resolveExecutionRunPageOutput(profile, args.run);
+    const sendAcp: ExecutionRunTranscriptPublisher = writesSteps
       ? args.sendAcp
       : async () => {};
     const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
@@ -372,7 +371,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       sidechainId: args.run.sidechainId,
       computeSidechainStreamText,
       sendAcp,
-      liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,
+      liveTranscript: writesSteps ? args.streamedTranscriptSession : null,
       parentProvider: args.parentProvider,
       runs: args.runs,
       backendSupportsResume: true,

@@ -23,7 +23,8 @@ export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
     scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void) => void = (_input, accept) => accept(),
 ) {
-    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string }
+    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string; toolCallId?: string }
+        | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
         | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
@@ -65,8 +66,8 @@ export function createNativeSessionBoundary(
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
-                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: 'fixture-tool', toolName: 'Read', input: { path: output.path } }
-                    : output.kind === 'skill-usage'
+                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path } }
+                    : output.kind === 'skill-usage' || output.kind === 'tool-result'
                         ? { ...base(), ...output, turnId }
                         : { ...base(), ...output, turnId, channel: 'assistant' });
             };

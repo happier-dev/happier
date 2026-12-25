@@ -123,6 +123,11 @@ is written once, when it is complete. An `agent` Run with a structured result
 always shows it once it is complete, and Runs that keep no transcript show
 nothing.
 
+The steps of a `long_lived` Run, its tool calls and their results, are written
+to its page the same way, also after it was resumed. A `bounded` `agent` Run
+shows only its answer. A Review, Plan or delegated Run shows its steps in both
+cases.
+
 ### Turn completion and Run completion differ
 
 `sendAndWait` observes the exact accepted input turn. Parent idle, sibling

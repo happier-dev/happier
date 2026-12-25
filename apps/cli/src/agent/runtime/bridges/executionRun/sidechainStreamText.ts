@@ -14,13 +14,18 @@ export function createExecutionRunSidechainStreamText(profile: ExecutionRunInten
 }
 
 /**
- * A kept Run is a conversation a person follows on its page, so its answer grows there however the caller reads it.
- * A one-off Run that only owes its caller a reply writes it once.
+ * What a Run's page shows of its work. A kept Run is a conversation a person follows there, so its answer grows and
+ * its steps appear however the caller reads it. A one-off Run streams its answer only to a caller that asked for it,
+ * and writes its steps only when its profile does.
  */
-export function streamsExecutionRunAnswer(profile: ExecutionRunIntentProfile,
-  run: Pick<ExecutionRunState, 'sessionId' | 'runClass' | 'ioMode'>): boolean {
-  return run.sessionId !== null && profile.transcriptMaterialization !== 'none'
-    && (run.runClass === 'long_lived' || run.ioMode === 'streaming');
+export function resolveExecutionRunPageOutput(profile: ExecutionRunIntentProfile,
+  run: Pick<ExecutionRunState, 'sessionId' | 'runClass' | 'ioMode'>): Readonly<{ streamsAnswer: boolean; writesSteps: boolean }> {
+  const shown = run.sessionId !== null && profile.transcriptMaterialization !== 'none';
+  const kept = run.runClass === 'long_lived';
+  return {
+    streamsAnswer: shown && (kept || run.ioMode === 'streaming'),
+    writesSteps: shown && (kept || profile.transcriptMaterialization === 'full'),
+  };
 }
 
 /** Native durable messages use the same intent projection as legacy streamed text. */
