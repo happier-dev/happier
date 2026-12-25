@@ -13031,8 +13031,12 @@ export async function startDaemonSessionControlRuntime(
               }),
               resolveRequesterSessionBootstrap: async (sessionId, attribution) => {
                 const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);
-                if (runtime) return { ...runtime.bootstrap, isCurrent: () => runtime.isCurrent(signal),
-                  release: () => releaseSessionAccountContext(runtime) };
+                if (runtime) {
+                  // The Session may end while this request still uses its sign-in.
+                  const releaseOperation = retainRequesterSessionRuntimeContext(runtime);
+                  return { ...runtime.bootstrap, isCurrent: () => runtime.isCurrent(signal),
+                    release: async () => { releaseOperation(); await releaseSessionAccountContext(runtime); } };
+                }
                 // Native Account Sessions have no private birth. Replay uses the
                 // same exact-Session custody owner as their original admission.
                 const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({

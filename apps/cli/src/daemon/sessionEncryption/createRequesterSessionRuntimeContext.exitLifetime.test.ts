@@ -18,7 +18,7 @@ import type { TrackedSession } from '../types';
 import { createRequesterSessionRuntimeContext } from './createRequesterSessionRuntimeContext';
 import { createRequesterSessionAccountContextCustody } from './requesterSessionAccountContextCustody';
 import { retireExactTerminalControlServiceability } from '../sessions/retireTerminalControlServiceability';
-import { SessionMetadataTuplePatchV1Schema, createAccountScopedCryptoMaterialSnapshotV1,
+import { ExternalActionExecutionAuthorizationV1Schema, computeExternalActionRequestEnvelopeDigestV1, SessionMetadataTuplePatchV1Schema, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -31,7 +31,7 @@ import { admitRequesterSessionBootstrap, createRequesterSessionRuntimeContextRes
   type AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'concurrent_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed'] as const)(
+it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_registration', 'collision_during_exit', 'shared_live_replacement', 'shared_retiring_replacement', 'shared_predecessor_recovery', 'concurrent_recovery', 'stop_publication', 'stop_publication_e2ee', 'stop_publication_failed', 'stop_publication_home_changed', 'message_in_use'] as const)(
   'retires current requester custody across %s',
   async replacement => {
     const directory = await mkdtemp(join(tmpdir(), 'requester-exit-lifetime-'));
@@ -39,6 +39,7 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
     // consume its real Account subject, including the Follow cache boundary.
     const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
+    const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.fixture`;
     const accountMode = replacement === 'stop_publication_e2ee' ? 'e2ee' : 'plain';
     const machineKey = new Uint8Array(32).fill(23);
     const material = { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
@@ -104,8 +105,14 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
       const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
       host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: directory, activeServerDir: directory,
         serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', machineId: 'machine', custodianAccountId: 'alice',
-        credentials: { token: 'alice', encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
-        registry, trackedSessions, getRequester: () => requester, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
+        credentials: { token: custodianToken, encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+        registry, trackedSessions, getRequester: () => requester, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+        ...(replacement === 'message_in_use' ? {
+          releaseRequesterSessionRuntimeContext: async context => await releaseUnretainedRequesterSessionRuntimeContext(context,
+            [...trackedSessions.values()].map(session => session.requesterSessionRuntimeContext)),
+          startup: { resolveSessionSpawnDirectTargetTransport: () => { throw new Error('A message uses no start transport'); },
+            resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_bob_home' }) },
+        } : {}) });
       const switchCoordinator = host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator;
       // An encrypted Session keeps its keys only on its own person's Machine.
       const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: accountMode === 'e2ee' ? material : null };
@@ -124,7 +131,7 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
           boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
           context: { signal: new AbortController().signal,
             machineAdmission: { actorAccountId: 'bob', custodianAccountId: accountMode === 'e2ee' ? 'bob' : 'alice', machineId: 'machine',
-              installationId: 'installation', role: 'use', encryptionMode: accountMode },
+              installationId: host?.installation?.installationId ?? 'installation', role: 'use', encryptionMode: accountMode },
             verifyMachineAdmissionCurrent: async () => true },
         });
         if (!admitted) throw new Error('Missing real requester admission');
@@ -239,6 +246,30 @@ it.each(['sign_in_withdrawn', 'before_exit', 'during_exit', 'before_cleanup_regi
         pendingExit = host.runtime.onChildExited(pid, { reason: 'process-exited', ...exit });
         await pendingExit;
         expect(trackedSessions.size, 'An ended Session must not stay listed because its person signed out').toBe(0);
+        return;
+      }
+      if (replacement === 'message_in_use') {
+        tracked.requesterSessionRuntimeContext = requester;
+        const installationId = host.installation!.installationId;
+        const target = { kind: 'session' as const, sessionId: 'bob-session' };
+        const envelope = { v: 1 as const, requestId: 'message-at-exit', target,
+          input: { sessionId: 'bob-session', message: 'Sent while the Session ends', localId: 'message-at-exit', reply: 'none' } };
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+        onTestFinished(() => post.mockRestore());
+        const message = await host.runtime.externalActionIngressOwner!.prepareRequesterAccountContext!({
+          authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'bob-message', binding: {
+            accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            serverIdentityId: 'srv_bob_home', machineId: 'machine', installationId, actionId: 'session.message.send', requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } }) });
+        if (!message) throw new Error('Expected the message to be admitted for its sender');
+        const isCurrent = message.authorization.requesterAccountProjection!.isCurrent;
+        expect(await isCurrent()).toBe(true);
+        pendingExit = onChildExited(pid, { reason: 'process-exited', ...exit });
+        await pendingExit;
+        expect(trackedSessions.size).toBe(0);
+        expect(await isCurrent(), 'A message taken before the Session ended keeps its sender\'s sign-in').toBe(true);
+        await message.dispose?.();
+        expect(await requester.isCurrent(), 'The end of the message releases the sign-in').toBe(false);
         return;
       }
       if (replacement.startsWith('stop_publication')) {
