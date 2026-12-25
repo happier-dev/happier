@@ -20,7 +20,12 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { enableLocalSessionRpcCalls, resolveLocalSessionRpcRoute } from '@/session/transport/rpc/localSessionRpcChannel';
+import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { writeDaemonState } from '@/persistence';
+import * as processCustody from '@/subprocess/supervision/processCustody';
+import { enableLocalSessionRpcCalls, registerLocalSessionTranscriptSecrets, resolveLocalSessionRpcRoute } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
@@ -501,6 +506,26 @@ describe('Session-owned question answer return', () => {
             const request = owner.sent.at(-1)!;
             expect(request).toMatchObject({ sessionId, targetMachineId: computerId, content: { t: 'encrypted' } });
             expect(owner.open(request.content)).toMatchObject({ content: { text: expect.stringContaining('Pear') } });
+        });
+
+        it.each([
+            { mode: 'e2ee', signIn: true }, { mode: 'e2ee', signIn: false }, { mode: 'plain', signIn: true },
+        ] as const)('hides a credential the computer’s daemon is about to serve in the guest’s Session ($mode, own sign-in: $signIn)', async ({ mode, signIn }) => {
+            // Only what the OS says about the caller is given: this process is the computer's daemon.
+            const peer = [vi.spyOn(processCustody, 'resolveProcessCustodyPeerIdentityExecutable').mockReturnValue('fixture-peer-identity'),
+                vi.spyOn(processCustody, 'observeLocalIpcPeerIdentity').mockResolvedValue({ pid: process.pid, uid: process.getuid?.() ?? null })];
+            const processBirth = await captureProcessBirthWitness(process.pid);
+            writeDaemonState({ pid: process.pid, httpPort: 1, controlToken: 'fixture', startedAt: 1, startedWithCliVersion: 'test', processBirth: processBirth! });
+            const served = `dummy-served-${mode}-${signIn}`;
+            try {
+                const output = await runAddedHostedSession({ environment: process.env, workingDirectory: process.cwd(), end: () => {} }, async () => {
+                    await openGuestHome(mode).startRunner({ signIn });
+                    return bindToHostedSessionScope(() => redactTranscriptSecrets({ text: `turn output ${served}` }));
+                });
+                expect(output()).toEqual({ text: `turn output ${served}` });
+                await vi.waitFor(() => registerLocalSessionTranscriptSecrets({ sessionId, values: [served], expectedHostPid: process.pid }));
+                expect(output()).toEqual({ text: 'turn output [redacted]' });
+            } finally { peer.forEach(spy => spy.mockRestore()); }
         });
 
         it('lets only the guest’s own admitted Run start into their Session’s process', async () => {
