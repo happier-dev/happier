@@ -1455,10 +1455,9 @@ function createLease(params: Readonly<{
         contributionOwnedManagedEndpointRead
             ? async (input) => (
                 await contributionOwnedManagedEndpointRead.attachedOnly(input)
-                    ?? await (
-                        params.managedEndpointRead?.(input)
-                        ?? createUnavailableAgentExternalSessionsManagedEndpointRead()
-                    )
+                    // No Session runs such a server: the usual case here, not a failure to log.
+                    ?? await params.managedEndpointRead?.(input).catch(() => undefined)
+                    ?? createUnavailableAgentExternalSessionsManagedEndpointRead()
             )
             : params.managedEndpointRead;
     /**

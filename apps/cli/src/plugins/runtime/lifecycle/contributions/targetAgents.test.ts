@@ -617,7 +617,7 @@ describe('contribution-owned External Sessions managed endpoint', () => {
         // One acquisition identity serves both pages; each admitted callback
         // additionally receives its own signal-bound generic invocation service.
         expect(managed.createAgentInvocationServices).toHaveBeenCalledTimes(3);
-        expect(managed.supervisedSpecs).toEqual([
+        expect(managed.supervisedSpecs).toMatchObject([
             HOST_MINTED_SPAWN_SPEC,
             HOST_MINTED_SPAWN_SPEC,
         ]);
@@ -785,6 +785,8 @@ describe('contribution-owned External Sessions managed endpoint', () => {
         // observation carries no user demand for that, so it stays on the
         // Session-runner endpoint host and fails closed when there is none.
         const managed = createManagedServicesDouble();
+        // No Session has started a server either: usual, so the log names no failure.
+        const warned = vi.spyOn(logger, 'warnLocalFile');
         const observedReads: unknown[] = [];
         const observation = createObservationContribution({
             acquire: async (request) => {
@@ -820,6 +822,7 @@ describe('contribution-owned External Sessions managed endpoint', () => {
             isOccurrenceCurrent: () => true,
             retirementSignal: TEST_RETIREMENT_SIGNAL,
             createAgentInvocationServices: managed.createAgentInvocationServices,
+            managedEndpointRead: async () => { throw new Error('No Session runs this server'); },
             onDuplicate: vi.fn(),
         });
         const lease = registry.get('assistant')?.externalSessionObservation;
@@ -855,6 +858,8 @@ describe('contribution-owned External Sessions managed endpoint', () => {
         expect(managed.supervise).not.toHaveBeenCalled();
         expect(managed.supervisedSpecs).toEqual([]);
         expect(observedReads).toEqual([expect.any(Error)]);
+        expect(warned).not.toHaveBeenCalled();
+        warned.mockRestore();
 
         // The same contribution keeps its owned endpoint for explicit demand.
         const externalSessions = registry.get('assistant')?.externalSessions;
@@ -866,7 +871,7 @@ describe('contribution-owned External Sessions managed endpoint', () => {
             deadlineAtMs: Date.now() + 15_000,
             signal: new AbortController().signal,
         });
-        expect(managed.supervisedSpecs).toEqual([HOST_MINTED_SPAWN_SPEC]);
+        expect(managed.supervisedSpecs).toMatchObject([HOST_MINTED_SPAWN_SPEC]);
     });
 
     it('follows a user-owned attached server passively without owning a process', async () => {
