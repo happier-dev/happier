@@ -23,9 +23,9 @@ export function openHostedDataViewRunProjection(owner: ProjectionOwner, cipherte
 
     // Older workers sealed the bounded driver result or one of the four distinct analytics results directly.
     if (DatabaseStatementResultV1Schema.safeParse(projection).success) return { sourceKind: 'database_query', projection };
-    const { trend, breakdown, retention, funnel } = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+    const { trend, breakdown, retention, funnelRead } = TELEMETRY_ANALYTICS_SCHEMAS_V1;
     if (trend.result.safeParse(projection).success || breakdown.result.safeParse(projection).success
-        || retention.result.safeParse(projection).success || funnel.result.safeParse(projection).success) {
+        || retention.result.safeParse(projection).success || funnelRead.hostedResult.safeParse(projection).success) {
         return { sourceKind: 'analytics_view', projection };
     }
     return null;

@@ -25,6 +25,7 @@ describe('readHostedDataViewRunResult', () => {
         runRevision?: number;
         viewRevision?: number;
         sourceKind?: 'database_query' | 'analytics_view';
+        sealed?: object;
     }>) {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const viewId = randomUUID();
@@ -51,7 +52,7 @@ describe('readHostedDataViewRunResult', () => {
             rows: [{ cells: [{ type: 'integer', value: '42' }] }],
             completeness: { complete: true },
         });
-        const ciphertext = encryptString(['storage', 'dataViews', account.id, viewId, 'result'], JSON.stringify(projection));
+        const ciphertext = encryptString(['storage', 'dataViews', account.id, viewId, 'result'], JSON.stringify(options?.sealed ?? projection));
         const now = new Date();
         const automation = await db.automation.create({
             data: {
@@ -128,6 +129,14 @@ describe('readHostedDataViewRunResult', () => {
         const seed = await seedRunAndView({ viewRevision: 3, runRevision: 2, sourceKind: 'analytics_view' });
         expect(await readHostedDataViewRunResult({ actorAccountId: seed.accountId, runId: seed.runId }))
             .toMatchObject({ ok: true, viewRevision: 2, sourceKind: 'database_query', projection: seed.projection });
+    });
+
+    it('reads a funnel result that was sealed directly', async () => {
+        const sealed = { definition: null, steps: [{ index: 0, event: 'start', actors: 4, conversionFromStart: 1,
+            dropoffFromPrevious: 0, medianSecondsFromPrevious: null }] };
+        const seed = await seedRunAndView({ sourceKind: 'analytics_view', sealed });
+        expect(await readHostedDataViewRunResult({ actorAccountId: seed.accountId, runId: seed.runId }))
+            .toMatchObject({ ok: true, sourceKind: 'analytics_view', projection: sealed });
     });
 
     it('refuses missing, foreign-account, and failed runs with their typed codes', async () => {
