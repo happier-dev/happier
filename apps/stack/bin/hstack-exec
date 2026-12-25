@@ -405,6 +405,8 @@ serve() { # checkout-id folder wait size places command...
   exec 6>&-
   discard "$aside"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
+  # Every run starts without Vitest's cache on disk: writing it takes 175 MB and saves no time.
+  export VITEST_FS_MODULE_CACHE="${VITEST_FS_MODULE_CACHE:-0}"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
