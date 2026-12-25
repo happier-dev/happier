@@ -26096,7 +26096,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { pt: {
         diagnostics: { title: 'Diagnóstico', relationshipId: 'ID da relação', controllerMachineId: 'ID do computador controlador', alphaMachineId: 'ID do computador de origem', betaMachineId: 'ID do computador de destino', alphaRoot: 'Pasta de origem atual', betaRoot: 'Pasta de destino atual', engineMode: 'Modo do motor', engineState: 'Estado do motor', errorCode: 'Código de erro' },
-        error: { updateRequired: 'Atualize o Happier na máquina de origem antes de tentar novamente esta transferência do espaço de trabalho. As outras ações de sessões e máquinas continuam disponíveis.' },
+        error: { updateRequired: 'Atualize o Happier nas duas máquinas antes de tentar novamente esta transferência do espaço de trabalho. As outras ações de sessões e máquinas continuam disponíveis.' },
         resolve: { title: 'Resolver o conflito do espaço de trabalho?', body: ({ path, side }) => `Manter a versão “${side}” da pasta ${path}? A outra pasta e tudo o que existir apenas nela serão removidos depois de o estado atual ser verificado.`, unverifiedFile: 'Uma versão sem uma impressão digital atual do ficheiro não pode ser removida em segurança. Atualize o conflito e tente novamente.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "pt">;
 

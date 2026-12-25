@@ -25627,7 +25627,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { de: {
         diagnostics: { title: 'Diagnose', relationshipId: 'Beziehungs-ID', controllerMachineId: 'ID des steuernden Computers', alphaMachineId: 'ID des Quellcomputers', betaMachineId: 'ID des Zielcomputers', alphaRoot: 'Aktueller Quellordner', betaRoot: 'Aktueller Zielordner', engineMode: 'Engine-Modus', engineState: 'Engine-Status', errorCode: 'Fehlercode' },
-        error: { updateRequired: 'Aktualisiere Happier auf dem Quellrechner, bevor du diese Workspace-Übergabe erneut versuchst. Andere Session- und Rechneraktionen sind weiterhin verfügbar.' },
+        error: { updateRequired: 'Aktualisiere Happier auf beiden Rechnern, bevor du diese Workspace-Übergabe erneut versuchst. Andere Session- und Rechneraktionen sind weiterhin verfügbar.' },
         resolve: { title: 'Workspace-Konflikt lösen?', body: ({ path, side }) => `Version „${side}“ des Ordners ${path} behalten? Der andere Ordner und alle Inhalte, die nur dort vorhanden sind, werden nach der Prüfung seines aktuellen Zustands entfernt.`, unverifiedFile: 'Eine Version ohne aktuellen Datei-Fingerabdruck kann nicht sicher entfernt werden. Aktualisiere den Konflikt und versuche es erneut.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "de">;
 

@@ -26002,7 +26002,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { 'zh-Hant': {
         diagnostics: { title: '診斷', relationshipId: '關係 ID', controllerMachineId: '控制電腦 ID', alphaMachineId: '來源電腦 ID', betaMachineId: '目標電腦 ID', alphaRoot: '目前來源資料夾', betaRoot: '目前目標資料夾', engineMode: '引擎模式', engineState: '引擎狀態', errorCode: '錯誤代碼' },
-        error: { updateRequired: '請先更新來源機器上的 Happier，再重試此工作區移交。其他工作階段和機器操作仍可使用。' },
+        error: { updateRequired: '請先更新兩台機器上的 Happier，再重試此工作區移交。其他工作階段和機器操作仍可使用。' },
         resolve: { title: '解決工作區衝突？', body: ({ path, side }) => `保留資料夾 ${path} 的「${side}」版本？驗證目前狀態後，另一個資料夾及其中獨有的所有內容都將被移除。`, unverifiedFile: '無法安全移除沒有目前檔案指紋的版本。請重新整理衝突後再試一次。' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "zh-Hant">;
 

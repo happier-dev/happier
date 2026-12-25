@@ -26150,7 +26150,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { ru: {
         diagnostics: { title: 'Диагностика', relationshipId: 'Идентификатор связи', controllerMachineId: 'Идентификатор управляющего компьютера', alphaMachineId: 'Идентификатор исходного компьютера', betaMachineId: 'Идентификатор целевого компьютера', alphaRoot: 'Текущая исходная папка', betaRoot: 'Текущая целевая папка', engineMode: 'Режим движка', engineState: 'Состояние движка', errorCode: 'Код ошибки' },
-        error: { updateRequired: 'Обновите Happier на исходной машине, прежде чем снова запускать эту передачу рабочего пространства. Другие действия с сеансами и машинами по-прежнему доступны.' },
+        error: { updateRequired: 'Обновите Happier на обеих машинах, прежде чем снова запускать эту передачу рабочего пространства. Другие действия с сеансами и машинами по-прежнему доступны.' },
         resolve: { title: 'Разрешить конфликт рабочего пространства?', body: ({ path, side }) => `Сохранить версию папки ${path} со стороны «${side}»? Другая папка и всё, что есть только в ней, будут удалены после проверки её текущего состояния.`, unverifiedFile: 'Версию без актуального отпечатка файла нельзя безопасно удалить. Обновите конфликт и повторите попытку.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "ru">;
 

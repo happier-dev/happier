@@ -26050,7 +26050,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { es: {
         diagnostics: { title: 'Diagnóstico', relationshipId: 'ID de relación', controllerMachineId: 'ID del equipo controlador', alphaMachineId: 'ID del equipo de origen', betaMachineId: 'ID del equipo de destino', alphaRoot: 'Carpeta de origen actual', betaRoot: 'Carpeta de destino actual', engineMode: 'Modo del motor', engineState: 'Estado del motor', errorCode: 'Código de error' },
-        error: { updateRequired: 'Actualiza Happier en el equipo de origen antes de volver a intentar esta transferencia del espacio de trabajo. Las demás acciones de sesiones y equipos siguen disponibles.' },
+        error: { updateRequired: 'Actualiza Happier en ambos equipos antes de volver a intentar esta transferencia del espacio de trabajo. Las demás acciones de sesiones y equipos siguen disponibles.' },
         resolve: { title: '¿Resolver el conflicto del espacio de trabajo?', body: ({ path, side }) => `¿Conservar la versión «${side}» de la carpeta ${path}? La otra carpeta y todo lo que exista solo en ella se eliminarán después de verificar su estado actual.`, unverifiedFile: 'No se puede eliminar de forma segura una versión sin una huella actual del archivo. Actualiza el conflicto e inténtalo de nuevo.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "es">;
 

@@ -26128,7 +26128,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { ca: {
         diagnostics: { title: 'Diagnòstic', relationshipId: 'ID de la relació', controllerMachineId: 'ID de l’ordinador controlador', alphaMachineId: 'ID de l’ordinador d’origen', betaMachineId: 'ID de l’ordinador de destinació', alphaRoot: 'Carpeta d’origen actual', betaRoot: 'Carpeta de destinació actual', engineMode: 'Mode del motor', engineState: 'Estat del motor', errorCode: 'Codi d’error' },
-        error: { updateRequired: 'Actualitza Happier a la màquina d’origen abans de tornar a provar aquest traspàs de l’espai de treball. Les altres accions de sessions i màquines continuen disponibles.' },
+        error: { updateRequired: 'Actualitza Happier a totes dues màquines abans de tornar a provar aquest traspàs de l’espai de treball. Les altres accions de sessions i màquines continuen disponibles.' },
         resolve: { title: 'Vols resoldre el conflicte de l’espai de treball?', body: ({ path, side }) => `Vols conservar la versió «${side}» de la carpeta ${path}? L’altra carpeta i tot el que només existeixi dins seu s’eliminaran després de verificar-ne l’estat actual.`, unverifiedFile: 'No es pot eliminar de manera segura una versió sense una empremta actual del fitxer. Actualitza el conflicte i torna-ho a provar.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "ca">;
 

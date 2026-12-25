@@ -16232,7 +16232,7 @@ const enWorkspaceSync = {
     conflictNeedsAttention:
       'This conflict changed. Refresh it before choosing a version.',
     updateRequired:
-      'Update Happier on the source machine before trying this workspace handoff again. Other session and machine actions are still available.',
+      'Update Happier on both machines before trying this workspace handoff again. Other session and machine actions are still available.',
     needsAttention:
       'Workspace sync needs attention. Refresh its status, then try again.',
     requesterAccessUnavailable:

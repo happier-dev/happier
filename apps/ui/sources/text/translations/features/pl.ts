@@ -26139,7 +26139,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { pl: {
         diagnostics: { title: 'Diagnostyka', relationshipId: 'Identyfikator relacji', controllerMachineId: 'Identyfikator komputera sterującego', alphaMachineId: 'Identyfikator komputera źródłowego', betaMachineId: 'Identyfikator komputera docelowego', alphaRoot: 'Bieżący katalog źródłowy', betaRoot: 'Bieżący katalog docelowy', engineMode: 'Tryb silnika', engineState: 'Stan silnika', errorCode: 'Kod błędu' },
-        error: { updateRequired: 'Zaktualizuj Happier na maszynie źródłowej przed ponowną próbą przekazania obszaru roboczego. Inne działania dotyczące sesji i maszyn są nadal dostępne.' },
+        error: { updateRequired: 'Zaktualizuj Happier na obu maszynach przed ponowną próbą przekazania obszaru roboczego. Inne działania dotyczące sesji i maszyn są nadal dostępne.' },
         resolve: { title: 'Rozwiązać konflikt obszaru roboczego?', body: ({ path, side }) => `Zachować wersję folderu ${path} ze strony „${side}”? Drugi folder i wszystko, co znajduje się tylko w nim, zostaną usunięte po sprawdzeniu jego aktualnego stanu.`, unverifiedFile: 'Nie można bezpiecznie usunąć wersji bez aktualnego odcisku pliku. Odśwież konflikt i spróbuj ponownie.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "pl">;
 

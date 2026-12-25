@@ -26188,7 +26188,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 
 const workspaceSyncDiagnosticTranslations = { fr: {
         diagnostics: { title: 'Diagnostic', relationshipId: 'ID de la relation', controllerMachineId: 'ID de la machine de contrôle', alphaMachineId: 'ID de la machine source', betaMachineId: 'ID de la machine de destination', alphaRoot: 'Dossier source actuel', betaRoot: 'Dossier de destination actuel', engineMode: 'Mode du moteur', engineState: 'État du moteur', errorCode: 'Code d’erreur' },
-        error: { updateRequired: 'Mets Happier à jour sur la machine source avant de réessayer ce transfert d’espace de travail. Les autres actions de session et de machine restent disponibles.' },
+        error: { updateRequired: 'Mets Happier à jour sur les deux machines avant de réessayer ce transfert d’espace de travail. Les autres actions de session et de machine restent disponibles.' },
         resolve: { title: 'Résoudre le conflit d’espace de travail ?', body: ({ path, side }) => `Conserver la version « ${side} » du dossier ${path} ? L’autre dossier et tout ce qui n’existe que dans celui-ci seront supprimés après vérification de son état actuel.`, unverifiedFile: 'Une version sans empreinte de fichier actuelle ne peut pas être supprimée en toute sécurité. Actualise le conflit et réessaie.' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "fr">;
 
