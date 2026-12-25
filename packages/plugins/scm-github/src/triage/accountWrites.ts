@@ -4,7 +4,7 @@ import type { GithubTriageInvocationContext } from './invocation.js';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1,
   TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
-import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
+import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
 import { TRIAGE_READ_HOST_ACCESS, TRIAGE_INSTANCE_ACCOUNT_BINDINGS } from './readActions.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1, GithubFileViewedSetInputV1Schema, ScmFileViewedSetResultV1Schema } from './fileViewedContracts.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubDependabotDismissInputV1Schema, GithubDependabotReopenInputV1Schema,
@@ -1392,7 +1392,14 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
           { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
           { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } },
           { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
-          { path: 'transitionId', title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' } },
+          {
+            path: 'transitionId',
+            title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' },
+            valueLabels: Object.fromEntries(
+              (GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find(kind => kind.id === 'issue')?.taskCapabilities?.transitions ?? [])
+                .map(({ id, label }) => [id, label]),
+            ),
+          },
         ],
       },
       inputSchema: TriageSourceCredentialInputsV1.transition.jsonSchema,

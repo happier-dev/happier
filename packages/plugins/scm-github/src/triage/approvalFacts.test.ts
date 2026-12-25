@@ -1,4 +1,4 @@
-import { describeApprovalRequestFields, formatApprovalFieldValues, getApprovalFieldValues } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { describeApprovalRequestFields, formatApprovalFieldValues, getApprovalFieldValues, projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { normalizePluginActionInputHintsV2, PluginActionContributionV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -89,6 +89,29 @@ describe('Triage write approval facts', () => {
             Description: 'Steps to reproduce',
         });
         expect(JSON.stringify(normalRows)).not.toContain(token);
+    });
+
+    it('names the selected issue state in the question and saved request', () => {
+        const action = PluginActionContributionV2Schema.parse(
+            PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === GITHUB_TRIAGE_ACTION_IDS_V1.transition),
+        );
+        const input = {
+            v: 1, instance: createTriageSourceV1Fixture().configuredInstance,
+            localRef: { kindId: 'issue', scopeId: 'octo/example', entryId: 'opaque-entry' },
+            transitionId: 'not_planned',
+        };
+        const secretInputPaths = action.secretInputPaths ?? [];
+        const inputFields = action.confirmation?.inputFields ?? [];
+        const reviewedInput = projectTargetActionApprovalInput(input, secretInputPaths);
+        if (!reviewedInput) throw new Error('Expected reviewable input');
+
+        expect(projectTargetActionApprovalOperandRows(reviewedInput, inputFields)).toContainEqual(
+            expect.objectContaining({ title: 'New status', value: 'Not planned' }),
+        );
+        const saved = describeApprovalRequestFields({ kind: 'plugin_target_action', input, secretInputPaths, inputFields });
+        expect(saved.rows).toContainEqual(
+            expect.objectContaining({ title: 'New status', value: 'Not planned' }),
+        );
     });
 
     it('shows the Jira issue key on a comment approval', () => {
