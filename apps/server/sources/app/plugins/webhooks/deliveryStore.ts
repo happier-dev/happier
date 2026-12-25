@@ -263,7 +263,7 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
         accountId: string;
         id: string;
         route: {
-            privateBrokerCredential: Prisma.JsonValue;
+            privateBrokerCredential: unknown;
             currentCredential: { credentialVersionId: string } | null;
             previousCredential: { credentialVersionId: string; state: string; acceptUntil: Date | null } | null;
         };

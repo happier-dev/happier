@@ -114,7 +114,7 @@ export async function readPluginWebhookAccountStatusV1(
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     let publicBaseUrl: string | null = null;
     if (params.projection !== "safe") {
-        publicBaseUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnv());
+        publicBaseUrl = resolveConfiguredPublicServerUrl(await readHomeConfigEnv()) ?? null;
         if (!publicBaseUrl) throw new Error("Plugin webhook public URL is unavailable");
     }
     // Deadlines are decided at read time: this Account's lapsed leases get the one
