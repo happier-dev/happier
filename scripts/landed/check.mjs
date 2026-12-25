@@ -32,7 +32,7 @@ const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-const FILL = 10; // minutes a round goes on with packages that have no change of their own
+const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
 
 /** Runs a shell command and returns its output, also when it fails. */
@@ -241,12 +241,15 @@ async function types({ entry, sha, tell }) {
     active.delete(folder);
     tell({ events, now: [...active] });
   };
-  // Those with a change of their own come first. The others fill the time until the next revision is looked at.
-  const begun = Date.now();
-  const line = async list => { for (const { folder, changed } of list) if (changed || Date.now() - begun < FILL * MINUTE) await read(folder); };
-  // The CLI reads some hundred other projects before its own. The rest does not wait for that.
-  await line(due.filter(({ folder }) => folder === FIRST[0]));
-  await Promise.all([line(due.filter(({ folder }) => folder === SLOWEST)), line(due.filter(({ folder }) => folder !== SLOWEST && folder !== FIRST[0]))]);
+  // Those with a change of their own come first. The others fill the time while the slowest runs, and a little more:
+  // something lands every minute, so without that they would never be read.
+  const waiting = folder => due.filter(one => one.folder === folder);
+  for (const { folder } of waiting(FIRST[0])) await read(folder);
+  const others = due.filter(({ folder }) => folder !== SLOWEST && folder !== FIRST[0]);
+  let until = Infinity;
+  const slowest = (async () => { for (const { folder } of waiting(SLOWEST)) await read(folder); until = Date.now() + FILL * MINUTE; })();
+  const line = async () => { for (let one = others.shift(); one; one = others.shift()) if (one.changed || Date.now() < until) await read(one.folder); };
+  await Promise.all([slowest, line(), line()]);
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */

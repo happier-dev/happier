@@ -92,7 +92,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
   const interrupted = spawn(process.execPath, command, { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
-  for await (const line of createInterface({ input: interrupted.stdout })) if (JSON.parse(line).now?.includes('packages/b')) break;
+  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line) && /"packages\/a":\{"tried"/u.test(line) && JSON.parse(line).events) break;
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
