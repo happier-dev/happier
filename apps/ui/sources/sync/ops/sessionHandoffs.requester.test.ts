@@ -8,6 +8,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const rawRpc = vi.hoisted(() => vi.fn(async () => ({ ok: true, handoffId: 'moved',
@@ -22,8 +23,9 @@ afterEach(() => { resetRuntimeFetch(); rawRpc.mockClear(); });
 const { startSessionHandoff } = await import('./sessionHandoffs');
 
 describe('human requester handoff transport', () => {
-    it.each(['plain', 'e2ee'] as const)('carries the own Session tuple through Home admission on a shared source for %s', async mode => {
-        const homeId = `srv_fx14-${mode}`;
+    // An encrypted Account's keys never go to another person's computer, so its direct move stops here; the App moves such a Session by recap.
+    it.each([['plain', 'moves'], ['plain', 'refuses'], ['e2ee', 'moves']] as const)('carries the own Session tuple through Home admission on a shared source for %s when the computer %s', async (mode, computer) => {
+        const homeId = `srv_fx14-${mode}-${computer}`;
         const serverUrl = `https://${homeId}.example.test`;
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -38,6 +40,8 @@ describe('human requester handoff transport', () => {
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'bob');
+            if (otherComputerSignIn) return otherComputerSignIn;
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(mode === 'e2ee'
@@ -55,13 +59,14 @@ describe('human requester handoff transport', () => {
                     authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', custodianAccountId: 'alice',
                     installationId: 'source-install', actionId: 'session.handoff', requestId: request.envelope.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
+                    ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}),
                     handoffAdmission: { ...request.envelope.handoffAdmission, sourceInstallationId: 'source-install', targetInstallationId: 'target-install' },
                 } }));
             }
             if (path === '/v1/actions/session.handoff') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 actions.push(request);
-                if (mode === 'e2ee') return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request',
+                if (computer === 'refuses') return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request',
                     code: 'target_unavailable', requestId: request.envelope.requestId, failureCause }), { status: 409 });
                 return Response.json({ v: 1, actionId: 'session.handoff', requestId: request.envelope.requestId,
                     execution: { ok: true, result: { handoffId: 'moved', status: { handoffId: 'moved', status: 'completed',
@@ -74,11 +79,16 @@ describe('human requester handoff transport', () => {
         expect(admissions, JSON.stringify(result)).toHaveLength(1);
         expect(admissions[0]).toMatchObject({ handoffAdmission: {
             sessionId: 'bob-session', sourceMachineId: 'source', targetMachineId: 'target' } });
+        expect(rawRpc).not.toHaveBeenCalled();
+        if (mode === 'e2ee') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false });
+            expect(actions).toEqual([]);
+            return;
+        }
         expect(actions, JSON.stringify(result)).toHaveLength(1);
         expect(actions[0]).toMatchObject({ executionAuthorization: { token: 'home-signed', binding: {
             accountId: 'bob', custodianAccountId: 'alice', installationId: 'source-install' } } });
-        expect(rawRpc).not.toHaveBeenCalled();
-        expect(result).toMatchObject(mode === 'plain' ? { ok: true, result: { handoffId: 'moved' } }
+        expect(result).toMatchObject(computer === 'moves' ? { ok: true, result: { handoffId: 'moved' } }
             : { ok: false, errorCode: 'target_unavailable', failureCause, requestId: 'human-handoff', effectAttempted: false });
     });
 });
