@@ -2,6 +2,12 @@ import * as React from 'react';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
+import { subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { AgentInputPermissionRequests as AgentInputPermissionRequestsComponent } from './AgentInputPermissionRequests';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -134,6 +140,29 @@ describe('AgentInputPermissionRequests', () => {
         expect(screen.findByTestId('agentInput.permissionRequests.chrome')).toBeTruthy();
 
         expect(capturedPermissionPromptCardProps[0].chrome).toBe('inline');
+    });
+
+    it('names the background Run that asks, so two questions from two Runs stay apart', async () => {
+        capturedUserActionPromptCardProps.length = 0;
+        const run = (runId: string, extra: object) => ExecutionRunPublicStateSchema.parse({ runId, callId: runId, sidechainId: runId, status: 'running',
+            startedAtMs: 1, backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+            runClass: 'bounded', ioMode: 'streaming', ...extra });
+        onTestFinished(subscribeRunningExecutionRunRoster({ serverId: 'home', sessionId: 's1' }, () => {}, async () => [
+            run('run-1', { intent: 'delegate', display: { title: 'Check the login page' } }), run('run-2', { intent: 'delegate' })]));
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home', encryptionMode: 'plain',
+            metadata: { path: '/repo', host: 'computer', summary: { text: 'Release week', updatedAt: 1 } } })]);
+        const asks = (id: string) => ({ id, kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: {}, createdAt: null });
+        const ofRun = (runId: string) => asks(buildRunScopedExecutionPermissionRequestId({ runId, controllerOccurrenceId: 'one', providerRequestId: 'question' }));
+        const ids = [ofRun('run-1'), ofRun('run-2'), asks('of-the-session')];
+        const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1" serverId="home" permissionRequests={[]} questionRequests={ids}
+            permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={400}
+            onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />);
+        const askerOf = (id: string) => (capturedUserActionPromptCardProps.findLast(props => (props.request as { id: string }).id === id)
+            ?.waits as { askerName: string | null }).askerName;
+        await vi.waitFor(() => expect(askerOf(ids[0]!.id)).toBe('Check the login page'));
+        expect(askerOf(ids[1]!.id)).toBe(resolveExecutionRunTitle({ intent: 'delegate' }));
+        expect(askerOf(ids[2]!.id)).toBe('Release week');
+        await screen.unmount();
     });
 
     it('lets request controls handle their first tap while the native keyboard is open', async () => {

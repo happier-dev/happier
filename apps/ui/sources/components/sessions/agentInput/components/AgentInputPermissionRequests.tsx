@@ -28,6 +28,10 @@ import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/art
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
+import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
@@ -310,7 +314,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
         [props.serverId, props.sessionId]);
     const askerName = useSessionDisplayTitles(askerAddresses)[0] ?? null;
-    const questionWaits = React.useMemo(() => ({ askerName }), [askerName]);
+    // A background Run asks in the Session it belongs to; its own name tells its question from another Run's.
+    const runIdByRequestId = React.useMemo(() => new Map(questionRequests.flatMap((request) => {
+        const runId = readRunScopedExecutionPermissionRequestIdentity(request.id)?.runId;
+        return runId ? [[request.id, runId] as const] : [];
+    })), [questionRequests]);
+    const runs = useSessionRunningExecutionRuns({ sessionId: props.sessionId, serverId: props.serverId, enabled: runIdByRequestId.size > 0 });
+    const questionWaitsById = React.useMemo(() => new Map(questionRequests.map((request) => {
+        const run = runs.find((candidate) => candidate.runId === runIdByRequestId.get(request.id));
+        return [request.id, { askerName: run ? resolveExecutionRunTitle(run, 'summary', resolveExecutionRunBackendLabel(run.backendTarget)) : askerName }];
+    })), [askerName, questionRequests, runIdByRequestId, runs]);
 
     const onTrayContentSizeChange = (width: number, height: number) => {
         props.onContentSizeChange(width, height);
@@ -332,7 +345,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         <UserActionPromptCard
             chrome="inline"
             questionPresentation="tray"
-            waits={questionWaits}
+            waits={questionWaitsById.get(request.id)}
             request={request}
             location={props.permissionLocationsById.get(request.id) ?? null}
             sessionId={props.sessionId}
