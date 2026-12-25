@@ -486,7 +486,7 @@ test('a worker installs again only for what an installation reads, and keeps the
 });
 
 test('runs with an installed copy do not wait for the installation of another run', { skip }, async t => {
-  const { run, start, write, base } = checkout(t);
+  const { run, start, write, base, worker } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'worker-bin/pnpm'),
     `#!/bin/sh\n[ "$1" != install ] || [ ! -e ${base}/hold ] || { touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done; }\nexec '${pnpm}' "$@"\n`, { mode: 0o755 });
@@ -511,6 +511,6 @@ test('runs with an installed copy do not wait for the installation of another ru
   await ended;
   assert.equal(other.stdout, 'later committed\n', other.stderr);
   assert.equal(output, 'with the new installation committed\n');
-  const places = execFileSync('find', [base, '-path', '*/places/*.sources'], { encoding: 'utf8' });
+  const places = readdirSync(join(worker, '.happier-stack/run/places')).filter(name => name.endsWith('.sources')).join();
   assert.equal(places, '', 'the sources taken along are gone');
 });
