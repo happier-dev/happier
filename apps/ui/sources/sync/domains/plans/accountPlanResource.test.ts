@@ -251,6 +251,26 @@ describe('accountPlanResource', () => {
             releasePage();
         });
 
+        it('shows the plan as it is after a change when an older read was still running', async () => {
+            const before = createDeferred<Response>();
+            let reads = 0;
+            setRuntimeFetch(async (input) => {
+                if (!String(input).endsWith('/v1/account/plan')) return Response.json({});
+                reads += 1;
+                return reads === 1 ? before.promise : Response.json(offering(true));
+            });
+            const releasePage = retainAccountPlan();
+            await vi.waitFor(() => expect(reads).toBe(1));
+
+            // A restored purchase settled just now; the running read was answered before it.
+            const refreshed = refreshAccountPlan();
+            before.resolve(Response.json(offering(false)));
+            await refreshed;
+
+            expect(proFull(getAccountPlanEntry().data)).toBe(true);
+            releasePage();
+        });
+
         it('reads again after a read that was already running when the person pressed', async () => {
             const before = createDeferred<Response>();
             let reads = 0;

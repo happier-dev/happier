@@ -506,7 +506,7 @@ import {
 import { assertAccountSettingsRehydratedVersion } from './engine/settings/accountSettingsRehydration';
 import { registerAccountSettingsDaemonSpawnPreparation } from './ops/accountSettingsDaemonSpawnPreparation';
 import { ensurePurchasesConfiguredAtLaunch, readNativeStoreBillingReference, supportsNativeStorePurchases } from './engine/purchases/syncPurchases';
-import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
+import { getAccountPlanEntry, invalidateAccountPlan, loadAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
 import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchChanges, fetchCurrentChangesCursor } from './api/session/apiChanges';
@@ -12575,7 +12575,7 @@ class Sync {
         if (readServerEnabledBit(features.features, 'plans.paid') === false
             && readServerEnabledBit(features.features, 'supporter') !== true) return;
 
-        await refreshAccountPlan();
+        await loadAccountPlan();
         if (!shouldContinue()) return;
         const { status, data } = getAccountPlanEntry();
         await ensurePurchasesConfiguredAtLaunch({

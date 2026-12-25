@@ -10,7 +10,7 @@ import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/h
 import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
-import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, loadAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { getCachedReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import {
@@ -100,7 +100,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
 
     const readFocusedPlan = async (active = captureFocusedAccount()) => {
         if (!active) return null;
-        if (!getAccountPlanEntry().data) await refreshAccountPlan();
+        if (!getAccountPlanEntry().data) await loadAccountPlan();
         account.assertCurrent();
         return active.isCurrent() ? getAccountPlanEntry().data : null;
     };

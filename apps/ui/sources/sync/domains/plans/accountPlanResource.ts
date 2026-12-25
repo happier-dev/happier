@@ -168,9 +168,18 @@ export function invalidateAccountPlan(homeId?: string): void {
     invalidateHostedVoiceBalance();
 }
 
-/** Check again / Retry: the read-your-own-write path. */
-export function refreshAccountPlan(): Promise<void> {
+/** Reads the focused Home's plan, or joins the read already running: for a caller that only needs an answer, not one newer than a write. */
+export function loadAccountPlan(): Promise<void> {
     return load(activeServerId());
+}
+
+/** Check again / Retry: the read-your-own-write path. A read already running may predate the write, so it settles first. */
+export async function refreshAccountPlan(): Promise<void> {
+    const serverId = activeServerId();
+    const sentBefore = inFlight.get(serverId);
+    if (sentBefore) await sentBefore.promise;
+    // Another Home came into focus meanwhile: it reads its own plan.
+    if (activeServerId() === serverId) await load(serverId);
 }
 
 /**
@@ -180,13 +189,11 @@ export function refreshAccountPlan(): Promise<void> {
  */
 export async function readCurrentAccountPlan(): Promise<AccountPlanResponseV1 | null> {
     const serverId = activeServerId();
-    const sentBefore = inFlight.get(serverId);
+    const refreshed = refreshAccountPlan();
     // Held demand makes a hint during these reads queue a reread even when no page is mounted.
     const release = retainAccountPlan();
     try {
-        // A read already running may predate the call: let it settle, then read (or join a reread that began since).
-        if (sentBefore) await sentBefore.promise;
-        await load(serverId);
+        await refreshed;
         // A hint during that read queued another; only the last one answers for now.
         for (let running = inFlight.get(serverId); running; running = inFlight.get(serverId)) await running.promise;
     } finally {
