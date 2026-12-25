@@ -72,6 +72,25 @@ describe('Happier Action ingress in native Plan', () => {
   });
 });
 
+describe('a Read only or Plan member reporting to its lead', () => {
+  const ingress = (mode: 'read-only' | 'plan', callerIsSession: boolean) => createHappierActionIngressExecutor({
+    executor: { execute: async () => targetResult }, callerSession, callerIsSession,
+    readPermission: () => ({ mode, witness: null }),
+  });
+  const refused = { ok: false, errorCode: 'permission_exceeds_ceiling' };
+
+  it.each(['read-only', 'plan'] as const)('posts in its own Session and nowhere else (%s)', async mode => {
+    const own = { defaultSessionId: callerSession.sessionId };
+    const report = { summary: 'Done' };
+    expect(await ingress(mode, true).execute('session.update.post', report, own)).toEqual(targetResult);
+    expect(await ingress(mode, true).execute('session.update.post', { ...report, sessionId: 'other-session' }, own)).toMatchObject(refused);
+    expect(await ingress(mode, true).execute('session.update.post', report, { defaultSessionId: 'other-session' })).toMatchObject(refused);
+    expect(await ingress(mode, false).execute('session.update.post', report, own)).toMatchObject(refused);
+    expect(await ingress(mode, true).execute('session.message.send', { sessionId: callerSession.sessionId, message: 'Go', reply: 'none' }, own))
+      .toMatchObject(refused);
+  });
+});
+
 describe('Happier Action ingress under a tool list', () => {
   const run = (onlyTools: readonly string[], actionId: ActionId, input: unknown = {}) => createHappierActionIngressExecutor({
     executor: { execute: async () => targetResult },

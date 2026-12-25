@@ -18,6 +18,9 @@ const PLAN_REVERSIBLE_SESSION_ACTION_IDS: ReadonlySet<string> = new Set([
   'session.goal.clear',
 ]);
 
+/** Changes no file and sets nobody else to work: it adds a report to the caller's own transcript. */
+const OWN_SESSION_REPORT_ACTION_ID = 'session.update.post';
+
 function hasHappierActionEffectCeiling(permissionMode: PermissionMode): boolean {
   return permissionMode === 'read-only' || permissionMode === 'plan';
 }
@@ -55,6 +58,8 @@ export function resolveHappierActionPermission(params: Readonly<{
   permissionMode: PermissionMode;
   input: unknown;
   callerSession?: ActionSessionAddressV1;
+  /** The host's own fact that a Session's Agent is calling. A Run has `callerSession` too, but it is its lead's. */
+  callerIsSession?: boolean;
   defaultSessionId?: string | null;
   reviewVerification?: ReviewVerificationScopeV1;
 }>): HappierActionPermissionResult {
@@ -63,10 +68,16 @@ export function resolveHappierActionPermission(params: Readonly<{
     && params.callerSession
     && params.spec.sessionTarget
     && targetsCallerSession(params.input, params.spec.sessionTarget.field, params.callerSession, params.defaultSessionId);
+  // The Action names no target. A Session named beside it by the Agent is compared, never taken as the caller.
+  const reportsInOwnSession = params.callerIsSession === true
+    && params.spec.id === OWN_SESSION_REPORT_ACTION_ID
+    && params.callerSession !== undefined
+    && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   const admittedVerificationSuggestion = params.permissionMode === 'read-only'
     && matchesAdmittedReviewVerificationSuggestion(params.reviewVerification, params.spec.id, params.input);
   return hasHappierActionEffectCeiling(params.permissionMode)
     && !planModeSelfControl
+    && !reportsInOwnSession
     && !admittedVerificationSuggestion
     && params.spec.sideEffectClass !== 'none'
     && params.spec.sideEffectClass !== 'read'
@@ -112,6 +123,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
     onlyTools?: readonly string[];
   }>;
   callerSession?: ActionSessionAddressV1;
+  callerIsSession?: boolean;
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
@@ -137,6 +149,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
         if (spec) {
           const decision = resolveHappierActionPermission({
             spec, permissionMode, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
+            callerIsSession: params.callerIsSession,
             reviewVerification: sessionModeKind === 'plan' ? undefined
               : reviewVerification ?? witness?.causalPermissionAuthority?.reviewVerification,
           });

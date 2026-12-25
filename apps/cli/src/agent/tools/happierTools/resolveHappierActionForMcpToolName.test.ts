@@ -43,6 +43,14 @@ describe('resolveProviderPermissionForHappierAction', () => {
     }
   });
 
+  it('lets a Read only Session, not a Run, reach the Action that posts its own update', () => {
+    const call = { toolName: 'mcp__happier__action_execute', permissionMode: 'read-only' as const,
+      input: { actionId: 'session.update.post', input: { summary: 'Done' } },
+      readCallerSession: () => ({ sessionId: 'worker', serverId: 'home' }) };
+    expect(resolveProviderPermissionForHappierAction({ ...call, callerIsSession: true })).toMatchObject({ decision: 'approved' });
+    expect(resolveProviderPermissionForHappierAction(call)).toMatchObject({ decision: 'denied' });
+  });
+
   it('delegates confirmation for every recognized Happier Action to the shared Action executor', () => {
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'mcp__happier__session_list',

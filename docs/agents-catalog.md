@@ -1560,7 +1560,10 @@ permission refuses writes, external effects, and dangerous Actions before
 execution with `permission_exceeds_ceiling`, including calls delivered without
 a native permission offer. Read Actions remain available under their usual
 policy. Plan permission allows the existing mode and goal controls for the
-calling Agent's own Session under each Action's usual policy.
+calling Agent's own Session under each Action's usual policy. Read-only and Plan
+both let a Session post its own update (`session.update.post`), because that changes
+no file and sets nobody else to work. A Run stays refused: its post would appear in
+its lead's Session as the lead's own.
 
 In 0.3 development source, OpenCode's server runtime requires the Happier MCP
 bridge only when the Session or Run open request supplies it. Detached Runs may

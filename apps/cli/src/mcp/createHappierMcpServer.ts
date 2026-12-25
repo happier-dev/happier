@@ -1018,6 +1018,8 @@ function createHappierMcpToolRuntime(
   const executor = toolSurface === 'agent' ? createHappierActionIngressExecutor({
     executor: turnExecutor,
     callerSession: { sessionId: boundCallerSessionId, serverId },
+    // Only a Run's client can name a calling Run, also once that Run has ended.
+    callerIsSession: client.getAgentStartRunCaller === undefined,
     readPermission: () => {
       const metadata = client.getMetadataSnapshot?.() ?? null;
       const caller = client.getAgentStartRunCaller?.();

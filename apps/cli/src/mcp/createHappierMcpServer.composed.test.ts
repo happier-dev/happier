@@ -2269,6 +2269,53 @@ describe('createHappierMcpServer real host admission', () => {
     }
   });
 
+  it.each([
+    { asks: 'nothing', actions: {}, waived: true, run: false, posts: true },
+    { asks: 'nothing by default', actions: {}, waived: false, run: false, posts: true },
+    { asks: 'the person first', actions: { 'session.update.post': { approvalRequiredSurfaces: ['agent'] } }, waived: false, run: false, posts: false },
+    { asks: 'nobody, because it is blocked', actions: { 'session.update.post': { enabled: false } }, waived: true, run: false, posts: false },
+    { asks: 'nothing, but a Run is calling', actions: {}, waived: true, run: true, posts: false },
+  ])('a Read only Session posting its own update asks $asks', async ({ actions, waived, run, posts }) => {
+    const sessionId = 'c111111111111111111111120';
+    vi.spyOn(daemonControlClient, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+    const metadata = createTestMetadata({ permissionMode: 'read-only' });
+    const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => metadata });
+    const committed: unknown[] = [];
+    const session = hostClient(sessionId, {
+      getPermissionMode: () => 'read-only',
+      getMetadataSnapshot: () => metadata,
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } }, capabilities: {} }) }),
+      // A Run that has just ended has no caller left to name; it is still no Session.
+      ...(run ? { getAgentStartRunCaller: () => null } : {}),
+      enqueueSessionEventCommitted: async event => {
+        committed.push(event);
+        return { persisted: true, delivered: true, localId: 'own-update' };
+      },
+    });
+    const runtime = createHappierMcpServer(session, {
+      authorityScope: 'session', sessionCredentials: { token: 'session-token', encryption: null },
+      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+        accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions,
+          ...(waived ? { approvalWaivedSurfaces: { 'session.update.post': ['agent'] } } : {}) } }),
+      }),
+    });
+    try {
+      await withMcpClient(runtime, async client => {
+        const post = async (input: Record<string, unknown>) => CallToolResultSchema.parse(await client.callTool({
+          name: 'action_execute', arguments: { actionId: 'session.update.post', input } }));
+        const answer = JSON.stringify(await post({ summary: 'Done' }));
+        expect(committed).toEqual(posts ? [{ type: 'worker-report', summary: 'Done' }] : []);
+        expect(answer.includes('permission_exceeds_ceiling'), answer).toBe(run);
+        expect(answer.includes('approval'), answer).toBe('session.update.post' in actions && !waived);
+        await post({ summary: 'Elsewhere', sessionId: 'other-session' });
+        expect(committed).toHaveLength(posts ? 1 : 0);
+      });
+    } finally {
+      await daemon.close();
+    }
+  });
+
   it.each(['plain', 'e2ee'] as const)('reads the requester Session once per admitted catalog search (%s)', async (mode) => {
     const sessionId = 'c444444444444444444444444';
     const controller = new AbortController();

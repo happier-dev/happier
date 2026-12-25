@@ -201,6 +201,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
   const action = resolveProviderPermissionForHappierAction({
     toolName, input: toolInput, permissionMode: mode,
     readCallerSession: session?.readCallerSession,
+    callerIsSession: session !== undefined && run === undefined,
     reviewVerification: detachedRun?.reviewVerification
       ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
         ? context.causalPermissionAuthority.reviewVerification : undefined),
