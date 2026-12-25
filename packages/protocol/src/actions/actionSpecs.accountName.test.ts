@@ -30,7 +30,8 @@ describe('self Account profile Actions', () => {
     for (const surface of ['ui', 'agent', 'cli', 'plugin'] as const) {
       const context = { surface, authority: 'present_user' as const };
       const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
-      expect(isApprovalRequiredByActionsSettings(actionId, settings, context)).toBe(surface !== 'ui');
+      // A press and a typed command are the person's own yes.
+      expect(isApprovalRequiredByActionsSettings(actionId, settings, context)).toBe(surface !== 'ui' && surface !== 'cli');
       if (surface === 'ui') {
         expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, context })
           .uiConfirmationRequired ?? false).toBe(false);

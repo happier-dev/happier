@@ -16,7 +16,7 @@ describe('registry Agent admission Action', () => {
         const context = { surface, authority: 'present_user', actionCaller: { kind: 'host' } } as const;
         const routing = resolveActionApprovalRouting({ actionId, spec, context,
           settings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
-        expect(routing.required, surface).toBe(surface !== 'ui');
+        expect(routing.required, surface).toBe(surface !== 'ui' && surface !== 'cli');
         expect(routing.uiConfirmationRequired === true, surface).toBe(surface === 'ui');
         const waived = resolveActionApprovalRouting({ actionId, spec, context,
           settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) });
