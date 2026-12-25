@@ -94,6 +94,16 @@ export function designPanelRegenerationInput(accepted: unknown, sessionId: strin
     return projectNativeJsonValueForTransport(next);
 }
 
+/** Puts the panel above the ones already on this Session's Board. An unread Board still gets the panel, below them. */
+async function publishDesignPanel(context: PluginAccountActionContext, runId: string, session: { serverId: string; sessionId: string }) {
+    const board: unknown = await context.services.actions.execute('session.board.get', { sessionId: session.sessionId, limit: 1 },
+        { sessionAddress: session, signal: context.signal }).catch(() => undefined);
+    const tabs = isRecord(board) && isRecord(board.layout) && isRecord(board.layout.document) ? board.layout.document.tabs : undefined;
+    const view = Array.isArray(tabs) ? tabs.find(tab => isRecord(tab) && tab.id === context.plugin.id) : undefined;
+    const newest = isRecord(view) && Array.isArray(view.items) ? view.items[0] : undefined;
+    return designPanelPublication(runId, session, isRecord(newest) && typeof newest.itemId === 'string' ? newest.itemId : undefined);
+}
+
 function selectEngine(engine: z.infer<typeof engineSelection>) {
     const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
     if (!parsed.success) throw new PluginError({ code: 'invalid_input', message: 'Select a model available for Workflow execution.' });
@@ -138,7 +148,7 @@ export const designPanelStartAction = {
                         pluginVersion: context.plugin.version },
                     inputs: { improve, rounds: improve.rounds, brief: brief ?? '', engines: explicit.engines.map(selectEngine),
                         judgeEngine: selectEngine(explicit.judgeEngine), ...(engineLabels ? { engineLabels } : {}),
-                        publication: designPanelPublication(runId, session) },
+                        publication: await publishDesignPanel(context, runId, session) },
                     executionTarget: { kind: 'session' },
                 }, { sessionAddress: session, signal: context.signal });
             }
@@ -184,13 +194,14 @@ export const designPanelStartAction = {
             if (openedKeptParts?.status === 'rejected') throw openedKeptParts.reason;
             const kept = openedKeptParts?.value ?? await resolveDesignPanelKeep(context, keep);
             const drawnOn = 'ref' in target ? target : await saveNewDesignTarget(context, target, serverId);
+            const publication = session ? await publishDesignPanel(context, runId, session) : undefined;
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
                 inputs: { request: { brief, references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
                     judgeSelection: judging,
                     ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
-                    ...(session ? { publication: designPanelPublication(runId, session) } : {}) },
+                    ...(publication ? { publication } : {}) },
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
             }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
         }),

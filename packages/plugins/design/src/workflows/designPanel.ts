@@ -12,11 +12,15 @@ import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_
     designPanelJsonSchema, designPanelPublishJudgeNoteBlockId, type DesignExplorationMode } from './designPanelResults.js';
 
 type DesignPanelBoardItem = Extract<PluginActionInputById['session.board.item.upsert'], { item: unknown }>['item'];
+type DesignPanelPlacement = PluginActionInputById['session.board.item.upsert']['placement'];
 type DesignPanelWidgetInstance = Extract<DesignPanelBoardItem['source'], { kind: 'widget' }>['instance'];
 
-export function designPanelPublication(runId: string, session: { serverId: string; sessionId: string }) {
+/** The newest panel stands above the panels already on the Board's Design view. */
+export function designPanelPublication(runId: string, session: { serverId: string; sessionId: string }, newestItemId?: string) {
     return {
         runId,
+        placement: { tabId: DESIGN_PLUGIN_ID, tabTitle: 'Design', width: 'full',
+            ...(newestItemId ? { anchor: { side: 'before', itemId: newestItemId } } : {}) } satisfies DesignPanelPlacement,
         source: { kind: 'widget' as const, instance: {
             v: 1, id: runId,
             definition: { kind: 'installed', surface: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_CARD_ID } },
@@ -62,7 +66,7 @@ const publishPanel = {
         itemId: input('publication', ['runId']),
         expectedItemRevision: literal(null),
         destination: literal('both'),
-        placement: literal({ tabId: DESIGN_PLUGIN_ID, tabTitle: 'Design', width: 'full' }),
+        placement: input('publication', ['placement']),
         item: { kind: 'object', fields: {
             v: literal(1), title: literal(DESIGN_PANEL_CARD_TITLE), frame: literal('card'),
             height: literal({ mode: 'auto', fallback: 'tall' }),
