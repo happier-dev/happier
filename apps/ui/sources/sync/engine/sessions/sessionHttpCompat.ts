@@ -346,15 +346,16 @@ function readOrdinarySessionListPageBody(v2Body: unknown, fields: SyncPerformanc
 
 /**
  * Rebuild the GET page body a query response carried: each id names the ordinary row
- * when it differs from the query row, otherwise the identical query row. Raw rows, so
- * the GET reader parses exactly what the GET would have returned.
+ * when only that page has it, otherwise the query row: both are one observation, and
+ * the GET names only the person's own and direct access while the query names every way
+ * they may use the Session. Raw rows, so the GET reader parses the GET's own shape.
  */
 function readCarriedOrdinarySessionListBody(v2Body: unknown): unknown {
     if (!isRecord(v2Body) || !isRecord(v2Body.ordinary) || !Array.isArray(v2Body.sessions)) return undefined;
     const { sessionIds, sessions: differing, ...members } = v2Body.ordinary;
     if (!Array.isArray(sessionIds) || !Array.isArray(differing)) return undefined;
     const rowsById = new Map<unknown, unknown>();
-    for (const row of [...v2Body.sessions, ...differing]) if (isRecord(row)) rowsById.set(row.id, row);
+    for (const row of [...differing, ...v2Body.sessions]) if (isRecord(row)) rowsById.set(row.id, row);
     const sessions = sessionIds.map(id => rowsById.get(id));
     return sessions.every(row => row !== undefined) ? { ...members, sessions } : undefined;
 }
