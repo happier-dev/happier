@@ -15,11 +15,9 @@ import {
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
 } from "@happier-dev/protocol/actions";
 import { formatAccountApiTokenCredentialV1 } from "@happier-dev/protocol/auth/accountApiTokens";
-import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { wrapApiTokenEncryptionAccessV2 } from "@happier-dev/protocol/crypto/apiTokenEncryptionAccess";
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { sealRunnerPacketV1 } from "@happier-dev/protocol/ephemeralRunner/sealedPacketV1";
-import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { RunnerRuntimeBootstrapV1Schema } from "@happier-dev/protocol/ephemeralRunner/bootstrap";
 import { signRunnerEndpointProjectionProofV1 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
 import {
@@ -64,7 +62,6 @@ import { machinesRoutes } from "../routes/machines/machinesRoutes";
 import { registerAutomationSessionSendSelectionRoute } from "../routes/automations/registerAutomationActionRoutes";
 import { startSocket } from "../socket";
 import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 
 type TestSdkClient = Readonly<{
     actions: Readonly<{
@@ -164,8 +161,8 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
     const recoverySecret = tweetnacl.randomBytes(32);
     const content = tweetnacl.box.keyPair();
     const fixture = await materializationFixture(mode, false, false, mode === "plain" ? undefined
-        : { signingKey: tweetnacl.sign.keyPair.fromSeed(recoverySecret), content });
-    const { activation } = fixture.created;
+        : { recoverySecret, content });
+    const { created: { activation }, enrolledCreator } = fixture;
     const { launchManifestCommitment, machineContentKeyBinding } = fixture.review;
     const metadata = { path: "/work/materialized-runner", host: "runner.example.test", version: "0.3.0",
         os: "linux", machineId: activation.machineId, homeDir: "/runner/home", happyHomeDir: "/runner/home" };
@@ -173,9 +170,6 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
     if (!owner.ok) throw new Error("Expected the creator's owner metadata");
     const shared = projectSessionSharedMetadataV1({ metadata });
     const sessionDataKey = tweetnacl.randomBytes(32);
-    const enrollment = mode === "plain" ? null : await enrollE2eeFixtureAccount(fixture.account.id, recoverySecret);
-    const contentRoot = deriveAccountContentRootV2(recoverySecret);
-    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: fixture.account.id } });
 
     const sealedBootstrap = await sealRunnerPacketV1({
         packet: "runtime-bootstrap", claim: fixture.claim.payload, randomBytes: tweetnacl.randomBytes,
@@ -194,8 +188,8 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
     const { encrypt } = await importTestModule<{
         encrypt: (key: Uint8Array, variant: "dataKey", data: unknown) => Uint8Array;
     }>("../../../../../cli/src/api/encryption.ts");
-    const base = enrollment
-        ? (await protectedMaterializationRequest(fixture, projectVerifiedOtherResourceRecipientV1(enrollment.binding), sessionDataKey)).request
+    const base = enrolledCreator
+        ? (await protectedMaterializationRequest(fixture, projectVerifiedOtherResourceRecipientV1(enrolledCreator.enrollment.binding), sessionDataKey)).request
         : materializationRequest(fixture);
     const accountToken = await auth.createToken(fixture.account.id, undefined,
         { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
@@ -205,11 +199,10 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
         body: JSON.stringify({ ...base, sealedBootstrap,
             session: { ...base.session, requestedStorageState: "machine_only",
                 metadata: mode === "plain" ? JSON.stringify(shared) : encodeBase64(encrypt(sessionDataKey, "dataKey", shared)),
-                ownerMetadata: mode === "plain" ? createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)
-                    : sealSessionOwnerMetadataEnvelopeV1({
-                        material: accountScopedWriteV2At ? { type: "contentRoot", contentRoot } : { type: "dataKey", machineKey: content.secretKey },
-                        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
-                        ownerMetadata: owner.ownerMetadata, randomBytes: tweetnacl.randomBytes }) },
+                ownerMetadata: enrolledCreator ? sealSessionOwnerMetadataEnvelopeV1({
+                    material: enrolledCreator.material, writePolicy: enrolledCreator.writePolicy,
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId: activation.sessionId }, randomBytes: tweetnacl.randomBytes,
+                }) : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) },
             machine: { ...base.machine, metadata: mode === "plain" ? encodePlainMachineStoredContent({ host: metadata.host })
                 : encodeBase64(encrypt(RUNNER_MACHINE_CONTENT_KEY, "dataKey", { host: metadata.host })) },
         }),
@@ -219,15 +212,15 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
 
     // The person's API token, as their App creates it for this Account.
     const tokenId = randomUUID();
-    if (!enrollment) {
+    if (!enrolledCreator) {
         const { token } = await auth.createApiToken({ accountId: fixture.account.id, tokenId, label: plainPrivateLabel("Restricted Runner composition") });
         return { fixture, sessionDataKey, sealedBootstrap, accountToken, credential: token };
     }
     const wrappingSecret = tweetnacl.randomBytes(32);
     const pins = { serverIdentityId: activation.homeServerIdentityId, accountId: fixture.account.id,
-        contentPublicKey: encodeBase64(content.publicKey), accountXWingPublicKey: enrollment.binding.xWingDraft11Pk };
+        contentPublicKey: encodeBase64(content.publicKey), accountXWingPublicKey: enrolledCreator.enrollment.binding.xWingDraft11Pk };
     const access = await wrapApiTokenEncryptionAccessV2({ context: { tokenId, ...pins }, wrappingSecret,
-        contentPrivateKey: content.secretKey, contentRoot, randomBytes: tweetnacl.randomBytes });
+        contentPrivateKey: content.secretKey, contentRoot: enrolledCreator.material.contentRoot, randomBytes: tweetnacl.randomBytes });
     const { token } = await auth.createApiToken({ accountId: fixture.account.id, tokenId, encryption: { access },
         label: await prepareCurrentE2eeAccountApiTokenLabel(fixture.account.id, tokenId, "Restricted Runner composition") });
     return { fixture, sessionDataKey, sealedBootstrap, accountToken,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import tweetnacl from 'tweetnacl';
@@ -27,6 +28,7 @@ import { storeRunnerEndpointFacts } from './activationFacts';
 import { createRunnerArtifactPublicationSnapshotStore } from './runnerArtifactAvailability';
 import { resolveAuthPolicyFromEnv } from '@/app/auth/authPolicy';
 import { resolveJoinScreenHomeDisplayName } from '@/app/teams/invitations/joinScreenHome';
+import { enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 
 export function expectedRunnerHomeName(): string {
     return resolveAuthPolicyFromEnv(process.env).accountServicePresentation?.displayName
@@ -287,10 +289,11 @@ export async function materializationFixture(
     mode: 'plain' | 'e2ee' = 'plain',
     authorizeRestrictedTeamAccess = false,
     verifyVerifierWritePolicy = false,
-    /** The creator's own keys, when the test later acts as that person; their verifier fact is then sealed for other clients. */
-    creator?: Readonly<{ signingKey: tweetnacl.SignKeyPair; content: tweetnacl.BoxKeyPair }>,
+    /** Enroll the creator before review when the test later acts as that person. */
+    creator?: Readonly<{ recoverySecret: Uint8Array; content: tweetnacl.BoxKeyPair }>,
 ) {
-    const { account, draftId, draft, request: activationRequest, options, activationKey, accountSigningKey, contentPublicKey } = await activationFixture(mode, creator?.content.publicKey, creator?.signingKey);
+    const { account, draftId, draft, request: activationRequest, options, activationKey, accountSigningKey, contentPublicKey } = await activationFixture(mode,
+        creator?.content.publicKey, creator && tweetnacl.sign.keyPair.fromSeed(creator.recoverySecret));
     const created = await createEphemeralRunnerActivation({
         creatorAccountId: account.id,
         request: {
@@ -365,6 +368,19 @@ export async function materializationFixture(
         installationId: claim.payload.installation.installationId,
         machineContentKey: RUNNER_MACHINE_CONTENT_KEY,
     });
+    let enrolledCreator = null;
+    if (creator) {
+        const enrollment = await enrollE2eeFixtureAccount(account.id, creator.recoverySecret);
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({
+            where: { id: account.id }, select: { accountScopedWriteV2At: true },
+        });
+        if (!accountScopedWriteV2At) throw new Error('Expected the enrolled creator to write current Account content');
+        enrolledCreator = {
+            enrollment,
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(creator.recoverySecret) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At.getTime() }),
+        };
+    }
     const review = {
         sealedLaunchManifest: 'sealed-materialization-manifest',
         authoringCommitment: activationRequest.authoringCommitment,
@@ -379,13 +395,13 @@ export async function materializationFixture(
                 payload: machineContentKeyBindingPayload,
                 activationSigningSecretKey: activationKey.secretKey,
             }),
-            ...(creator ? { creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+            ...(enrolledCreator ? { creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
                 payload: {
                     v: 1, activationId: activationRequest.activationId, machineId: created.activation.machineId,
                     activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
                 },
-                material: { type: 'dataKey', machineKey: creator.content.secretKey },
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                material: enrolledCreator.material,
+                writePolicy: enrolledCreator.writePolicy,
                 randomBytes: tweetnacl.randomBytes,
             }) } : {}),
         },
@@ -520,7 +536,7 @@ export async function materializationFixture(
         readiness: { kind: 'available' },
     });
     return { mode, account, accountSigningKey, contentPublicKey, draftId, draft, activationRequest, created, activationKey, installationKey, runnerXWing, claim,
-        review, consent, readiness, machineContentKeyBindingPayload,
+        review, consent, readiness, machineContentKeyBindingPayload, enrolledCreator,
         team, resource, brokerMachine, brokerEndpointId };
 }
 
