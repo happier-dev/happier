@@ -1,4 +1,3 @@
-import { projectNativePendingPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { admitSessionPermissionMode, resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
@@ -26,7 +25,6 @@ type PreparedTurn = Readonly<{
     text: string;
     finalContent: SessionStoredMessageContent;
     causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
-    presentOwner: NativePendingPresentOwner;
 }> | Readonly<{ kind: 'reject'; code: SessionInputAdmissionRejectionCodeV1 }>;
 
 /** Project the authenticated Pending occurrence for the ordinary protected-input settlement owner. */
@@ -89,6 +87,5 @@ export function prepareProtectedHomeCloudPendingTurn(
         text: prompt.text,
         finalContent: settledAuthority ? content : { t: 'plain', v: { ...fields, meta: settledMeta } },
         causalPermissionAuthority,
-        presentOwner: projectNativePendingPresentOwner(receipt),
     };
 }

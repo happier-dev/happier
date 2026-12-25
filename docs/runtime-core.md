@@ -105,14 +105,14 @@ read to show personal or organization billing from its effective Kilo CLI profil
 The controller reports the payer kind and keeps account identifiers private.
 
 The shared Cloud Send guard accepts an admitted Default input when the Session
-creation record names Default and the native Pending receipt
-proves that the Session owner is sending the input directly. An exact rejoin
-keeps the original row's proof. A combined prompt drops it. A Start on a
+creation record names Default, whoever sends the input: the owner, an editor,
+an API token or an automation. A Start on a
 Machine that names no permission records Default after the owner's saved and managed
 defaults were read and none applies; when they can't be read it records nothing. A Start that
 Home runs itself uses the named permission, else the one saved for the Agent in Settings that
 Home can read. It is refused before the Session exists when the guard would refuse its first
-message; nothing named and nothing readable counts as that, never as Default. The guard returns
+message; nothing named and nothing readable counts as that, never as Default. A repeated Home Start
+returns the Session it already made before any of these checks. The guard returns
 the existing typed refusal before vendor dispatch for a stricter ceiling,
 mediated approval requirements, or a Machine policy that excludes YOLO.
 

@@ -11,9 +11,11 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
+import { db } from '@/storage/db';
 
 import { createHomeCloudSessionBirth } from './createHomeCloudSessionBirth';
 import { enqueueAdmittedHomeCloudInput } from './enqueueAdmittedHomeCloudInput';
+import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 import { prepareAdmittedHomeCloudRuntime, readHomeCloudStartSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
@@ -45,29 +47,20 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     if (origin && !origin.agentStartAdmission) {
         throw new PluginError({ code: 'session-origin-forbidden', effectAttempted: false });
     }
-    // The Cloud guard would refuse the first message, so refuse the start while there is no Session and no setup yet.
-    const present = requester.authentication.verifiedPresentAccountCredential === true && !origin;
-    if (!canCloudAgentFollowPermissionV1(permissionMode, present)) {
-        throw new PluginError({ code: 'cloud_permission_policy_unsupported', effectAttempted: false,
-            message: `No Session was created. Set permissionMode to "yolo"${present ? ', or to "default" for the cloud Agent’s own rules' : ''}. This cloud Agent can’t follow any other permission.` });
-    }
-    const limits = requester.authentication.callerInputConstraints;
-    if (limits && permissionMode && !isPermissionModeGrantedV1(limits, permissionMode)) {
-        throw new PluginError({ code: 'permission_mode_not_granted', effectAttempted: false,
-            message: `No Session was created. This API token doesn’t allow the permission "${permissionMode}" that this start needs. Use a token that allows it.` });
-    }
-    const selection = readHomeCloudStartSelection(input);
-    if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
-    const prepared = await prepareAdmittedHomeCloudRuntime({
-        ...selection, ownerAccountId: requester.accountId, accountEncryptionMode: params.accountEncryptionMode,
-        signal, reportCleanupFailure,
+    // A repeated start gets the Session it already made. What a new one needs isn't asked again.
+    const existing = await db.session.findUnique({
+        where: { accountId_tag: { accountId: requester.accountId, tag: identity.sessionCreationTag } }, select: { id: true },
     });
+    const retained = existing && await readAdmittedHomeCloudOwnerMetadata({ sessionId: existing.id, ownerAccountId: requester.accountId });
+    const descriptor = retained?.ownerEnvelope.v.nativeSession?.runtimeDescriptorV1;
+    const source = descriptor ? { descriptor } : await prepareNewSession();
+    const prepared = 'agent' in source ? source : null;
     let retainPrepared = false;
     try {
         signal.throwIfAborted();
         const birth = await createHomeCloudSessionBirth({
             homeId, input, authentication: requester.authentication,
-            descriptor: prepared.descriptor, providerSessionId: prepared.providerSessionId,
+            descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
             birth: {
                 ...encryptionPolicy,
                 accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: params.accountEncryptionMode,
@@ -78,7 +71,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         });
         if (birth.kind === 'rejected') return birth;
         const initialInput = { text: firstInput.text, localId: buildSessionSpawnInitialInputLocalIdV1(identity) };
-        if (birth.kind === 'rejoined') {
+        if (birth.kind === 'rejoined' || !prepared) {
             // A rejoin continues from the committed Session's selection. This invocation's
             // incoming environment and credential selection belong to a fresh birth only.
             return { kind: 'rejoined', birth, initialInput } as const;
@@ -86,7 +79,26 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         retainPrepared = true;
         return { kind: 'created', birth, initialInput, prepared } as const;
     } finally {
-        if (!retainPrepared) await prepared.agent.dispose().catch(reportCleanupFailure);
+        if (!retainPrepared) await prepared?.agent.dispose().catch(reportCleanupFailure);
+    }
+
+    async function prepareNewSession() {
+        // The Cloud guard would refuse the first message, so refuse the start while there is no Session and no setup yet.
+        if (!canCloudAgentFollowPermissionV1(permissionMode, true)) {
+            throw new PluginError({ code: 'cloud_permission_policy_unsupported', effectAttempted: false,
+                message: 'No Session was created. Set permissionMode to "yolo", or to "default" for the cloud Agent’s own rules. This cloud Agent can’t follow any other permission.' });
+        }
+        const limits = requester.authentication.callerInputConstraints;
+        if (limits && permissionMode && !isPermissionModeGrantedV1(limits, permissionMode)) {
+            throw new PluginError({ code: 'permission_mode_not_granted', effectAttempted: false,
+                message: `No Session was created. This API token doesn’t allow the permission "${permissionMode}" that this start needs. Use a token that allows it.` });
+        }
+        const selection = readHomeCloudStartSelection(input);
+        if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
+        return await prepareAdmittedHomeCloudRuntime({
+            ...selection, ownerAccountId: requester.accountId, accountEncryptionMode: params.accountEncryptionMode,
+            signal, reportCleanupFailure,
+        });
     }
 }
 

@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -63,7 +63,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
 /**
  * A waiting message starts a cloud Session whose runtime ended without anybody stopping it, as when Home restarted.
  * Opening drains the waiting message. A Session somebody stopped keeps it until they resume.
- * When the vendor's conversation can't be found any more, the message itself says so.
+ * When the start fails, the message stays and says why.
  */
 export async function wakeIdleHomeCloudSession(
     params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'> & Readonly<{ localId: string }>,
@@ -74,15 +74,27 @@ export async function wakeIdleHomeCloudSession(
         metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
     }) !== 'eligible') return;
     if (!readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn)) {
-        const result = await blockPendingDelivery({
-            actorUserId: ownerAccountId, sessionId, localId: params.localId, reason: 'session_input_target_unavailable',
-        });
-        await publishBlockedPendingDelivery({ actorUserId: ownerAccountId, sessionId, result });
-        if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+        await sayWhyItWaits({ reason: 'session_input_target_unavailable' });
         return;
     }
     // Another person's Agent starts it only when its Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
-    await reopenAdmittedHomeCloudSession({ ...params,
-        manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null });
+    try {
+        await reopenAdmittedHomeCloudSession({ ...params,
+            manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null });
+    } catch (error) {
+        // When another start won, its publisher sends the message.
+        if (!(await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId })).active) {
+            await sayWhyItWaits({ reason: 'provider_rejected_before_acceptance', runtimeIssueV1: isPluginError(error) ? {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: Date.now(), code: error.code,
+            } : undefined }).catch(params.reportCleanupFailure);
+        }
+        throw error;
+    }
+
+    async function sayWhyItWaits(why: Pick<Parameters<typeof blockPendingDelivery>[0], 'reason' | 'runtimeIssueV1'>) {
+        const result = await blockPendingDelivery({ actorUserId: ownerAccountId, sessionId, localId: params.localId, ...why });
+        await publishBlockedPendingDelivery({ actorUserId: ownerAccountId, sessionId, result });
+        if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+    }
 }

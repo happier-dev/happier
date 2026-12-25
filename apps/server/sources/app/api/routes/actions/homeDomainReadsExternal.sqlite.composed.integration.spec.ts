@@ -838,6 +838,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
             { authorAccountId: guest.id, producer: 'happierApp' },
             { authorAccountId: owner.id, producer: 'sessionAction' },
         ]);
+        // Its cloud account isn't connected, so no start can send them: each message says why it waits.
+        const missing = { status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance',
+            deliveryFailure: expect.objectContaining({ code: 'cloud_credential_missing' }) };
+        await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
+            status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true,
+        } })).toEqual([missing, missing, missing]), { timeout: 10_000 });
     });
 
     it.each([
@@ -856,10 +862,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'lets a scoped Plain Embed wake an idle chat and keeps a person’s Stop', branch: 'embed' },
-        { name: 'starts Cursor with owner Default', branch: 'default' },
+        { name: 'starts Cursor on the Default a limited API token names', branch: 'default' },
         { name: 'starts Cursor on the saved Default when the start names none', branch: 'saved_default' },
         { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
-        { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
+        { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
@@ -1027,7 +1033,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
                 } },
                 initialInput: { text: 'first prompt' },
-                ...(section ? { organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
+                ...(section ? { creationKey: 'one-start', organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
             };
             if (encrypted) {
                 const other = await save({ t: 'plain', v: { ...storedContent.v, hostedWorkerConsents: [otherConsent] } }, randomUUID());
@@ -1058,6 +1064,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const unnamedInput = { ...startInput, configuration: {
                 ...startInput.configuration, permissionIntent: { value: null, updatedAtMs: 0 },
             } };
+            const program = async (permissionModes: ('default')[] | null) => ({ authorization: `Bearer ${(await auth.createApiToken({
+                accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Starts Sessions'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes } })).token}` });
             if (branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo' || branch === 'encrypted') {
                 // A first message that nobody present can let through must not leave a Session behind.
                 const refusesStart = async (input: object, headers = startHeaders, errorCode = 'cloud_permission_policy_unsupported') => {
@@ -1075,10 +1084,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await refusesStart(unnamedInput);
                 await refusesStart({ ...startInput, permissionMode: 'read-only' });
                 if (!encrypted) {
-                    const program = async (permissionModes: ('default')[] | null) => ({ authorization: `Bearer ${(await auth.createApiToken({
-                        accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Starts Sessions'),
-                        grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes } })).token}` });
-                    await refusesStart({ ...startInput, permissionMode: 'default' }, await program(null));
+                    await refusesStart({ ...startInput, permissionMode: 'read-only' }, await program(null));
                     await refusesStart({ ...startInput, permissionMode: 'yolo' }, await program(['default']), 'permission_mode_not_granted');
                     await savePermission('read-only');
                     await refusesStart(unnamedInput);
@@ -1086,7 +1092,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
             }
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
-                branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput, startHeaders, targetApp);
+                branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput,
+                branch === 'default' ? await program(['default']) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
             expect(started.json()).toMatchObject({ execution: {
                 ok: true, result: { type: 'success', executionTarget: { kind: 'home' } },
@@ -1125,6 +1132,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     select: { folderId: true } })).resolves.toEqual({ folderId: section.id });
                 const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
                 expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { sessionId, stopped: true } } });
+                // The caller lost the answer and asks again, after the key was taken back.
+                await db.savedSecretResource.deleteMany({ where: { ownerAccountId: owner.id } });
+                const vendorCalls = vendorRequests.length;
+                const replayed = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
+                expect(replayed.json(), replayed.body).toMatchObject({ execution: { ok: true, result: { disposition: 'rejoined', sessionId } } });
+                const fresh = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, { ...startInput, creationKey: 'another-start' }, startHeaders, targetApp);
+                expect(fresh.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                expect(vendorRequests).toHaveLength(vendorCalls);
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
                 return;
             }
             if (branch === 'cancel') {

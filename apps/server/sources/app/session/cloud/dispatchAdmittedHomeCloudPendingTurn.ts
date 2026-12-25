@@ -92,7 +92,7 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             let turnFailure: Readonly<{ error: unknown }> | undefined;
             try {
                 await runtime.sendTurnPrompt(turn.text, {
-                    localId, userMessageSeq, causalPermissionAuthority: turn.causalPermissionAuthority, ...turn.presentOwner,
+                    localId, userMessageSeq, causalPermissionAuthority: turn.causalPermissionAuthority,
                 });
                 await runtime.waitForTurnCompletion();
             } catch (error) {

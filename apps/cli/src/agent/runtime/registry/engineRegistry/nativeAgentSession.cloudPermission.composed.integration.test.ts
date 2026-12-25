@@ -498,11 +498,11 @@ it.each([
         }
     }
 
-    async function sendAdmittedInput(localId: string, ceiling: typeof permissionMode | 'read-only' = permissionMode) {
+    async function sendAdmittedInput(localId: string) {
         await expect(fixture.client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
         const queued = await queue.waitForMessagesAndGetAsString(AbortSignal.timeout(60_000));
         if (!queued) throw new Error('The receiver did not materialize the admitted input');
-        expect(queued.mode.causalPermissionAuthority?.admittedPermissionCeiling).toBe(ceiling);
+        expect(queued.mode.causalPermissionAuthority?.admittedPermissionCeiling).toBe('read-only');
         const { message } = queued;
         await active.operations.sendTurnPrompt(message.text, {
             turnId: localId, localId: message.localId, userMessageSeq: message.userMessageSeq,
@@ -595,21 +595,16 @@ it.each([
     if (sender !== 'owner') {
         expect(await runAdmittedInput(fixture.localId)).toBeUndefined();
         await expectPersistedReply(1);
-        const narrower = sender === 'narrower ceiling';
-        const localId = narrower ? await fixture.enqueueOwnerInput(text, 'read-only')
-            : sender === 'owner automation' ? await fixture.enqueueOwnerAutomationInput(text)
-            : await fixture.enqueueSharedInput(text);
-        if (sender === 'shared editor') {
-            expect(await runAdmittedInput(localId)).toBeInstanceOf(Error);
-            expect(fixture.packets).toContainEqual(expect.objectContaining({ response: expect.objectContaining({
-                message: expect.objectContaining({ localId, inputAdmissionReceipt: expect.objectContaining({
-                    verifiedPresentUser: true, sessionRelationship: 'sharedEditor',
-                }) }),
-            }) }));
-        } else {
-            await expect(sendAdmittedInput(localId, narrower ? 'read-only' : permissionMode))
-                .rejects.toThrow();
+        if (sender !== 'narrower ceiling') {
+            const localId = sender === 'owner automation' ? await fixture.enqueueOwnerAutomationInput(text)
+                : await fixture.enqueueSharedInput(text);
+            expect(await runAdmittedInput(localId, true)).toBeUndefined();
+            expect(vendorInputs).toEqual([text, text]);
+            await expectPersistedReply(2);
+            return;
         }
+        const localId = await fixture.enqueueOwnerInput(text, 'read-only');
+        await expect(sendAdmittedInput(localId)).rejects.toThrow();
         expect(observe).toHaveBeenCalledWith(expect.objectContaining({ type: 'input-rejected', localId,
             diagnostic: expect.objectContaining({ code: 'cloud_permission_policy_unsupported' }) }));
         expect(vendorInputs).toEqual([text]);
@@ -636,10 +631,8 @@ it.each([
     expect(vendorInputs).toEqual([text, reopened]);
 
     if (permissionMode === 'default') {
-        const automationId = await fixture.enqueueOwnerAutomationInput('An automation should not reach the Cloud task.');
-        expect(await runAdmittedInput(automationId, true)).toBeInstanceOf(Error);
-        expect(observe).toHaveBeenCalledWith(expect.objectContaining({ type: 'input-rejected', localId: automationId,
-            diagnostic: expect.objectContaining({ code: 'cloud_permission_policy_unsupported' }) }));
-        expect(vendorInputs).toEqual([text, reopened]);
+        const automated = 'Acknowledge from an automation.';
+        expect(await runAdmittedInput(await fixture.enqueueOwnerAutomationInput(automated), true)).toBeUndefined();
+        expect(vendorInputs).toEqual([text, reopened, automated]);
     }
 });

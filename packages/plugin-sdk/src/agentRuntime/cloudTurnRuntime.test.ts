@@ -77,23 +77,20 @@ it('refuses an actual mode, model or model provenance change and updates with an
   });
 });
 
-it('admits only original Default with a verified owner and a compatible Cloud policy', () => {
+it('admits the Default its start chose from any sender under a compatible Cloud policy', () => {
   const { signal } = new AbortController();
   const open = { kind: 'create', sessionId: 'session', cwd: '/fixture', configuration: openedConfiguration } as const;
   const originalDefault = { ...open, originalStartRequestedDefault: true } as const;
   const scope = createCloudTurnRuntime(originalDefault, signal);
   const withoutStartProof = createCloudTurnRuntime(open, signal);
   const machineLimited = createCloudTurnRuntime({ ...originalDefault, machineAllowedPermissionIntents: ['default'] }, signal);
-  const unverified = {
+  const input = {
     inputIds: ['pending'], input: { text: 'Proceed' }, delivery: { kind: 'newTurn', turnId: 'turn' },
     causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
   } satisfies AgentSessionSendRequest;
-  const input = { ...unverified, verifiedPresentOwner: true } satisfies AgentSessionSendRequest;
   const invalidInput = { code: 'invalid_fixture_input', message: 'Invalid input', severity: 'error' } as const;
   try {
     expect(scope.readTurnRefusal(input, signal, invalidInput)).toBeUndefined();
-    expect(scope.readTurnRefusal(unverified, signal, invalidInput))
-      .toMatchObject({ code: 'cloud_permission_policy_unsupported' });
     expect(withoutStartProof.readTurnRefusal(input, signal, invalidInput))
       .toMatchObject({ code: 'cloud_permission_policy_unsupported' });
     for (const [cloud, authority] of [
