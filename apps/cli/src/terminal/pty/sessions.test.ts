@@ -455,7 +455,7 @@ describe('finite natural tree settlement', () => {
       groupState = 'absent';
       expect(await manager.requestStop({ terminalId: accepted.terminalId })).toEqual({ kind: 'exited' });
       expect(stop).toHaveBeenCalledOnce();
-      expect(stop).toHaveBeenCalledWith({ pid: 5002, exitCode: 0 }, { ownedProcessGroup: true });
+      expect(stop).toHaveBeenCalledWith({ pid: 5002, exitCode: 0 }, { ownedProcessGroup: true, endsWholeProcessGroup: true });
       expect(await observation).toMatchObject({ kind: 'exited', exit: { exitCode: 0 } });
       expect(manager.isFiniteHeld(accepted.terminalId)).toBe(false);
     } finally { manager.dispose(); }
@@ -962,7 +962,7 @@ describe('TerminalPtySessionManager', () => {
       expect(await observer).toEqual({ kind: 'unavailable' });
       expect(provider.spawned[0]!.pty.killCount).toBe(0);
       expect(await manager.requestStop({ terminalId: command.terminalId })).toEqual({ kind: 'unconfirmed' });
-      expect(stopProcessTree).toHaveBeenCalledWith({ pid: provider.spawned[0]!.pty.pid }, { ownedProcessGroup: true });
+      expect(stopProcessTree).toHaveBeenCalledWith({ pid: provider.spawned[0]!.pty.pid }, { ownedProcessGroup: true, endsWholeProcessGroup: true });
       expect(manager.list()).toMatchObject([{ terminalId: command.terminalId, ended: false }]);
       expect((await manager.ensure({ terminalKey: 'next', cwd: '/project' })).ok).toBe(true);
       const exited = manager.waitForExit({ terminalId: command.terminalId });

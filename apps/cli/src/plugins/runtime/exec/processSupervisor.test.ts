@@ -16,7 +16,7 @@ import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
 import { logger } from '@/ui/logger';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDaemonizingProcessFixture } from '@/testkit/process/daemonizingProcess';
-import { waitForProcessExit } from '@/testkit/process/spawn';
+import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
 describe('spawnSupervisedPluginProcess', () => {
@@ -425,6 +425,33 @@ describe('spawnSupervisedPluginProcess', () => {
             rmSync(directory, { recursive: true, force: true });
         }
     }, 10_000);
+
+    it.skipIf(process.platform === 'win32').each([
+        { launch: 'an Agent', endsWholeProcessGroup: undefined, survives: true },
+        { launch: 'a service', endsWholeProcessGroup: true, survives: false },
+    ] as const)('Stop of $launch: a program whose shell has ended survives=$survives', async ({ endsWholeProcessGroup, survives }) => {
+        const supervised = spawnSupervisedPluginProcess({
+            command: '/bin/sh',
+            args: ['-c', '( nohup sleep 300 >/dev/null 2>&1 & echo "$!" ); exec sleep 300'],
+            env: { PATH: process.env.PATH ?? '' },
+            spawnOptions: { detached: true },
+            ...(endsWholeProcessGroup ? { endsWholeProcessGroup } : {}),
+        });
+        let output = '';
+        supervised.handle.onOutput(chunk => { output += Buffer.from(chunk.data).toString(); });
+        await vi.waitFor(() => expect(output).toMatch(/^\d+\n/u));
+        const left = Number(output);
+        try {
+            const root = readSupervisedPluginProcessIdForHost(supervised.handle)!;
+            const rows = await readProcessCensus({ freshness: 'fresh', pids: [left], fields: [] });
+            expect(rows.status === 'ok' && rows.rows.find(row => row.pid === left)).toMatchObject({ pgid: root });
+            await supervised.dispose('caller');
+            await supervised.waitForSettlement();
+            expect(isPidAlive(left)).toBe(survives);
+        } finally {
+            if (isPidAlive(left)) { process.kill(left, 'SIGKILL'); await waitForProcessExit(left); }
+        }
+    });
 
     it('keeps process identity host-private without narrowing semantic handle operations', async () => {
         const supervised = spawnSupervisedPluginProcess({

@@ -1583,7 +1583,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         }
       } else if (ownedGroup) {
         await stopProcessTree({ pid: groupId, ...(session.exit ? { exitCode: session.exit.exitCode } : {}) },
-          { ownedProcessGroup: true });
+          { ownedProcessGroup: true, ...(session.finiteRun || session.serviceOwned ? { endsWholeProcessGroup: true } : {}) });
       } else {
         await stopProcessTree({ pid: pty.pid });
       }

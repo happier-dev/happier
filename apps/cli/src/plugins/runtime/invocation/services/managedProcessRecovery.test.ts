@@ -1,22 +1,26 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createManagedServiceProcessSupervisorHost, type ManagedServiceProcessHandle } from './managedProcessSupervisor';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from './exec';
 import { readProcessRunState } from '@/daemon/processRunState';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { createManagedServiceDurabilityOwner, observeManagedServiceProcessStartIdentity } from './managedServiceDurability';
 
 const observedProcFiles = vi.hoisted(() => [] as string[]);
 // Observe the real procfs boundary; retain the actual census and lifecycle logic.
-vi.mock('node:fs/promises', async importOriginal => {
-    const original = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...original, open: (...args: Parameters<typeof original.open>) => {
-        observedProcFiles.push(String(args[0]));
-        return original.open(...args);
-    } };
+vi.mock('@/processes/census/linuxProcfs', async importOriginal => {
+    const original = await importOriginal<typeof import('@/processes/census/linuxProcfs')>();
+    return {
+        readLinuxProcFile: (path: string, encoding?: 'utf8') => { observedProcFiles.push(path); return original.readLinuxProcFile(path, encoding); },
+        readLinuxProcFileSync: (path: string, encoding?: 'utf8') => { observedProcFiles.push(path); return original.readLinuxProcFileSync(path, encoding); },
+    };
 });
 
-async function launchProjectProcess(options: Parameters<typeof createManagedServiceProcessSupervisorHost>[0] = {}) {
+async function launchProjectProcess(options: Parameters<typeof createManagedServiceProcessSupervisorHost>[0] = {},
+    command: Readonly<{ command: string; args: readonly string[] }> = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] }) {
     const host = createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon', ...options });
     const root = process.cwd();
     const handle = await host.bind({ kind: 'project', isOccurrenceCurrent: () => true }).supervise({
@@ -28,7 +32,7 @@ async function launchProjectProcess(options: Parameters<typeof createManagedServ
                 selection: { kind: 'host' }, root, platform: process.platform,
                 io: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }),
             } },
-            launch: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: root,
+            launch: { ...command, cwd: root,
                 env: { PROJECT_RECOVERY_PRIVATE: 'private-recovery-value' }, release() {} },
         }),
     });
@@ -91,6 +95,31 @@ describe('Project process recovery at the process supervisor', () => {
             await handle.stop();
         }
     });
+
+    it.skipIf(process.platform === 'win32').each(['in the daemon that started it', 'after a daemon restart'] as const)(
+        'Stop %s also ends a program of the service whose shell has ended', async when => {
+            await withTempDir('service-left-program-', async dir => {
+                const pidPath = join(dir, 'pid');
+                const { host, handle } = await launchProjectProcess({}, { command: '/bin/sh',
+                    args: ['-c', '( sleep 300 & echo "$!" > "$1" ); exec sleep 300', 'service', pidPath] });
+                let left = 0;
+                try {
+                    await vi.waitFor(async () => {
+                        left = Number(await readFile(pidPath, 'utf8'));
+                        expect(left).toBeGreaterThan(1);
+                    });
+                    const record = await host.captureProjectProcess(handle);
+                    if (!record) throw new Error('Missing project process recovery witness');
+                    const stopped = when === 'after a daemon restart'
+                        ? await createManagedServiceProcessSupervisorHost({}).restoreProjectProcess(record) : handle;
+                    await expect(stopped.stop()).resolves.toEqual({ status: 'stopped' });
+                    expect(isPidAlive(left)).toBe(false);
+                } finally {
+                    await handle.stop().catch(() => undefined);
+                    if (left > 1 && isPidAlive(left)) { process.kill(left, 'SIGKILL'); await waitForProcessExit(left); }
+                }
+            });
+        });
 
     it.each(['before recovery', 'after recovery'] as const)('settles a process that vanished %s and makes repeated Stop harmless', async when => {
         const { host, handle } = await launchProjectProcess();

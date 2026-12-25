@@ -2,8 +2,10 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import * as filesystemBoundary from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 
 import type {
     ExecService,
@@ -269,6 +271,35 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                 for (const process of captured) await process.dispose();
                 lifetime.abort();
             }
+        }
+    });
+
+    it.runIf(process.platform !== 'win32')('ends every program of a plugin service on Stop, also one whose shell has ended', async () => {
+        const lifetime = new AbortController();
+        let left = 0;
+        const directory = await filesystemBoundary.mkdtemp(join(tmpdir(), 'service-left-program-'));
+        const pidPath = join(directory, 'pid');
+        const exec = createStablePluginExecService({ processOwner: { kind: 'service', serviceId: 'left-program' },
+            signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => ({ command: '/bin/sh' }), resolvePath: async () => process.cwd() });
+        const handle = await createProductionManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' })
+            .bind({ occurrenceId: 'left-program', pluginId: 'fixture.plugin', contributionId: 'fixture.agent',
+                isOccurrenceCurrent: () => true, exec })
+            .supervise(managedSpec('left-program', { mode: { kind: 'managedSpawn', endpointNone: true },
+                launch: { executable: { kind: 'systemTool', id: 'fixture.sh' },
+                    args: ['-c', '( sleep 300 & echo "$!" > "$1" ); exec sleep 300', 'service', pidPath] } }));
+        try {
+            await vi.waitFor(async () => {
+                left = Number(await readFile(pidPath, 'utf8'));
+                expect(left).toBeGreaterThan(1);
+            });
+            await handle.stop();
+            expect(isPidAlive(left)).toBe(false);
+        } finally {
+            await handle.dispose();
+            if (left > 1 && isPidAlive(left)) { process.kill(left, 'SIGKILL'); await waitForProcessExit(left); }
+            await filesystemBoundary.rm(directory, { recursive: true, force: true });
+            lifetime.abort();
         }
     });
 

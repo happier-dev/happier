@@ -532,6 +532,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         pipeStdout?: true;
         /** Project Services retain their pipe writers across daemon replacement. */
         serviceOutputLifetime?: Readonly<{ serviceId: string }>;
+        endsWholeProcessGroup?: true;
         processCustody?: ProcessCustodySpawnSpec;
         /** Host-owned worker containment; ordinary Exec retains its dedicated group. */
         posixProcessGroup?: 'inherit';
@@ -628,6 +629,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
             ...(options.pipeStdout ? { pipeStdout: true } : {}),
             ...(custody ? { processCustody: custody } : {}),
             ...(ownWindowsJob ? { verifyProcessCustodyOnStop: true } : {}),
+            ...(options.endsWholeProcessGroup ? { endsWholeProcessGroup: true } : {}),
             ...(options.processTreeSystemBoundary ? { processTreeSystemBoundary: options.processTreeSystemBoundary } : {}),
             spawnOptions: {
                 detached: process.platform !== 'win32' && options.posixProcessGroup !== 'inherit',
@@ -2362,6 +2364,8 @@ export function createStablePluginExecService(params: Readonly<{
             ...(options?.descendantDisposition ? { descendantDisposition: options.descendantDisposition } : {}),
             signal: lifetime?.signal ?? (options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal),
             ...(managedCustody?.processCustody ? { processCustody: managedCustody.processCustody } : {}),
+            // Only the managed service supervisor installs this custody.
+            ...(managedCustody ? { endsWholeProcessGroup: true as const } : {}),
             ...(linuxProcessLaunchScope ? { linuxProcessLaunchScope } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }

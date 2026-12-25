@@ -290,6 +290,34 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
       if (descendantPid && isPidAlive(descendantPid)) await terminateProcessTree({ pid: descendantPid });
     }
   });
+  it.each([
+    { launch: 'a setup command', holdUntilExit: true, survives: false },
+    { launch: 'a terminal', holdUntilExit: undefined, survives: true },
+  ] as const)('Stop of $launch: a program left running with nohup survives=$survives', async ({ holdUntilExit, survives }) => {
+    const provider = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
+    if (!provider) throw new Error('POSIX PTY relay is unavailable');
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, config });
+    let left: number | undefined;
+    try {
+      const opened = await manager.ensure({ terminalKey: 'left-running', cwd: process.cwd(), ...(holdUntilExit ? { holdUntilExit } : {}),
+        launchProcess: { file: '/bin/sh', args: ['-c', '( nohup sleep 300 >/dev/null 2>&1 & echo "left:$!" ); exec sleep 300'], env: process.env } });
+      if (!opened.ok) throw new Error(opened.errorCode);
+      const { terminalId } = opened;
+      await expect.poll(() => {
+        const read = manager.readBytes({ terminalId, byteOffset: 0, maxBytes: 1_000_000, maxChunks: 1000 });
+        left = read.ok && read.mode === 'bytes'
+          ? Number(/left:(\d+)/u.exec(Buffer.concat(read.chunks.map(chunk => chunk.bytes)).toString())?.[1]) : undefined;
+        return left;
+      }).toBeGreaterThan(1);
+      const exited = manager.waitForExit({ terminalId });
+      expect(await manager.requestStop({ terminalId })).toMatchObject({ kind: expect.stringMatching(/^(requested|exited)$/u) });
+      expect(await exited).toMatchObject({ kind: 'exited' });
+      expect(isPidAlive(left!)).toBe(survives);
+    } finally {
+      manager.dispose();
+      if (left && isPidAlive(left)) await terminateProcessTree({ pid: left });
+    }
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('native inherited PTY launch transport', () => {

@@ -161,6 +161,11 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             // unlike a numeric PID whose vanished generation grants no discovery authority.
             if (input.containment?.kind === 'linux_unit') discovered.push(...membersOfCgroup(table.index, input.containment.prefix));
             if (input.containment?.kind === 'windows_job') discovered.push(...membersOfJob(table.index, input.containment.name));
+            // The system keeps a group's number while a member exists, so a known member still in it proves the group is ours.
+            if (input.containment?.kind === 'process_group') {
+                const members = membersOfPgid(table.index, input.containment.pgid);
+                if (members.some(row => sameStart(captured.get(row.pid)?.start, row.start))) discovered.push(...members);
+            }
             rememberWitnesses(discovered);
             for (const row of discovered) {
                 if (captured.has(row.pid) || outcomes.has(row.pid) || !present(row)) continue;
@@ -387,7 +392,8 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             }
             return;
         }
-        const result = await terminateTargets({ targets: [{ pid: proc.pid, start: proc.start }], tree: options?.tree !== false }, options);
+        const result = await terminateTargets({ targets: [{ pid: proc.pid, start: proc.start }], tree: options?.tree !== false,
+            ...(options?.endsWholeProcessGroup ? { containment: { kind: 'process_group', pgid: proc.pid } } : {}) }, options);
         if (result.status !== 'complete') throw incomplete(result);
     }
     return { terminateProcessTree, terminateTargets, captureTargets };

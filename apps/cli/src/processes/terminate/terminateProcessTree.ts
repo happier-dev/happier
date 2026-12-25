@@ -24,6 +24,9 @@ export type ProcessTreeOptions = Readonly<{
   terminateWindowsTree?: typeof taskkillWindowsProcessTree;
   /** Retained caller custody fact; a missing/recycled root still refuses discovery. */
   ownedProcessGroup?: boolean;
+  /** The whole group is the caller's own work (a service, a setup command): also end members whose parent has ended.
+   * Never for Agents and terminals, where a person may leave a program running on purpose. */
+  endsWholeProcessGroup?: boolean;
 }>;
 export type ProcessTreeTerminationInput = Readonly<{
   targets: readonly Readonly<{ pid: number; start?: ProcessStartIdentity }>[];
@@ -32,7 +35,8 @@ export type ProcessTreeTerminationInput = Readonly<{
   rootKind?: 'pty' | 'service' | 'dev_server' | 'process';
   firstSignal?: 'SIGHUP' | 'SIGINT' | 'SIGTERM' | 'SIGKILL';
   graceMs?: number;
-  containment?: Readonly<{ kind: 'linux_unit'; prefix: string }> | Readonly<{ kind: 'windows_job'; name: string }>;
+  containment?: Readonly<{ kind: 'linux_unit'; prefix: string }> | Readonly<{ kind: 'windows_job'; name: string }>
+    | Readonly<{ kind: 'process_group'; pgid: number }>;
   /** Lifecycle policy checks the terminator's exact retained/discovered targets against this same census. */
   authorizeSnapshot?: (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>,
     targets?: readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]) => boolean | Promise<boolean>;

@@ -80,7 +80,8 @@ export async function restoreManagedServiceProcess(
         // The terminator owns exact generation/principal checks and its existing stop budget.
         const result = await terminateProcessTree({ targets: [record.process], tree: true,
             rootKind: 'service', policy: record.windowsJobName ? 'kill' : 'stop',
-            ...(record.windowsJobName ? { containment: { kind: 'windows_job' as const, name: record.windowsJobName } } : {}),
+            ...(record.windowsJobName ? { containment: { kind: 'windows_job' as const, name: record.windowsJobName } }
+                : { containment: { kind: 'process_group' as const, pgid: record.process.pid } }),
         });
         // A recycled root proves the retained generation ended. Other refused or surviving
         // tree members still make Stop incomplete; the replacement PID is never signalled.

@@ -635,6 +635,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                             }>) =>
                                 terminateProcessTree(target, {
                                     ownedProcessGroup: platform !== 'win32',
+                                    endsWholeProcessGroup: platform !== 'win32',
                                 })))({
                             pid: projection.process.pid,
                             ...(state === 'live_group'

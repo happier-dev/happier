@@ -13,7 +13,7 @@ import { createProcessTreeTerminator, type ProcessTreeTerminationInput } from '.
 
 const moduleOwner = createRequire(import.meta.url)(resolveCliRuntimeAssetPath('scripts', 'process_tree.cjs')) as {
     createProcessTreeOwner(adapters: Record<string, unknown>): {
-        terminateProcessTree(root: { pid: number; start?: ProcessCensusRow['start']; exitCode?: number }, options?: { graceMs: number; ownedProcessGroup?: boolean }): Promise<unknown>;
+        terminateProcessTree(root: { pid: number; start?: ProcessCensusRow['start']; exitCode?: number }, options?: { graceMs: number; ownedProcessGroup?: boolean; endsWholeProcessGroup?: true }): Promise<unknown>;
         captureTargets(root: { pid: number; start?: ProcessCensusRow['start'] }): Promise<{ status: string; capturedTargets: readonly { pid: number; start: ProcessCensusRow['start'] }[] }>;
         terminateTargets(input: ProcessTreeTerminationInput): Promise<{ status: string; outcomes: readonly { pid: number; outcome: string }[]; capturedTargets?: readonly { pid: number; start: ProcessCensusRow['start'] }[] }>;
     };
@@ -342,6 +342,30 @@ describe('process-tree generation safety', () => {
         await expect(fixture(rows).terminateProcessTree({ pid: 4100, exitCode: 0 }, { graceMs: 1, ownedProcessGroup: true }))
             .rejects.toMatchObject({ code: 'plugin_exec_termination_incomplete' });
         expect(signaled).toEqual([]);
+    });
+    it.each([undefined, true])('ends a reparented member of the owned group only for a caller that owns the whole group (%s)', async endsWholeProcessGroup => {
+        const rows = new Map([[process.pid, { parent: 1, start: 10 }], [4100, { parent: 1, start: 20, group: 4100 }],
+            [4101, { parent: 1, start: 21, group: 4100 }], [5100, { parent: 1, start: 22, group: 5100 }]]);
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => { if (signal !== 0) rows.delete(pid); return true; });
+        await fixture(rows).terminateProcessTree({ pid: 4100 }, { graceMs: 1, ownedProcessGroup: true, ...(endsWholeProcessGroup ? { endsWholeProcessGroup } : {}) });
+        expect([...rows.keys()]).toEqual([process.pid, ...(endsWholeProcessGroup ? [] : [4101]), 5100]);
+    });
+    it('does not report the whole group ended while a member of another user survives', async () => {
+        const rows = new Map<number, { parent: number; start: number; group?: number; uid?: number }>([[process.pid, { parent: 1, start: 10 }],
+            [4100, { parent: 1, start: 20, group: 4100 }], [4101, { parent: 1, start: 21, group: 4100, uid: 997 }]]);
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => { if (signal !== 0) rows.delete(pid); return true; });
+        await expect(fixture(rows).terminateProcessTree({ pid: 4100 }, { graceMs: 1, ownedProcessGroup: true, endsWholeProcessGroup: true }))
+            .rejects.toMatchObject({ code: 'plugin_exec_termination_incomplete' });
+        expect(rows.has(4101)).toBe(true);
+    });
+    it('does not follow a group number to a newer process after its members have ended', async () => {
+        const rows = new Map([[process.pid, { parent: 1, start: 10 }], [4100, { parent: 1, start: 20, group: 4100 }]]);
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (signal === 0 || pid !== 4100) return true;
+            rows.delete(4100); rows.set(4102, { parent: 1, start: 90, group: 4100 }); return true;
+        });
+        await fixture(rows).terminateProcessTree({ pid: 4100 }, { graceMs: 1, ownedProcessGroup: true, endsWholeProcessGroup: true });
+        expect(rows.has(4102)).toBe(true);
     });
     it('confirms an exited owned group from the group probe without reading unrelated processes', async () => {
         const rows = new Map<number, { parent: number; start: number; group?: number }>([[process.pid, { parent: 1, start: 10 }]]);

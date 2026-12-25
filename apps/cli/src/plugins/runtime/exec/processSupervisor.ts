@@ -153,6 +153,8 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
     terminateProcessTree?: (child: SupervisedPluginChild) => Promise<void>;
     /** Let the native root finish its shutdown first. A number bounds its grace in milliseconds. */
     waitForGracefulRootExitBeforeTreeStop?: true | number;
+    /** A service owns everything in its process group; Agents and commands may leave a program running. */
+    endsWholeProcessGroup?: true;
     /** Native containment facts; present only when the command is the custody helper. */
     processCustody?: SpawnProcessCustodySpec;
     /** Hosted Exec can be stopped before its launcher has established the Job. */
@@ -550,10 +552,11 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     if (result.status !== 'complete') throw terminationIncompleteError();
                     return;
                 }
+                const ownedProcessGroup = process.platform !== 'win32' && input.spawnOptions?.detached === true;
                 await terminateProcessTree(target, {
                     ...terminationOptions(graceElapsed),
-                    ownedProcessGroup: process.platform !== 'win32'
-                        && input.spawnOptions?.detached === true,
+                    ownedProcessGroup,
+                    endsWholeProcessGroup: ownedProcessGroup && input.endsWholeProcessGroup === true,
                 });
             };
             const joined = (async () => {

@@ -2478,6 +2478,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     assertNotAborted(entry.lifecycle.signal);
                     return spawnAuthorizedHostExecLaunchForHost({ ...authorized, processOwnerTag }, {
                         ...(scope.kind === 'project' && custodyOwner === 'daemon' ? { serviceOutputLifetime: { serviceId: spec.id } } : {}),
+                        endsWholeProcessGroup: true,
                         readSpawnFailureLimits: params.readSpawnFailureLimits,
                         signal: entry.lifecycle.signal,
                         retainLaunch,
