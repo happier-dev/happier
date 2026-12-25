@@ -4,6 +4,7 @@ import type { AgentSessionCatalogControl, AgentSessionOpenRequest, AgentSessionS
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { readSkillFrontmatterV1 } from '@happier-dev/plugin-sdk/resources';
 import { CLAUDE_NATIVE_CATALOG_COMMAND, parseClaudeNativeCatalogsOutput } from '../preflight/catalogs.js';
+import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfigArgs.js';
 import { resolveClaudeNativePluginSkillRoots } from '../preflight/pluginSkillRoots.js';
 import { resolveClaudeConfigDir } from '../environment.js';
 import { buildClaudePluginDirArgs } from './pluginDirArgs.js';
@@ -111,17 +112,24 @@ export function createClaudeSessionSkillCatalog() {
         ]);
         const values = snapshot.values;
         const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
-        const args = resolveClaudeLaunchSettingsOverlayArgs({
+        // The settings can hold a key, and other people on this computer can read a command line.
+        const launchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
           interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
           cwd: launch.cwd,
           ...(launch.providerBinding ? { providerSettingsEnv: readClaudeProviderSettingsEnv(env, launch.providerBinding) } : {}),
           skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
-        });
-        const result = await context.services.exec.run({ executable: resolved.executable,
-          args, cwd: launch.cwd, env,
-          stdin: new TextEncoder().encode(command.stdin),
-        }, { signal });
+        }), message => context.services.logger.warn(message), ['--settings']);
+        let result;
+        try {
+          result = await context.services.exec.run({ executable: resolved.executable,
+            args: launchArgs.args, cwd: launch.cwd, env,
+            stdin: new TextEncoder().encode(command.stdin),
+          }, { signal });
+        } finally {
+          // A file left behind is already reported and doesn't change the list.
+          await Promise.resolve().then(launchArgs.cleanup).catch(() => undefined);
+        }
         const exitCode = result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
         const native = parseClaudeNativeCatalogsOutput({ ok: exitCode === 0, exitCode,
           stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) });

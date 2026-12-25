@@ -76,7 +76,6 @@ import type {
   ClaudeUnifiedTerminalNativeRuntime,
 } from './terminal/unified/turnOperations.js';
 import {
-  readClaudeProviderSettingsEnv,
   resolveClaudeLaunchSettingsOverlayArgs,
   resolveClaudeNativeBaseLaunchEnvironment,
   resolveClaudeNativeLaunchSettings,
@@ -1441,6 +1440,11 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
         throw new PluginError({ code: 'claude_tool_policy_requires_session_hooks', retryable: false,
           message: 'Confined Claude terminal launches require Session-owned permission hooks.' });
       }
+      // Only an open Session owns the private file that keeps the connection's key off the command line.
+      if (request.modelSelection?.providerConnectionId) {
+        throw new PluginError({ code: 'claude_provider_requires_session_terminal', retryable: false,
+          message: 'Claude needs an open Session to start its terminal on a Provider connection.' });
+      }
       const model = request.modelSelection?.modelId.trim() || null;
       const permissionMode = request.configuration?.permissionIntent.value ?? null;
       return {
@@ -1454,8 +1458,6 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
           launchEnv: request.launchEnvironment?.values,
           cwd: request.cwd,
           launchSettings: {},
-          ...(request.modelSelection?.providerConnectionId
-            ? { providerSettingsEnv: readClaudeProviderSettingsEnv(request.launchEnvironment?.values ?? {}) } : {}),
           workspaceWrites: request.configuration?.workspaceWrites,
           nativeSandbox: request.configuration?.nativeSandbox,
           allowedTools: request.configuration?.allowedTools,
