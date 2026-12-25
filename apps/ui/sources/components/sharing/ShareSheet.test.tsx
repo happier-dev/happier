@@ -784,6 +784,24 @@ describe('ShareSheet full presentation', () => {
             expect(screen.findByTestId('document-share-help')).not.toBeNull();
         });
 
+        it("puts the domain's own rare operation in the head's menu, or in the list where there is no head", async () => {
+            let head: React.ReactNode = null;
+            const onSelect = vi.fn();
+            const withMenu = { ...peopleAdapter, headerMenu: [{ id: 'per-person', title: 'Show per person', testID: 'per-person', onSelect }] };
+            const hosted = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+                adapter={withMenu} onRequestClose={noop} presentation="full" testID="document-share-editor"
+                publishHeaderActions={actions => { head = actions; }} />);
+            expect(hosted.findByTestId('per-person')).toBeNull();
+            const headScreen = await renderScreen(<>{head}</>);
+            const menu = headScreen.find(node => Array.isArray(node.props?.actions) && node.props.testID === 'document-share-more');
+            await act(async () => { menu.props.actions.find((action: { id: string }) => action.id === 'per-person').onSelect(); });
+            expect(onSelect).toHaveBeenCalledTimes(1);
+            const plain = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+                adapter={withMenu} onRequestClose={noop} presentation="full" testID="document-share-editor" />);
+            await plain.pressByTestIdAsync('per-person');
+            expect(onSelect).toHaveBeenCalledTimes(2);
+        });
+
         it('keeps the signed-in Copy link in the phone menu alongside the guest Link tab', async () => {
             let head: React.ReactNode = null;
             const writeClipboard = vi.fn(async (_value: string) => true);

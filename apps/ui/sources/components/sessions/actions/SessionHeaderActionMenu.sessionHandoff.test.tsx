@@ -11,6 +11,7 @@ import {
   createDeferred,
   createSessionAccessFixture,
   createSessionFixture,
+  createSessionViewerFixture,
   flushHookEffects,
   renderScreen,
 } from '@/dev/testkit';
@@ -1601,6 +1602,25 @@ describe('SessionHeaderActionMenu handoff', () => {
     );
   });
 
+  it('says you already follow a session, offers Remind me, one workflow entry and no hand-off a recipient cannot do', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({
+      id: 'sess_shared', serverId: 'server_a', metadata: null,
+      access: createSessionAccessFixture('edit'),
+      viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'important', policy: { preset: 'important' } } }),
+    } as any);
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId="sess_shared" session={session}
+      extraItems={[{ id: 'header.openAutomations', title: 'session.openAutomations' }]}
+      onSelectExtraItem={() => true} />);
+    const items = screen.findByType('DropdownMenu' as any).props.items as Array<{ id: string; title: string }>;
+    const ids = items.map((item) => item.id);
+    expect(items.find((item) => item.id === 'ui.session.follow')?.title).toContain('session.follow.following');
+    expect(ids).toContain('attention-reminder');
+    expect(ids.filter((id) => /automations/i.test(id))).toEqual(['header.openAutomations']);
+    expect(ids).not.toContain('session.handoff');
+  });
+
   it('does not replace an exact-Home header session with a same-id session from another Home when the menu opens', async () => {
     preferredServerIdState.current = 'home-b';
     storageState.current.sessions = {
@@ -1987,7 +2007,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(specRows.filter((item: any) => item.subtitle !== undefined && descriptions.has(item.subtitle))).toEqual([]);
   });
 
-  it('does not launch the handoff picker flow when session.handoff stays disabled by the canonical availability model', async () => {
+  it('leaves session.handoff out when this Home does not offer it, and never launches its picker', async () => {
     const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
@@ -2021,7 +2041,7 @@ describe('SessionHeaderActionMenu handoff', () => {
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items.find((item: { id: string }) => item.id === 'session.handoff')?.disabled).toBe(true);
+    expect(dropdown.props.items.some((item: { id: string }) => item.id === 'session.handoff')).toBe(false);
     await act(async () => {
       dropdown.props.onSelect('session.handoff');
     });
@@ -2133,7 +2153,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(dropdown.props.items.some((item: any) => item?.id === 'session.handoff')).toBe(true);
   });
 
-  it('recomputes session.handoff availability when a reachable machine target appears after the initial render', async () => {
+  it('offers session.handoff once the Session has a reachable machine target', async () => {
     storageState.current = {
       ...storageState.current,
       sessions: {
@@ -2144,7 +2164,9 @@ describe('SessionHeaderActionMenu handoff', () => {
           presence: 'offline',
           active: true,
           accessLevel: 'edit',
-          metadata: {
+          metadataLayoutVersion: 1,
+          metadata: {},
+          ownerMetadataView: {
             flavor: 'claude',
             claudeSessionId: 'claude_session_1',
             path: '/workspace/repo',
@@ -2161,20 +2183,14 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
 
-    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+    let screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={storageState.current.sessions.sess_1 as any}
         />);
 
     let dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-        }),
-      ]),
-    );
+    // Nobody but its owner can move it while it has no computer, so it isn't offered yet.
+    expect(dropdown.props.items.some((item: { id: string }) => item.id === 'session.handoff')).toBe(false);
 
     storageState.current = {
       ...storageState.current,
@@ -2216,18 +2232,16 @@ describe('SessionHeaderActionMenu handoff', () => {
       remoteMachineId: 'machine_rebound',
     });
 
-    await screen.update(<SessionHeaderActionMenu
+    screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
           session={storageState.current.sessions.sess_1 as any}
         />);
     await flushHookEffects({ cycles: 10 });
 
     dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'session.handoff' }),
-      ]),
-    );
+    const handoff = dropdown.props.items.find((item: { id: string }) => item.id === 'session.handoff');
+    expect(handoff).toBeDefined();
+    expect(handoff.disabled).not.toBe(true);
   });
 
   it('seeds configured ACP backend targets into non-handoff action drafts', async () => {

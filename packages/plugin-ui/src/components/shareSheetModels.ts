@@ -36,6 +36,8 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     notes?: readonly string[];
     /** What the rules row names ("How agents join"); the generic Details when the domain names none. */
     helpLabel?: string;
+    /** The domain's own rare operations: in the presenting head's menu, or as rows where there is no head. */
+    headerMenu?: readonly Readonly<{ id: string; title: string; testID: string; onSelect: () => void }>[];
     /** The in-app route Copy link copies; absent when the thing has no link yet. */
     linkPath?: string;
     /** A live link that lets its reader in: Copy link hands this over instead of the address only members can open. */

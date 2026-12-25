@@ -4,9 +4,21 @@ import { isSessionPersonallyTrackedForViewerV1 } from '@happier-dev/protocol/ses
 
 import { normalizeSessionViewerCompatibility } from '@/sync/domains/session/readState/sessionViewer';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { t } from '@/text';
 
 /** What the header chip says: the effective delivery preset, or `none` when delivery is off. */
 export type SessionFollowHeaderPreset = FollowPolicyV1['preset'] | 'none';
+
+/** The Follow level in words, shared by the header chip, the menus and Info's Follow row. */
+export function sessionFollowPresetLabel(preset: SessionFollowHeaderPreset): string {
+  switch (preset) {
+    case 'none': return t('session.follow.follow');
+    case 'everything': return t('session.follow.policy.everything');
+    case 'important': return t('session.follow.policy.important');
+    case 'quiet': return t('session.follow.policy.quiet');
+    case 'custom': return t('session.follow.policy.custom');
+  }
+}
 
 /**
  * The personal Follow level the header chip shows, from the synced viewer facts through the Home's own

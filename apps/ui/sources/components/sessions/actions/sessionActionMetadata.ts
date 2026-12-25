@@ -1,5 +1,7 @@
 import { t, type TranslationKeyNoParams } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
+import { SESSION_ACTION_FOLLOW_ID } from './sessionActionIds';
 import type { SessionActionTarget } from './sessionActionTypes';
 
 import { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/actions/sessionActionMetadata';
@@ -44,6 +46,11 @@ export function getSessionActionMetadata(actionId: string): SessionActionMetadat
 }
 
 export function resolveSessionActionTitle(metadata: SessionActionMetadata, target?: SessionActionTarget): string {
+    if (metadata === METADATA_BY_ACTION_ID[SESSION_ACTION_FOLLOW_ID] && target) {
+        // Whoever already follows it changes how; nobody is asked to follow a second time.
+        const preset = readSessionFollowHeaderPreset(target.session);
+        if (preset && preset !== 'none') return `${t('session.follow.following')} · ${sessionFollowPresetLabel(preset)}`;
+    }
     return metadata.titleKey === 'bots.talk'
         ? t('bots.talk', { name: target ? getSessionName(target.session, target.serverId) : t('session.folderless.untitledChat') })
         : t(metadata.titleKey);

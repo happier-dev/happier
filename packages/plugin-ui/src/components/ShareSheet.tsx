@@ -152,8 +152,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, onAdd: (key: string) => { adding.current = key; }, expandedKey: expanded, idPrefix, revealSuggestions,
         tabbed: peopleComposition, headerHosted, ...(copyLink ? { copyLink } : {}) };
     // Keep the signed-in Copy link in the menu when the phone already has a guest Link tab.
-    const latest = React.useRef({ copyLink, setExpanded, expanded });
-    latest.current = { copyLink, setExpanded, expanded };
+    const latest = React.useRef({ copyLink, setExpanded, expanded, headerMenu: adapter.headerMenu });
+    latest.current = { copyLink, setExpanded, expanded, headerMenu: adapter.headerMenu };
+    // The head is published again when an entry comes, goes or is renamed, not on every render of the domain.
+    const headerMenuKey = adapter.headerMenu?.map(item => `${item.id}:${item.title}`).join('|') ?? '';
     const helpLabel = (Object.values(levels).some(level => level.help) || adapter.notes?.length)
         ? adapter.helpLabel ?? host.text('common.details') : null;
     const copyLabel = host.text(copyLink?.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink');
@@ -169,9 +171,11 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
                 ...(copy && copyLinkInMenu ? [{ id: 'copy-link', title: copy.label, testID: copy.testID, onSelect: copy.onPress }] : []),
                 ...(helpLabel ? [{ id: 'access-help', title: helpLabel, testID: `${idPrefix}${adapter.namespace}-help-open`,
                     onSelect: () => latest.current.setExpanded('access-help') }] : []),
+                ...(latest.current.headerMenu ?? []).map(item => ({ id: item.id, title: item.title, testID: item.testID,
+                    onSelect: () => latest.current.headerMenu?.find(current => current.id === item.id)?.onSelect() })),
             ]} />);
         return () => publishHeaderActions(null);
-    }, [adapter.namespace, copyLabel, copyLinkInMenu, helpLabel, host, idPrefix, copyTarget, publishHeaderActions]);
+    }, [adapter.namespace, copyLabel, copyLinkInMenu, headerMenuKey, helpLabel, host, idPrefix, copyTarget, publishHeaderActions]);
     const [inviting, setInviting] = React.useState(false);
     const inviteRequest = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => inviteRequest.current?.abort(), []);

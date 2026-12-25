@@ -11,19 +11,8 @@ import { t } from '@/text';
 
 import {
   readSessionFollowHeaderPreset,
-  type SessionFollowHeaderPreset,
+  sessionFollowPresetLabel,
 } from './sessionFollowHeaderPreset';
-
-/** The Follow level in words, shared by the header chip and Info's Follow row. */
-export function sessionFollowPresetLabel(preset: SessionFollowHeaderPreset): string {
-  switch (preset) {
-    case 'none': return t('session.follow.follow');
-    case 'everything': return t('session.follow.policy.everything');
-    case 'important': return t('session.follow.policy.important');
-    case 'quiet': return t('session.follow.policy.quiet');
-    case 'custom': return t('session.follow.policy.custom');
-  }
-}
 
 /**
  * The session header's Follow chip (lab P2-A): how much you hear about this session, opening the one

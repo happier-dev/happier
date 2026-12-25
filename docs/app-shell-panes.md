@@ -87,7 +87,7 @@ body reads the selected definition and uses `useWorkflowComposerStart`. The
 existing Account-scoped `useWorkflowRunNowController` retains reviewed inputs
 and a pending submission across dismissal and reopen. Acceptance replaces the
 Start tab with the existing Workflow Run pane. Saved Workflow selection stays
-in the Session; All workflows remains explicit library navigation. Definition
+in the Session; Session Info's All workflows remains explicit library navigation. Definition
 listing retains its existing body-bearing pages; the picker adds no per-row
 definition reads.
 

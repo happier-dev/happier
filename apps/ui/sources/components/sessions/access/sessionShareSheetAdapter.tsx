@@ -97,9 +97,14 @@ function canPrepareThroughGrantRows(model: SessionAccessEditorModel): boolean {
 }
 
 /** One Home-owned audience summary, with the complete recipient diagnostic available on demand. */
+/** Everybody with access can read it and nobody asked for the list: nothing here needs the person. */
+function isEncryptionSettled(encryption: NonNullable<SessionAccessEditorModel['encryption']>): boolean {
+    return encryption.statusKey === 'ready' && encryption.recipientsView === 'exceptions' && !encryption.error;
+}
+
 function buildEncryptionSection(model: SessionAccessEditorModel, actions: SessionAccessEditorActions, idPrefix: string): SelectionListSectionDescriptor | null {
     const encryption = model.encryption;
-    if (!encryption) return null;
+    if (!encryption || isEncryptionSettled(encryption)) return null;
     const mappedRecipients = new Set(model.grants.flatMap((row) => row.grant.kind === 'account' ? [row.grant.accountId] : []));
     const recipients = encryption.recipients;
     const prepareOnGrants = canPrepareThroughGrantRows(model);
@@ -210,6 +215,10 @@ export function createSessionShareSheetAdapter(input: Readonly<{
         },
         footnote: t('session.access.agentAnswersNotice'),
         notes: [t('session.access.steeringScopeNotice')],
+        ...(model.encryption && isEncryptionSettled(model.encryption) ? { headerMenu: [{
+            id: 'encryption-show-all', title: model.encryption.showAllLabel, testID: 'session-access-show-all-recipients',
+            onSelect: actions.toggleAllRecipients,
+        }] } : {}),
         ...(input.linkPath ? { linkPath: input.linkPath } : {}),
         ...(input.publicLink ? { publicLink: { ...input.publicLink, placement: 'tab' as const } } : {}),
         principalTags: (principal, row) => {

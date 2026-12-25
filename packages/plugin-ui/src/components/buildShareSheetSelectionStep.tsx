@@ -343,6 +343,11 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             expandedContent: () => <ShareHelp host={host} adapter={adapter} markNote={false} testID={`${idPrefix}${ns}-help-content`} /> }] });
     }
 
+    if (adapter.headerMenu?.length && !input.headerHosted) {
+        sections.push({ kind: 'static', id: 'header-menu', options: adapter.headerMenu.map(item => ({ id: item.id, testID: item.testID,
+            label: item.title, icon: () => <host.Icon name="info" />, onSelect: item.onSelect })) });
+    }
+
     const handoffs: SelectionListOption[] = [];
     if (input.presentation !== 'full' && !input.headerHosted && input.copyLink) {
         const copyLink = input.copyLink;

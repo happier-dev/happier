@@ -572,6 +572,10 @@ describe('SessionAccessEditor', () => {
         } })} actions={intent} presentation="full" />);
         expect(announceAccessibilityMessage).toHaveBeenCalledTimes(1);
         expect(announceAccessibilityMessage).toHaveBeenCalledWith('Encrypted access preparation complete.');
+        // Everybody can read it: nothing to report, and the list per person stays reachable.
+        expect(screen.findByTestId('session-access-encryption-summary')).toBeNull();
+        await screen.pressByTestIdAsync('session-access-show-all-recipients');
+        expect(intent.toggleAllRecipients).toHaveBeenCalledTimes(1);
 
         // A later page of the same settled state announces nothing more.
         await screen.update(<SessionAccessEditor model={model({ encryption: {
@@ -584,6 +588,7 @@ describe('SessionAccessEditor', () => {
             recipients: { rows: [], hasMore: false, loading: false },
         } })} actions={intent} presentation="full" />);
         expect(announceAccessibilityMessage).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId('session-access-encryption-summary')).not.toBeNull();
     });
 
     it('pages the diagnostic and lets a manager reprepare structurally prepared recipients', async () => {

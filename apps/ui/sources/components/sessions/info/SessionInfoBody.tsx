@@ -91,8 +91,7 @@ import {
   SessionHabitsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
-import { readSessionFollowHeaderPreset } from '@/components/sessions/follow/sessionFollowHeaderPreset';
-import { sessionFollowPresetLabel } from '@/components/sessions/follow/SessionFollowHeaderChip';
+import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
   SESSION_ACTION_ARCHIVE_ID,

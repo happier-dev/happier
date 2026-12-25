@@ -2,7 +2,7 @@ import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/s
 import { useVisibleSessionTranscriptRefresh } from '@/components/sessions/shell/view/useVisibleSessionTranscriptRefresh';
 import { openSessionTagsEditor, useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID, SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID } from './sessionActionIds';
+import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } from './sessionActionIds';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
@@ -12,6 +12,10 @@ import type { SessionActionId } from './sessionActionTypes';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
 import { confirmSessionDelete } from './confirmSessionDelete';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { buildSessionReminderMenuItem } from '@/components/sessions/shell/row/actionMenu/buildSessionRowActionMenuItems';
+import { isSessionReminderMenuItemId } from '@/components/sessions/shell/row/actionMenu/handleSessionReminderMenuSelection';
+import { useSessionReminderMenu } from '@/components/sessions/shell/row/actionMenu/useSessionReminderMenu';
+import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -67,9 +71,6 @@ import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
-import {
-  resolveSessionHandoffUiAvailability,
-} from '@/sync/domains/sessionHandoff/resolveSessionHandoffUiAvailability';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import { SessionFollowHeaderChip } from '@/components/sessions/follow/SessionFollowHeaderChip';
@@ -187,25 +188,8 @@ import {
   useTranscriptDensityChoice,
 } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
-import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 
 const SESSION_FOLLOW_IN_ANOTHER_SESSION_ACTION_ID = 'follow.set';
-
-function resolveSessionHandoffMenuSubtitle(handoffAvailability: ReturnType<typeof resolveSessionHandoffUiAvailability>): string | undefined {
-  if (handoffAvailability.available) {
-    return undefined;
-  }
-
-  // Each row says why, never the bare word "Unavailable".
-  switch (handoffAvailability.reason) {
-    case 'handoff_feature_disabled':
-      return t('session.actionMenu.handoffUnavailable.disabled');
-    case 'handoff_unsupported':
-      return t('session.actionMenu.handoffUnavailable.agentUnsupported');
-    case 'session_ineligible':
-      return t('session.actionMenu.handoffUnavailable.noSource');
-  }
-}
 
 type SessionHeaderActionMenuProps = Readonly<{
   sessionId: string;
@@ -484,7 +468,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     && state.sessionCloudTranscriptObservations[props.sessionId]?.status === 'observed', [detailPresented, props.sessionId]);
   const cloudTranscriptObserved = useStorage(readCloudTranscriptObserved, observationScope);
   const showRefreshTranscript = surfaceVisible && cloudTranscriptObserved;
-  const automationsSupport = useAutomationsSupport();
   const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
   const commandBridge = useCurrentUiContextCommandBridge();
   const presentationActiveSignal = useLayoutPresentationSignal();
@@ -703,6 +686,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     readSessionActionSnapshot,
     sessionActionSelection,
   ]);
+  const reminderMenu = useSessionReminderMenu();
+  const reminderRecord = sessionAttentionStandingKey
+    ? organizationListViewState.attentionStandingOverridesBySessionKey[sessionAttentionStandingKey] : undefined;
   const organizationActions = useMountedActionExecution(sessionServerId ?? null);
   const organizationEditors = useSessionOrganizationEditors({ target: sessionActionTarget,
     sourceLabel: getSessionName(session), projection: organizationProjection,
@@ -788,6 +774,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         currentAgentCapabilities,
       }) === true)
       .filter((spec) => spec.id !== 'session.compact' || mayCompact)
+      // Grey only while the owner's Session has no computer to move from; anything else won't change here.
+      .filter((spec) => spec.id !== 'session.handoff' || handoffAvailability.available
+        || (handoffAvailability.reason === 'session_ineligible' && sessionActionTarget.canWriteOwnerMetadata))
       .map((spec) => {
         // Named after the Agent (D24: "Muse can't compact a session yet"); the capability owner decides.
         const compactDisabledReason = spec.id === 'session.compact' && compactAvailability.status !== 'supported'
@@ -800,8 +789,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
           title,
           // A spec's description is written for agents; a menu row says only why it can't be used right now.
           subtitle: compactDisabledReason ?? (spec.id === 'session.handoff'
-            ? resolveSessionHandoffMenuSubtitle(handoffAvailability)
-            : undefined),
+            && !handoffAvailability.available ? t('session.actionMenu.handoffUnavailable.noSource') : undefined),
           ...(compactDisabledReason ? { disabled: true, accessibilityLabel: `${title}. ${compactDisabledReason}` } : {}),
           ...(spec.id === 'session.handoff' && handoffAvailability.available !== true
             ? { disabled: true }
@@ -912,7 +900,12 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       if (item && actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) pushDensity();
     }
     if (!densityPushed) pushDensity();
-
+    const { reminderAction } = sessionActionTarget;
+    if (reminderAction.canSchedule || (reminderRecord && reminderAction.canClear)) {
+      const nowMs = Date.now();
+      push('session', buildSessionReminderMenuItem(iconColor, reminderMenu.presets,
+        resolveSessionReminderPresentation(reminderRecord, nowMs), nowMs, reminderAction.canSchedule));
+    }
 
     if (props.collaborationHeader) {
       push('session', { id: 'header.share', title: t('common.share'),
@@ -964,10 +957,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       push('work', { id: SESSION_INFO_SAME_SETUP_ACTION_ID, title: resolveSessionActionTitle(getSessionActionMetadata(SESSION_INFO_SAME_SETUP_ACTION_ID)!),
         icon: <Icon name="copy" size={16} color={iconColor} /> });
     }
-    if (automationsSupport?.enabled !== false && sessionServerId) {
-      push('open', { id: SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID, title: resolveSessionActionTitle(getSessionActionMetadata(SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID)!),
-        icon: <Icon name="clock" size={16} color={iconColor} /> });
-    }
     push('session', { id: 'header.reportIssue', title: resolveSessionActionTitle(getSessionActionMetadata('header.reportIssue')!),
       icon: <Icon name="bug" size={16} color={iconColor} /> });
 
@@ -996,7 +985,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   }, [
     open,
     actionsPresented,
-    automationsSupport?.enabled,
     props.actionAccountLifetime,
     sessionAppearancesSupported,
     organizationEditors.tagsAvailable,
@@ -1037,6 +1025,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     sessionServerId,
     reachableMachineId,
     sessionActionTarget,
+    reminderMenu.presets,
+    reminderRecord,
     accountToolCalls,
     transcriptDensityChoice.preference,
     transcriptDensityChoice.autoDensity,
@@ -1090,11 +1080,11 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       if (reachableMachineId && sessionServerId) router.push(machinePageHref({ door: 'rail', target: { machineId: reachableMachineId, serverId: sessionServerId } }) as never);
       return;
     }
-    if (actionId === SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID) {
-      router.push(buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: sessionServerId, suffix: '/automations' }) as never);
-      return;
-    }
     if (workspaceOpen.select(actionId)) { setOpen(false); return; }
+    if (isSessionReminderMenuItemId(actionId)) {
+      setOpen(false);
+      return reminderMenu.select(actionId, sessionActionTarget).catch(handleActionError);
+    }
     if (actionId === SESSION_ACTION_SET_APPEARANCE_COLOR_ID || actionId.startsWith(`${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:`)) {
       // Custom color… keeps the menu open while the picker loads; the choice closes it when ready.
       return (async () => {
