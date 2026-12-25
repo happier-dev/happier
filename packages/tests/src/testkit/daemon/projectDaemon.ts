@@ -569,7 +569,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
           });
         }
         const daemonIndex = daemons.push(daemon) - 1;
-        return { get daemon() { return daemon; }, homeDir, workspaceDir, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
+        return { get daemon() { return daemon; }, homeDir, workspaceDir,
+          /** What a command typed on this computer runs with. */
+          cliEnv: env, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
           /** With `whileOff` the daemon is killed, not stopped, and starts again once that has settled. */
           async restart(whileOff?: () => Promise<void>) {
             if (options.preserveRuntimeOnRestart || whileOff) {
