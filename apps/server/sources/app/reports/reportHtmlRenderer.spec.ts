@@ -49,8 +49,9 @@ describe('renderReportSnapshotHtml', () => {
         const pdf = await getDocument({ data: Uint8Array.from(file.bytes) }).promise;
         const pages = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
             const page = await pdf.getPage(index + 1);
-            const text = (await page.getTextContent()).items.map(item => 'str' in item ? item.str + (item.hasEOL ? ' ' : '') : '').join('');
-            return { text, operations: (await page.getOperatorList()).fnArray };
+            const items = (await page.getTextContent()).items.flatMap(item => 'str' in item ? [item] : []);
+            const text = items.map(item => item.str + (item.hasEOL ? ' ' : '')).join('');
+            return { text, items, operations: (await page.getOperatorList()).fnArray };
         }));
         return { file, pages, OPS };
     };
@@ -80,6 +81,14 @@ describe('renderReportSnapshotHtml', () => {
         expect(all).toContain('Only the first 200 rows');
         for (let index = 1; index <= 200; index += 1) expect(all).toMatch(new RegExp(`Order ${index}(?!\d)`, 'u'));
         expect(all.match(/long/gu)).toHaveLength(900);
+    });
+
+    it('keeps the decimal point after a 7 readable, so 567.5 is not taken for 5675', async () => {
+        const { pages } = await renderPdf([{ kind: 'table', label: 'Orders', data: { kind: 'value', value: [{ total: 567.5 }, { total: 568.5 }, { total: 111.5 }] }, rows: [],
+            columns: [{ label: 'Total', field: { path: ['total'], type: 'number' } }] }]);
+        const width = (value: string) => pages[0]!.items.find(item => item.str === value)?.width ?? 0;
+        expect(width('567.5')).toBeCloseTo(width('568.5'), 2);
+        expect(width('111.5')).toBeCloseTo(width('568.5'), 2);
     });
 
     it('writes the letters of every App language as text', async () => {

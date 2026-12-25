@@ -44,6 +44,9 @@ function readRuns(element: Element, inherited: Style): Run[] {
 const ROWS_PER_TURN = 10;
 const giveWay = () => new Promise<void>(resolve => { setImmediate(resolve); });
 
+/** Digits of one width: numbers line up, and a point after a 7 isn't pulled under it (567.5 read as 5675). */
+const DIGITS = { features: ['tnum' as const] };
+
 const words = new Intl.Segmenter('en', { granularity: 'word' });
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 
@@ -78,7 +81,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
 
     const measure = (text: string, style: Style): Piece[] => publicProfileFontRuns(text, style.face).map(run => ({
         text: run.text, face: run.face, size: style.size, color: style.color,
-        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text),
+        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text, DIGITS),
     }));
     const breakLines = (runs: readonly Run[], available: number): Line[] => {
         const lines: Line[] = [{ pieces: [], width: 0 }];
@@ -121,7 +124,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
     const drawLine = (line: Line, x: number, top: number, height: number) => {
         for (const piece of line.pieces) {
             doc.font(piece.face).fontSize(piece.size).fillColor(piece.color)
-                .text(piece.text, x, top + height * 0.75, { lineBreak: false, baseline: 'alphabetic' });
+                .text(piece.text, x, top + height * 0.75, { ...DIGITS, lineBreak: false, baseline: 'alphabetic' });
             x += piece.width;
         }
     };
@@ -228,7 +231,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 if (attribute(mark, 'text-anchor') !== 'end') continue;
                 const value = allText(mark);
                 doc.font('regular').fontSize(number(mark, 'font-size')).fillColor(fill ?? QUIET)
-                    .text(value, number(mark, 'x') - doc.widthOfString(value), number(mark, 'y'), { lineBreak: false, baseline: 'alphabetic' });
+                    .text(value, number(mark, 'x') - doc.widthOfString(value, DIGITS), number(mark, 'y'), { ...DIGITS, lineBreak: false, baseline: 'alphabetic' });
                 continue;
             }
             const stroke = attribute(mark, 'stroke');
