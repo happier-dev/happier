@@ -264,11 +264,12 @@ probe_worker() { # caller size places
 }
 
 # The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
+# With "host" only those for this computer, as most tests need. The check after a landing wants all of them.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
-  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform host \
+  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform "${1:-session-targets}" \
     && node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module \
-      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
+      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: process.argv[1] !== "host" })' "${1-}"
   set -- $?; rm -rf ../cargo; return "$1"
 }
 
@@ -352,7 +353,7 @@ serve() { # checkout-id folder wait size places command...
       rm -rf "$installed"; mkdir "$installed"; cp -Rp "$aside/src" "$installed/files"
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
-        && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'; build_native || say 'the native helpers could not be built'; }) \
+        && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'; build_native host || say 'the native helpers could not be built'; }) \
         </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; discard "$aside"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
