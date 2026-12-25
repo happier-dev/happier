@@ -76,10 +76,13 @@ describe('createHostApprovalOriginCurrentness', () => {
     });
     // Only the Home's installed-Machine publication is substituted; origin
     // schema, installation signature and Account binding stay real.
+    let machineAnswer: Readonly<{ status?: number; unreachable?: true; installationId?: string | null; replacedByMachineId?: string }> = {};
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       expect(url).toBe('https://home.example/v1/machines/controller');
-      return { status: 200, data: { machine: { id: 'controller', managedMachineRef: null, active: true, revokedAt: null,
-        replacedByMachineId: null, kind: 'persistent', installationId: 'controller-installation',
+      if (machineAnswer.unreachable) throw new Error('connect ECONNREFUSED');
+      return { status: machineAnswer.status ?? 200, data: { machine: { id: 'controller', managedMachineRef: null, active: true, revokedAt: null,
+        replacedByMachineId: machineAnswer.replacedByMachineId ?? null, kind: 'persistent',
+        installationId: machineAnswer.installationId === undefined ? 'controller-installation' : machineAnswer.installationId,
         installationPublicKey: encodeBase64(keys.publicKey, 'base64') } } };
     });
     const payload = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
@@ -97,5 +100,19 @@ describe('createHostApprovalOriginCurrentness', () => {
     // The installation signature binds the child's exact operands.
     await expect(check({ ...childInput, title: 'Another discussion' })).resolves.toBe(false);
     expect(stale).toEqual(['credential_changed']);
+    // Reinstalled under its own row or under a new one: the installation that signed this is gone for good.
+    for (const reinstalled of [{ installationId: 'new-installation' }, { replacedByMachineId: 'controller-2' }]) {
+      machineAnswer = reinstalled; stale.length = 0;
+      await expect(check(childInput)).resolves.toBe(false);
+      expect(stale).toEqual(['credential_changed']);
+    }
+    // A Home that can't answer says nothing about the computer, so the approval isn't called out of date.
+    for (const noAnswer of [{ status: 503 }, { status: 401 }, { installationId: null }, { unreachable: true as const }]) {
+      machineAnswer = noAnswer; stale.length = 0;
+      expect(await classifyApprovalExecutionOriginCurrentness({ check: reportStale => isCurrent({
+        request: approvedChild(childInput), origin, reportStale }) }), JSON.stringify(noAnswer)).toMatchObject({ status: 'read_failed' });
+    }
+    machineAnswer = {};
+    await expect(check(childInput)).resolves.toBe(true);
   });
 });

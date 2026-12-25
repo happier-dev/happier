@@ -4,9 +4,10 @@ import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolve
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { isExternalActionRootHostChildOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { readExternalActionInstalledMachine } from '@/api/externalActionExecutionAuthorization';
+import { readExternalActionInstalledMachineResult } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
@@ -25,7 +26,8 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     // Account/client proposals belong to the deciding Account, not the old
     // runner. The signature authenticates unchanged proposal provenance.
     const { origin, request, signal } = args;
-    if (origin.accountId !== undefined && origin.accountId !== readAccountIdFromToken(params.credentials.token)) return false;
+    const stale = (reason: ApprovalStaleReason) => { args.reportStale?.(reason); return false; };
+    if (origin.accountId !== undefined && origin.accountId !== readAccountIdFromToken(params.credentials.token)) return stale('account_changed');
     const authorization = origin.externalActionExecutionAuthorization;
     const { machineId, target, externalActionInputSignature: signature } = origin;
     const signed = authorization && machineId && target && signature ? { authorization, machineId, target, signature } : undefined;
@@ -36,12 +38,12 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
         // installation signature below binds the child Action and operands.
         && !isExternalActionRootHostChildOriginV1(origin, authorization.binding))
       || (origin.caller.kind === 'session' ? request.createdBy.sessionId !== origin.caller.sessionId
-        : origin.caller.kind !== 'host'))) return false;
+        : origin.caller.kind !== 'host'))) return stale('credential_changed');
     if (signal?.aborted) return false;
     // Only the recorded daemon can recheck its signed Home root and live
     // custody; approved-Artifact replay does that before the effect.
     const sourcePromise = signed
-      ? readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
+      ? readExternalActionInstalledMachineResult({ serverHttpBaseUrl: params.serverApiUrl,
         machineId: signed.machineId, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
       : undefined;
     sourcePromise?.catch(() => undefined);
@@ -55,21 +57,25 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
         ...(retryAfterMs === undefined ? {} : { details: { retryAfterMs } }),
       });
     }
-    if (!snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
-      || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
-        : origin.serverId !== params.serverId)) return false;
+    if (!snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated') return false;
+    if (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
+      : origin.serverId !== params.serverId) return stale('home_changed');
     if (!signed) return true;
-    const source = await sourcePromise;
-    if (!source?.installationPublicKey || source.installationId !== signed.authorization.binding.installationId) return false;
+    const read = await sourcePromise;
+    // Only Home's own word that the computer was replaced, revoked or reinstalled says the signer is gone.
+    // Without such an answer nothing is known, and the request stays usable.
+    if (!read?.ok) return read?.details.reason === 'installation_replaced' || read?.details.reason === 'installation_revoked'
+      ? stale('credential_changed') : false;
+    const source = read.machine;
+    if (source.installationId !== signed.authorization.binding.installationId) return stale('credential_changed');
+    if (!source.installationPublicKey) return false;
     const publicKey = decodeBase64(source.installationPublicKey, 'base64');
     if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey
       || !MachineInstallationPublicKeySchema.safeParse(encodeBase64(publicKey, 'base64url')).success) return false;
-    const current = verifyExternalActionApprovalInputV1({ authorizationToken: signed.authorization.token,
+    return verifyExternalActionApprovalInputV1({ authorizationToken: signed.authorization.token,
       actionId: request.actionId, target: signed.target,
       input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
       ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
-      signature: signed.signature, publicKey });
-    if (!current) args.reportStale?.('credential_changed');
-    return current;
+      signature: signed.signature, publicKey }) || stale('credential_changed');
   };
 }

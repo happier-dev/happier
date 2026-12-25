@@ -786,11 +786,10 @@ describe('callMachineRpc', () => {
       }
       if (mode === 'tampered') {
         // The person can record consent, but the deciding host authenticates
-        // the proposal before asking the daemon to execute it.
-        expect(decision).toMatchObject({ ok: false, errorCode: 'approval_stale',
-          details: { reason: 'credential_changed' }, effectAttempted: false });
-        expect(storedRequest()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
-        expect(storedRequest().execution).toBeUndefined();
+        // the proposal before asking the daemon to execute it. The signature never fits again, so the Ask ends.
+        const execution = { ok: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' }, effectAttempted: false };
+        expect(decision).toMatchObject({ ok: true, result: { status: 'failed', execution } });
+        expect(storedRequest()).toMatchObject({ status: 'failed', decision: { kind: 'approve' }, execution });
         expect(socket.emit).not.toHaveBeenCalled();
         return;
       }

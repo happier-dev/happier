@@ -92,6 +92,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
   let currentnessAvailable = true;
   let metadataPrivacyRefused = false;
   let currentInstallationId = 'alert-installation';
+  let machineReadAvailable = true;
   let sessionCallerCurrent = true;
   let retiredApprovalRequestId: string | undefined;
   let metadata = JSON.stringify(createTestMetadata({ machineId, permissionMode: 'default' }));
@@ -123,6 +124,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       : { status: 503, data: { error: 'unavailable' } };
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: accountMode, updatedAt: 1 } };
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
+    if (url === `${serverUrl}/v1/machines/${machineId}` && !machineReadAvailable) return { status: 503, data: { error: 'unavailable' } };
     if (url === `${serverUrl}/v1/machines/${machineId}`) return { status: 200, data: { machine: {
       id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
       kind: 'persistent', active: false, installationId: currentInstallationId,
@@ -378,20 +380,27 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       if (!raw || typeof raw !== 'object' || typeof callback !== 'function') throw new Error('Invalid Machine RPC');
       callback({ ok: false, error: 'Machine offline' });
     });
-    const output = captureConsoleJsonOutput();
-    let decision: unknown;
-    try {
-      await runWithServerHttpBaseUrl(serverUrl, () => handleActionsCommand(['invoke', 'approval.request.decide',
-        '--input-json', JSON.stringify({ artifactId, decision: 'approve' }), '--json'], {
-        readCredentialsFn: async () => decidingCredentials,
-        getServerProfileFn: async () => ({ id: serverId, name: 'Alert Home', serverUrl, createdAt: 1, updatedAt: 1 }),
-        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
-          pluginActionExecutionOwner: 'current_process',
-          actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-            getAccountSettings: () => accountSettingsParse(content.t === 'plain' ? content.v : {}) }) }),
-      }));
-      decision = output.json();
-    } finally { output.restore(); process.exitCode = 0; }
+    const approve = async (): Promise<unknown> => {
+      const output = captureConsoleJsonOutput();
+      try {
+        await runWithServerHttpBaseUrl(serverUrl, () => handleActionsCommand(['invoke', 'approval.request.decide',
+          '--input-json', JSON.stringify({ artifactId, decision: 'approve' }), '--json'], {
+          readCredentialsFn: async () => decidingCredentials,
+          getServerProfileFn: async () => ({ id: serverId, name: 'Alert Home', serverUrl, createdAt: 1, updatedAt: 1 }),
+          createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+            pluginActionExecutionOwner: 'current_process',
+            actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+              getAccountSettings: () => accountSettingsParse(content.t === 'plain' ? content.v : {}) }) }),
+        }));
+        return output.json();
+      } finally { output.restore(); process.exitCode = 0; }
+    };
+    // While the Home can't answer about the computer, nothing is known: the approval is kept and nothing runs.
+    machineReadAvailable = false;
+    expect(await approve()).toMatchObject({ ok: false, error: { code: 'approval_context_unavailable' } });
+    expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId, serverId }))).toMatchObject({ status: 'approved' });
+    machineReadAvailable = true;
+    const decision = await approve();
     // The deciding command carries the approved change out itself.
     expect(decision).toMatchObject(installationChanged
       ? { ok: false, error: { code: 'approval_stale' } } : { ok: true, data: { status: 'executed' } });

@@ -224,16 +224,15 @@ export async function resolveSessionTransportContext(
             const code = authenticationFailed ? 'not_authenticated' : 'server_unreachable';
             const message = authenticationFailed ? `${subject} authentication failed` : `${subject} Home is unavailable`;
             const refusal = Object.assign(new Error(message, { cause: error }), { code });
-            if (!params.actionRequestId) throw refusal;
             const failure = {
                 ok: false,
                 errorCode: code,
                 error: message,
-                requestId: params.actionRequestId,
+                ...(params.actionRequestId ? { requestId: params.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error, stage),
             } satisfies ActionExecuteFailure;
-            logger.warnLocalFile('[SessionTransport] Action refused', JSON.stringify({
-                requestId: failure.requestId, code, stage, kind, httpStatus: statusCode,
+            if (params.actionRequestId) logger.warnLocalFile('[SessionTransport] Action refused', JSON.stringify({
+                requestId: params.actionRequestId, code, stage, kind, httpStatus: statusCode,
             }));
             throw Object.assign(refusal, failure);
         }

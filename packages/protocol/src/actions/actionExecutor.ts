@@ -2653,6 +2653,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const isSessionActionApproval = approvalOrigin.success && approvalOrigin.data.caller.kind === 'session'
         && !request.requesterConfirmation;
       const isApiApproval = approvalOrigin.success && approvalOrigin.data.surface === 'api' && !request.requesterConfirmation;
+      // Checked here against the installation that signed it: a reinstalled computer never signs as that one again.
+      const endsWithItsInstallation = approvalOrigin.success && !request.requesterConfirmation
+        && approvalOrigin.data.externalActionExecutionAuthorization !== undefined && resolveApprovalExecutor(request).kind === 'app';
       const approvedRequest = request;
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: reportStale => isOriginCurrent(approvedRequest, reportStale) });
@@ -2662,7 +2665,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           hasRequesterConfirmation: request.requesterConfirmation !== undefined,
           // A stopped source or revoked PAT credential settles its own Action here.
           endsWhenStale: reason => isSessionActionApproval && reason === 'session_changed'
-            || isApiApproval && reason === 'credential_changed'
+            || (isApiApproval || endsWithItsInstallation) && reason === 'credential_changed'
             || args.retainedExecution !== undefined && reason === 'live_invocation_unavailable' }));
       }
     }
