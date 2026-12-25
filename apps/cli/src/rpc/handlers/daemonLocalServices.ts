@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { LocalServiceInventoryCountResponseV1Schema, type LocalServiceInventoryCountResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, type DaemonLocalServiceSessionProgramSummaryWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -24,6 +25,8 @@ import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { createLocalServiceLauncherSnapshotReader } from '@/daemon/local/services/launch/snapshotReader';
 import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
+import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
+import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { retainRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime';
@@ -63,20 +66,29 @@ function readServiceCallSessionId(raw: unknown): string | undefined {
         ?? readDefaultSessionIdFromRpcInput(raw);
 }
 
+/** Whether this person's own work runs in this Machine's folders itself, so a folder they name shows them nothing new. */
+function worksInMachineFolders(ingress: RpcHandlerContext,
+    options: Pick<DaemonLocalServicesMachineRpcRoutes, 'readHomeServerIdentityId' | 'readAgentIsolation'>): boolean {
+    const identity = selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: options.readHomeServerIdentityId?.() ?? null });
+    return isHostRequesterUnrestrictedOwner(identity) || isRequesterOwnWorkPlacedOnDaemonForHost(identity, options.readAgentIsolation);
+}
+
 /**
  * The one admission of a guest's Services call on this Machine (owner rulings 2026-11-23 "A guest
  * with Use on a shared Machine can start Services there" and "tell once, never block"). A person
  * Home admitted to this Machine (its `machineAdmission`: Use or higher) whose personal call names a
  * Session running here as them acts with the custody that Session already holds; nothing new
  * travels. A Session that runs here without their sign-in lends nothing to act with; its person still
- * reads its Services, by this Machine's own record of whom it ran for. Everyone else is left exactly as
- * received, so the executor's existing refusal (`custodian_only`) and its cause stand.
+ * reads its Services, by this Machine's own record of whom it ran for. One that ended with
+ * their sign-in here left no record: Home still names its folder, and it is read where their own work
+ * runs in this Machine's folders. Everyone else is left exactly as received, so the executor's existing refusal (`custodian_only`) and its cause stand.
  */
 async function withGuestSession<TRequest, TResponse>(
-    accounts: DaemonLocalServicesMachineRpcRoutes['sessionAccounts'],
+    options: Pick<DaemonLocalServicesMachineRpcRoutes, 'sessionAccounts' | 'readHomeServerIdentityId' | 'readAgentIsolation'>,
     raw: TRequest, context: RpcHandlerContext | undefined,
     handler: RpcHandler<TRequest, TResponse>,
 ): Promise<TResponse> {
+    const accounts = options.sessionAccounts;
     const admission = context?.machineAdmission;
     const sessionId = accounts && admission && admission.actorAccountId !== admission.custodianAccountId
         && !context?.callerInputAuthorization && !context?.requesterSessionBootstrap ? readServiceCallSessionId(raw) : undefined;
@@ -88,8 +100,15 @@ async function withGuestSession<TRequest, TResponse>(
         return await handler(raw, placement && !placement.requiresManagedTarget ? { ...context, ownSessionReadId: sessionId } : context);
     }
     const releaseOperation = retainRequesterSessionRuntimeContext(held);
+    let folder: Promise<string | null> | undefined;
+    const readOwnSessionFolder = () => folder ??= readOwnSessionMachineWorkspace({ sessionId, machineId: admission.machineId, signal: context.signal,
+        credentials: held.bootstrap.credentials, serverHttpBaseUrl: held.bootstrap.serverHttpBaseUrl,
+        currentMachineHost: hostname(), currentMachineHomeDir: resolveHomeDirFromEnvironment(),
+    }).then(workspace => workspace && !workspace.requiresManagedTarget ? workspace.rootPath : null);
     try {
-        return await handler(raw, { ...context, requesterSessionBootstrap: held.bootstrap });
+        return await handler(raw, { ...context, requesterSessionBootstrap: held.bootstrap,
+            // The person can change the folder their Session names, so it counts only where they can read these folders themselves.
+            ...(worksInMachineFolders(context, options) ? { readOwnSessionFolder } : {}) });
     } finally {
         releaseOperation();
         await accounts.releaseSessionAccountContext(held);
@@ -140,18 +159,14 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
         accountId: options.accountId, machineId: options.machineId ?? '', context,
     }, 'machine_inventory');
     const guestSessionRpc: RpcHandlerRegistrar = { registerHandler: (method, handler) => rpc.registerHandler(method,
-        (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler)) };
-    const readsOwnProjectFolder = (ingress: RpcHandlerContext) => {
-        const identity = selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: options.readHomeServerIdentityId?.() ?? null });
-        return isHostRequesterUnrestrictedOwner(identity) || isRequesterOwnWorkPlacedOnDaemonForHost(identity, options.readAgentIsolation);
-    };
+        (raw, context) => withGuestSession(options, raw, context, handler)) };
     const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true,
         request?: Pick<DaemonLocalServiceLauncherSnapshotRequestV1, 'scope' | 'sessionId' | 'workspaceRoot' | 'workspaceRef'>) => createLocalServiceLauncherSnapshotReader({
         feed: requireLauncherRoutes(options), accountId: options.accountId, machineId: options.machineId ?? '',
         serverId: options.serverId, ingress, ...(requesterOnly ? { readScope: 'requester_managed_services' as const } : {}),
         // On their own Project's page a guest whose own work runs in this Machine's folders reads what its files declare.
         ...(ingress && request?.workspaceRef && request.workspaceRoot && !request.sessionId && request.scope !== 'machine'
-            && readsOwnProjectFolder(ingress)
+            && worksInMachineFolders(ingress, options)
             ? { ownProjectRoot: request.workspaceRoot } : {}),
     });
     if (options.projectManagedServices && options.machineId && options.serverId && options.resolveLauncherActionExecutor) {
@@ -373,7 +388,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
         registerActionSpecRpcHandlers({
             rpcHandlerManager: {
                 registerHandler(method, handler) {
-                    rpc.registerHandler(method, (raw, context) => withGuestSession(options.sessionAccounts, raw, context, handler));
+                    rpc.registerHandler(method, (raw, context) => withGuestSession(options, raw, context, handler));
                 },
             },
             actionIds: Object.keys(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS),

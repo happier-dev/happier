@@ -125,6 +125,8 @@ export type RpcHandlerContext = Readonly<{
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     /** The requester's own Session that runs on this Machine without their sign-in, for reading its Services; never transported. */
     ownSessionReadId?: string;
+    /** The folder their own Session has on this Machine, as Home keeps it, for one that no longer runs here; never transported. */
+    readOwnSessionFolder?: () => Promise<string | null>;
     /** The Session this requester started and is stopping, matched by the daemon without their sign-in; never transported. */
     admittedStopSessionId?: string;
     /** This daemon's Machine is encrypted and the caller proved no key: the request says nothing the Home doesn't know. */

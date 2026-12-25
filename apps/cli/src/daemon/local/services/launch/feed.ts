@@ -34,7 +34,7 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
      * asked, discovered under their own Account, or none when their sign-in isn't here. Without a Session it is the
      * folder of their own Project that they name; otherwise their installed bindings only. */
     requesterManagedServices?: Readonly<{ serverId: string; accountId: string; ownSession?: Readonly<{
-        sessionId?: string; account: Exclude<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], undefined> }> }>;
+        sessionId?: string; readFolder?: () => Promise<string | null>; account: Exclude<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], undefined> }> }>;
     /** Host-only material update: use admitted discovery facts and live supervisor state. */
     discovery?: 'cached';
     /** Explicit scope: `machine` skips workspace scoping; `workspace` (default) keeps it. */
@@ -293,7 +293,12 @@ export function createLocalServiceLauncherFeed(
                 throw createActionExecuteFailureError({ ok: false, errorCode: 'project_service_bindings_unavailable', error: 'Project Service binding owner is unavailable' });
             }
             const sessionId = ownSessionId ?? request?.sessionId ?? input.sessionId;
-            const workspaceScopePaths = await resolveWorkspaceScope(ownSessionId ? { sessionId: ownSessionId } : request);
+            let workspaceScopePaths = await resolveWorkspaceScope(ownSessionId ? { sessionId: ownSessionId } : request);
+            // This Machine keeps no record of a signed-in Session that ended; Home still names its folder.
+            if (ownSession?.readFolder && !workspaceScopePaths?.length) {
+                const folder = await ownSession.readFolder();
+                if (folder) workspaceScopePaths = [folder];
+            }
             if ((request?.requireWorkspaceScope || ownSession) && !workspaceScopePaths?.length) {
                 throw createActionExecuteFailureError({ ok: false, errorCode: 'local_service_workspace_scope_unavailable', error: 'Local service workspace scope is unavailable' });
             }
@@ -304,7 +309,7 @@ export function createLocalServiceLauncherFeed(
             // Projects, and the Machine's shared observation is neither read nor replaced.
             const own = ownSession ? await resolveRunTargets(input.runTargets, input.onRunTargetsError, workspaceScopePaths,
                 { includePackageScripts, projectDefinitionAccount: ownSession.account,
-                    // A Session's folder comes from this Machine's own record of it, never from the request.
+                    // A Session's folder comes from its own record, never from the request.
                     ...(ownSession.account === null && request?.workspaceRef && workspaceScopePaths?.[0] ? { acceptedWorkspaceRefs: [{
                         ...request.workspaceRef, machineId: input.machineId, rootPath: workspaceScopePaths[0], createdAtMs: 0 }] } : {}) }) : undefined;
             if (!bindingsOnly && !ownSession && request?.discovery !== 'cached') {

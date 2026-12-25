@@ -26,7 +26,8 @@ export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
     // folder and the Session's own programs show.
     const lent = input.ingress?.requesterSessionBootstrap;
     const sessionId = accountId && lent?.attribution.accountId === accountId ? lent.getBoundSessionId() : null;
-    const ownSession = lent && sessionId ? { sessionId, account: lent.settingsWithheld ? null : { serverHttpBaseUrl: lent.serverHttpBaseUrl,
+    const readFolder = input.ingress?.readOwnSessionFolder;
+    const ownSession = lent && sessionId ? { sessionId, ...(readFolder ? { readFolder } : {}), account: lent.settingsWithheld ? null : { serverHttpBaseUrl: lent.serverHttpBaseUrl,
         account: { credentials: lent.credentials, sessionCustody: { serverId: lent.attribution.serverId,
             accountId: lent.attribution.accountId, serverHttpBaseUrl: lent.serverHttpBaseUrl,
             isCurrent: () => lent.isCurrent(input.ingress?.signal) } } } }
