@@ -86,7 +86,7 @@ describe('UI prompt-stack input and qualified Artifact composition', () => {
     const { serverId, ids } = await documents();
     const bundle = await withUiPromptLibraryArtifactStore(store => createPromptBundleInLibrary({ store,
       request: { title: 'Review', bundleSchemaId: 'skills.skill_md_v1', entries: [{ path: 'SKILL.md',
-        contentBase64: Buffer.from('# Skill').toString('base64'), contentKind: 'utf8' }] }, nowMs: () => 1,
+        contentBase64: Buffer.from('---\nname: review\ndescription: Review a change\n---\n# Skill').toString('base64'), contentKind: 'utf8' }] }, nowMs: () => 1,
     }), { serverId });
     const result = await withUiPromptLibraryArtifactReader(reader => resolvePromptStackSystemAppendBlocksV1({
       surface: 'coding', promptStacksV1: { v: 1, surfaces: { coding: [

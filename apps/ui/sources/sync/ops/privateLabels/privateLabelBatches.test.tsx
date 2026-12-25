@@ -10,12 +10,14 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { teamGroupDisplayNameKey, useScopedTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import type { InvalidateSync } from '@/utils/sessions/sync';
 import { teamGroupNameBinding } from '@/sync/ops/teams/teamGroupLabels';
 
 import { useOpenedPrivateLabels } from './useOpenedPrivateLabels';
 
 await initializeRealAppRuntimeForTests();
 const accountContext = await import('@/sync/ops/actions/actionAccountContext');
+const { sync } = await import('@/sync/sync');
 
 async function serveLabelHomes() {
     const homes = await Promise.all(['first', 'second'].map(async (key, index) => {
@@ -49,6 +51,11 @@ async function serveLabelHomes() {
         });
         return account;
     });
+    // Opening the Home also shares the keys its Teams are owed; that background work is not a label read.
+    const repairs = sync as unknown as Record<'teamLabelEnvelopeSync' | 'teamResourceEnvelopeSync', Pick<InvalidateSync, 'awaitQueue'>>;
+    await vi.waitFor(() => expect(captures.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await Promise.all([repairs.teamLabelEnvelopeSync.awaitQueue(), repairs.teamResourceEnvelopeSync.awaitQueue()]);
+    for (const spy of [captures, resolutions, disposals]) spy.mockClear();
     const groupsFor = (key: string, ids: readonly string[]) => {
         const home = homes.find(home => home.key === key)!;
         const scope = { serverId: fixture.homes[key]!.id, accountId: home.accountId };

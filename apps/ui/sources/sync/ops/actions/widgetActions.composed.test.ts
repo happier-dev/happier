@@ -497,6 +497,7 @@ describe('widget semantic Actions through production UI composition', () => {
             if (!response.ok) return { status: response.status, body: await response.json() };
             const { created, ...row } = ArtifactCreateHttpResponseV1Schema.parse(await response.json());
             const artifact = projectArtifactHttpRead({ ...row, kind: row.kind ?? null,
+                owner: { kind: 'account', accountId }, canManageGrants: true, canDelete: true,
                 header: decodeBase64(row.header), body: decodeBase64(row.body),
                 dataEncryptionKey: decodeBase64(row.dataEncryptionKey),
                 provenance: row.provenance ? decodeBase64(row.provenance) : null,
