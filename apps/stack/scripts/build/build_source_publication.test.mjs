@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs, { existsSync } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -15,6 +17,24 @@ import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { observeHistoricalTempProcessReferences } from '../utils/dev_targets/historical_temp_roots.mjs';
+
+/** The census of the host's processes runs in a child process. Only that child
+ * is modelled: `census` answers what it would have found. */
+function modelProcessCensus(t, census = async () => ({ paths: [], identities: [] })) {
+  const { spawn } = childProcess;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (!/^--observe-process-/.test(args?.[1])) return spawn(command, args, options);
+    const child = Object.assign(new EventEmitter(),
+      { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    let status = 0;
+    child.stdout.once('end', () => child.emit('close', status, null));
+    census().then(({ paths, identities }) => child.stdout.end(JSON.stringify({ paths, identities: [...identities] })),
+      error => { status = 1; child.stderr.write(error.message); child.stdout.end(); });
+    return child;
+  });
+  syncBuiltinESMExports();
+}
 
 async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourceCapture) {
   const directory = join(stacksRoot, 'source-bundles', `runtime-${name}`);
@@ -137,6 +157,7 @@ test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in
     await symlink(fd.entrypoint, join(proc, fakePid, 'fd/3'));
     await writeFile(join(proc, fakePid, 'maps'), `1000-2000 r--p 00000000 08:02 123 ${maps.entrypoint}\n`);
     // Redirect only the process-table boundary. No process environment is needed.
+    modelProcessCensus(t, () => observeHistoricalTempProcessReferences(proc, process.getuid(), { pathnamesOnly: true }));
     for (const [owner, methods] of [[fs, ['readdirSync', 'readFileSync', 'readlinkSync', 'statSync']],
       [fs.promises, ['readdir', 'readFile']]]) {
       for (const method of methods) {
@@ -222,7 +243,7 @@ test('macOS shared runtime reclaim retains every runtime when a same-user proces
     assert.ok(existsSync(obsolete.entrypoint));
   });
 
-test('activating a prepared selection reclaims obsolete shared runtimes and preserves the selected bundle',
+test('the start of an activated selection reclaims obsolete shared runtimes and preserves the selected bundle',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-activation-retention-' });
     const stacksRoot = fixture.path('stacks');
@@ -235,7 +256,12 @@ test('activating a prepared selection reclaims obsolete shared runtimes and pres
     await utimes(join(selected.directory, 'source-bundle.json'), 2, 2);
     const pending = await beginPendingSourceStart({ stackBaseDir, activation: true, repoDir: fixture.root });
     t.after(() => pending.dispose());
+    modelProcessCensus(t);
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     await activatePreparedSourceRuntimeSelection({ stackBaseDir, components: { server: built }, pending });
+    const start = await beginPendingSourceStart({ stackBaseDir, requestId: pending.requestId, activation: true, repoDir: fixture.root });
+    t.after(() => start.dispose());
+    await start.publish(async () => {});
     assert.equal(existsSync(obsolete.entrypoint), false);
     assert.ok(existsSync(selected.entrypoint));
   });
@@ -395,10 +421,7 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     // Selections pin shared bundles while their Stack runs.
     await writeRunningStackState(t, stackBaseDir);
     // Process discovery is the OS boundary; retain the real pin and retirement owners.
-    const readdir = fs.promises.readdir;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
-      String(path) === '/proc' ? [] : await readdir(path, ...args));
-    syncBuiltinESMExports();
+    modelProcessCensus(t);
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     // A host preview must not create even a temporary publication lock.
@@ -450,10 +473,7 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     assert.equal(existsSync(stopped.directory), false, 'terminal stop settles and reclaims its selection');
     assert.equal(existsSync(rollback.directory), false, 'terminal stop releases its rollback incumbent');
     // Process discovery is the OS boundary; retain the real pin and retirement owners.
-    const readdir = fs.promises.readdir;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
-      String(path) === '/proc' ? [] : await readdir(path, ...args));
-    syncBuiltinESMExports();
+    modelProcessCensus(t);
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     const preview = await reclaimSourceBundles({ stacksRoot, dryRun: true });
@@ -563,10 +583,7 @@ test('a stale state with remote services and a recycled PID releases its selecti
     await writeFile(join(activating, 'source-runtime/rollback.json'),
       JSON.stringify({ selections: { server: { entrypoint: activatingRollback.entrypoint } } }));
     // Process command discovery is the OS boundary; retain the real pin and liveness owners.
-    const readdir = fs.promises.readdir;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
-      String(path) === '/proc' ? [] : await readdir(path, ...args));
-    syncBuiltinESMExports();
+    modelProcessCensus(t);
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
@@ -592,7 +609,6 @@ test('publication releases custody before process scans and recursive retirement
     await writeFile(join(partialRetirement, 'remaining.mjs'), 'export const abandoned = true;');
     await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
     const lockPath = join(stacksRoot, 'source-bundles/publication.lock');
-    const readdir = fs.promises.readdir;
     const rmSync = fs.rmSync;
     const linkSync = fs.linkSync;
     const unlinkSync = fs.unlinkSync;
@@ -618,15 +634,12 @@ test('publication releases custody before process scans and recursive retirement
       if (String(path) === lockPath && held !== undefined) acquisitions.at(-1).holdMs = performance.now() - held;
       return result;
     });
-    // The filesystem/process census is the genuine OS boundary. Its cost
-    // must never consume the publication owner's exclusive admission slot.
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
-      if (String(path) === '/proc') {
-        processScans++;
-        scanHeldCustody ||= existsSync(lockPath);
-        return [];
-      }
-      return await readdir(path, ...args);
+    // The cost of the process census must never consume the publication
+    // owner's exclusive admission slot.
+    modelProcessCensus(t, async () => {
+      processScans++;
+      scanHeldCustody ||= existsSync(lockPath);
+      return { paths: [], identities: [] };
     });
     t.mock.method(fs, 'rmSync', (path, ...args) => {
       if (resolve(String(path)).startsWith(resolve(stacksRoot) + '/') && args[0]?.recursive) {
@@ -670,10 +683,8 @@ test('a publication during reclamation pins a bundle before its retirement decis
       await writeRunningStackState(t, stack);
     }
     const lockPath = join(stacksRoot, 'source-bundles/publication.lock');
-    const readdir = fs.promises.readdir;
     let adopted = false;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
-      if (String(path) !== '/proc') return await readdir(path, ...args);
+    modelProcessCensus(t, async () => {
       assert.equal(existsSync(lockPath), false, 'another publication can enter during the process census');
       if (!adopted) {
         adopted = true;
@@ -681,9 +692,8 @@ test('a publication during reclamation pins a bundle before its retirement decis
           await writeFile(join(adoptingStack, 'source-runtime/selected-server.json'), JSON.stringify({ entrypoint: candidate.entrypoint }));
         });
       }
-      return [];
+      return { paths: [], identities: [] };
     });
-    syncBuiltinESMExports();
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     await withSourceBundlePublication({ stackBaseDir: firstStack, outputDir: newest.directory }, async () => {
       await writeFile(join(firstStack, 'source-runtime/selected-server.json'), JSON.stringify({ entrypoint: newest.entrypoint }));
@@ -726,20 +736,21 @@ test('a concurrent publication and reclaim preserve separate revision graphs wit
     const pending = join(reader, 'start.pending.json');
     await writeFile(selection, JSON.stringify(first.record));
     await writeFile(pending, JSON.stringify({ phase: 'selected' }));
-    const readdir = fs.promises.readdir;
     let pause;
     const observed = new Promise(resolve => { pause = resolve; });
     let resume;
     const paused = new Promise(resolve => { resume = resolve; });
     let pauseNextScan = false;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
-      if (String(path) !== '/proc') return await readdir(path, ...args);
-      if (pauseNextScan) {
+    modelProcessCensus(t);
+    // Every reclaim reads the live commands, also one without a candidate.
+    const readFileAsync = fs.promises.readFile;
+    t.mock.method(fs.promises, 'readFile', async (path, ...args) => {
+      if (pauseNextScan && /^\/proc\/\d+\/cmdline$/.test(String(path))) {
         pauseNextScan = false;
         pause();
         await paused;
       }
-      return [];
+      return await readFileAsync(path, ...args);
     });
     syncBuiltinESMExports();
     t.after(() => { resume(); t.mock.restoreAll(); syncBuiltinESMExports(); });
@@ -948,12 +959,10 @@ test('reclamation rechecks fingerprint custody acquired after nomination',
     await completedBundle(stacksRoot, 'previous', Date.now() - 5000);
     const newest = await completedBundle(stacksRoot, 'newest');
     await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
-    const readdir = fs.promises.readdir;
     let release;
     let lease;
     let leased = false;
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
-      if (String(path) !== '/proc') return await readdir(path, ...args);
+    modelProcessCensus(t, async () => {
       if (!leased) {
         const acquired = Promise.withResolvers();
         const completion = Promise.withResolvers();
@@ -966,9 +975,8 @@ test('reclamation rechecks fingerprint custody acquired after nomination',
         void lease.catch(acquired.reject);
         await acquired.promise;
       }
-      return [];
+      return { paths: [], identities: [] };
     });
-    syncBuiltinESMExports();
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     try {
       await withSourceBundlePublication({ stackBaseDir, outputDir: newest.directory }, async () => {
