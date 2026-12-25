@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { afterAll, beforeAll, expect, it, onTestFailed } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, isRpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -15,7 +15,6 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -57,14 +56,15 @@ it('opens an owner Project and replays native Service Start through the full dae
         source: { kind: 'folder', path: h.directory }, materialization: { kind: 'attach' } };
     const refuse = async (caller: (typeof members)[number], method: string, request: unknown, domainDenial: unknown) => {
         const refusal = await h.invoke(method, request, caller).then(value => ({ kind: 'value' as const, value }), error => ({
-            kind: 'error' as const, code: readRpcErrorCode(error), status: readHttpStatus(error),
+            kind: 'error' as const, code: readRpcErrorCode(error), failureCause: isRpcError(error) ? error.failureCause : undefined,
             name: error instanceof Error ? error.name : null, disposition: readMachineRpcRequestDisposition(error),
         }));
         if (refusal.kind === 'error') {
             // This ungranted Account cannot see the exact Machine at the
             // transport's HTTP target read, before any RPC can be issued.
-            expect(refusal).toMatchObject(caller === foreign && refusal.status === 404
-                ? { kind: 'error', status: 404, disposition: 'notSent' }
+            expect(refusal).toMatchObject(caller === foreign
+                ? { kind: 'error', code: 'access_denied', disposition: 'notSent',
+                    failureCause: { phase: 'rpc.admission.machine', httpStatus: 404 } }
                 : { kind: 'error', code: RPC_ERROR_CODES.FORBIDDEN });
             return;
         }
@@ -233,22 +233,25 @@ it('discloses native Run and registered Service attribution through the installe
         const stopRequest = { serverId: h.home.homeId, machineId: h.machineId,
             targets: [{ ref: serviceRow.root.ref, expect: { level: serviceRow.root.level, owner: serviceRow.owner } }] };
         phase = 'member_and_foreign_process_refusals';
-        for (const caller of [await h.home.createMachineMember('view'), await h.home.createMachineMember('admin'),
-            await h.home.createForeignAccount()]) {
+        const foreign = await h.home.createForeignAccount();
+        for (const caller of [await h.home.createMachineMember('view'), await h.home.createMachineMember('admin'), foreign]) {
+            const transportRefusal = caller === foreign
+                ? { kind: 'error', code: 'access_denied', failureCause: { phase: 'rpc.admission.machine', httpStatus: 404 } }
+                : { kind: 'error', code: RPC_ERROR_CODES.FORBIDDEN };
             const disclosed = await h.invoke(RPC_METHODS.MACHINES_PROCESSES_LIST, listRequest, caller)
                 .then(value => ({ kind: 'value' as const, value: MachineProcessesAnswerV1Schema.parse(value) }), error => ({
-                    kind: 'error' as const, code: readRpcErrorCode(error), status: readHttpStatus(error),
+                    kind: 'error' as const, code: readRpcErrorCode(error), failureCause: isRpcError(error) ? error.failureCause : undefined,
                 }));
             if (disclosed.kind === 'value') {
                 expect(disclosed.value.owners.some(row => row.owner.kind === 'run' && row.owner.runId === runId
                     || row.owner.kind === 'service' && row.owner.serviceId === service.instanceId)).toBe(false);
-            } else expect(disclosed.code === RPC_ERROR_CODES.FORBIDDEN || disclosed.status === 404).toBe(true);
+            } else expect(disclosed).toMatchObject(transportRefusal);
             const stopped = await h.invoke(RPC_METHODS.MACHINES_PROCESSES_STOP, stopRequest, caller)
                 .then(value => ({ kind: 'value' as const, value }), error => ({
-                    kind: 'error' as const, code: readRpcErrorCode(error), status: readHttpStatus(error),
+                    kind: 'error' as const, code: readRpcErrorCode(error), failureCause: isRpcError(error) ? error.failureCause : undefined,
                 }));
             if (stopped.kind === 'value') expect(stopped.value).toMatchObject({ status: 'refused' });
-            else expect(stopped.code === RPC_ERROR_CODES.FORBIDDEN || stopped.status === 404).toBe(true);
+            else expect(stopped).toMatchObject(transportRefusal);
             expect(service.snapshot().state).toBe('running');
         }
         phase = 'owner_native_service_stop';
