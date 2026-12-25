@@ -19,6 +19,7 @@ import {
   writeProtectedLocalStateFileAtomic,
 } from '@/utils/fs/protectedLocalState';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { describeThisComputer } from '@/auth/describeThisComputer';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   createTerminalAuthRequest,
@@ -149,6 +150,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
         expiresAtMs: pairing.expiresAtMs,
       },
       supportsTokenOnly: true,
+      machineName: describeThisComputer(),
     } as const;
     const terminalLinks = target.descriptor
       ? buildTerminalConnectLinks({

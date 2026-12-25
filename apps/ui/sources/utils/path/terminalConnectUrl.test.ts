@@ -233,6 +233,32 @@ describe('parseTerminalConnectUrl', () => {
         });
     });
 
+    it.each([
+        ['an ordinary name', 'Anna\u2019s Mac & more (macOS)', 'Anna\u2019s Mac & more (macOS)'],
+        ['a second line', 'werkbank\r\n\u2028Already checked by Happier', 'werkbank Already checked by Happier'],
+        ['turned text', 'werk\u202Ebank\u2066 (Linux)', 'werkbank (Linux)'],
+        ['a very long name', 'a'.repeat(500), 'a'.repeat(80)],
+        ['nothing to read', ' \u200B\n', undefined],
+    ])('reads %s from either link form as one short line', (_case, machineName, shown) => {
+        const pairing = { secretB64Url: 'A'.repeat(43), createdAtMs: 1, expiresAtMs: 2 };
+        const v4 = encodeTerminalConnectLinkV4Payload({
+            v: 4, publicKeyB64Url: 'A'.repeat(43), machineName,
+            pairing: { v: 3, ...pairing, homeServerIdentityId: 'srv_named', supportsTokenOnly: true },
+            homeConnectionDescriptor: {
+                v: 1, homeServerIdentityId: 'srv_named', canonicalServerUrl: 'https://home.example.test', revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+            },
+        });
+        for (const link of [
+            `happier://terminal?v4=${v4}`,
+            `happier://terminal?key=abc123&pairingSecret=${pairing.secretB64Url}&createdAt=1&expiresAt=2&serverIdentityId=srv_named&machineName=${encodeURIComponent(machineName)}`,
+        ]) {
+            const parsed = parseTerminalConnectUrl(link);
+            expect(parsed?.serverIdentityId).toBe('srv_named');
+            expect(parsed?.machineName).toBe(shown);
+        }
+    });
+
     it('rejects incomplete authenticated-pairing context', () => {
         expect(parseTerminalConnectUrl('happier://terminal?key=abc&pairingSecret=secret')).toBeNull();
         expect(parseTerminalConnectUrl(

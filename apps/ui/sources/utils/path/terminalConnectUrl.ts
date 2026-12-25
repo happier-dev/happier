@@ -80,6 +80,19 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
 const SAFE_SERVER_PROTOCOLS = new Set(['http:', 'https:']);
 export const TERMINAL_CONNECT_WEB_PATH = '/terminal/connect';
 
+/** A host name has at most 63 characters; the rest is the system behind it. */
+const MACHINE_NAME_MAX_LENGTH = 80;
+
+/**
+ * The link's writer chose this name and it is shown inside a question, so it stays one short line: no line breaks
+ * and no invisible characters that could turn or split the text around it.
+ */
+function readMachineName(raw: string | null | undefined): Pick<ParsedTerminalConnectUrl, 'machineName'> {
+    const line = (raw ?? '').replace(/\p{Cf}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+    const machineName = Array.from(line).slice(0, MACHINE_NAME_MAX_LENGTH).join('').trim();
+    return machineName ? { machineName } : {};
+}
+
 function parseTerminalConnectParameters(params: URLSearchParams): ParsedTerminalConnectUrl | null {
     if (params.has('v4')) {
         const envelope = parseTerminalConnectLinkV4Parameters(params);
@@ -96,7 +109,7 @@ function parseTerminalConnectParameters(params: URLSearchParams): ParsedTerminal
             },
             ...(envelope.pairing.supportsTokenOnly ? { supportsTokenOnly: true } : {}),
             homeConnectionDescriptor: envelope.homeConnectionDescriptor,
-            ...(envelope.machineName ? { machineName: envelope.machineName } : {}),
+            ...readMachineName(envelope.machineName),
         };
     }
 
@@ -195,7 +208,7 @@ function parseReleasedUrlOnlyV3Compatibility(
 }
 
 function withPairingContext(
-    base: Omit<ParsedTerminalConnectUrl, 'pairing' | 'supportsTokenOnly' | 'serverIdentityId'>,
+    base: Omit<ParsedTerminalConnectUrl, 'pairing' | 'supportsTokenOnly' | 'serverIdentityId' | 'machineName'>,
     params: URLSearchParams,
 ): ParsedTerminalConnectUrl | null {
     const pairing = parsePairingContext(params);
@@ -209,6 +222,7 @@ function withPairingContext(
         serverIdentityId,
         pairing,
         ...(params.get('supportsTokenOnly') === '1' ? { supportsTokenOnly: true } : {}),
+        ...readMachineName(params.get('machineName')),
     };
 }
 
@@ -216,6 +230,7 @@ function buildPairingQuerySuffix(
     pairing: ParsedTerminalConnectUrl['pairing'],
     supportsTokenOnly: boolean,
     serverIdentityId: string | null | undefined,
+    machineName: string | undefined,
 ): string {
     if (!pairing) return '';
     const normalizedServerIdentityId = normalizeServerIdentityIdCapability(serverIdentityId);
@@ -226,7 +241,8 @@ function buildPairingQuerySuffix(
         + `&createdAt=${pairing.createdAtMs}`
         + `&expiresAt=${pairing.expiresAtMs}`
         + `&serverIdentityId=${encodeURIComponent(normalizedServerIdentityId)}`
-        + (supportsTokenOnly ? '&supportsTokenOnly=1' : '');
+        + (supportsTokenOnly ? '&supportsTokenOnly=1' : '')
+        + (machineName ? `&machineName=${encodeURIComponent(machineName)}` : '');
 }
 
 function buildTerminalConnectV4Payload(params: Readonly<{
@@ -267,7 +283,7 @@ export function buildTerminalConnectDeepLink(params: Readonly<{
         return `${terminalPrefix}v4=${payload}`;
     }
     const safeServerUrl = normalizeServerUrl(params.serverUrl ?? '');
-    const pairingSuffix = buildPairingQuerySuffix(params.pairing, params.supportsTokenOnly === true, params.serverIdentityId);
+    const pairingSuffix = buildPairingQuerySuffix(params.pairing, params.supportsTokenOnly === true, params.serverIdentityId, params.machineName);
     if (!safeServerUrl && !pairingSuffix) {
         return `${terminalPrefix}${publicKeyB64Url}`;
     }
@@ -292,7 +308,7 @@ export function buildTerminalConnectWebHref(params: Readonly<{
     const safeServerUrl = normalizeServerUrl(params.serverUrl ?? '');
 
     const serverSuffix = safeServerUrl ? `&server=${encodeURIComponent(safeServerUrl)}` : '';
-    const hash: `#${string}` = `#key=${encodeURIComponent(publicKeyB64Url)}${serverSuffix}${buildPairingQuerySuffix(params.pairing, params.supportsTokenOnly === true, params.serverIdentityId)}`;
+    const hash: `#${string}` = `#key=${encodeURIComponent(publicKeyB64Url)}${serverSuffix}${buildPairingQuerySuffix(params.pairing, params.supportsTokenOnly === true, params.serverIdentityId, params.machineName)}`;
 
     return `${TERMINAL_CONNECT_WEB_PATH}${hash}`;
 }
@@ -354,6 +370,7 @@ const TERMINAL_CONNECT_ROUTE_PARAM_NAMES = new Set([
     'createdAt',
     'expiresAt',
     'supportsTokenOnly',
+    'machineName',
 ]);
 
 export function hasTerminalConnectWebQueryInput(search: string): boolean {

@@ -17,6 +17,7 @@ import {
 } from "@/persistence";
 import { generateWebAuthUrl } from "@/api/webAuth";
 import { sanitizeServerIdForFilesystem } from "@/server/serverId";
+import { describeThisComputer } from '@/auth/describeThisComputer';
 import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
@@ -515,12 +516,12 @@ function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthCon
         publicKeyB64Url: encodeBase64Url(params.keypair.publicKey),
         pairing: toTerminalConnectPairingContext(params.pairing),
         supportsTokenOnly: true,
+        machineName: describeThisComputer(),
     } as const;
     return params.target.descriptor
         ? buildTerminalConnectLinks({
             ...common,
             homeConnectionDescriptor: params.target.descriptor,
-            machineName: initialMachineMetadata.host,
         })
         : buildTerminalConnectLinks({
             ...common,

@@ -112,6 +112,7 @@ function printedLink(serverUrl: string, serverIdentityId: string, publicKeyB64Ur
     return new URL(buildTerminalConnectLinks({
         webappUrl: window.location.origin, serverUrl, serverIdentityId, supportsTokenOnly: true,
         publicKeyB64Url,
+        machineName: 'werkbank (Linux)',
         pairing: { secretB64Url: `${'AQEB'.repeat(10)}AQE`, createdAtMs: now, expiresAtMs: now + 600_000 },
     }).webUrl).href;
 }
@@ -208,6 +209,7 @@ describe('a computer link that carries another address', () => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OWN }, undefined, declineResponse);
         const screen = await openApp(printedLink(TRUSTED, OWN));
         await settle();
+        expect(screen.getTextContent()).toContain(t('terminal.connectNamedMachine', { machineName: 'werkbank (Linux)' }));
         await screen.pressByTestIdAsync('terminal-connect-reject');
         await settle();
         expect(screen.getTextContent()).toContain(t(shown));

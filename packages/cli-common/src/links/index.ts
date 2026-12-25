@@ -36,6 +36,8 @@ export type TerminalConnectUrlOnlyCompatibilityTarget = Readonly<{
   serverIdentityId?: string;
   pairing?: TerminalConnectPairingContext | null;
   supportsTokenOnly?: boolean;
+  /** What the terminal's computer calls itself; shown to the approving person, never proof. */
+  machineName?: string;
 }>;
 
 function stripTrailingSlash(url: string): string {
@@ -138,13 +140,18 @@ export function buildTerminalConnectUrlOnlyCompatibilityLinks(
       ? '&supportsTokenOnly=1'
       : '';
 
+  const machineNameSuffix =
+    pairingSuffix && params.machineName?.trim()
+      ? `&machineName=${encodeURIComponent(params.machineName.trim())}`
+      : '';
+
   return {
     webUrl: terminalConnectWebUrl(webappUrl, webServerUrl
-      ? `key=${publicKeyB64Url}&server=${encodedWebServerUrl}${pairingSuffix}${tokenOnlyCapabilitySuffix}`
-      : `key=${publicKeyB64Url}${pairingSuffix}${tokenOnlyCapabilitySuffix}`),
+      ? `key=${publicKeyB64Url}&server=${encodedWebServerUrl}${pairingSuffix}${tokenOnlyCapabilitySuffix}${machineNameSuffix}`
+      : `key=${publicKeyB64Url}${pairingSuffix}${tokenOnlyCapabilitySuffix}${machineNameSuffix}`),
     mobileUrl: mobileServerUrl
-      ? `happier://terminal?key=${publicKeyB64Url}&server=${encodedMobileServerUrl}${pairingSuffix}${tokenOnlyCapabilitySuffix}`
-      : `happier://terminal?key=${publicKeyB64Url}${pairingSuffix}${tokenOnlyCapabilitySuffix}`,
+      ? `happier://terminal?key=${publicKeyB64Url}&server=${encodedMobileServerUrl}${pairingSuffix}${tokenOnlyCapabilitySuffix}${machineNameSuffix}`
+      : `happier://terminal?key=${publicKeyB64Url}${pairingSuffix}${tokenOnlyCapabilitySuffix}${machineNameSuffix}`,
   };
 }
 

@@ -77,10 +77,12 @@ describe('buildTerminalConnectLinks authenticated pairing identity', () => {
         expiresAtMs: 61_000,
       },
       supportsTokenOnly: true,
+      machineName: 'Anna’s Mac & more (macOS)',
     });
 
     for (const link of [links.webUrl, links.mobileUrl]) {
       expect(new URL(link.replace('#', '?')).searchParams.get('serverIdentityId')).toBe('srv_home_expected');
+      expect(new URL(link.replace('#', '?')).searchParams.get('machineName')).toBe('Anna’s Mac & more (macOS)');
     }
   });
 

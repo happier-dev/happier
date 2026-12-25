@@ -95,7 +95,7 @@ export function toRecord(
         ...(pairing ? { pairing } : {}),
         ...(pairing && value.supportsTokenOnly === true ? { supportsTokenOnly: true } : {}),
         ...(descriptor?.success ? { homeConnectionDescriptor: descriptor.data } : {}),
-        ...(descriptor?.success && value.machineName ? { machineName: value.machineName } : {}),
+        ...(pairing && value.machineName ? { machineName: value.machineName } : {}),
         createdAtMs,
     };
 }
@@ -147,7 +147,7 @@ export function parsePendingTerminalConnectRecord(value: unknown): PendingTermin
         ...(pairing ? { pairing } : {}),
         ...(pairing && record.supportsTokenOnly === true ? { supportsTokenOnly: true } : {}),
         ...(descriptor?.success ? { homeConnectionDescriptor: descriptor.data } : {}),
-        ...(descriptor?.success && typeof record.machineName === 'string' ? { machineName: record.machineName } : {}),
+        ...(pairing && typeof record.machineName === 'string' ? { machineName: record.machineName } : {}),
         createdAtMs,
     };
 }
