@@ -9,10 +9,12 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import {
+  createProviderConnectionViewFixture,
+  createProviderConnectionsDescribeFixture,
   createProviderModelProjectionFixture,
   createProviderModelProjectionGroupFixture,
   createProviderSettingsAccountHarness,
@@ -21,6 +23,7 @@ import {
   installBundledProviderDeclarationsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -48,6 +51,7 @@ const CUSTOM_PROVIDER_MACHINE = '6a37defb-c9fd-46bd-8b59-5a341cf630a9';
 const GATEWAY = ProviderConnectionIdSchema.parse('pc_gateway');
 const account = createProviderSettingsAccountHarness();
 const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let serverId = '';
 
@@ -77,6 +81,9 @@ function gatewayRow(modelId: string, name: string) {
 }
 
 const { SessionModelPicker } = await import('./SessionModelPicker');
+const { useObservedMachineAgents } = await import('@/agents/machineAgents/useMachineAgents');
+const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const { useNewSessionAgentAuthoringOptionsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState');
 const { useNewSessionAgentPickerEngineSelectionState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentPickerEngineSelectionState');
 const { useNewSessionBackendTargetState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState');
@@ -85,6 +92,7 @@ const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentI
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { formatBackendTargetKeyV2 } = await import('@/agents/backendCatalog/backendTargetKeyV2');
 const { useProviderModelProjection } = await import('@/providers/hooks/useProviderModelProjection');
+const { Modal } = await import('@/modal');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { SessionModelSourceBrowseHandoffContext } = await import('./SessionModelSourceBrowseHandoff');
 const { NewSessionConnectedServicesSelectionContent } = await import('@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent');
@@ -109,7 +117,72 @@ beforeEach(async () => {
   ).serverId;
 });
 
+const somebodyElsesMachine = () => ({ isShared: true, installationPublicKey: encodeBase64(nacl.box.keyPair().publicKey),
+  access: { custodian: { accountId: 'picker-owner', displayName: 'Machine owner' },
+    role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } });
+
+/** "Add provider" needs a Home whose identity is known. */
+async function restoreIdentifiedHome(isShared = false) {
+  await account.reset();
+  const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(),
+    ...(isShared ? somebodyElsesMachine() : {}) });
+  rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+  serverId = (await account.restore({ machines: [machine], waivedActions: ['providers.models.refresh'], serverIdentityId: 'srv_provider_source_browse' })).serverId;
+}
+
+/** The Machine's own answer about this Agent, where the open picker reads it. */
+function publishAgentSignIn(signIn: MachineAgentInventoryItem['signIn'], ownConnection?: string) {
+  const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+  const accountId = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64').toString()).sub as string;
+  machineAgentInventoryStore.publish(serverAccountScopedResourceKey({ serverId, accountId }, 'machine-agents', CUSTOM_PROVIDER_MACHINE), {
+    status: 'ready', lastCheckedAt: 1, items: [{ agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
+      update: { supported: false, command: null }, signIn, platform: { supported: true },
+      install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] }],
+    // The person's own connection that can start this Agent.
+    ...(ownConnection ? { credentialSelectionsByAgentId: { codex: { credentialBindings: { v: 2 as const, bindingsByServiceId: {} },
+      readOwnConnection: () => ({ label: ownConnection }) } } } : {}),
+  });
+}
+const signInOrderPicker = () => <SessionModelPicker multiColumn agentTargetKey={AGENT}
+  declarationContext={{ kind: 'account' }} nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
+  providerGroups={[createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [gatewayRow('gateway-model', 'Gateway model')] })]}
+  providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} onSelect={() => {}} />;
+const listedModels = (screen: Awaited<ReturnType<typeof renderScreen>>): string[] => screen.findByType(SelectionList)
+  .props.rootStep.sections.flatMap((section: { options: { label: string }[] }) => section.options.map(option => option.label));
+
 describe('SessionModelPicker source browsing', () => {
+  it.each([
+    { name: 'signed out', signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, first: 'Gateway model' },
+    { name: 'signed out, but startable through an own connection', signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
+      ownConnection: 'Gateway', first: 'Gateway model' },
+    { name: 'signed in', signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, first: 'GPT-6.1 Sol' },
+    { name: 'not known', signIn: { status: 'unknown', loginSupport: 'login_terminal' }, first: 'GPT-6.1 Sol' },
+    { name: 'signed out without needing a sign-in', signIn: { status: 'signedOut', loginSupport: 'login_terminal', required: false }, first: 'GPT-6.1 Sol' },
+  ] as const)('opens on usable sources only for an Agent known to need its sign-in ($name)', async ({ signIn, first, ...known }) => {
+    publishAgentSignIn(signIn, 'ownConnection' in known ? known.ownConnection : undefined);
+    // The composer around the picker already reads this Machine's Agents.
+    const composer = await renderHook(() => useObservedMachineAgents({ serverId, machineId: CUSTOM_PROVIDER_MACHINE }));
+    await waitForHomeGovernance(() => expect(composer.getCurrent().agents).toHaveLength(1));
+    if ('ownConnection' in known) expect(composer.getCurrent().agents[0]?.state).toBe('ready');
+    const screen = await renderScreen(signInOrderPicker());
+    await flushHookEffects();
+    expect(listedModels(screen)[0]).toBe(first);
+    expect([...listedModels(screen)].sort()).toEqual(['GPT-6.1 Sol', 'Gateway model']);
+  });
+
+  it('keeps the drawn order when the sign-in answer arrives while the list is open, and takes it on the next opening', async () => {
+    publishAgentSignIn({ status: 'unknown', loginSupport: 'login_terminal' });
+    const screen = await renderScreen(signInOrderPicker());
+    await flushHookEffects();
+    expect(listedModels(screen)).toEqual(['GPT-6.1 Sol', 'Gateway model']);
+    await act(async () => publishAgentSignIn({ status: 'signedOut', loginSupport: 'login_terminal' }));
+    await flushHookEffects();
+    expect(listedModels(screen)).toEqual(['GPT-6.1 Sol', 'Gateway model']);
+    await screen.unmount();
+    const reopened = await renderScreen(signInOrderPicker());
+    await waitForHomeGovernance(() => expect(listedModels(reopened)).toEqual(['Gateway model', 'GPT-6.1 Sol']));
+  });
+
   it('uses the projected name for the selected source and reads connections for an unnamed failure', async () => {
     const row = gatewayRow('gateway-model', 'Gateway model');
     const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY,
@@ -364,10 +437,7 @@ describe('SessionModelPicker source browsing', () => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_guest_models');
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
-    const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), isShared: true,
-      installationPublicKey: encodeBase64(nacl.box.keyPair().publicKey),
-      access: { custodian: { accountId: 'picker-owner', displayName: 'Machine owner' },
-        role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+    const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), ...somebodyElsesMachine() });
     rpc.state.machines.splice(0, rpc.state.machines.length, machine);
     const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true,
       serverIdentityId: 'srv_provider_guest_picker',
@@ -513,7 +583,7 @@ describe('SessionModelPicker source browsing', () => {
       })] }));
     const onSelect = vi.fn();
     const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
-      request: { agentTargetKey: AGENT, scope: { connectionId, label: 'Custom Responses' }, key: 1 }, browse: () => {},
+      request: { agentTargetKey: AGENT, scope: { connectionId, label: 'Custom Responses' }, key: 1 }, taken: () => {}, browse: () => {},
     }}><SessionModelPicker agentTargetKey={AGENT} nativeModels={[]} providerGroups={[]}
       providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId, serverId }} onSelect={onSelect} />
     </SessionModelSourceBrowseHandoffContext.Provider>);
@@ -529,6 +599,158 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
   });
+  describe('after a provider was added from the picker', () => {
+    const SOL = { vendor: 'openai', vendorModelId: 'gpt-6.1-sol' };
+    const chosen = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' };
+    const served = (modelId: string, upstreamRef: typeof SOL) => {
+      const row = gatewayRow(modelId, `Gateway ${modelId}`);
+      return { ...row, descriptor: { ...row.descriptor, upstreamRef } };
+    };
+    const showAdded = async (onSelect: (ref: unknown) => void) => {
+      function Host({ open, agent = AGENT }: { open: boolean; agent?: string }) {
+        const [selected, setSelected] = React.useState<Parameters<typeof onSelect>[0]>(chosen);
+        const [request, setRequest] = React.useState<SessionModelSourceBrowseHandoff['request']>(
+          { agentTargetKey: AGENT, scope: { connectionId: GATEWAY, label: 'Gateway', added: true }, key: 1 });
+        return <SessionModelSourceBrowseHandoffContext.Provider value={{ request, taken: () => setRequest(null), browse: () => {} }}>
+          {open && <SessionModelPicker agentTargetKey={agent} declarationContext={{ kind: 'account' }}
+          nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', upstreamRef: SOL }]} providerGroups={[]}
+          providerProjectionAuthoritative selected={selected as typeof chosen} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }}
+          onSelect={ref => { onSelect(ref); setSelected(ref); }} />}
+        </SessionModelSourceBrowseHandoffContext.Provider>;
+      }
+      const screen = await renderScreen(<Host open />);
+      // The pane leaves and comes back, or stays while another Agent is looked at in between.
+      const reopen = async () => { await screen.update(<Host open={false} />); await screen.update(<Host open />); await flushHookEffects(); };
+      const lookAtAnotherAgent = async () => {
+        await screen.update(<Host open agent="agent:happier.agent.claude/claude" />); await flushHookEffects();
+        await screen.update(<Host open />); await flushHookEffects();
+      };
+      return Object.assign(screen, { reopen, lookAtAnotherAgent });
+    };
+    const answer = (compatibility: 'verified' | 'incompatible', rows: ReturnType<typeof served>[]) => {
+      rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({
+        connections: [createProviderConnectionViewFixture({ connectionId: GATEWAY, providerName: 'Gateway', displayName: 'Gateway',
+          compatibility: [{ agentTargetKey: AGENT, agentName: 'Codex', status: compatibility,
+            reasons: compatibility === 'verified' ? [] : ['no_compatible_protocol'] }] as never })] });
+      describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT,
+        groups: rows.length ? [createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, providerName: 'Gateway', rows })] : [] }));
+    };
+
+    it('keeps the chosen model and takes it through the new source when that source has it', async () => {
+      answer('verified', [served('other', { vendor: 'openai', vendorModelId: 'other' }), served('openai/gpt-6.1-sol', SOL)]);
+      const onSelect = vi.fn();
+      const screen = await showAdded(onSelect);
+      await waitForHomeGovernance(() => expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+        { agentTargetKey: AGENT, providerConnectionId: GATEWAY, modelId: 'openai/gpt-6.1-sol' }));
+      await flushHookEffects();
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+      // What the person chooses afterwards stays, and the picker opens on its usual list.
+      await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(chosen)}`);
+      expect(onSelect).toHaveBeenLastCalledWith(chosen);
+      for (const comeBack of [screen.lookAtAnotherAgent, screen.reopen]) {
+        await comeBack();
+        expect(onSelect).toHaveBeenCalledTimes(2);
+        expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+        expect(listedModels(screen)).toEqual(['GPT-6.1 Sol']);
+      }
+    });
+
+    it("opens on the new source's models and chooses none when it has other models", async () => {
+      answer('verified', [served('other', { vendor: 'openai', vendorModelId: 'other' })]);
+      const onSelect = vi.fn();
+      const screen = await showAdded(onSelect);
+      await waitForHomeGovernance(() => expect(listedModels(screen)).toEqual(['Gateway other']));
+      await flushHookEffects();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
+      await screen.reopen();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+      expect(listedModels(screen)).toEqual(['GPT-6.1 Sol']);
+    });
+
+    it('says so and leaves the choice when this Agent cannot use the new source', async () => {
+      answer('incompatible', []);
+      const onSelect = vi.fn();
+      const screen = await showAdded(onSelect);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_incompatible_with_agent')).not.toBeNull());
+      expect(onSelect).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('model-picker-source-scope-back');
+      expect(listedModels(screen)).toEqual(['GPT-6.1 Sol']);
+    });
+  });
+
+  it('ends the composer list with Add provider, which hands the new source to the picker and changes nothing when closed', async () => {
+    await restoreIdentifiedHome();
+    rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({
+      connections: [createProviderConnectionViewFixture({ connectionId: GATEWAY, providerName: 'Gateway', displayName: 'Gateway' })] });
+    const browse = vi.fn();
+    const setBindingForService = vi.fn();
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('add-provider');
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const content = (routeSources: boolean) => <InjectedAuthProvider credentials={{ token }}>
+      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse }}>
+        <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={[]} profileOptionsByServiceId={{}}
+          groupOptionsByServiceId={{}} bindingsByServiceId={{}} setBindingForService={setBindingForService} onOpenSettings={() => {}}
+          maxHeight={420} routeSources={routeSources ? { machineId: CUSTOM_PROVIDER_MACHINE, serverId, agentTargetKey: AGENT,
+            shownSources: [{ connectionId: GATEWAY, rows: [{}] }], hiddenSources: [] } : undefined} />
+      </SessionModelSourceBrowseHandoffContext.Provider></InjectedAuthProvider>;
+    const screen = await renderScreen(content(true));
+    const rows = () => screen.findByType(SelectionList).props.rootStep.sections
+      .flatMap((section: { options: { id: string; label: string; onSelect?: () => void }[] }) => section.options) as { id: string; label: string; onSelect?: () => void }[];
+    await waitForHomeGovernance(() => expect(rows().at(-1)?.label).toBe(t('settingsProvidersCollection.addProvider')));
+    await act(async () => rows().at(-1)!.onSelect!());
+    expect(browse).not.toHaveBeenCalled();
+    expect(setBindingForService).not.toHaveBeenCalled();
+    const params = (show.mock.calls.at(-1)![0].props as { params: { onCreated: (created: { connectionId: string; label: string }) => void } }).params;
+    await act(async () => params.onCreated({ connectionId: 'pc_new', label: 'New gateway' }));
+    expect(browse).toHaveBeenCalledExactlyOnceWith(AGENT, { connectionId: 'pc_new', label: 'New gateway', added: true });
+    // Where providers cannot be used, there is nothing to add.
+    await screen.update(content(false));
+    expect(rows().map(row => row.label)).not.toContain(t('settingsProvidersCollection.addProvider'));
+    show.mockRestore();
+  });
+
+  it.each([
+    { name: 'the own computer', offered: true },
+    { name: "somebody else's computer", shared: true, offered: false },
+    { name: 'no computer', machineId: null, offered: false },
+    { name: 'a Home whose identity is not known', home: 'unknown-home', offered: false },
+  ])('offers Add provider in both places only for a definite own computer ($name)', async ({ offered, ...where }) => {
+    await restoreIdentifiedHome('shared' in where);
+    rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({
+      connections: [createProviderConnectionViewFixture({ connectionId: GATEWAY, providerName: 'Gateway', displayName: 'Gateway' })] });
+    const scope = { machineId: 'machineId' in where ? null : CUSTOM_PROVIDER_MACHINE, serverId: where.home ?? serverId };
+    const upstreamRef = { vendor: 'openai', vendorModelId: 'gpt-6.1-sol' };
+    const source = (id: string) => {
+      const connectionId = ProviderConnectionIdSchema.parse(id);
+      const row = gatewayRow('gpt-6.1-sol', 'GPT-6.1 Sol');
+      return createProviderModelProjectionGroupFixture({ connectionId, connectionName: id, rows: [{ ...row,
+        ref: { ...row.ref, providerConnectionId: connectionId }, descriptor: { ...row.descriptor, upstreamRef } }] });
+    };
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}>
+      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse: () => {} }}>
+        <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT} supportedServiceIds={[]} profileOptionsByServiceId={{}}
+          groupOptionsByServiceId={{}} bindingsByServiceId={{}} setBindingForService={() => {}} onOpenSettings={() => {}} maxHeight={420}
+          routeSources={{ ...scope, agentTargetKey: AGENT, shownSources: [], hiddenSources: [] }} />
+        <SessionModelPicker multiColumn agentTargetKey={AGENT} declarationContext={{ kind: 'account' }}
+          nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', upstreamRef }]} providerGroups={[source('pc_one'), source('pc_two')]}
+          providerProjectionAuthoritative selected={{ agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' }}
+          sourceBrowse={scope} onSelect={() => {}} />
+      </SessionModelSourceBrowseHandoffContext.Provider></InjectedAuthProvider>);
+    const add = t('settingsProvidersCollection.addProvider');
+    const inRunsThrough = () => screen.findAllByType(SelectionList)[0]!.props.rootStep.sections
+      .flatMap((section: { options: { label: string }[] }) => section.options).some((option: { label: string }) => option.label === add);
+    const sourceMenu = () => screen.findAllByType(DropdownMenu).find(menu => String(menu.props.items?.[0]?.testID ?? '').startsWith('model-picker-runs-through:menu'));
+    await waitForHomeGovernance(() => expect(sourceMenu()).toBeDefined());
+    if (offered) await waitForHomeGovernance(() => expect(inRunsThrough()).toBe(true));
+    else { await flushHookEffects(); await flushHookEffects(); }
+    expect({ runsThrough: inRunsThrough(), sourceMenu: sourceMenu()!.props.items.some((item: { title: string }) => item.title === add) })
+      .toEqual({ runsThrough: offered, sourceMenu: offered });
+  });
+
   it('commits its own sign-in when a native model is picked, including the already selected model', async () => {
     const serviceId = 'happier.agent.codex/openai-codex';
     function Composer() {
@@ -537,7 +759,7 @@ describe('SessionModelPicker source browsing', () => {
       });
       const [request, setRequest] = React.useState<SessionModelSourceBrowseHandoff['request']>(null);
       return <SessionModelSourceBrowseHandoffContext.Provider value={{
-        request,
+        request, taken: () => {},
         browse: (agentTargetKey, scope, onSelect?: () => void) => setRequest({ agentTargetKey, scope, key: 1, onSelect }),
       }}>
         <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT}
@@ -577,7 +799,7 @@ describe('SessionModelPicker source browsing', () => {
     if (!token) throw new Error('Expected the admitted synthetic Account credentials');
     const screen = await renderScreen(
       <InjectedAuthProvider credentials={{ token }}>
-      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, browse }}>
+      <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse }}>
         <NewSessionConnectedServicesSelectionContent
           nativeAgentTargetKey={nativeAgentTargetKey}
           appliedRoute={{ kind: 'native', sourceLabel: 'Own sign-in', authSource: 'native', connectedCount: 0, modelId: null }}
@@ -610,7 +832,7 @@ describe('SessionModelPicker source browsing', () => {
     const screen = await renderScreen(
       <SessionModelSourceBrowseHandoffContext.Provider value={{
         request: { agentTargetKey: AGENT, scope: { connectionId: null, label: 'Codex' }, key: 1 },
-        browse: () => {},
+        taken: () => {}, browse: () => {},
       }}>
         <SessionModelPicker
           agentTargetKey={AGENT}
@@ -845,7 +1067,7 @@ describe('SessionModelPicker source browsing', () => {
     const onSelect = vi.fn();
     const handoff = {
       request: { agentTargetKey: AGENT, scope: { connectionId: null, label: 'Codex' }, key: 1 },
-      browse: () => {},
+      taken: () => {}, browse: () => {},
     };
     const picker = (agentTargetKey: string, resolving = false) => <SessionModelSourceBrowseHandoffContext.Provider value={handoff}>
       <SessionModelPicker agentTargetKey={agentTargetKey}
@@ -886,7 +1108,7 @@ describe('SessionModelPicker source browsing', () => {
       <SessionModelSourceBrowseHandoffContext.Provider
         value={{
           request: { agentTargetKey: AGENT, scope: { connectionId: 'pc_gateway', label: 'Main gateway' }, key: 1 },
-          browse: () => {},
+          taken: () => {}, browse: () => {},
         }}
       >
         <SessionModelPicker

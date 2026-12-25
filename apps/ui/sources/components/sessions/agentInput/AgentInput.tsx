@@ -3353,15 +3353,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [onAgentPickerVisibilityChange, showAgentPicker]);
 
     // "Runs through" opens the engine pane on one source through the same overlay owner as every
-    // other picker; the request is dropped when the pane closes, so reopening shows every source.
+    // other picker; the pane takes the request once, so reopening shows every source.
     const [modelSourceBrowseRequest, setModelSourceBrowseRequest] = React.useState<SessionModelSourceBrowseHandoff['request']>(null);
     React.useEffect(() => {
         if (!showAgentPicker) setModelSourceBrowseRequest(null);
     }, [showAgentPicker]);
     const modelSourceBrowseHandoff = React.useMemo<SessionModelSourceBrowseHandoff | null>(() => hasAgentPickerOptions ? {
         request: modelSourceBrowseRequest,
+        taken: () => setModelSourceBrowseRequest(null),
         browse: (agentTargetKey, scope, onSelect) => {
             setModelSourceBrowseRequest((current) => ({ agentTargetKey, scope, key: (current?.key ?? 0) + 1, onSelect }));
+            // The + menu can be back by now: the dialog that added the source closed over it.
+            setShowActionMenu(false);
             openSelectionOverlay('agent', 'chip');
         },
     } : null, [hasAgentPickerOptions, modelSourceBrowseRequest, openSelectionOverlay]);

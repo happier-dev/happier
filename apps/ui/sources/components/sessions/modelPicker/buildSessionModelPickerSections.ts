@@ -264,6 +264,8 @@ export function buildSessionModelPickerSections(input: Readonly<{
     gatewaySlotTitle?: (slot: SessionModelGatewaySlot) => string | null;
     /** The person's own name for a connected account; its models are headed by it. */
     connectedAccountTitle?: ConnectedAccountTitle;
+    /** The Agent is known to need its own sign-in: sources that can be used now come before its own models. */
+    nativeSignedOut?: boolean;
 }>): readonly SessionModelPickerSection[] {
     const nativeSource = { label: input.nativeSourceLabel || t('settingsProviders.models.builtIn'), native: true };
     const shouldShowDescriptions = input.nativeModels.some((model) => (
@@ -494,9 +496,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
         });
     }
     const unavailable = (option: SessionModelPickerOption) => option.availability === 'unavailable';
+    const rank = (section: SessionModelPickerSection) => section.options.every(unavailable) ? 2
+        : input.nativeSignedOut && section.id === 'native' ? 1 : 0;
     return sections.map(section => ({ ...section,
         options: [...section.options].sort((left, right) => Number(unavailable(left)) - Number(unavailable(right))),
-    })).sort((left, right) => Number(left.options.every(unavailable)) - Number(right.options.every(unavailable)));
+    })).sort((left, right) => rank(left) - rank(right));
 }
 
 /**

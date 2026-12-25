@@ -164,6 +164,8 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     candidateId?: string;
     displayName?: string;
     initialTarget?: MachineAdministrationTargetV1;
+    /** The caller goes on with `initialTarget`'s computer, so the form offers no other. */
+    fixedTarget?: boolean;
     edit?: ProviderCustomConnectionEdit;
     /** Collection callers settle the same acknowledged create without a Providers jump. */
     onCreated?: (connectionId: string) => void;
@@ -999,7 +1001,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     return (
         <CustomProviderAuthoringView
             // Editing changes the Account's connection; a computer matters only when its address becomes local (D11).
-            contextBar={!props.edit || props.edit.onForAllMachines && localEndpoint && !localEndpointHint(props.edit.initialDraft) ? contextBar : undefined}
+            contextBar={!props.fixedTarget && (!props.edit || props.edit.onForAllMachines && localEndpoint && !localEndpointHint(props.edit.initialDraft)) ? contextBar : undefined}
             model={{
                 machineId,
                 currentMachineName,

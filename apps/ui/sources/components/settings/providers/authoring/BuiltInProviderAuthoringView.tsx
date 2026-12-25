@@ -6,12 +6,11 @@ import type { ProviderEndpointTemplateV1 } from '@happier-dev/protocol/providers
 import { useUnistyles } from 'react-native-unistyles';
 
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
-import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEditorPage';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
@@ -99,49 +98,54 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     const localize = props.localizeText ?? localizeLiteral;
     return (
         // A gateway draft sits in the Connected services column at the account and pool pages' width.
-        <ItemList testID="settings-provider-authoring-built-in" pageColumn={props.gatewayDraft ? 'wide' : undefined}>
-            <PageHeader
-                testID="settings-provider-authoring-header"
-                alwaysShowTitle
-                title={props.gatewayDraft ? props.gatewayDraft.title : props.providerName
+        // Inside Add a provider the dialog is the header: Connect moves to its footer.
+        <AddDialogEditorPage
+            testID="settings-provider-authoring-built-in"
+            footerTestID="settings-provider-authoring-footer"
+            pageColumn={props.gatewayDraft ? 'wide' : undefined}
+            header={{
+                testID: 'settings-provider-authoring-header',
+                alwaysShowTitle: true,
+                title: props.gatewayDraft ? props.gatewayDraft.title : props.providerName
                     ? t('settingsProvidersCollection.addTitle', { provider: props.providerName })
-                    : t('settingsProviders.authoring.providerTitle')}
-                titleAccessory={props.provenance === 'external' ? (
+                    : t('settingsProviders.authoring.providerTitle'),
+                titleAccessory: props.provenance === 'external' ? (
                     <StatusPill
                         testID="settings-provider-authoring-experimental"
                         variant="neutral"
                         label={t('settingsProviders.compatibility.experimental')}
                         hideDot
                     />
-                ) : undefined}
-                description={props.provenance === 'external'
+                ) : undefined,
+                description: props.provenance === 'external'
                     ? t('settingsProviders.compatibility.experimentalDescription')
                     // A gateway asks for no key: it draws on the subscriptions chosen below.
                     : props.gatewayDraft
                         ? t('settingsProvidersCollection.gateway.description')
                     : props.providerName
                         ? t('settingsProvidersCollection.addDescription', { provider: props.providerName })
-                        : t('settingsProviders.authoring.builtInDescription')}
-                leading={(
+                        : t('settingsProviders.authoring.builtInDescription'),
+                leading: (
                     <PageHeaderMarkSlot>
                         <ProviderIcon contributionKey={props.contributionKey} icon={props.icon} size={24} color={theme.colors.text.secondary} />
                     </PageHeaderMarkSlot>
-                )}
-                primaryAction={{
+                ),
+                primaryAction: {
                     testID: 'settings-provider-authoring-connect',
                     title: t(props.gatewayDraft ? 'common.create' : 'settingsProvidersCollection.connect'),
                     loading: (props.savePending && !waitingForApproval) || props.previewLoading,
                     disabled: connectBlocked || waitingForApproval || !destinationReady,
                     ...(props.gatewayDraft?.blockedReason ? { disabledReason: props.gatewayDraft.blockedReason } : {}),
                     onPress: connect,
-                }}
-                cancelAction={{
+                },
+                cancelAction: {
                     testID: 'settings-provider-authoring-cancel',
                     title: t(props.gatewayDraft ? 'common.discard' : 'common.cancel'),
                     disabled: props.savePending,
                     onPress: props.onDiscard,
-                }}
-            />
+                },
+            }}
+        >
             {props.pendingApproval ? (
                 <ActionApprovalPendingNotice presentation="banner" testID="settings-provider-authoring-approval"
                     message={t('settingsProvidersCollection.approvalPendingTitle')}
@@ -270,7 +274,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                     ))}
                 </ItemGroup>
             ) : null}
-        </ItemList>
+        </AddDialogEditorPage>
     );
 }
 

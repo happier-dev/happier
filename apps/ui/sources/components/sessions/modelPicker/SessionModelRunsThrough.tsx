@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { OptionPickerBandRow } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -23,7 +24,7 @@ export type SessionModelPickerSource =
   SessionModelPickerSourceGroup['sources'][number];
 
 const ROW = 'model-picker-runs-through';
-
+const ADD_PROVIDER = 'add-provider';
 
 /**
  * The selected model's "Runs through" row (lab round 4 B; owner decisions 2026-11-18 and 2026-11-19). How many
@@ -45,9 +46,12 @@ export function SessionModelRunsThrough(
     routeRows?: readonly SessionRouteSourceRow[];
     renderUsage?: (source: SessionModelPickerSource, comparisonLabel?: string) => React.ReactNode;
     onPick: (source: SessionModelPickerSource) => void;
+    /** Adds a source that is not listed yet; the last entry of the source menu. */
+    onAddProvider?: () => void;
   }>,
 ) {
   const { group, selectedKey, onPick } = props;
+  const { theme } = useUnistyles();
   const [menuOpen, setMenuOpen] = React.useState(false);
   const rowOf = (source: SessionModelPickerSource) => source.providerConnectionId === null
     ? undefined
@@ -110,7 +114,7 @@ export function SessionModelRunsThrough(
     ...group.sources.filter((source) => source.state === 'ready'),
     ...group.sources.filter((source) => source.state !== 'ready'),
   ];
-  const items = ordered.map((source) => {
+  const items: DropdownMenuItem[] = ordered.map((source) => {
     const row = rowOf(source);
     return {
       id: source.key,
@@ -120,6 +124,8 @@ export function SessionModelRunsThrough(
       testID: `${ROW}:menu:${source.key}`,
     };
   });
+  if (props.onAddProvider) items.push({ id: ADD_PROVIDER, title: t('settingsProvidersCollection.addProvider'),
+    icon: <Icon name="plus" size={16} color={theme.colors.text.secondary} />, testID: `${ROW}:menu:add-provider` });
   return (
     <OptionPickerBandRow
       testID={ROW}
@@ -152,7 +158,8 @@ export function SessionModelRunsThrough(
         selectedId={current.key}
         onSelect={(id) => {
           setMenuOpen(false);
-          pick(id);
+          if (id === ADD_PROVIDER) props.onAddProvider?.();
+          else pick(id);
         }}
         placement="bottom"
         // The trigger is an icon: the menu takes the menu width, not the button's.

@@ -295,16 +295,16 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         setBindingForService,
     ]);
 
-    const routeSourceSections = useSessionRouteSourceSections(props.routeSources, props.appliedRoute);
+    const { sources: routeSourceSections, add: addSourceSections } = useSessionRouteSourceSections(props.routeSources, props.appliedRoute);
     // What can run reads first; everything that can't, from accounts to sources, sits in one group last.
     const rootStep = React.useMemo(() => ({
         ...listModel.rootStep,
-        sections: foldUnavailableSelectionRows(
+        sections: [...foldUnavailableSelectionRows(
             [...listModel.rootStep.sections, ...routeSourceSections],
             listModel.optionAvailabilityById,
             t('common.unavailable'),
-        ),
-    }), [listModel.rootStep, listModel.optionAvailabilityById, routeSourceSections]);
+        ), ...addSourceSections],
+    }), [addSourceSections, listModel.rootStep, listModel.optionAvailabilityById, routeSourceSections]);
 
     const [topContentHeight, setTopContentHeight] = React.useState(0);
     const hasTopContent = Boolean(props.armedNote);
@@ -328,8 +328,8 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
                 rootStep={rootStep}
                 selectedOptionId={listModel.selectedOptionId}
                 optionPresentation="menu"
-                contentState={routeSourceSections.length === 0 ? props.accountOptionsNotice : undefined}
-                bodyHeader={props.accountOptionsHeader ?? (routeSourceSections.length > 0 ? props.accountOptionsNotice : undefined)}
+                contentState={routeSourceSections.length + addSourceSections.length === 0 ? props.accountOptionsNotice : undefined}
+                bodyHeader={props.accountOptionsHeader ?? (routeSourceSections.length + addSourceSections.length > 0 ? props.accountOptionsNotice : undefined)}
                 maxHeight={listMaxHeight}
                 heightBehavior={props.heightBehavior ?? resolvePopoverSelectionListHeightBehavior()}
                 keyboardHintsEnabled={false}

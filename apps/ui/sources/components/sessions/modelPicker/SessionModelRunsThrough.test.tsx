@@ -9,7 +9,8 @@ import { Text } from 'react-native';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
-import { renderScreen } from '@/dev/testkit';
+import { act, renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { createProviderConnectionViewFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 
 vi.mock('react-native', async () => {
@@ -139,6 +140,34 @@ describe('SessionModelRunsThrough', () => {
       expect(items.map((item) => item.title)).toContain(
         'Claude subscription · Work pool',
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('ends the source menu with Add provider when the picker can add one, and only then', async () => {
+    const onAddProvider = vi.fn();
+    const onPick = vi.fn();
+    const menu = (add: boolean) => (
+      <SessionModelRunsThrough
+        group={group}
+        selectedKey={JSON.stringify([AGENT, 'pc_key', 'sonnet'])}
+        sourceLabel={() => 'Claude subscription · Work pool'}
+        routeRows={routeRows}
+        onPick={onPick}
+        onAddProvider={add ? onAddProvider : undefined}
+      />
+    );
+    const screen = await renderScreen(menu(true));
+    try {
+      const props = () => screen.root.findByType(DropdownMenu).props;
+      const last = props().items.at(-1);
+      expect(last.title).toBe(t('settingsProvidersCollection.addProvider'));
+      await act(async () => props().onSelect(last.id));
+      expect(onAddProvider).toHaveBeenCalledTimes(1);
+      expect(onPick).not.toHaveBeenCalled();
+      await screen.update(menu(false));
+      expect(props().items).toHaveLength(group.sources.length);
     } finally {
       await screen.unmount();
     }

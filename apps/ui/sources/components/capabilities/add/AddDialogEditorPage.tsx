@@ -32,16 +32,19 @@ export function AddDialogEditorPage(
     footerTestID?: string;
     testID?: string;
     keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
+    pageColumn?: React.ComponentProps<typeof ItemList>['pageColumn'];
     children: React.ReactNode;
   }>,
 ): React.ReactElement {
   const hosted = React.useContext(AddDialogHostContext);
   const list = (header: React.ReactNode) => (
     <ItemList
+      keyboardAware
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(props.keyboardShouldPersistTaps === undefined
         ? {}
         : { keyboardShouldPersistTaps: props.keyboardShouldPersistTaps })}
+      {...(props.pageColumn === undefined ? {} : { pageColumn: props.pageColumn })}
     >
       {props.before}
       {header}

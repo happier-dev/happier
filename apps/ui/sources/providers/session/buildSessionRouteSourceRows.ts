@@ -25,6 +25,13 @@ export type SessionRouteSourceRow = Readonly<{
     unavailableReason: string | null;
 }>;
 
+/** The connection's own answer that this Agent cannot use it. */
+export function isProviderConnectionIncompatibleWithAgent(
+    view: Pick<DaemonProviderConnectionViewV1, 'compatibility'>, agentTargetKey: string,
+): boolean {
+    return view.compatibility.some(summary => summary.agentTargetKey === agentTargetKey && summary.status === 'incompatible');
+}
+
 /**
  * Joins three existing facts for one Agent and decides nothing itself: the picker projection's shown
  * and hidden sources (what can be browsed) and the connection's own "Works with" summaries (why a
@@ -45,8 +52,7 @@ export function buildSessionRouteSourceRows(input: Readonly<{
         const shown = input.shownSources.find(source => source.connectionId === view.connectionId);
         const hidden = input.hiddenSources.find(source => source.connectionId === view.connectionId);
         const compatible = view.compatibility.some(summary => summary.agentTargetKey === input.agentTargetKey && summary.status !== 'incompatible');
-        const incompatible = !shown && !hidden
-            && view.compatibility.some(summary => summary.agentTargetKey === input.agentTargetKey && summary.status === 'incompatible');
+        const incompatible = !shown && !hidden && isProviderConnectionIncompatibleWithAgent(view, input.agentTargetKey);
         const worksWith = incompatible
             ? view.compatibility.filter(summary => summary.status !== 'incompatible').map(summary => summary.agentName)
             : [];

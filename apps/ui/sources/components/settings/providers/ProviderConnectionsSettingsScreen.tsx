@@ -40,7 +40,7 @@ import {
 } from './ProviderFeatureAvailability';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { openProviderAddModal } from './add/openProviderAddModal';
-import { useProviderFoundContinuation } from './collection/useProviderFoundContinuation';
+import { providerSetupDraftRoute, useProviderFoundContinuation } from './collection/useProviderFoundContinuation';
 import { ProviderCollectionInvitation } from './collection/ProviderCollectionInvitation';
 import { ProviderConnectShelf, ProviderSettingsHome } from './collection/ProviderSettingsHome';
 import { PROVIDERS_SETTINGS } from './providersSettings';
@@ -199,7 +199,9 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         await refresh(scope);
     }, [refresh]);
     const { mutation, selectionError: discoverySelectionError, connectDetectedCandidate, startLocalInstallation } = useProviderFoundContinuation({
-        target: providerTarget, refresh: refreshConnections, navigate,
+        target: providerTarget, refresh: refreshConnections,
+        openDraft: draft => navigate(providerSetupDraftRoute(draft, providerTarget.selection.initialTarget)),
+        openConnection: connectionId => navigate(providerConnectionDetailRoute(connectionId, { machine: providerTarget.selection.initialTarget })),
     });
     const [searchQuery, setSearchQuery] = React.useState('');
     // Search revealing a local-server setting opens the view that holds it.

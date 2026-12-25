@@ -5,6 +5,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { readProviderGatewayViewDeclarations } from '@/components/settings/providers/collection/providerCollectionModel';
+import { openAddProviderForPicker, useAddProviderTargetForPicker } from '@/components/sessions/modelPicker/openAddProviderForPicker';
 import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
@@ -28,6 +29,11 @@ function RouteSourceIcon(props: Readonly<{ contributionKey: string | null; icon:
     return normalizeNodeForView(<ProviderIcon contributionKey={props.contributionKey} icon={props.icon} size={20} color={color} />);
 }
 
+function AddSourceIcon() {
+    const { theme } = useUnistyles();
+    return normalizeNodeForView(<Icon name="plus" size={20} color={theme.colors.text.secondary} />);
+}
+
 /** Trailing mark of a row that opens a source to browse. */
 export function RouteSourceChevron() {
     const { theme } = useUnistyles();
@@ -42,7 +48,9 @@ export function RouteSourceChevron() {
 export function useSessionRouteSourceSections(
     sources: SessionRouteSources | undefined,
     appliedRoute?: SessionRoute,
-): readonly SelectionListSectionDescriptor[] {
+): Readonly<{ sources: readonly SelectionListSectionDescriptor[];
+    /** "Add provider", the list's last line, once the sources it adds to are known. */
+    add: readonly SelectionListSectionDescriptor[] }> {
     const handoff = React.useContext(SessionModelSourceBrowseHandoffContext);
     const browse = handoff?.browse;
     const sharedMachine = useProviderPickerMachineIsShared(sources?.serverId, sources?.machineId);
@@ -57,7 +65,7 @@ export function useSessionRouteSourceSections(
     const hiddenSources = sources?.hiddenSources;
     const selectedConnectionId = appliedRoute?.kind === 'provider' ? appliedRoute.connectionId : null;
 
-    return React.useMemo(() => {
+    const sections = React.useMemo(() => {
         if (!views || !agentTargetKey || !browse) return [];
         const rows = buildSessionRouteSourceRows({
             declarationContext: connections.declarationContext,
@@ -89,4 +97,17 @@ export function useSessionRouteSourceSections(
             ...section('providers', t('settingsProviders.title'), rows.providers),
         ];
     }, [connections.declarationContext, agentTargetKey, browse, hiddenSources, selectedConnectionId, shownSources, views]);
+    const addTarget = useAddProviderTargetForPicker(sources?.serverId, sources?.machineId);
+    const known = views !== undefined;
+    const add = React.useMemo((): readonly SelectionListSectionDescriptor[] => !known || !agentTargetKey || !browse || !addTarget ? [] : [{
+        kind: 'static',
+        id: 'route-sources:add',
+        options: [{
+            id: 'route-source-add',
+            label: t('settingsProvidersCollection.addProvider'),
+            icon: <AddSourceIcon />,
+            onSelect: () => openAddProviderForPicker({ target: addTarget, onAdded: scope => browse(agentTargetKey, scope) }),
+        }],
+    }], [addTarget, agentTargetKey, browse, known]);
+    return React.useMemo(() => ({ sources: sections, add }), [add, sections]);
 }

@@ -5,10 +5,12 @@ import type { SessionModelBrowseScope } from './SessionModelSourceScope';
 /**
  * How "Runs through" reaches the engine pane's browse scope. The composer owns which picker is open,
  * so it carries the one pending request and opens the engine pane; the pane's model picker takes the
- * scope from here. Nothing is committed by a request, and it is dropped when the pane closes.
+ * scope from here, once. Nothing is committed by a request, and it is dropped when the pane closes.
  */
 export type SessionModelSourceBrowseHandoff = Readonly<{
     request: Readonly<{ agentTargetKey: string; scope: SessionModelBrowseScope; key: number; onSelect?: () => void }> | null;
+    /** The pane has taken the request: a later opening starts on the usual list. */
+    taken: () => void;
     /** Commit the requested auth choice only when a model in this source is picked. */
     browse: (agentTargetKey: string, scope: SessionModelBrowseScope, onSelect?: () => void) => void;
 }>;

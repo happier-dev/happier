@@ -18,7 +18,9 @@ export type SessionModelHiddenSource =
 /** One model source; null connection means this exact Agent's native models. Local picker state only. */
 export type SessionModelBrowseScope = Readonly<{
   label: string;
-} & ({ connectionId: string } | { connectionId: null })>;
+} & ({ connectionId: string;
+  /** Added from the picker just now: the chosen model goes on through it when it has the same one. */
+  added?: true } | { connectionId: null })>;
 
 export type SessionModelBrowseOrigin = Readonly<{
   connectionId: string;

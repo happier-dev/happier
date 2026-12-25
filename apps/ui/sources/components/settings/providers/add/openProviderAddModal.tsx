@@ -25,20 +25,26 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ProviderAddDetailSections } from './ProviderAddDetailSections';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { useProviderFeatureAvailability } from '../ProviderFeatureAvailability';
-import { buildProviderCollection, newProviderRoute, providerConnectionDetailRoute, type ProviderAvailableContribution, type ProviderCollectionFoundRow } from '../collection/providerCollectionModel';
+import { buildProviderCollection, providerConnectionDetailRoute, type ProviderAvailableContribution, type ProviderCollectionFoundRow } from '../collection/providerCollectionModel';
 import { ProviderConnectionAuthoringScreen } from '../ProviderConnectionAuthoringScreen';
-import { useProviderFoundContinuation } from '../collection/useProviderFoundContinuation';
+import { providerSetupDraftRoute, useProviderFoundContinuation, type ProviderSetupDraft } from '../collection/useProviderFoundContinuation';
 
 type ProviderAddRow = Readonly<{ kind: 'contribution'; key: string; provider: ProviderAvailableContribution; detail: ProviderDeclarationDetail }>
     | Readonly<{ kind: 'found'; key: string; found: ProviderCollectionFoundRow;
         /** The found server's provider in the catalog: its details say what it needs, works with and holds. */
         contribution: Readonly<{ provider: ProviderAvailableContribution; detail: ProviderDeclarationDetail }> | null }>;
+/** A connection the dialog made or switched on, and the name it was offered under. */
+export type ProviderAddedConnection = Readonly<{ connectionId: string; label: string }>;
 type ProviderAddParams = Readonly<{
-    onAdd: (href: string) => void;
     initialTarget?: MachineAdministrationTargetV1;
     /** Which part of the dialog the pressed control names; the catalog when it names none. */
     modeKey?: 'browse' | 'custom';
-}>;
+}> & (
+    /** The provider pages: setup and the new provider open there. */
+    | Readonly<{ onAdd: (href: string) => void; onCreated?: never }>
+    /** A caller that goes on with the new connection: setup stays in the dialog, so the page behind it keeps its work. */
+    | Readonly<{ onCreated: (connection: ProviderAddedConnection) => void; onAdd?: never }>
+);
 type RegisterDismissGuard = NonNullable<React.ComponentProps<typeof ProviderConnectionAuthoringScreen>['registerDismissGuard']>;
 type ProviderAddModalProps = Readonly<{
     params: ProviderAddParams;
@@ -80,11 +86,23 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
     const query = useProviderConnections({ enabled: enabled && target.accountAddressAvailable,
         machineId: target.machineId, serverId: target.accountServerId });
     const refresh = React.useCallback(async (scope?: ProviderConnectionRefreshScope) => { await query.refresh(scope); }, [query.refresh]);
-    const continueAuthoring = (href: string) => {
-        if (accountLifetime?.isCurrent()) params.onAdd(href);
+    const [setup, setSetup] = React.useState<Readonly<{ key: number; label: string; draft: ProviderSetupDraft }> | null>(null);
+    const openDraft = (draft: ProviderSetupDraft, label: string) => {
+        if (!accountLifetime?.isCurrent()) return;
+        if (params.onCreated) { setSetup(current => ({ key: (current?.key ?? 0) + 1, label, draft })); return; }
+        onClose();
+        params.onAdd(providerSetupDraftRoute(draft, initialTarget));
     };
-    const navigate = (href: string) => { onClose(); continueAuthoring(href); };
-    const foundContinuation = useProviderFoundContinuation({ target, refresh, navigate });
+    const openConnection = (connectionId: string, label: string) => {
+        onClose();
+        if (!accountLifetime?.isCurrent()) return;
+        if (params.onCreated) params.onCreated({ connectionId, label });
+        else params.onAdd(providerConnectionDetailRoute(connectionId, { machine: initialTarget }));
+    };
+    const foundLabel = React.useRef('');
+    const foundContinuation = useProviderFoundContinuation({ target, refresh,
+        openDraft: draft => openDraft(draft, foundLabel.current),
+        openConnection: connectionId => openConnection(connectionId, foundLabel.current) });
     const [search, setSearch] = React.useState('');
     const available = React.useMemo(() => {
         // The Account declaration owner supplies bundled and admitted dynamic Providers.
@@ -114,16 +132,27 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
         icon={row.kind === 'contribution' ? row.provider.icon : row.found.icon} size={size} color={theme.colors.text.secondary} />;
     const config: CapabilityAddModalConfig<ProviderAddRow> = {
         title: t('settingsProvidersCollection.pickerTitle'), testID: TEST_ID,
-        initialModeKey: params.modeKey ?? 'browse',
+        initialModeKey: setup ? 'setup' : params.modeKey ?? 'browse',
         modes: [
             { key: 'browse', label: t('settingsProvidersCollection.menuCatalogCategory'), icon: 'magnifying-glass', kind: 'catalog' },
             // A custom endpoint is set up in the dialog by the one authoring owner; saving opens the new provider.
             { key: 'custom', label: t('settingsProvidersCollection.customEndpoint'), icon: 'plus', kind: 'input',
                 renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
-                    onCreated={connectionId => navigate(providerConnectionDetailRoute(connectionId, { machine: initialTarget }))}
+                    fixedTarget={params.onCreated !== undefined}
+                    onCreated={connectionId => openConnection(connectionId, t('settingsProvidersCollection.customEndpoint'))}
                     onDiscard={onClose}
                     registerDismissGuard={registerDismissGuard}
                 /> },
+            // The chosen provider's own setup, beside the catalog it came from.
+            ...(setup ? [{ key: 'setup', label: setup.label, icon: 'plug' as const, kind: 'input' as const,
+                renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
+                    contributionKey={setup.draft.contributionKey}
+                    candidateId={setup.draft.candidateId}
+                    displayName={setup.draft.displayName ?? undefined}
+                    onCreated={connectionId => openConnection(connectionId, setup.label)}
+                    onDiscard={onClose}
+                    registerDismissGuard={registerDismissGuard}
+                /> }] : []),
         ],
         catalog: { query: search, onQueryChange: setSearch, searchPlaceholder: t('settingsProviders.searchPlaceholder'),
             items: rows, itemKey: row => row.key, loading: query.loading && available.length === 0,
@@ -166,18 +195,24 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
                     ? { disabledReason: description(row) ?? t('settingsProviders.local.installedNotRunning') } : {}),
                 onPress: async () => {
                     if (row.kind === 'contribution') {
-                        navigate(newProviderRoute(row.provider.contributionKey, { machine: initialTarget }));
+                        openDraft({ contributionKey: row.provider.contributionKey }, row.provider.name);
                         return null;
                     }
+                    foundLabel.current = title(row);
                     const result = row.found.kind === 'candidate'
                         ? await foundContinuation.connectDetectedCandidate(row.found.candidate)
                         : await foundContinuation.startLocalInstallation(row.found.installation);
-                    return result?.status === 'success' ? { itemId: row.key } : null;
+                    if (result?.status !== 'success') return null;
+                    if (params.onCreated && row.found.kind === 'candidate' && result.connectionId) {
+                        openConnection(result.connectionId, foundLabel.current);
+                        return null;
+                    }
+                    return { itemId: row.key };
                 },
             },
         }),
     };
-    return <CapabilityAddModalBody {...injected} onClose={onClose} config={config} onRequestModeChange={requestModeChange} />;
+    return <CapabilityAddModalBody key={setup?.key ?? 0} {...injected} onClose={onClose} config={config} onRequestModeChange={requestModeChange} />;
 }
 
 /** The header's one sentence: what connecting gives you (the row's kind line moves to the header facts). */

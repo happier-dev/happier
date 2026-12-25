@@ -62,11 +62,11 @@ describe('packaged Provider marks through admitted consumers', () => {
         const sources = { machineId: 'machine-a', serverId, agentTargetKey,
             shownSources: [{ connectionId: 'pc_a', rows: [{}] }], hiddenSources: [] };
         function Probe() {
-            const sections = useSessionRouteSourceSections(sources);
+            const { sources: sections } = useSessionRouteSourceSections(sources);
             return <>{sections.flatMap(section => section.kind === 'static' ? section.options.map(option =>
                 <React.Fragment key={option.id}>{renderSelectionListAccessory(option.icon)}</React.Fragment>) : [])}</>;
         }
-        const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, browse: () => {} }}>
+        const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse: () => {} }}>
             <Probe />
         </SessionModelSourceBrowseHandoffContext.Provider>);
         await waitForHomeGovernance(() => expect(screen.findAllByType(ProviderIcon)).toHaveLength(1));
@@ -82,11 +82,11 @@ describe('packaged Provider marks through admitted consumers', () => {
         const sources = { machineId: 'machine-a', serverId, agentTargetKey,
             shownSources: [{ connectionId: 'pc_gateway', rows: [{}] }], hiddenSources: [] };
         function Probe() {
-            const sections = useSessionRouteSourceSections(sources);
+            const { sources: sections } = useSessionRouteSourceSections(sources);
             return <>{sections.flatMap(section => section.kind === 'static' ? section.options.map(option =>
                 <React.Fragment key={option.id}>{renderSelectionListAccessory(option.icon)}</React.Fragment>) : [])}</>;
         }
-        const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, browse: () => {} }}>
+        const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: () => {}, browse: () => {} }}>
             <Probe />
         </SessionModelSourceBrowseHandoffContext.Provider>);
         await waitForHomeGovernance(() => expect(rpc.state.requests.some(request =>

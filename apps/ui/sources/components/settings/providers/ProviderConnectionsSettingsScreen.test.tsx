@@ -1334,6 +1334,9 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
         const picker = await openProviderPicker(screen, 'settings-providers-invitation-custom');
         await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
+        // Provider settings span computers, so their form says and changes which one tests the endpoint.
+        const { MachineAdministrationContextBar } = await import('@/components/settings/machines/MachineAdministrationContextBar');
+        expect(picker.modal.findAllByType(MachineAdministrationContextBar)).toHaveLength(1);
         expect(routerPush).not.toHaveBeenCalled();
     });
 
@@ -1404,6 +1407,46 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const saved = catalog.catalog.connections[0];
         expect(saved?.displayName).toBe('Saved provider');
         expect(routerPush).toHaveBeenLastCalledWith(`/(app)/settings/providers/${saved?.id}`);
+    });
+
+    it('sets a provider up inside the dialog and hands the new connection to a caller that asked for it', async () => {
+        const { Modal } = await import('@/modal');
+        const { MachineAdministrationContextBar } = await import('@/components/settings/machines/MachineAdministrationContextBar');
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        await account.home.setActionPolicy(account.serverId, 'providers.connections.create_custom', 'ui', 'allowed');
+        const catalog = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        });
+        const { openProviderAddModal } = await import('./add/openProviderAddModal');
+        const onCreated = vi.fn();
+        const caller = await renderScreen(React.createElement('Pressable', { testID: 'caller-add',
+            onPress: () => { openProviderAddModal({ onCreated }); } }));
+        const picker = await openProviderPicker(caller, 'caller-add');
+        const contribution = picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'contribution');
+        await picker.select(picker.config().catalog.itemKey(contribution));
+        await picker.modal.pressByTestIdAsync('providers.add:primary');
+        // The same setup as the page, here: the page behind the dialog and its draft stay.
+        await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring-built-in')).not.toBeNull());
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(picker.onClose).not.toHaveBeenCalled();
+
+        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
+        await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
+        // The caller goes on with one computer: the form offers no other.
+        expect(picker.modal.findAllByType(MachineAdministrationContextBar)).toHaveLength(0);
+        await React.act(async () => {
+            picker.modal.changeTextByTestId('settings-provider-authoring-name', 'Saved provider');
+            picker.modal.changeTextByTestId('settings-provider-authoring-base-url', 'https://provider.example.test/v1');
+            picker.modal.findAllByType(Switch).find(item => item.props.testID === 'settings-provider-authoring-requires-api-key')
+                ?.props.onValueChange(false);
+        });
+        await picker.modal.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledTimes(1));
+        expect(onCreated.mock.calls[0]![0]).toMatchObject({ connectionId: catalog.catalog.connections[0]!.id });
+        expect(picker.onClose).toHaveBeenCalledTimes(1);
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
     });
 
     it.each(['page', 'landing'] as const)('offers guarded Account authoring in the no-machine %s presentation', async (presentation) => {

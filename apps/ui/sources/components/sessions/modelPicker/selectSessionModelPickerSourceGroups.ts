@@ -9,7 +9,8 @@ import { isTeamCredentialProviderModelPickerValue, sessionModelSelectionKey } fr
 export type SessionModelPickerSourceState = 'ready' | 'signed-out' | 'needs-key' | 'unavailable';
 type UpstreamRef = NonNullable<ProviderModelDescriptorV1['upstreamRef']>;
 type HiddenSource = Pick<DaemonProviderModelProjectionHiddenSourceV1, 'connectionId' | 'upstreamModels'>;
-const upstreamKey = ({ vendor, vendorModelId }: UpstreamRef) => JSON.stringify([vendor, vendorModelId]);
+/** Two rows with the same key are the same model from different sources. */
+export const upstreamKey = ({ vendor, vendorModelId }: UpstreamRef) => JSON.stringify([vendor, vendorModelId]);
 const connectionRouteKey = (connectionId: string | null, agentTargetKey: string | null) => JSON.stringify([connectionId, agentTargetKey]);
 
 export function resolveSessionModelPickerSourceState(

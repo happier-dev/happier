@@ -302,6 +302,28 @@ describe('AgentInput (modelOptionsOverride)', () => {
         lastActionMenuPopoverContentProps = null;
     });
 
+    it('closes the plus menu when a source chosen from it opens the model list', async () => {
+        const { SessionModelSourceBrowseHandoffContext } = await import('@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff');
+        let browse: React.ContextType<typeof SessionModelSourceBrowseHandoffContext> = null;
+        let requestControl: ((intent: { chipPopover: string }) => void) | null = null;
+        const HandoffProbe = () => { browse = React.useContext(SessionModelSourceBrowseHandoffContext) ?? browse; return null; };
+        const screen = await renderScreen(<AgentInput value="draft" placeholder="placeholder" onChangeText={() => {}} onSend={() => {}}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []} agentType="codex"
+            permissionMode="default" onPermissionModeChange={() => {}} modelMode="default" onModelModeChange={() => {}}
+            modelOptionsOverride={[{ value: 'default', label: 'Default', description: '' }]}
+            onComposerControlRequestChange={(request) => { requestControl = request; }}
+            extraActionChips={[{ key: 'runs-through', controlId: 'connectedServices',
+                placement: { id: 'connectedServices', title: 'Runs through', defaultPlacement: 'overflow' }, render: () => null,
+                collapsedContentPopover: { title: 'Runs through', renderContent: () => <HandoffProbe /> } }]} />);
+        await act(async () => requestControl?.({ chipPopover: 'runs-through' }));
+        // The person comes back to the menu (a dialog over it closed) before the source is known.
+        await screen.pressByTestIdAsync('agent-input-action-menu-button');
+        expect(screen.findByTestId('agent-input-action-menu-overlay')).toBeTruthy();
+        await act(async () => { browse!.browse(codexAgentTargetKey, { connectionId: 'pc_1', label: 'Gateway' }); });
+        expect(lastOptionPickerOverlayProps).not.toBeNull();
+        expect(screen.findByTestId('agent-input-action-menu-overlay')).toBeNull();
+    });
+
     it('prefers modelOptionsOverride over getModelOptionsForSession()', async () => {
 
         lastOptionPickerOverlayProps = null;

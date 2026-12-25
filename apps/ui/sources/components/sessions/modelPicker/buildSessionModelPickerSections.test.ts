@@ -253,6 +253,21 @@ describe('buildSessionModelPickerSections', () => {
             .toEqual([['ready', 'available'], ['off', 'unavailable']]);
         expect(sections[1]?.options[0]?.unavailableReason).toBe(t(presentProviderError('provider_endpoint_unreachable').titleKey));
     });
+    it.each([
+        { signedOut: true, order: ['ready', 'own-model', 'off'] },
+        { signedOut: false, order: ['own-model', 'ready', 'off'] },
+    ])('lists what can be used now first only while the Agent is known to be signed out ($signedOut)', ({ signedOut, order }) => {
+        const refused = providerGroup({ connectionId: 'pc_off', modelId: 'off' });
+        const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' },
+            agentTargetKey: 'agent:happier.agent.codex/codex', nativeModels: [{ value: 'own-model', label: 'Own model' }],
+            hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true, nativeSignedOut: signedOut,
+            clearOption: { label: 'No default' },
+            providerGroups: [{ ...refused, authorization: { authorized: false, error: createProviderErrorV1('provider_endpoint_unreachable') } },
+                providerGroup({ connectionId: 'pc_ready', modelId: 'ready' })],
+        });
+        expect(sections[0]?.id).toBe('inherit');
+        expect(sections.slice(1).flatMap(section => section.options.map(option => option.value?.modelId))).toEqual(order);
+    });
     it('allows an unloaded preference without execution readiness while preserving compatibility and visibility', () => {
         const group = providerGroup({ connectionId: 'pc_preference', modelId: 'model',
             modelLoadPreflightPolicy: 'required', loadState: 'unloaded' });

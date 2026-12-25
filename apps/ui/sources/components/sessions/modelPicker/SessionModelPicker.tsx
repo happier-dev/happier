@@ -16,7 +16,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { providerCatalogPermitsUnlistedModelIdV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { isFavoriteModelRefSelectable, type FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
-import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type {
     DaemonProviderCombinedModelProjectionV1,
     DaemonProviderCurrentSelectionRecoveryV1,
@@ -39,7 +39,7 @@ import { useProviderModelProjection, useProviderPickerMachineIsShared } from '@/
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { providerConnectionSourceLabel } from '@/providers/session/resolveSessionRoutePresentation';
-import { buildSessionRouteSourceRows } from '@/providers/session/buildSessionRouteSourceRows';
+import { buildSessionRouteSourceRows, isProviderConnectionIncompatibleWithAgent } from '@/providers/session/buildSessionRouteSourceRows';
 import {
     OptionPickerOverlay,
     type OptionPickerFavoriteOptions,
@@ -72,9 +72,11 @@ import {
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
 import { useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { openAddProviderForPicker, useAddProviderTargetForPicker } from './openAddProviderForPicker';
+import { useObservedAgentNeedsSignIn } from '@/agents/machineAgents/useObservedAgentNeedsSignIn';
 import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
 import { SessionModelSourceUsage } from './SessionModelSourceUsage';
-import { selectSessionModelPickerSourceGroups } from './selectSessionModelPickerSourceGroups';
+import { selectSessionModelPickerSourceGroups, upstreamKey } from './selectSessionModelPickerSourceGroups';
 import { SessionModelFavoriteEffortNote, SessionModelRunsThrough, type SessionModelPickerSource } from './SessionModelRunsThrough';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -403,18 +405,27 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
     const props: SessionModelPickerRenderProps = { ...input, searchRef };
     // "Runs through" can ask the pane to open on one source; the request names the Agent it was made for.
     const handoff = React.useContext(SessionModelSourceBrowseHandoffContext);
+    const addTarget = useAddProviderTargetForPicker(props.sourceBrowse?.serverId, props.sourceBrowse?.machineId);
     const requested = handoff?.request?.agentTargetKey === props.agentTargetKey
         && (props.sourceBrowse || handoff.request.scope.connectionId === null) ? handoff.request : null;
-    const requestedScopeRef = React.useRef(requested?.scope ?? null);
-    requestedScopeRef.current = requested?.scope ?? null;
-    const [browseScope, setBrowseScope] = React.useState<SessionModelBrowseScope | null>(requestedScopeRef.current);
+    const takenRequest = React.useRef(requested);
+    const [browseScope, setBrowseScope] = React.useState<SessionModelBrowseScope | null>(requested?.scope ?? null);
     const originConnectionId = React.useRef<string | null>(null);
-    const requestKey = requested?.key ?? null;
-    React.useEffect(() => {
+    const openScope = useEventCallback(() => {
+        takenRequest.current = requested;
         originConnectionId.current = null;
         searchRef.current = '';
-        setBrowseScope(requestedScopeRef.current);
-    }, [requestKey, props.agentTargetKey]);
+        setBrowseScope(requested?.scope ?? null);
+        if (requested) handoff?.taken();
+    });
+    const shownAgent = React.useRef<string | null>(null);
+    const requestKey = requested?.key ?? null;
+    React.useEffect(() => {
+        // Taking a request clears it; that alone never leaves the scope it opened.
+        if (requestKey === null && shownAgent.current === props.agentTargetKey) return;
+        shownAgent.current = props.agentTargetKey;
+        openScope();
+    }, [openScope, requestKey, props.agentTargetKey]);
     const focusOriginId = originConnectionId.current;
     const { attachOrigin, attachEntry } = useInlineLevelFocusReturn(browseScope !== null && focusOriginId !== null);
     const openHiddenSource = React.useCallback((next: SessionModelBrowseScope) => {
@@ -422,6 +433,9 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
         setBrowseScope(next);
     }, []);
     const exitBrowse = React.useCallback(() => setBrowseScope(null), []);
+    // The composer reopens its pane on the new source if the dialog closed it; other hosts keep the pane mounted.
+    const addProvider = useEventCallback(() => addTarget && openAddProviderForPicker({ target: addTarget,
+        onAdded: scope => handoff ? handoff.browse(props.agentTargetKey, scope) : setBrowseScope(scope) }));
     const scope = React.useMemo(() => browseScope ? { scope: browseScope, onExit: exitBrowse, attachEntry } : undefined,
         [browseScope, exitBrowse, attachEntry]);
     const browsingNative = browseScope?.connectionId === null;
@@ -429,7 +443,7 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
         ? props.favoriteEntries?.filter(entry => !isSessionModelRefSourceBound(entry.ref))
         : undefined, [browsingNative, props.favoriteEntries]);
     const onSelectNative = useEventCallback((ref: SessionModelPickerOptionValue) => {
-        if (browseScope && browseScope === requested?.scope) requested.onSelect?.();
+        if (browseScope && browseScope === takenRequest.current?.scope) takenRequest.current.onSelect?.();
         return props.onSelect(ref);
     });
     if (browseScope) {
@@ -448,7 +462,7 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
                 onSelect={onSelectNative}
             />;
         }
-        if (props.sourceBrowse) return <SessionModelSourceBrowse picker={props} sourceBrowse={props.sourceBrowse}
+        if (props.sourceBrowse) return <SessionModelSourceBrowse key={browseScope.connectionId} picker={props} sourceBrowse={props.sourceBrowse}
             scope={browseScope} onExit={exitBrowse} attachEntry={attachEntry} />;
     }
     // Provider discovery is a separate catalog from the authored native probe. Its failures
@@ -464,7 +478,62 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
             ? null : props.projectionError}
         projectionFailures={nativeCatalogSelected ? undefined : props.projectionFailures}
         onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
+        onAddProvider={addTarget ? addProvider : undefined}
         focusOrigin={focusOriginId === null ? undefined : { connectionId: focusOriginId, attachOrigin }} />;
+}
+
+/**
+ * A source the person added from the picker a moment ago. When it has the model that is already chosen and this Agent
+ * can use it there, that model goes on through it; with other models the pane stays open on them and nothing is
+ * chosen; a source this Agent cannot use at all says so.
+ */
+function useAddedSource(input: Readonly<{
+    scope: SessionModelBrowseScope & Readonly<{ connectionId: string }>;
+    picker: SessionModelPickerRenderProps;
+    sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
+    sharedMachine: boolean;
+    /** The source's answered models; absent while the answer is open. */
+    groups: readonly SessionModelProjectionGroup[] | undefined;
+    onExit: () => void;
+}>): Readonly<{ label: string | null; refusal: ProviderErrorV1 | null }> {
+    const { groups, picker } = input;
+    const added = input.scope.added === true;
+    const { connectionId } = input.scope;
+    const connections = useProviderConnections({ enabled: added, serverId: input.sourceBrowse.serverId,
+        machineId: input.sharedMachine ? null : input.sourceBrowse.machineId });
+    const view = added ? connections.data?.connections.find(candidate => candidate.connectionId === connectionId) : undefined;
+    const incompatible = view !== undefined && isProviderConnectionIncompatibleWithAgent(view, picker.agentTargetKey);
+    const refusal = React.useMemo(() => incompatible
+        ? createProviderErrorV1('provider_incompatible_with_agent', { connectionId }) : null, [connectionId, incompatible]);
+    const sameModel = (answered: readonly SessionModelProjectionGroup[]): SessionModelPickerValue => {
+        const { selected } = picker;
+        if (!selected || picker.selectedTeamCredentialModel) return null;
+        const chosen = resolveSessionModelSourceDescriptor({ selected, providerGroups: picker.providerGroups })?.upstreamRef
+            ?? (isSessionModelRefSourceBound(selected) ? undefined
+                : picker.nativeModels.find(model => model.value === selected.modelId)?.upstreamRef);
+        if (!chosen) return null;
+        const option = buildSessionModelPickerSections({ purpose: picker.purpose, agentTargetKey: picker.agentTargetKey,
+            declarationContext: picker.declarationContext, nativeModels: EMPTY_NATIVE_MODELS, providerGroups: answered,
+            hiddenNativeModelKeys: new Set(), providerProtocols: picker.providerProtocols, providerProjectionAuthoritative: true,
+        }).flatMap(section => section.options).find(candidate => candidate.availability === 'available'
+            && candidate.upstreamRef && upstreamKey(candidate.upstreamRef) === upstreamKey(chosen));
+        return option && !isTeamCredentialProviderModelPickerValue(option.value) ? option.value : null;
+    };
+    const goOn = useEventCallback((answered: readonly SessionModelProjectionGroup[]) => {
+        const ref = sameModel(answered);
+        if (!ref) return;
+        picker.onSelect(ref);
+        input.onExit();
+    });
+    const settled = React.useRef(false);
+    React.useEffect(() => {
+        // Only the source's first models go on with the choice; afterwards the person chooses.
+        if (!added || settled.current || !groups?.some(group => group.rows.length > 0)) return;
+        settled.current = true;
+        goOn(groups);
+    }, [added, goOn, groups]);
+    return { refusal, label: view ? providerConnectionSourceLabel({ providerName: view.providerName, connectionName: view.displayName,
+        connectionRole: view.role, connectionDisplayNameMode: view.displayNameMode }) : null };
 }
 
 /** One source, in the same pane: its models, the scope bar, nothing committed until a card is picked. */
@@ -487,8 +556,10 @@ function SessionModelSourceBrowse(props: Readonly<{
         sourceConnectionId: props.scope.connectionId,
         ...(picker.selected ? { currentSelection: picker.selected } : {}),
     });
-    const scope = React.useMemo(() => ({ scope: props.scope, onExit: props.onExit, attachEntry: props.attachEntry }),
-        [props.onExit, props.scope, props.attachEntry]);
+    const added = useAddedSource({ scope: props.scope, picker, sourceBrowse: props.sourceBrowse, sharedMachine,
+        groups: projection.status === 'success' ? projection.data?.groups : undefined, onExit: props.onExit });
+    const scope = React.useMemo(() => ({ scope: added.label ? { ...props.scope, label: added.label } : props.scope,
+        onExit: props.onExit, attachEntry: props.attachEntry }), [added.label, props.onExit, props.scope, props.attachEntry]);
     const gatewaySlotTitle = useGatewaySlotTitle(projection.data?.groups ?? EMPTY_PROJECTION_GROUPS, props.sourceBrowse.serverId);
     const notes = React.useMemo(() => [t('agentInput.model.nativeSubagentNote')], []);
     const sourceAuthorization = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId)?.authorization;
@@ -507,11 +578,11 @@ function SessionModelSourceBrowse(props: Readonly<{
             declarationContext={picker.declarationContext}
             sourceBrowse={picker.sourceBrowse}
             nativeModels={EMPTY_NATIVE_MODELS}
-            providerGroups={projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
+            providerGroups={added.refusal ? EMPTY_PROJECTION_GROUPS : projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
             providerProtocols={picker.providerProtocols}
             providerProjectionAuthoritative={projection.status === 'success'}
             providerProjectionResolving={projection.status === 'pending'}
-            projectionError={projection.error ?? authorizationError}
+            projectionError={added.refusal ?? projection.error ?? authorizationError}
             projectionFailures={projection.refreshFailures}
             retryProjection={projection.refresh}
             projectionApproval={projection.pendingApproval}
@@ -555,6 +626,7 @@ function readProjectedPickerSourceLabel(source: SessionModelPickerSource): strin
 function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<{
     sourceUsage?: ReturnType<typeof useProviderConnectionUsageForSource>;
     onBrowseSource?: (scope: SessionModelBrowseScope) => void;
+    onAddProvider?: () => void;
     focusOrigin?: SessionModelBrowseOrigin;
     /** While one Gateway is browsed: names the subscription behind each vendor slot so models group by it. */
     gatewaySlotTitle?: (slot: SessionModelGatewaySlot) => string | null;
@@ -616,11 +688,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         catalogKey: JSON.stringify([props.agentTargetKey, props.sourceBrowse?.serverId ?? null, props.sourceBrowse?.machineId ?? null]),
         pending: props.probe?.namesPending === true,
     });
+    const nativeSignedOut = useObservedAgentNeedsSignIn({ serverId: props.sourceBrowse?.serverId,
+        machineId: props.sourceBrowse?.machineId, agentTargetKey: props.agentTargetKey, connectedServices: props.connectedServices });
     const baseSections = React.useMemo(() => buildSessionModelPickerSections({
         purpose: props.purpose,
         agentTargetKey: props.agentTargetKey,
         declarationContext,
         nativeModels,
+        nativeSignedOut,
         providerGroups: listedGroups,
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
@@ -656,6 +731,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.currentSelectionRecovery,
         props.hiddenNativeModelKeys,
         nativeModels,
+        nativeSignedOut,
         listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,
@@ -1117,6 +1193,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             && resource.teamId === selectedRef.teamId && resource.mayBroker
             && resource.sourcePresentation?.kind === 'connected_service')
         : undefined;
+    const { onAddProvider } = props;
     const selectedTeamQuotaHome = sourceBrowse?.serverId ?? accountLifetime?.scope.serverId;
     const selectedOptionBand = React.useMemo<OptionPickerSelectedBand | undefined>(() => {
         const group = selectedSourceGroup;
@@ -1128,7 +1205,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         };
         const rows = group || (selectedTeamQuotaResource && selectedTeamQuotaHome) ? (<>
             {group && <SessionModelRunsThrough group={group} selectedKey={selectedKey} sourceLabel={sourceLabel}
-                routeRows={routeRows} renderUsage={renderSourceUsage}
+                routeRows={routeRows} renderUsage={renderSourceUsage} onAddProvider={onAddProvider}
                 onPick={(source) => { if (!sourceResolving) pickSource(source, sourceLabel(source)); }} />}
             {selectedTeamQuotaResource && selectedTeamQuotaHome && <SelectedTeamQuota serverId={selectedTeamQuotaHome}
                 resourceId={selectedTeamQuotaResource.id} />}
@@ -1140,7 +1217,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             ) : undefined;
         if (!rows && !note) return undefined;
         return { rows, ...(note ? { controlNotes: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: note } } : {}) };
-    }, [canUpdateFavorite, favoriteEffort, favoriteEffortLabel, favoriteSlot, pickSource, props.hiddenSources,
+    }, [canUpdateFavorite, favoriteEffort, favoriteEffortLabel, favoriteSlot, onAddProvider, pickSource, props.hiddenSources,
         renderSourceUsage, routeRows, selectedKey, selectedRef, selectedSourceGroup, selectedTeamQuotaHome,
         selectedTeamQuotaResource, sourceResolving, sessionEffort, updateFavoriteEffort]);
     const failureSubject = (connectionId: string | undefined): string | null => {
