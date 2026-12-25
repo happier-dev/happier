@@ -1773,7 +1773,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { decision: 'approve', viaMeta: true, requesterRefusal: 'access', competingClaim: true },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable' },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable', homeStatus: 429 },
-  ] as const)('settles a deferred Workflow approval ($decision, meta=$viaMeta, requester refusal=$requesterRefusal, competing=$competingClaim)', async scenario => {
+    { decision: 'approve', viaMeta: true, needsSavedData: true },
+  ] as const)('settles a deferred Workflow approval ($decision, meta=$viaMeta, requester refusal=$requesterRefusal, competing=$competingClaim, saved data=$needsSavedData)', async scenario => {
     const { decision, viaMeta } = scenario;
     // The original requester's acquisition refuses after admission: a thrown
     // settings failure, or custody refused by the requester's Machine access.
@@ -1819,9 +1820,17 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     let effects = 0;
     let approvalsCreated = 0;
     let stored: TargetActionApprovalRequestV1 | undefined;
-    const runtime = createExternalActionRuntime('global', 'acme.external', () => { effects++; }, undefined,
-      () => ({ serverId: 'server-external', machineId: 'machine-local' }), undefined, undefined, 'writesRemote', undefined,
-      { surfaces: ['agent', 'plugin'], resultSchema: outputSchema });
+    const needsSavedData = 'needsSavedData' in scenario;
+    const declared = createExternalActionRuntime('global', 'acme.external', () => {
+      // The Action itself asks nothing: only the App of the person who started the Run can open what they saved.
+      if (needsSavedData && !stored) throw new PluginError({ code: 'requester_account_material_unavailable', message: 'Saved data is elsewhere' });
+      effects++;
+    }, undefined, () => ({ serverId: 'server-external', machineId: 'machine-local' }), undefined, undefined,
+    needsSavedData ? 'safe' : 'writesRemote', undefined, { surfaces: ['agent', 'plugin'], resultSchema: outputSchema });
+    const [inspect] = declared.contributes.actions;
+    const runtime = !needsSavedData ? declared : { ...declared, contributes: { ...declared.contributes, actions: [inspect!, { ...inspect!,
+      definition: { ...inspect!.definition, id: 'request-data', execution: { target: 'account' as const, invokingUi: true as const,
+        account: { artifactId: 'account', exportName: 'activate' }, requestDataFor: { actions: ['inspect'] } } } }] } };
     expect(runtime.contributes.actions[0]?.definition.outputSchema).toEqual(outputSchema);
     const acquire = async () => ({ registry: runtime, source: 'ephemeral' as const,
       durableRevision: runtime.durableRevision ?? -1, release: async () => {} });
