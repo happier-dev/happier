@@ -71,6 +71,8 @@ test('direct Stack artifact entry reaches worker placement before publication an
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer',
       HAPPIER_STACK_UPDATE_CHECK: '0',
       HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0',
+      // Not inside a run: there the build starts in its own process.
+      HSTACK_RUNNING: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

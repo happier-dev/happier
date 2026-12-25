@@ -40,33 +40,26 @@ test('Lima instance names delegate platform length acceptance while preserving p
   assert.equal(config.targets[0].limaInstance, instance);
 });
 
-test('QA placement is independent of build placement and shares ordered and automatic normalization', () => {
+test('QA placement shares ordered and automatic normalization', () => {
   const base = {
     version: 3,
     targets: ['builder', 'qa1', 'qa2'].map(name => ({ name, platform: 'posix', ssh: name, repoDir: `/mirror/${name}`, cliHomeDir: `/state/${name}` })),
-    runtimePlacement: { build: { mode: 'prefer-target', fallback: 'local' } },
   };
-  const automatic = parseDevTargetsConfig({ ...base, runtimePlacement: { ...base.runtimePlacement, qa: { mode: 'auto', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
+  const automatic = parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'auto', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
   assert.deepEqual(automatic.runtimePlacement.qa.targets, ['qa2', 'qa1']);
   assert.equal(automatic.runtimePlacement.qa.includeLocal, false);
   assert.deepEqual(resolveDevTargetExecutionPolicy(automatic).qa, automatic.runtimePlacement.qa);
-  assert.deepEqual(automatic.runtimePlacement.build, { mode: 'prefer-target', fallback: 'local' });
-  const ordered = parseDevTargetsConfig({ ...base, runtimePlacement: { ...base.runtimePlacement, qa: { mode: 'prefer-target', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
+  const ordered = parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'prefer-target', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
   assert.deepEqual(ordered.runtimePlacement.qa, { mode: 'prefer-target', targets: ['qa2', 'qa1'], fallback: 'local' });
   assert.deepEqual(parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'local' } } }).runtimePlacement.qa, { mode: 'local' });
   assert.throws(() => parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'auto', targets: ['absent'] } } }), /unknown target/);
 });
 
-test('runtime build placement drops old target fields and accepts mode-only preferences', () => {
-  const base = { version: 3, targets: [] };
-  for (const legacy of [{ targets: ['retired-worker'] }, { target: 'retired-worker' }, {}]) {
-    const config = parseDevTargetsConfig({
-      ...base, runtimePlacement: { build: { mode: 'prefer-target', ...legacy } },
-    });
-    assert.deepEqual(config.runtimePlacement.build, { mode: 'prefer-target', fallback: 'local' });
-    assert.deepEqual(resolveDevTargetExecutionPolicy(config).build, config.runtimePlacement.build);
+test('a build placement left in an older file is ignored, whatever it says', () => {
+  for (const build of [{ mode: 'prefer-target', targets: ['retired-worker'] }, { mode: 'unknown' }, 'local']) {
+    const config = parseDevTargetsConfig({ version: 3, targets: [], runtimePlacement: { build } });
+    assert.equal(config.runtimePlacement.build, undefined);
   }
-  assert.throws(() => parseDevTargetsConfig({ ...base, runtimePlacement: { build: { mode: 'unknown' } } }), /mode/);
 });
 
 test('resolveDevTargetsConfigPath keeps dev target state inside the selected stack', () => {

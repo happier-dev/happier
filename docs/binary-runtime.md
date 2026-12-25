@@ -2067,23 +2067,14 @@ and the matching native producer snapshot.
 Explicit `runtime activate` discovers stored artifacts under producer admission and delegates composition
 to the same `publishBuiltRepositoryRuntimeSnapshot` owner; its launcher does not prepare source workspaces.
 
-Explicit built-runtime requests build only their requested components. Native AUTO
-owns mirror synchronization, tooling readiness, target capability and worker memory
-admission; compilation reads the selected worker's source checkout. There is no
-source capture/upload, retained target build checkout, publication flight, merged
+Explicit built-runtime requests build only their requested components, from the checkout and on the
+computer that runs the command. There is no source capture/upload, publication flight, merged
 demand or persisted start sequence. Source development and default source QA do
 not request native publication.
 
-The producer's optional `runtimePlacement.build.mode` keeps builds local by default.
-Set it to `prefer-target` with `hstack dev-targets placement set build prefer-target`
-to use Native AUTO and the configured command pool. Existing build target lists
-are ignored on read and omitted when the configuration is saved.
-Worker admission and compilation run outside the short producer publication lock.
-A worker constructs a private final artifact store; a remote worker returns that
-validated artifact closure through the existing transfer owner. Only final outputs
-are staged/transferred. The producer imports them and commits the snapshot through
-the existing short publication transaction. A dispatched build failure is reported,
-not replayed locally.
+On Linux the launcher (`hstack-exec`) starts the whole build once, with its memory limit. To build on
+another computer, run the command there. A `runtimePlacement.build` entry in an older
+`dev-targets.json` is ignored. Compilation runs outside the short producer publication lock.
 
 Requested components' terminal outcomes remain in `runtimePublication`.
 Publication without activation preserves every stack's selection. Explicit
@@ -2092,7 +2083,7 @@ publication nor selection restarts a running service.
 
 Complete snapshot selection and retention are target-aware,
 and a foreign-target publication does not replace the producer's native current pointer.
-Server and web builds can use a worker of another operating system or architecture through their explicit target-aware builders.
+Server and web artifacts can be built on another operating system or architecture through their explicit target-aware builders.
 Server support installs the exact installed Sharp version with npm's CPU/OS selection in an
 isolated target dependency tree, while Bun and Prisma use their existing explicit targets.
 Linux x64 workers can also build Linux ARM64 daemon support when npm, Python, make and the
@@ -2104,10 +2095,8 @@ Linux CLI artifacts retain the Sharp builds for both glibc and musl. When the
 POSIX esbuild command is a byte- and mode-identical copy of its target esbuild
 executable, the finalizer points the command in the package manifest at that
 executable and ships one copy. The Windows command shim remains available.
-Other daemon cross-target pairs still require a matching native worker. The shared support-target
-admission owner reports missing cross prerequisites before dispatch.
-Finished payloads return through the shared runtime artifact closure
-transfer, existing manifest validation and producer retention, then ordinary snapshot publication.
+Other daemon cross-target pairs still require a matching native computer; missing cross prerequisites
+are reported before the build starts.
 Transfer archives are staging files, not retained runtime artifacts. Downloaded
 final artifact archives and private stores are released after import. Remote
 cleanup failures remain visible without replacing a build failure. Controlled

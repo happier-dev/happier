@@ -625,14 +625,7 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set server mac
 
-# Development-only: build named-stack artifacts in a separate worker workspace.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux
-
-# Development-only: enable worker builds with local fallback only if workers are unavailable.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build ordered --targets=linux,mac --fallback=local
-
-# Development-only: build on a worker; pin a QA Machine only when explicitly needed.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux-vm-a --stack=<producer>
+# Development-only: pin a QA Machine only when explicitly needed.
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon linux-vm-b --stack=<qa>
 
 # Override only this consumer, or restore its local execution.
@@ -642,7 +635,7 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa local --st
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement show
 ```
 
-Runtime surfaces accept `local` or one configured target name. `build` and `qa` also accept `ordered`
+Runtime surfaces accept `local` or one configured target name. `qa` also accepts `ordered`
 with `--targets=NAME,...` and local fallback. `qa` additionally accepts `auto` over its configured
 pool, using the existing least-load command selector without competing local execution.
 New `--qa` and `agent-qa-*` stacks compare available memory after live reservations across their initial
@@ -678,32 +671,11 @@ explicit data handoff, even when that consumer has an explicit QA policy.
 | `expo` | Metro/Expo watch, bundle, and restart work | TUI, Mutagen, stable Expo port/tunnel |
 | `daemon` | CLI build/watch and daemon process; controlled QA requires an explicit single-host pin and target-matching snapshot | TUI, Mutagen, server tunnel; unpinned QA daemon |
 | `server` | Server watch/build/restart and its selected database | TUI, Mutagen, stable server port/tunnel |
-| `build` | Named-stack runtime preparation and component compilation | Producer admission, artifact store, snapshot publication and selection |
 | `qa` | Controlled snapshot server; a shared-DB server stays on its data host | Machine daemon and session workspace unless explicitly pinned; controller, borrowed Expo ownership, stable server forwards |
 
-In current development source, `build` placement uses a dedicated workspace beneath the target's
-CLI home, separate from its continuously synchronized source mirror and live service outputs.
-The workspace is partitioned by artifact platform and architecture, so different targets can build
-concurrently. Each artifact target has one running build and one merged pending build; covered
-requests join the completed work. Shared producer publication and selection are short transactions
-that do not hold the shared publication lock during preparation or compilation.
-Configure `build` on the producer stack. Native AUTO selects from its command-execution pool,
-using the runtime-build memory envelope and artifact-target/toolchain capability; the Metro host
-is excluded. The older build target list does not limit that pool. Healthy busy workers cause a wait,
-not local compilation. Waiting builds retain their broker request and re-evaluate alternatives on the existing pressure cadence. Local fallback requires no healthy,
-reachable capable worker. The target publication lock is acquired only after worker admission.
-Each alternative checks current worker health and load, including workers that recovered since the
-build began. A slow synchronization flush on one alternative leaves other workers selectable.
-Daemon builds prefer eligible workers matching the artifact's native OS and architecture; a busy
-native worker still permits a supported cross builder to admit the build on a later cadence.
-Explicit-local builds also wait for actual local admission before acquiring that lock.
-Controlled QA ignores a consumer's `runtimePlacement.build` entry with a warning
-pointing to the producer config; consumers can keep their own QA target registries.
-Each admitted producer flight captures its current source; later edits do not change that worker
-build, including its referenced TypeScript configs and manifest-declared native resources.
-Dependencies and generated outputs remain target-local; preparation uses the same QA-runtime
-last-green policy as a local named-stack build. Finished component and support
-artifacts return to the producer through the existing manifest and snapshot owners.
+`hstack stack build` builds on the computer that runs it. In 0.3 development on Linux it runs with a
+memory limit. To use another computer, run the command there. A `build` entry in an older
+`dev-targets.json` is ignored.
 
 Consumer builds derive each component's artifact target from its service placement: the server uses
 its server host, the daemon uses its daemon host, and local components use the local host. A server
@@ -712,26 +684,19 @@ placed on macOS and a local Linux daemon therefore produce separate target snaps
 targets. Without remote service placement, it continues to request an explicit cross-target build.
 JSON reports each component's targets and separate target results for split builds. Mixed-target
 `--activate-runtime` fails before work starts; select each service's existing target subset separately.
-The source-development publisher retains its explicit producer target. All builds use the same
-producer publication path. Server and web builds can use a worker of another operating system or
-architecture. Server support
+Server and web artifacts can be built on another operating system or architecture. Server support
 installs target-native Sharp packages through npm's CPU/OS selection; cross-target server builds
 require npm with those options. Bun and Prisma retain their explicit build targets.
-Linux x64 workers can build Linux ARM64 daemon support with npm, Python, make and the
+A Linux x64 computer can build Linux ARM64 daemon support with npm, Python, make and the
 `aarch64-linux-gnu` C/C++ toolchain installed. The support builder installs target dependencies
 separately from host build tools and cross-builds the terminal's `node-pty` addon. Other daemon
-cross-target pairs require a matching native worker. Native AUTO excludes unavailable or incompatible
-workers and reports the reason. Busy workers remain queued through the existing memory-aware
-admission owner while alternatives are checked without waiting; alternative admission releases the
-original request. Busy results never authorize local fallback. Once
-compilation starts, a failure propagates without replaying the build elsewhere.
+cross-target pairs require a matching native computer.
+
 In current 0.3 development, Linux `dev-targets status NAME` consumes the broker's cached
 available, reserved and queued memory with active/waiting counts. Queued commands block on
 sockets and can be observed through that status.
 Status does not resample holder process trees on an admission cadence. These diagnostics do not
 stop admitted work or impose an admission deadline.
-Native Windows worker placement is not supported by this build transport; matching WSL targets
-use the POSIX path. Build placement does not move running services or their databases.
 
 Current development source ties routed POSIX commands to the controller's lifetime. Linux controller
 disconnect or exit terminates the command's process group, including its descendants; interactive
@@ -846,10 +811,8 @@ config, defaulting to local server placement. New QA creation requests rank thei
 by observed unreserved memory once and persist an explicit consumer `daemon` pin,
 independently of QA and command pools.
 Unmarked existing consumers keep their existing Machine placement.
-Build placement belongs to the producer: changing a consumer's `qa` chooses its runtime host,
-while the producer's `build` setting chooses compilation workers. Neither `qa` nor `build` can
-override the consumer's Machine pin. Changing `build` never moves
-a running stack. Offline targets are skipped with an
+Changing a consumer's `qa` chooses its runtime host. It cannot
+override the consumer's Machine pin. Offline targets are skipped with an
 observable reason; ordered pools try the next worker and automatic pools use the existing
 least-load selector for server placement. A pinned daemon never falls back to another Machine. Once server data lives on a remote
 target, that persisted server placement is authoritative: unavailability fails closed rather than

@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as placement from './service_placement.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
-import { loadDevTargetsConfig } from './config.mjs';
 
 import {
   resolveDevTargetServicePlans,
@@ -267,10 +266,9 @@ test('explicit fresh controlled QA takes the host with the most free memory in i
   });
 });
 
-test('consumer target registries never borrow producer build placement or override its decision', async () => {
+test('consumer target registries follow the producer and drop an old build placement', async () => {
   await withQaPlacementFixture(async ({ root, config, env }) => {
     const producerBefore = await readFile(join(root, 'producer', 'dev-targets.json'));
-    const decisions = [];
     for (const [stackName, targetName, build] of [
       ['qa-one', 'linux2', undefined],
       ['qa-two', 'linux3', { mode: 'prefer-target' }],
@@ -287,19 +285,12 @@ test('consumer target registries never borrow producer build placement or overri
         { logger: { warn: message => warnings.push(message) } });
       assert.deepEqual(loaded.config.targets.map(target => target.name), config.targets.map(target => target.name));
       assert.equal(loaded.config.runtimePlacement.build, undefined);
-      if (build) assert.ok(warnings.some(message => message.includes('ignored')
-        && message.includes('runtimePlacement.build') && message.includes(join(root, 'producer', 'dev-targets.json'))));
       assert.ok(warnings.some(message => message.includes('reconciling saved targets')));
-      const producer = await loadDevTargetsConfig({ path: join(loaded.authority.producerStackBaseDir, 'dev-targets.json'), env });
-      decisions.push(producer.config.runtimePlacement.build);
       const persisted = JSON.parse(await readFile(consumerPath, 'utf8'));
       assert.deepEqual(persisted.targets, loaded.config.targets);
       assert.equal(persisted.runtimePlacement.build, undefined);
       assert.equal(persisted.runtimePlacement.daemon, undefined);
     }
-    assert.equal(decisions[0].mode, 'prefer-target');
-    assert.deepEqual(decisions[1], decisions[0]);
-    assert.deepEqual(decisions[2], decisions[0]);
     await writeJsonAtomic(join(root, 'qa-local', 'dev-targets.json'), { version: 3,
       targets: config.targets.filter(target => target.name === 'linux2'),
       runtimePlacement: { qa: { mode: 'local' }, build: { mode: 'prefer-target' } },
@@ -310,10 +301,9 @@ test('consumer target registries never borrow producer build placement or overri
       preserveLocalPlacement: true, env }, { logger: { warn: message => warnings.push(message) } });
     assert.equal(local.localPlacementReason, 'explicit-local');
     assert.equal(local.config.runtimePlacement.build, undefined);
-    assert.ok(warnings.some(message => message.includes('runtimePlacement.build')));
     assert.ok(warnings.some(message => message.includes('reconciling saved targets')));
     const producer = await placement.loadControlledRuntimeConfig({ stackName: 'producer', sourceDir: '/repo', env });
-    assert.equal(producer.config.runtimePlacement.build.mode, 'prefer-target');
+    assert.equal(producer.config.runtimePlacement.build, undefined);
     assert.deepEqual(await readFile(join(root, 'producer', 'dev-targets.json')), producerBefore);
   });
 });

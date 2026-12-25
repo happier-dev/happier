@@ -311,15 +311,6 @@ function normalizeDaemonPlacement(raw, { targetNames }) {
   return { mode: 'local-and-targets', targets };
 }
 
-function normalizeBuildPlacement(raw) {
-  if (raw?.mode === 'local') return { ...LOCAL_PLACEMENT };
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.mode !== 'prefer-target') {
-    throw new Error('[dev-targets] runtimePlacement.build mode must be "local" or "prefer-target"');
-  }
-  if (raw.fallback != null && raw.fallback !== 'local') throw new Error('[dev-targets] runtimePlacement.build fallback must be "local"');
-  return { mode: 'prefer-target', fallback: 'local' };
-}
-
 function normalizeOrderedQaPlacement(raw, { targetNames }) {
   const label = 'runtimePlacement.qa';
   if (raw?.mode === 'local') return { ...LOCAL_PLACEMENT };
@@ -423,7 +414,6 @@ function normalizePlacedConfig(raw, targets) {
     throw new Error('[dev-targets] runtimePlacement must be an object');
   }
   const runtimePlacement = {
-    ...(runtimePlacementRaw?.build ? { build: normalizeBuildPlacement(runtimePlacementRaw.build) } : {}),
     ...(runtimePlacementRaw?.qa ? {
       qa: runtimePlacementRaw.qa.mode === 'auto'
         ? normalizeCommandExecution({ ...runtimePlacementRaw.qa, includeLocal: false }, { targets, targetNames })
@@ -535,7 +525,6 @@ export function resolveDevTargetExecutionPolicy(
     throw new Error(`[dev-targets] unsupported configuration version: ${String(config?.version)}`);
   } else {
     policy = {
-      ...(config.runtimePlacement.build ? { build: { ...config.runtimePlacement.build } } : {}),
       ...(config.runtimePlacement.qa ? { qa: { ...config.runtimePlacement.qa } } : {}),
       server: { ...config.runtimePlacement.server },
       expo: { ...config.runtimePlacement.expo },
@@ -612,16 +601,11 @@ export async function writeDevTargetsConfigFile(path, config, { now = new Date()
 }
 
 export async function loadDevTargetsConfig({ stackName, path: configPath, env = process.env, allowMissing = true,
-  buildPlacementOwnerPath, registryPath, logger = console }) {
+  registryPath, logger = console }) {
   // Runtime/service callers select a Stack resource, not command policy.
   const path = configPath ?? resolveDevTargetsConfigPath({ stackName, env, useExecutionOverride: false });
   try {
     const raw = JSON.parse(await readFile(path, 'utf8'));
-    if (buildPlacementOwnerPath && raw?.runtimePlacement?.build != null) {
-      // Consumer runtime projections have no build authority.
-      delete raw.runtimePlacement.build;
-      logger.warn?.(`[dev-targets] runtimePlacement.build in ${path} ignored; configure the producer's runtimePlacement.build in ${buildPlacementOwnerPath}`);
-    }
     let registryReconciled = false;
     const producer = registryPath ? await readFile(registryPath, 'utf8').then(JSON.parse).catch(error => {
       // Standalone Stacks can own a registry without a configured producer.

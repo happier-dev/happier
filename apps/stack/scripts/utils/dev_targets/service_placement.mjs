@@ -56,8 +56,7 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
     env: { ...env, ...(sourceDir ? { HAPPIER_STACK_REPO_DIR: sourceDir } : {}) }, createRepoIdentityIfMissing: false });
   const isProducer = stackName === authority.producerStackName;
   const own = await loadDevTargetsConfig({ stackName, env, logger,
-    ...(!isProducer ? { buildPlacementOwnerPath: join(authority.producerStackBaseDir, 'dev-targets.json'),
-      registryPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
+    ...(!isProducer ? { registryPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
   });
   if (serverRequested && (isProducer || env.HAPPIER_STACK_NO_DEV_TARGETS === '1')) {
     resolveDevTargetExecutionPolicy(own.config, {

@@ -432,14 +432,12 @@ test('status and doctor report an idle no-watch first cycle as needs-flush witho
   assert.equal(rejected.targets[0].ok, false);
 });
 
-test('QA placement setter keeps build placement independent and supports auto, ordered, and local', async () => {
+test('QA placement setter supports auto, ordered, and local', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-qa-placement-'));
   try {
     for (const name of ['builder', 'qa1', 'qa2']) await run(['add', name, '--stack=qa-settings', '--platform=posix', `--ssh=${name}`, `--repo-dir=/repo/${name}`, `--cli-home-dir=/state/${name}`], root);
-    await run(['placement', 'set', 'build', 'prefer-target', '--stack=qa-settings'], root);
     await run(['placement', 'set', 'qa', 'auto', '--targets=qa2,qa1', '--fallback=local', '--stack=qa-settings'], root);
     const automatic = JSON.parse(await readFile(join(root, 'qa-settings', 'dev-targets.json'), 'utf8'));
-    assert.deepEqual(automatic.runtimePlacement.build, { mode: 'prefer-target', fallback: 'local' });
     assert.deepEqual(automatic.runtimePlacement.qa.targets, ['qa2', 'qa1']);
     assert.equal(automatic.runtimePlacement.qa.mode, 'auto');
     await run(['placement', 'set', 'qa', 'ordered', '--targets=qa1,qa2', '--stack=qa-settings'], root);
@@ -448,7 +446,6 @@ test('QA placement setter keeps build placement independent and supports auto, o
     await run(['placement', 'set', 'qa', 'local', '--stack=qa-settings'], root);
     const local = JSON.parse(await readFile(join(root, 'qa-settings', 'dev-targets.json'), 'utf8'));
     assert.deepEqual(local.runtimePlacement.qa, { mode: 'local' });
-    assert.deepEqual(local.runtimePlacement.build, automatic.runtimePlacement.build);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -696,17 +693,6 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
       mode: 'local-and-targets',
       targets: ['mac', 'linux'],
     });
-
-    const automaticBuild = await run([
-      'placement', 'set', 'build', 'prefer-target', '--stack=repo-test',
-    ], root);
-    assert.deepEqual(automaticBuild.config.runtimePlacement.build, { mode: 'prefer-target', fallback: 'local' });
-    assert.deepEqual(automaticBuild.config.runtimePlacement.expo, shown.config.runtimePlacement.expo);
-    const unsupportedBuildPin = await runRaw([
-      'placement', 'set', 'build', 'ordered', '--targets=linux,mac', '--stack=repo-test',
-    ], root);
-    assert.notEqual(unsupportedBuildPin.code, 0, 'build placement must not accept a target list');
-    await run(['placement', 'set', 'build', 'local', '--stack=repo-test'], root);
 
     const blockedRemoval = await runRaw(['remove', 'mac', '--stack=repo-test'], root);
     assert.equal(blockedRemoval.code, 1);

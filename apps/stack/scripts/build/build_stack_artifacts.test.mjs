@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
 
 import * as buildModule from './build_stack_artifacts.mjs';
 import { createRuntimeArtifactFingerprint, resolveRuntimeComponentSourcePaths } from './runtime_artifact_identity.mjs';
@@ -38,18 +36,6 @@ import { readBuildInputDependencies } from '../../../../scripts/workspaces/build
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { writeManagedRuntimeSnapshotLayout } from '../testkit/core/runtime_snapshot_layout.mjs';
 import { selectRuntimeSnapshot, selectActiveProducerRuntimeSnapshot } from './activate_runtime_snapshot.mjs';
-
-// Fixture repositories have no executor installation. Replace only the OS spawn
-// boundary; the admitted controller, canonical builder and artifact store stay real.
-const localRuntimeBuildTransport = {
-  spawnController(_command, args, options) {
-    assert.ok(args.includes('--local'));
-    const workerEntry = fileURLToPath(new URL('./remote_runtime_build.mjs', import.meta.url));
-    return spawn(process.execPath, [workerEntry, '--worker-request=stdin', args.find(arg => arg.startsWith('--artifact-target='))], {
-      ...options, env: { ...options.env, HAPPIER_RUNTIME_BUILD_WORKER_NAME: 'local' },
-    });
-  },
-};
 
 test('a native service subset publishes without requiring or selecting a complete producer snapshot', async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'runtime-native-subset-' });
@@ -339,7 +325,6 @@ test('a failed explicit daemon build records its terminal error in the producer 
     await buildModule.buildStackArtifacts({
       rootDir: repoDir,
       argv: ['--daemon'],
-      runtimeBuildTransport: localRuntimeBuildTransport,
       env: { ...process.env, HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_REPO_DIR: repoDir },
       authority: {
         producerStackName: 'producer', producerStackBaseDir: stackBaseDir,

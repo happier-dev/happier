@@ -7,6 +7,7 @@ import {
   pmExecBin,
   requireDir,
 } from './utils/proc/pm.mjs';
+import { exitWithCommandResult, runCommand } from './utils/proc/proc.mjs';
 import { resolveServerPortFromEnv } from './utils/server/urls.mjs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -131,6 +132,12 @@ async function main() {
   }
   const wantsArtifactBuild = shouldBuildStackArtifacts({ selection, argv, env: process.env });
   if (wantsArtifactBuild) {
+    if (process.platform === 'linux' && !process.env.HSTACK_RUNNING) {
+      // One start for the whole build: the launcher gives it its memory limit and its turn on this computer.
+      exitWithCommandResult(await runCommand(join(getRepoDir(rootDir, process.env), 'apps/stack/bin/hstack-exec'),
+        ['--large', '--', process.execPath, ...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit' }));
+      return;
+    }
     const stackName = String(process.env.HAPPIER_STACK_STACK ?? '').trim() || 'main';
     const authority = resolveRuntimeBuildAuthority({
       rootDir,

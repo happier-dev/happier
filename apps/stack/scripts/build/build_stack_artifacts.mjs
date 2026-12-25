@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import { getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
+import { getComponentArtifactBuildTargetUnavailableReason } from '../../../../packages/cli-common/componentArtifactTarget.mjs';
 import {
   resolveStackComponentArtifactDir,
   resolveStackRuntimePaths,
@@ -161,7 +162,6 @@ export async function withRuntimePublicationAdmission({
 export async function withRuntimeBuildPublication({
   authority, selection, target = { platform: process.platform, arch: process.arch },
   env = process.env, publish, selectConsumer = false,
-  admitExecution = async ({ run }) => run({}),
 }) {
   const components = selectedRuntimeComponents(selection);
   const statePath = join(authority.producerStackBaseDir, 'stack.runtime.json');
@@ -172,10 +172,9 @@ export async function withRuntimeBuildPublication({
   });
   await recordStatus('publishing');
   try {
-    const result = await admitExecution({ selection, run: execution => publish({
-      selection, execution, selectConsumer,
+    const result = await publish({ selection, selectConsumer,
       withPublication: commit => withRuntimePublicationAdmission({ authority, env, publish: commit }),
-    }) });
+    });
     for (const component of components) {
       if (!result?.artifacts?.[component]?.manifest?.artifactFingerprint) {
         throw new Error(`[build] requested ${component} build returned no artifact identity.`);
@@ -394,7 +393,7 @@ export async function publishBuiltRepositoryRuntimeSnapshot({
 }
 
 
-export async function buildStackArtifacts({ rootDir, argv = [], env = process.env, authority = null, runtimeBuildTransport }) {
+export async function buildStackArtifacts({ rootDir, argv = [], env = process.env, authority = null }) {
   const selection = parseBuildSelection({ argv });
   const resolvedAuthority = authority ?? resolveRuntimeBuildAuthority({
     rootDir, consumerStackName: assertNamedStack(env), env,
@@ -405,10 +404,7 @@ export async function buildStackArtifacts({ rootDir, argv = [], env = process.en
   }
   const { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } = await import('../utils/dev_targets/config.mjs');
   const { resolveDevTargetServicePlans } = await import('../utils/dev_targets/service_placement.mjs');
-  const { config } = await loadDevTargetsConfig({ path: join(resolvedAuthority.consumerStackBaseDir, 'dev-targets.json'), env,
-    ...(resolvedAuthority.consumerStackBaseDir !== resolvedAuthority.producerStackBaseDir
-      ? { buildPlacementOwnerPath: join(resolvedAuthority.producerStackBaseDir, 'dev-targets.json') } : {}),
-  });
+  const { config } = await loadDevTargetsConfig({ path: join(resolvedAuthority.consumerStackBaseDir, 'dev-targets.json'), env });
   const servicePlans = resolveDevTargetServicePlans({ targets: config.targets,
     policy: resolveDevTargetExecutionPolicy(config),
     requested: { server: selection.components.server, daemon: selection.components.daemon, expo: false },
@@ -418,12 +414,10 @@ export async function buildStackArtifacts({ rootDir, argv = [], env = process.en
     ? (await (await import('../utils/dev_targets/doctor.mjs')).runDevTargetsDoctor({ targets: placedTargets, env })).targets
     : [];
   const { groups, componentTargets } = resolveRuntimeBuildTargetGroups({ argv, selection, config, observedTargets });
-  const { withAdmittedRuntimeBuildPlacement } = await import('./remote_runtime_build.mjs');
   const targetResults = await Promise.all(groups.map(async ({ target, selection: groupSelection }) => ({ target,
     ...await withRuntimeBuildPublication({
       authority: resolvedAuthority, selection: groupSelection, target, env, selectConsumer: true,
-      admitExecution: request => withAdmittedRuntimeBuildPlacement({ rootDir, stackBaseDir: resolvedAuthority.producerStackBaseDir, target, env, transport: runtimeBuildTransport, ...request }),
-      publish: ({ selection, withPublication, execution }) => buildRuntimePublication({ rootDir, selection, target, env, authority: resolvedAuthority, withPublication, execution }),
+      publish: ({ selection, withPublication }) => buildRuntimePublication({ rootDir, selection, target, env, authority: resolvedAuthority, withPublication }),
     }),
   })));
   if (targetResults.length === 1) {
@@ -440,11 +434,15 @@ export async function buildStackArtifacts({ rootDir, argv = [], env = process.en
 
 async function buildRuntimePublication({
   rootDir, selection, target, env, authority,
-  withPublication, execution,
+  withPublication,
   publishBuiltRepositoryRuntimeSnapshotImpl = publishBuiltRepositoryRuntimeSnapshot,
 }) {
   const retentionPolicy = resolveRuntimeRetentionPolicy({ env });
-  const { sourceMetadata, buildPlacement, publishArtifacts } = await execution.buildComponents({
+  const unavailable = getComponentArtifactBuildTargetUnavailableReason({
+    components: selection.components, target: { os: target.platform, arch: target.arch },
+  });
+  if (unavailable) throw new Error(unavailable);
+  const { sourceMetadata, artifacts } = await buildRuntimeArtifactComponents({
     rootDir,
     stackBaseDir: authority.producerStackBaseDir,
     selection,
@@ -454,8 +452,7 @@ async function buildRuntimePublication({
   });
   // Publication advances the producer for every successful component build.
   // activateRuntime controls only whether this consumer adopts the result.
-  const { artifacts, publication } = await withPublication(async () => {
-    const artifacts = await publishArtifacts();
+  const publication = await withPublication(async () => {
     const publication = await publishBuiltRepositoryRuntimeSnapshotImpl({
       authority,
       selection,
@@ -469,7 +466,7 @@ async function buildRuntimePublication({
     await retainBuiltRuntimeArtifacts({
       stackBaseDir: authority.producerStackBaseDir, artifacts, target, env, retentionPolicy,
     });
-    return { artifacts, publication };
+    return publication;
   });
   return {
     ok: true,
@@ -478,6 +475,5 @@ async function buildRuntimePublication({
     producerStackBaseDir: authority.producerStackBaseDir,
     source: sourceMetadata,
     artifacts: serializeArtifacts(artifacts),
-    ...(buildPlacement ? { buildPlacement } : {}),
   };
 }
