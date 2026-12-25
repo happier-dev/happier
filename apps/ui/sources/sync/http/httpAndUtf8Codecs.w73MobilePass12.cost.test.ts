@@ -28,6 +28,9 @@ function makeStreamResponse(chunks: ResponseBodyChunk[]): Response {
     });
 }
 
+// Node loads its own fetch classes, and their decoders, on the first Response: not a cost of this App.
+new Response(null);
+
 describe('W73 Pass #12 — HTTP / UTF-8 / Binary codec hot-path cost contracts', () => {
     afterEach(() => {
         vi.restoreAllMocks();
