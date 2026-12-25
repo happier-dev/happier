@@ -305,7 +305,7 @@ describe('ActionsSettingsView on the Account: the shared Action list', () => {
   it('uses the canonical machine selection for contributed-action scoping and never mixes daemon projections', async () => {
     daemonProjection.byMachineId = {
       'machine-a': { phase: 'ready', inputs: { pluginProjectionById: { 'com.acme.a': { pluginId: 'com.acme.a', resources: [],
-        actions: [{ id: 'review/a', title: 'Action from machine A', description: null, icon: null, surfaces: ['plugin'], placementBindings: [] }] } } } },
+        actions: [{ id: 'review/a', title: 'Action from machine A', description: null, icon: null, surfaces: ['ui', 'plugin'], placementBindings: [] }] } } } },
       'machine-b': { phase: 'ready', inputs: { pluginProjectionById: { 'com.acme.b': { pluginId: 'com.acme.b', resources: [],
         actions: [{ id: 'review/b', title: 'Action from machine B', description: null, icon: null, surfaces: [], placementBindings: [] }] } } } },
     };

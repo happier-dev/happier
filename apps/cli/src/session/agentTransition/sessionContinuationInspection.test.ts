@@ -11,7 +11,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
-  readStoredCredentials: vi.fn(),
+  readStoredCredentials: vi.fn(async (): Promise<unknown> => null),
 }));
 
 // Stored credentials are the persistence boundary; configured engine resolution stays real.

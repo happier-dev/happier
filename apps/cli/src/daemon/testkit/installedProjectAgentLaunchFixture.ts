@@ -34,6 +34,8 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
+  /** The computer is signed in as `accountActionCredentials` itself, not only acting for that Account. */
+  ownAccountMachine?: boolean;
   requesterCredentials?: StoredCredentials;
   serverId?: string;
   serverUrl?: string;
@@ -213,6 +215,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
       happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
     undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
+      ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
       resolveCurrentServerIdentityId: () => homeServerIdentityId,
       withSessionAccountContext: options.withSessionAccountContext });
   const actionsSettingsProvider = options.accountActionCredentials

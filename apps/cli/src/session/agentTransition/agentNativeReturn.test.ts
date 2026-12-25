@@ -230,6 +230,8 @@ describe('captureDepartingAgentNativeResumeRecord — accepted-context boundary 
       agentId: 'claude',
       identity: CLAUDE_IDENTITY,
       departureSeqInclusive: DEPARTURE_HEAD,
+      // It ran on no connected account; a return on one must not count as the same.
+      auth: { profilesByServiceId: {} },
     }]);
   });
 
@@ -244,6 +246,8 @@ describe('captureDepartingAgentNativeResumeRecord — accepted-context boundary 
       agentId: 'claude',
       identity: CLAUDE_IDENTITY,
       departureSeqInclusive: DEPARTURE_HEAD,
+      // It ran on no connected account; a return on one must not count as the same.
+      auth: { profilesByServiceId: {} },
     }]);
   });
 

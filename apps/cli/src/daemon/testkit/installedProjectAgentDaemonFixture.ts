@@ -92,8 +92,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
-      ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials } : {}) }
-    : { serverId, serverUrl, ...birth, accountActionCredentials, machineAccess: requesterOptions?.machineAccess,
+      ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials, ownAccountMachine: true } : {}) }
+    : { serverId, serverUrl, ...birth, accountActionCredentials, ownAccountMachine: requesterOptions?.ordinaryAccountSession, machineAccess: requesterOptions?.machineAccess,
       accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,

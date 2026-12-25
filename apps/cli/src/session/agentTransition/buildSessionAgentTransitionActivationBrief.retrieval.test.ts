@@ -95,7 +95,7 @@ beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('Retrieval Home fixture did not listen');
   serverUrl = `http://127.0.0.1:${address.port}`;
   runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude'] } });
 });
 
 beforeEach(() => { messageRequests.length = 0; });
