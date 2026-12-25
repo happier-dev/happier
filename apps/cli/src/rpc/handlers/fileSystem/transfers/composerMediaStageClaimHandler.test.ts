@@ -8,11 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ComposerContentHandleV1Schema, ComposerContentClaimResponseV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 
-import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createOwnerMachineRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
-
-type Handler = (data: unknown) => Promise<unknown>;
 
 const executionTarget = { serverId: 'server-current', machineId: 'machine-current' } as const;
 const owner = { pluginId: 'com.example.media', localId: 'composer' } as const;
@@ -21,22 +19,19 @@ const pngBytes = Buffer.from(
   'base64',
 );
 
-function createRpcHandlerManager(): Readonly<{
-  handlers: Map<string, Handler>;
-  registerHandler: (method: string, handler: Handler) => void;
-}> {
-  const handlers = new Map<string, Handler>();
-  return {
-    handlers,
-    registerHandler: (method, handler) => {
-      handlers.set(method, handler);
-    },
-  };
-}
-
 describe('Composer media stage claim handler', () => {
   const temporaryDirectories: string[] = [];
   const registrations: Array<ReturnType<typeof registerFileSystemHandlers>> = [];
+
+  /** The claim call of the person who set this computer up. */
+  function openClaim(rootDirectory: string, store: ReturnType<typeof createComposerMediaStageStore>) {
+    const { call } = createOwnerMachineRpcTestClient({ machineId: executionTarget.machineId,
+      registerHandlers: (manager, effectAdmission) => {
+        registrations.push(registerFileSystemHandlers(manager, rootDirectory, {
+          effectAdmission, composerMediaStage: { executionTarget, store } }));
+      } });
+    return (request: unknown) => call<unknown, unknown>(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM, request);
+  }
 
   afterEach(async () => {
     await Promise.all(registrations.splice(0).map(async (registration) => await registration.dispose()));
@@ -56,12 +51,7 @@ describe('Composer media stage claim handler', () => {
       sha256: createHash('sha256').update(pngBytes).digest('hex'), executionTarget, owner,
       mediaKind: 'image', mimeType: 'image/png', name: 'captured.png' });
     if (!finalized.success) throw new Error(finalized.error);
-    const manager = createRpcHandlerManager();
-    registrations.push(registerFileSystemHandlers(manager as unknown as RpcHandlerManager, rootDirectory, {
-      composerMediaStage: { executionTarget, store },
-    }));
-    const claim = manager.handlers.get(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM);
-    if (!claim) throw new Error('expected Composer media claim handler');
+    const claim = openClaim(rootDirectory, store);
     const claimant = { composer: { kind: 'session', sessionId: 'source-session' }, attachmentInstanceId: 'attachment-a' } as const;
     const submission = { destinationComposerRef: { kind: 'session', sessionId: 'destination-session' }, messageLocalId: 'ask-1' } as const;
     await expect(claim({ handle: finalized.handle, claimant })).resolves.toMatchObject({ success: true });
@@ -74,12 +64,7 @@ describe('Composer media stage claim handler', () => {
       .resolves.toMatchObject({ status: 'ready' });
     await expect(store.release({ handle: finalized.handle, executionTarget, owner, claimant })).resolves.toEqual({ status: 'released' });
     const restartedStore = createComposerMediaStageStore({ rootDirectory: stagesDirectory, executionTarget });
-    const restartedManager = createRpcHandlerManager();
-    registrations.push(registerFileSystemHandlers(restartedManager as unknown as RpcHandlerManager, rootDirectory, {
-      composerMediaStage: { executionTarget, store: restartedStore },
-    }));
-    const rejoin = restartedManager.handlers.get(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM);
-    if (!rejoin) throw new Error('expected restarted Composer media claim handler');
+    const rejoin = openClaim(rootDirectory, restartedStore);
     await expect(rejoin({ handle: finalized.handle, claimant, submission }))
       .resolves.toEqual({ success: true, newlyAcquired: false, handle });
     await expect(restartedStore.inspectForFinalization({ handle, executionTarget, owner,
@@ -116,12 +101,7 @@ describe('Composer media stage claim handler', () => {
     expect(finalized.success).toBe(true);
     if (!finalized.success) throw new Error(finalized.error);
 
-    const manager = createRpcHandlerManager();
-    registrations.push(registerFileSystemHandlers(manager as unknown as RpcHandlerManager, rootDirectory, {
-      composerMediaStage: { executionTarget, store },
-    }));
-    const claim = manager.handlers.get(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM);
-    if (!claim) throw new Error('expected Composer media claim handler');
+    const claim = openClaim(rootDirectory, store);
 
     const firstClaimant = {
       composer: { kind: 'session' as const, sessionId: 'session-a' },

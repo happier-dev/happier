@@ -26,6 +26,7 @@ it.each([
   const memberHome = join(root, 'member');
   const expectedDirectory = join(memberHome, ...suffix);
   await fs.mkdir(expectedDirectory, { recursive: true });
+  await fs.mkdir(daemonHome);
   const access = fs.access.bind(fs);
   // HOME and access permissions model the native process/OS boundary. Both
   // directory owners, canonical expansion and filesystem readiness stay real.

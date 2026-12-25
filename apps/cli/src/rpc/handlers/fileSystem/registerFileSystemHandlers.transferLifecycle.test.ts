@@ -5,22 +5,10 @@ import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 
+import { createOwnerMachineRpcTestClient } from '../encryptedRpc.testkit';
 import { registerFileSystemHandlers } from './registerFileSystemHandlers';
-
-function createRegistrar(): { handlers: Map<string, RpcHandler>; registrar: RpcHandlerRegistrar } {
-  const handlers = new Map<string, RpcHandler>();
-  return {
-    handlers,
-    registrar: {
-      registerHandler(method, handler) {
-        handlers.set(method, handler);
-      },
-    },
-  };
-}
 
 async function expectPathMissing(path: string): Promise<void> {
   await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -29,18 +17,16 @@ async function expectPathMissing(path: string): Promise<void> {
 describe('registerFileSystemHandlers transfer lifecycle ownership', () => {
   it('disposes abandoned upload and download resources when the filesystem handler owner shuts down', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'happier-filesystem-transfer-owner-'));
-    const { handlers, registrar } = createRegistrar();
 
     try {
-      const registration = registerFileSystemHandlers(registrar, workspace);
+      // The person who set this computer up is the one calling.
+      let registration!: ReturnType<typeof registerFileSystemHandlers>;
+      const { call } = createOwnerMachineRpcTestClient({ machineId: 'machine',
+        registerHandlers: (manager, effectAdmission) => {
+          registration = registerFileSystemHandlers(manager, workspace, { effectAdmission });
+        } });
 
-      const uploadInit = handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT);
-      const downloadInit = handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
-      if (!uploadInit || !downloadInit) {
-        throw new Error('expected transfer init handlers');
-      }
-
-      const uploadInitResult = await uploadInit({
+      const uploadInitResult = await call<unknown, unknown>(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
         t: 'session_file_upload_v1',
         path: 'abandoned-upload.txt',
         sizeBytes: 4,
@@ -57,7 +43,7 @@ describe('registerFileSystemHandlers transfer lifecycle ownership', () => {
       await mkdir(downloadDir, { recursive: true });
       await writeFile(join(downloadDir, 'source.txt'), 'download me', 'utf8');
       const recipient = createTransferRecipientKeyPair();
-      const downloadInitResult = await downloadInit({
+      const downloadInitResult = await call<unknown, unknown>(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_file_download_v1',
         path: 'download-dir',
         asZip: true,
