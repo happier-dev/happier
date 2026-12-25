@@ -24,7 +24,7 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 /** Authored public artifact plus genuine Home HTTP/database boundaries; no runtime or lifecycle mocks. */
 export async function createPortableConnectedAccountAuthenticationHttpFixture(origin: string,
     options: Readonly<{ accountId?: string; requireAccountConfiguration?: boolean; includeBundledPluginIds?: readonly string[];
-        additional?: NonNullable<Parameters<typeof registerAuthoredAccountActionRelease>[2]>['additional'] }> = {}) {
+        encryptionMode?: 'plain' | 'e2ee'; additional?: NonNullable<Parameters<typeof registerAuthoredAccountActionRelease>[2]>['additional'] }> = {}) {
     const app = fastify();
     const accountId = options.accountId ?? 'portable-authentication-owner';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
@@ -61,7 +61,8 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
     } }));
     const projectRoot = resolve(import.meta.dirname, '../../../../packages/plugin-sdk/examples/public-authoring');
     const authored = await registerAuthoredAccountActionRelease(app, accountId, {
-        includeBundledPluginIds: options.includeBundledPluginIds, additional: options.additional, primary: {
+        includeBundledPluginIds: options.includeBundledPluginIds, additional: options.additional,
+        encryptionMode: options.encryptionMode, primary: {
         manifest, projectRoot, entryPath: join(projectRoot, 'portableAuthentication.ts'),
         activateExport: 'activate', manifestExport: null,
     } });
@@ -179,6 +180,9 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     return {
         credentials, serverId, settings, features, service: { pluginId: authored.pluginId, localId: 'example' },
+        publishArtifacts(artifactCredentials: Parameters<typeof authored.publishArtifacts>[0]) {
+            return runWithServerHttpBaseUrl(origin, () => authored.publishArtifacts(artifactCredentials));
+        },
         get machineRequests() { return machineRequests; },
         get addressedAttemptReads() { return addressedAttemptReads; },
         get directCredentialWrites() { return directCredentialWrites; },

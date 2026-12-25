@@ -201,7 +201,7 @@ import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/au
 import { ActionOperationGetV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/methodsV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ProviderAccountUsageRecordIdSchema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -290,7 +290,7 @@ import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTr
 import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase } from './deploymentWorkflowOrigin';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountQuotaQueryV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readExternalActionPendingResetStartPurpose, isExternalActionPendingResetStartReadPurpose } from './externalActionPendingResetStartPurpose';
@@ -5381,6 +5381,10 @@ function isOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionReque
         && create.data.reviewMetadata === undefined && create.data.approvalState === undefined && create.data.approvalSessionId === undefined;
 }
 
+function isAccountSettingsHttpRead(proof: ExternalActionExecutionRequestProof): boolean {
+    return proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === '/v2/account/settings';
+}
+
 /**
  * Account settings and approval profiles are Account-wide, outside any named Machine or Session. A
  * target-restricted token's policy or settings read gets the typed scope cause; an unrestricted token keeps
@@ -5392,10 +5396,9 @@ function readTargetRestrictedTokenSettingsReadRefusal(verified: VerifiedSignedCh
     if (root !== ACTION_POLICY_GET_ACTION_ID && root !== SETTINGS_GET_ACTION_ID_V1) return null;
     if (verified.effectActionId !== root || !isTargetRestrictedTokenBinding(verified.binding)) return null;
     const method = proof.method.toUpperCase();
-    const settingsRead = method === 'GET' && proof.body === undefined && proof.path === '/v2/account/settings';
     const profileRead = root === ACTION_POLICY_GET_ACTION_ID && (method === 'POST' && proof.path === '/v1/artifacts/read'
         || method === 'GET' && proof.body === undefined && new URL(proof.path, 'http://home.invalid').pathname === '/v1/artifacts');
-    return settingsRead || profileRead ? refuseScopedTokenGrant(proof, 'target_not_granted') : null;
+    return isAccountSettingsHttpRead(proof) || profileRead ? refuseScopedTokenGrant(proof, 'target_not_granted') : null;
 }
 
 /** The invoked plugin's own Account KV row or Collection get/query/mutate/forget request. */
@@ -5582,12 +5585,34 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
     if (root === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1) {
-        // The installed executor already qualified the selected Machine.
-        // The refresh route still owns the requester's connected record.
-        if (verified.effectActionId !== root || proof.method.toUpperCase() !== 'POST'
-            || proof.path !== '/v4/connect/qualified/quotas/refresh') return false;
-        const request = QualifiedConnectedAccountQuotaQueryV4Schema.safeParse(proof.body);
-        return request.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+        if (verified.effectActionId !== root) return false;
+        const method = proof.method.toUpperCase();
+        if (method === 'POST' && proof.path === '/v4/connect/qualified/quotas/refresh') {
+            // The installed executor already qualified the selected Machine.
+            // The refresh route still owns the requester's connected record.
+            const request = QualifiedConnectedAccountQuotaQueryV4Schema.safeParse(proof.body);
+            return request.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+        }
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        // The root commits to the invocation envelope. The executor opens its scope and connected-account selection.
+        // Home scopes each Account route to the signed requester.
+        if (proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)
+            || isAccountSettingsHttpRead(proof)) return true;
+        if (method === 'POST' && proof.path === '/v4/connect/qualified/provider-account-usage') {
+            const request = QualifiedProviderAccountUsageWriteV4Schema.safeParse(proof.body);
+            return request.success && request.data.source.bindingKind === 'account'
+                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+        }
+        if (method !== 'GET' || proof.body !== undefined) return false;
+        const groupQuery = /^\/v4\/connect\/qualified\/groups\?service=[^&#]+$/u;
+        if (!groupQuery.test(proof.path)) return false;
+        const service = new URLSearchParams(proof.path.slice(proof.path.indexOf('?') + 1)).get('service');
+        try {
+            parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, service);
+            return proof.routeInput === undefined || sameManagedInput(proof.routeInput, { service });
+        } catch {
+            return false;
+        }
     }
     if (root === STORE_ADOPT_ACTION_ID_V1) {
         // The bound executor opens the pinned listing. The Artifact route owns the scoped write.

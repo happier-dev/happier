@@ -7429,7 +7429,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             credentials: params.accountExecution.credentials, serverHttpBaseUrl: params.accountExecution.serverUrl,
             ...(savedSecretOperationContext ? { operationContext: savedSecretOperationContext } : {}),
             ...(params.accountExecution.readHomeFeatures ? { readHomeFeatures: params.accountExecution.readHomeFeatures } : {}),
-            contributions: connectedAccountContributions, invoker: connectedAccountRuntimeInvoker,
+            contributes: authoritativeContributes, contributions: connectedAccountContributions, invoker: connectedAccountRuntimeInvoker,
         }) : undefined;
     let consumersRetired = false;
     const connectedAccountPurposeBindingOwner =

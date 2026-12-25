@@ -26,7 +26,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSU
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -135,6 +135,9 @@ import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsa
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
@@ -2963,7 +2966,7 @@ describe('signed Account Action transport purpose', () => {
     }
   });
 
-  it('admits signed Pending reset-start and historical coverage batches for the Session requester only', async () => {
+  it('admits signed Pending reset-start, coverage batches and quota refresh for the Session requester only', async () => {
     const source = { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: 'account' } } as const;
     const sibling = { ...source, ref: { ...source.ref, accountId: 'not-connected' } } as const;
     const plainMachine = (accountId: string, installationPublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey)) => db.machine.create({ data: {
@@ -3047,13 +3050,16 @@ describe('signed Account Action transport purpose', () => {
           ref: usageRef, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'fixture' } },
           metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } } } });
         expect(credential.statusCode, credential.body).toBe(200);
-        const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload: {
-          source: { ref: usageRef, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
+        const payload = {
+          source: { ref: usageRef, bindingKind: 'account' }, expectedCredentialRevision: credential.json<{ credentialRevision: string }>().credentialRevision,
           expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1',
-          status: 'ok', snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } });
+          status: 'ok', snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+        };
+        const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload });
         expect(written.statusCode, written.body).toBe(200);
+        return payload;
       }
-      await writeUsageRecord(requester.id);
+      const usageBody = await writeUsageRecord(requester.id);
       coverageBatch.queries[0] = { recordId: snapshot.recordId, range, includeCoverage: true };
       const coverage = await app.inject({ method: 'POST', url: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, payload: coverageBatch,
         headers: { ...currentAccountStoredContentCompatibilityHeaders, ...signedHeaders(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, coverageBatch) } });
@@ -3065,29 +3071,41 @@ describe('signed Account Action transport purpose', () => {
       expect(summary(1)).toEqual({ status: 'not_found' });
       expect(coverage.body).not.toContain(custodian.id);
 
-      const refreshActionId = 'connectedServices.quota.refresh';
+      const refreshActionId = CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1;
       const refreshPath = '/v4/connect/qualified/quotas/refresh';
+      const usagePath = '/v4/connect/qualified/provider-account-usage';
       const refreshBody = { ref: usageRef };
       // The Machine custodian has the same connected reference and record identity.
-      await writeUsageRecord(custodian.id);
-      const refreshRequestId = crypto.randomUUID();
-      const { token: refreshToken, binding: refreshBinding } = await auth.mintExternalActionExecutionAuthorization({
-        accountId: requester.id, serverIdentityId: root.binding.serverIdentityId,
-        authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId: refreshActionId,
-        machineId: machine.id, target, requestId: refreshRequestId, requestEnvelopeDigest: 'a'.repeat(43),
-        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
-          sourceTurnId: 'turn', callerPermissionMode: null, requestId: refreshRequestId },
-        sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
-      }, { input: { account: usageRef, machineId: machine.id }, resolveCurrentSessionMachine });
-      const signedRefresh = (path: string, payload: typeof refreshBody | (typeof refreshBody & { accountId: string })) =>
-        app.inject({ method: 'POST', url: path, payload, headers: {
-          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: refreshToken,
-          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: refreshActionId,
-          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
-          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: refreshToken,
-            effectActionId: refreshActionId, target, installationId: machine.installationId!, requestId: refreshBinding.requestId,
-            method: 'POST', path, body: projectNativeJsonValueForTransport(payload), privateKey: keys.secretKey }),
+      const custodianUsageBody = await writeUsageRecord(custodian.id);
+      const mintRefresh = async (input: { account: typeof usageRef } & ({ scope: 'account' } | { machineId: string })) => {
+        const requestId = crypto.randomUUID();
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
+        return auth.mintExternalActionExecutionAuthorization({
+          accountId: requester.id, serverIdentityId: root.binding.serverIdentityId,
+          authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId: refreshActionId,
+          machineId: machine.id, target, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+          sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+        }, { input, resolveCurrentSessionMachine });
+      };
+      const refreshProof = (authorization: Awaited<ReturnType<typeof mintRefresh>>, method: 'GET' | 'POST', path: string, payload?: unknown) => ({
+        authorizationToken: authorization.token, effectActionId: refreshActionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+        method, path, body: payload === undefined ? undefined : projectNativeJsonValueForTransport(payload), resolveCurrentSessionMachine,
+        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: refreshActionId,
+          target, installationId: machine.installationId!, requestId: authorization.binding.requestId, method, path,
+          body: payload === undefined ? undefined : projectNativeJsonValueForTransport(payload), privateKey: keys.secretKey }),
+      });
+      const machineRefresh = await mintRefresh({ account: usageRef, machineId: machine.id });
+      const signedRefresh = (path: string, payload: object, authorization = machineRefresh) => {
+        const proof = refreshProof(authorization, 'POST', path, payload);
+        return app.inject({ method: 'POST', url: path, payload, headers: {
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: proof.authorizationToken,
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: proof.effectActionId,
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: proof.encodedTarget,
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: proof.machineSignature,
         } });
+      };
       const refreshed = await signedRefresh(refreshPath, refreshBody);
       expect(refreshed.statusCode, refreshed.body).toBe(200);
       expect(refreshed.json()).toEqual({ success: true });
@@ -3097,6 +3115,33 @@ describe('signed Account Action transport purpose', () => {
       expect(custodianUsage.refreshRequestedAt).toBeNull();
       expect((await signedRefresh(refreshPath, { ...refreshBody, accountId: custodian.id })).statusCode).toBeGreaterThanOrEqual(400);
       expect((await signedRefresh('/v4/connect/qualified/credential', refreshBody)).statusCode).toBeGreaterThanOrEqual(400);
+
+      const accountRefresh = await mintRefresh({ account: usageRef, scope: 'account' });
+      const groupQuery = new URLSearchParams({
+        service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, usageRef.service),
+      });
+      for (const [method, path, payload] of [
+        ['GET', '/v1/account/encryption/currentness'],
+        ['GET', '/v2/account/settings'],
+        ['GET', `/v4/connect/qualified/groups?${groupQuery}`],
+        ['POST', usagePath, usageBody],
+      ] as const) {
+        let refusal: string | undefined;
+        const verified = await verifyExternalActionDomainExecutionRequest({
+          ...refreshProof(accountRefresh, method, path, payload), onRefusal: phase => { refusal = phase; },
+        });
+        expect.soft(verified?.principal.accountId ?? refusal, path).toBe(requester.id);
+      }
+      const published = await signedRefresh(usagePath, usageBody, accountRefresh);
+      expect(published.statusCode, published.body).toBe(200);
+      expect((await signedRefresh(usagePath, custodianUsageBody, accountRefresh)).statusCode).toBe(409);
+      expect(await verifyExternalActionDomainExecutionRequest(refreshProof(accountRefresh, 'POST', usagePath,
+        { ...usageBody, accountId: custodian.id }))).toBeNull();
+      expect(await verifyExternalActionDomainExecutionRequest(refreshProof(accountRefresh, 'POST', usagePath,
+        { ...usageBody, source: { ...usageBody.source, bindingKind: 'group_member', groupId: 'pool' } }))).toBeNull();
+      expect(await verifyExternalActionDomainExecutionRequest(refreshProof(accountRefresh, 'GET',
+        `/v4/connect/qualified/groups?${groupQuery}&service=another`))).toBeNull();
+      expect(await verifyExternalActionDomainExecutionRequest(refreshProof(accountRefresh, 'GET', '/v1/account/profile'))).toBeNull();
     } finally {
       await app.close();
     }

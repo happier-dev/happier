@@ -201,7 +201,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
         try {
             const authentication = createCredentialedConnectedAccountAuthenticationHost({
                 credentials: { token: 'quota-admission-fixture', encryption: null }, serverHttpBaseUrl: 'https://quota-admission.invalid',
-                contributions: registry.connectedAccountContributions!, invoker: registry.connectedAccountRuntimeInvoker!,
+                contributes: registry.contributes, contributions: registry.connectedAccountContributions!, invoker: registry.connectedAccountRuntimeInvoker!,
             });
             const result = await authentication.controlCommand('selected-machine',
                 { operation: 'describeService', service, requiredOperation: 'quota_refresh' },

@@ -36,7 +36,20 @@ import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { openQualifiedConnectedAccountContentEnvelope, openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema, QualifiedConnectedAccountCredentialErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import {
+  buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota,
+  QualifiedConnectedAccountCredentialErrorV4Schema,
+  QualifiedConnectedAccountCredentialSnapshotV4Schema,
+  QualifiedConnectedAccountGroupListResponseV4Schema,
+  QualifiedConnectedAccountRefSchema,
+  QualifiedConnectedAccountServiceRefSchema,
+  QualifiedProviderAccountUsageWriteSuccessV4Schema,
+  QualifiedProviderAccountUsageWriteV4Schema,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { readConnectedAccountUsageConsentPoolMembers } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
+import { isConnectedAccountStatusConsented } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -169,6 +182,25 @@ export function createCliConnectedServiceAction(params: Readonly<{
           authorizationHeaders: headers, ...(signal ? { signal } : {}), usage: 'fresh-authority' });
         await assertReadCurrent();
         return current;
+      };
+      const readQuotaAccountSettings = async (storageRead: ReturnType<typeof resolveCliAccountContentStorageContext>) => {
+        const settingsRead = (async () => {
+          const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
+          await assertReadCurrent();
+          return AccountSettingsV2GetResponseSchema.parse(fetched);
+        })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+        const storage = await storageRead;
+        await assertReadCurrent();
+        const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
+        const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
+          resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+          fetchSettings: async () => {
+            const settings = await settingsRead;
+            if (!settings.ok) throw settings.error;
+            return settings.value;
+          },
+        } });
+        return { storage, source };
       };
       const host: ConnectedServiceConfigurationActionHostV1 = {
       readAccountCredential: async ref => {
@@ -334,7 +366,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
       },
       cleanupConnectedMetadata: async ({ subject }) => (await readMetadataStore()).cleanup(subject, preparedMetadataCleanup),
       request: async (request) => {
-        const headers = params.resolveHeaders(context, actionId, request);
+        const headers = authorizeRequest(request);
         if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
         signal?.throwIfAborted();
         const [{ resolveConnectedServicesServerApiTimeoutMs }, { classifyActionTransportFailure }] = await Promise.all([import("@/api/client/connectedServicesServerApiTimeout"), import("@/api/client/classifyServerEndpointError")]);
@@ -475,24 +507,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
           const admitted = params.quotaAccountRead ?? await (async () => {
             const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
             if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
-            const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
-            const storageRead = resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
-              authorizationHeaders: headers, signal });
-            const settingsRead = (async () => {
-              const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
-              await assertReadCurrent();
-              return AccountSettingsV2GetResponseSchema.parse(fetched);
-            })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
-            const storage = await storageRead;
-            await assertReadCurrent();
-            const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-              resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
-              fetchSettings: async () => {
-                const settings = await settingsRead;
-                if (!settings.ok) throw settings.error;
-                return settings.value;
-              },
-            } });
+            const { storage, source } = await readQuotaAccountSettings(resolveCliAccountContentStorageContext({
+              credentials: params.credentials, serverBaseUrl: base, authorizationHeaders: headers, signal,
+            }));
             return createCliConnectedServiceQuotaAccountRead({ credentials: params.credentials, serverHttpBaseUrl: base,
               storage, source, settings: accountSettingsParse(source.raw), signal });
           })();
@@ -535,6 +552,50 @@ export function createCliConnectedServiceAction(params: Readonly<{
         const response = await (await readAuthenticationHost()).authenticationCommand(machineId, command, { signal, native });
         await assertReadCurrent();
         return response;
+      },
+      refreshAccountQuota: async ref => {
+        const failure = (code: string) => ({ ok: false as const, errorCode: code, error: code });
+        await assertReadCurrent();
+        const observation = await (await readAuthenticationHost()).observeQuota(ref, async consent => {
+          const { source } = await readQuotaAccountSettings(resolveCredentialStorage());
+          const scope = { context: consent, accountId: ref.accountId, accountSettings: source.raw };
+          if (isConnectedAccountStatusConsented({ ...scope, poolMember: false })) return true;
+          if (consent.accountScoped || !consent.consent) return false;
+          const query = new URLSearchParams({
+            service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, ref.service),
+          });
+          const { groups } = QualifiedConnectedAccountGroupListResponseV4Schema.parse(await host.request({
+            method: 'GET', path: `/v4/connect/qualified/groups?${query}`,
+          }));
+          const poolMember = groups.some(group => readConnectedAccountUsageConsentPoolMembers(group.members).includes(ref.accountId));
+          return isConnectedAccountStatusConsented({ ...scope, poolMember });
+        }, signal);
+        if ('ok' in observation) return observation;
+        const { result, basis, usageIdentity } = observation;
+        if (!result) return failure('unsupported_action');
+        const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+          profile: { ref, providerIdentity: basis.credentialProviderIdentity, displayName: basis.credentialDisplayName },
+          quota: result, usageIdentity, staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
+        });
+        const storage = await resolveCredentialStorage();
+        if (!basis.isCurrent()) return failure('stale_context');
+        const body = QualifiedProviderAccountUsageWriteV4Schema.parse({
+          source: { ref, bindingKind: 'account' },
+          expectedCredentialRevision: basis.credentialRevision,
+          expectedConfigurationRevision: basis.credentialConfigurationRevision,
+          recordId: snapshot.recordId, recordKey: snapshot.recordKey, status: 'ok',
+          fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+          ...(storage.mode === 'plain' ? { payloadMode: 'plain_json_v1', snapshot } : {
+            payloadMode: 'sealed_account_scoped_v1',
+            sealedPayload: sealProviderAccountUsageSnapshot({
+              material: storage.material, writePolicy: storage.admittedWritePolicy, snapshot, randomBytes,
+            }),
+          }),
+        });
+        const outcome = QualifiedProviderAccountUsageWriteSuccessV4Schema.parse(await host.request({
+          method: 'POST', path: '/v4/connect/qualified/provider-account-usage', body,
+        }));
+        return outcome.source?.status === 'skipped' ? failure(outcome.source.reason) : { applied: true };
       },
       controlCommand: async (machineId, command) => {
         await assertReadCurrent();

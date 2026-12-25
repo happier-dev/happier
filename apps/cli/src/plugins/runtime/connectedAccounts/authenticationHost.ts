@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { QuotaFetchError } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { QualifiedConnectedAccountQuotaObservation } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { resolveConnectedAccountStatusConsentContext, type ConnectedAccountStatusConsentContext } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
+import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
-import type { ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation } from '@happier-dev/cli-common/connectedAccounts';
+import type { ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation,
+    QualifiedConnectedAccountEstablishedInvocationBasis } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { ConnectedAccountAuthenticationModeUnavailableError, createConnectedAccountAuthenticationAttemptOwner, createConnectedAccountConfigurationOwner,
     executeConnectedAccountAuthenticationCommand, projectConnectedAccountFailure, type ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
@@ -38,6 +46,11 @@ type AuthenticationOptions = Readonly<{ signal?: AbortSignal;
     native(machineId: string, command: ConnectedAccountDaemonCommand): Promise<ConnectedAccountAttemptResponse> }>;
 type ControlOptions = Readonly<{ signal?: AbortSignal;
     native(machineId: string, command: ConnectedAccountDaemonControlCommand): Promise<ConnectedAccountDaemonControlResponse> }>;
+type AccountQuotaReceipt = Readonly<{
+    result: QualifiedConnectedAccountQuotaObservation | null;
+    basis: QualifiedConnectedAccountEstablishedInvocationBasis;
+    usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
+}>;
 type ConfigurationCommand = Extract<ConnectedAccountDaemonControlCommand, { operation: 'readConfiguration' | 'replaceConfiguration' }>;
 export type CredentialedConnectedAccountAuthenticationHost = Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
@@ -45,12 +58,14 @@ export type CredentialedConnectedAccountAuthenticationHost = Readonly<{
         executeLocal: ExecuteLocal): Promise<CurrentProcessPluginActionExecutionAttempt>;
     authenticationCommand(machineId: string | undefined, command: ConnectedAccountDaemonCommand,
         options: AuthenticationOptions): Promise<ConnectedAccountAttemptResponse>;
+    observeQuota(ref: QualifiedConnectedAccountRef, readConsent: (context: ConnectedAccountStatusConsentContext) => Promise<boolean>,
+        signal?: AbortSignal): Promise<AccountQuotaReceipt | ActionExecuteFailure>;
     controlCommand(machineId: string | undefined, command: ConnectedAccountDaemonControlCommand,
         options: ControlOptions): Promise<ConnectedAccountDaemonControlResponse>;
 }>;
 
 export type ConnectedAccountAuthenticationActionPorts = Pick<CredentialedConnectedAccountAuthenticationHost,
-    'savedSecretOperationContext' | 'authenticationCommand' | 'controlCommand'>;
+    'savedSecretOperationContext' | 'authenticationCommand' | 'controlCommand' | 'observeQuota'>;
 
 function unavailable(code: string, attemptId?: string) {
     return { status: 'unavailable' as const, code, ...(attemptId ? { attemptId } : {}) };
@@ -82,6 +97,7 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     operationContext?: SavedSecretOperationContextV1;
     /** This Account's own Home features: its web app (the OAuth relay) and its advertised public OAuth clients. */
     readHomeFeatures?: () => Promise<CliServerFeaturesSnapshot | undefined>;
+    contributes: Pick<ResolvedContributionRegistry, 'agents' | 'connectedAccountDescriptorsById'>;
     contributions: ReturnType<typeof createConnectedAccountContributionRegistry>;
     invoker: ConnectedAccountHostRuntimeInvoker;
 }>): CredentialedConnectedAccountAuthenticationHost {
@@ -214,6 +230,23 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     };
     const host: CredentialedConnectedAccountAuthenticationHost = Object.freeze({
         ...(input.operationContext ? { savedSecretOperationContext: input.operationContext } : {}),
+        async observeQuota(ref, readConsent, signal) {
+            const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+            return withHome(async () => {
+                try {
+                    const declaration = input.contributions.describe(ref.service);
+                    if (!declaration?.descriptor.accountQuota) return failure('unsupported_action');
+                    const consent = resolveConnectedAccountStatusConsentContext(input.contributes, ref.service);
+                    if (consent && !await readConsent(consent)) return failure('quota_fetch_disabled');
+                    const selected = await select(ref.service);
+                    const observation = await establishedOwner(selected).invokeWithReceipt({ account: ref, operation: { kind: 'quota' }, signal });
+                    return { ...observation, usageIdentity: declaration.descriptor.usageIdentity };
+                } catch (error) {
+                    signal?.throwIfAborted();
+                    return parseActionExecuteFailure(error) ?? failure(QuotaFetchError.readCode(error) ?? unavailableFrom(error).code);
+                }
+            });
+        },
         async executeAction(actionId, operands, context, executeLocal): Promise<CurrentProcessPluginActionExecutionAttempt> {
             const authenticationAction = Object.values(CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION).find(id => id === actionId);
             const routedAction = authenticationAction ?? (actionId === 'connectedServices.configuration.get'

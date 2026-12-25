@@ -977,6 +977,7 @@ function createHappierMcpToolRuntime(
     ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
     authenticationCommand: (...args) => readAdmittedAuthenticationHost().authenticationCommand(...args),
     controlCommand: (...args) => readAdmittedAuthenticationHost().controlCommand(...args),
+    observeQuota: (...args) => readAdmittedAuthenticationHost().observeQuota(...args),
   }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
     hasSessionReader: Boolean(opts?.sessionList),
