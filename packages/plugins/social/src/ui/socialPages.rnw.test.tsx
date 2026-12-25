@@ -2496,6 +2496,18 @@ describe('Growth → Social → New post', () => {
     expect(saved).toHaveLength(1);
   });
 
+  it('leaves no draft behind once a post is out, also when its draft could not be saved', async () => {
+    const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.draftsList]: () => ({ items: [] }),
+      [SOCIAL_ACTIONS.draftsSave]: () => { throw new PluginError({ code: 'social_storage_unavailable' }); },
+      [SOCIAL_ACTIONS.draftsDelete]: input => ({ id: (input as { draftId: string }).draftId }),
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('This draft isn\u2019t saved'), { timeout: 4_000 });
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Posted to 2 accounts'));
+    await vi.waitFor(() => expect(byTestId('social.drafts')).toBeNull());
+  });
+
   it('says when the Sites could not be read, and reads them again on Retry', async () => {
     let reads = 0;
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {

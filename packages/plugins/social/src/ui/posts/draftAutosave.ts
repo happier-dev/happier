@@ -27,7 +27,7 @@ export function useDraftAutosave(slot: SocialDraftSlot, draft: SocialDraftConten
   const latest = useRef({ draft, store });
   useEffect(() => { latest.current = { draft, store }; });
   const [initialKey] = useState(saved ? key : 'null');
-  const written = useRef(initialKey);
+  const written = useRef<string | undefined>(initialKey);
   const writing = useRef<Promise<void>>(Promise.resolve());
   const finished = useRef(false);
   const [state, setState] = useState<'empty' | 'saved' | 'failed'>(saved ? 'saved' : 'empty');
@@ -44,7 +44,8 @@ export function useDraftAutosave(slot: SocialDraftSlot, draft: SocialDraftConten
         return;
       }
       const done = await store.write(slot, next);
-      if (done) written.current = nextKey;
+      // After a failed write nobody knows what is stored, and the list still shows the text: a sent post must delete it.
+      written.current = done ? nextKey : undefined;
       if (!finished.current && JSON.stringify(latest.current.draft) !== nextKey) await store.edit(slot, true);
       setState(!done ? 'failed' : next ? 'saved' : 'empty');
     });
