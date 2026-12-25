@@ -677,6 +677,54 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(wake).not.toHaveBeenCalled();
     });
 
+    it('reads the settings again for the next message when they could not be read while the computer restarted', async () => {
+        const projection = { settingsVersion: 4, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as const,
+            readyIncludeMessageText: false };
+        let computerIsBack = false;
+        const readProtectedSessionSettings = vi.fn(async () => {
+            if (!computerIsBack) throw new Error('The computer is restarting');
+            return projection;
+        });
+        const connected = deferred<void>();
+        const { client, userSocket, sessionSocket } = createClient({
+            initialProtectedSessionSettings: projection, readProtectedSessionSettings,
+            onSessionFollowInvalidated: () => connected.resolve(),
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sharing: { pendingQueueV2: { enabled: true } } },
+                capabilities: { session: { pendingInput: { protocolVersion: 1 } } },
+            }) }),
+        });
+        await connected.promise;
+        sessionSocket.emitWithAck.mockImplementation(async (event: string) => {
+            if (event === 'pending-materialize-next') return { ok: true, didMaterialize: false, pendingCount: 1,
+                pendingBlockedCount: 0, pendingVersion: 3, localId: 'held-input', deferredReason: 'runtime_activity_unknown' };
+            throw new Error('Unexpected socket event');
+        });
+        const wake = vi.spyOn(client, 'wakePendingMaterialization');
+        const claim = () => client.materializeNextPendingMessageSafely({
+            deliveryTiming: 'after_foreground_ready', reconcileWhenEmpty: 'force' });
+
+        userSocket.trigger('reconnect');
+        await vi.waitFor(() => expect(readProtectedSessionSettings).toHaveBeenCalledOnce());
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(client.getProtectedSessionSettings()).toBeNull();
+
+        // Still away: the message waits, and the failed read does not repeat by itself.
+        await claim();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(readProtectedSessionSettings).toHaveBeenCalledTimes(2);
+        expect(wake).not.toHaveBeenCalled();
+
+        computerIsBack = true;
+        await claim();
+        await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+        expect(client.getProtectedSessionSettings()).toEqual(projection);
+        sessionSocket.emitWithAck.mockClear();
+        await claim();
+        expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('pending-materialize-next',
+            expect.not.objectContaining({ deliveryTiming: 'after_runtime_idle' }));
+    });
+
     it.each(['ordinary', 'protected'] as const)('wakes Pending once when Settings convergence releases a blocked claim for %s Sessions', async (kind) => {
         const response = deferred<{ status: number; data: unknown }>();
         const connected = deferred<void>();

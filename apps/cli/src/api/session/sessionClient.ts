@@ -2310,6 +2310,8 @@ export class ApiSessionClient extends EventEmitter {
                     return 'after_runtime_idle';
                 }
                 if (this.accountSettingsSyncBarrier === null) return requested;
+                // The last read failed, for example while the daemon restarted: this waiting input asks for one more.
+                if (this.readProtectedSessionSettings && !this.protectedSettingsRefreshAbort) void this.refreshProtectedSessionSettings(null);
                 if (requested !== 'after_runtime_idle') this.pendingClaimUsedSettingsBarrier = true;
                 return 'after_runtime_idle';
             },
@@ -2775,7 +2777,9 @@ export class ApiSessionClient extends EventEmitter {
             return false;
         });
         this.accountSettingsSyncBarrier = current;
-        if (await current && isCurrent() && this.accountSettingsSyncBarrier === current) {
+        const applied = await current;
+        if (this.protectedSettingsRefreshAbort === attempt) this.protectedSettingsRefreshAbort = null;
+        if (applied && isCurrent() && this.accountSettingsSyncBarrier === current) {
             this.accountSettingsSyncBarrier = null;
             this.pendingClaimUsedSettingsBarrier = false;
             this.wakePendingMaterialization();
