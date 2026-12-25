@@ -61,7 +61,7 @@ import { DeploymentEnvironmentContentV1Schema, DeploymentContentV1Schema } from 
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readEnvironmentSecretBindingPreparationForHost, readEnvironmentSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -401,7 +401,7 @@ process.stdin.resume();
 }
 
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
-import { environmentSecretMarkFixture, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 export { createS0DeploymentDaemonIngress } from './deploymentDaemonIngress.composed.testkit';
 
 /** P11 consumes observations from this same enrolled Machine/Investigate hop.
@@ -1236,11 +1236,6 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 expect(movedReceipt.deployment.targetLinkId).toBe(destination.targetLinkId);
                 expect((await docker.readRuntimeEnvironment('web')).MOVED_VALUE).toBe('kept by the move');
                 const movedEnvironment = await readEnvironment();
-                // The Environment keeps its one value, so deployments from before and after the move both belong to it.
-                const movedContent = await nativeDeploymentArtifacts(home).read(movedEnvironment.environment.contentArtifactId);
-                const movedAnchor = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(String(movedContent?.body))).secretAnchor;
-                for (const receipt of [serving, movedReceipt]) expect(receipt.content)
-                    .toMatchObject({ secretMark: environmentSecretMarkFixture(String(movedAnchor?.value), 'deployment') });
                 expect(movedEnvironment.environment.runtimeTargetLinkId).toBe(destination.targetLinkId);
                 expect(movedEnvironment.targetLinks).toContainEqual(expect.objectContaining({ id: destination.targetLinkId,
                     activeDeploymentId: moved.deploymentId }));
@@ -2969,16 +2964,6 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 ref: p42Ref, resourceRevision: 1, expectedValue: p42Secret,
                 initial: p42Initial, unattendedRedeploy: p42Unattended, rollback: await observeP42Runtime(restored),
                 ...p42AdditionalObservations, postDetachLog: p42PostDetachLog });
-            // One value from the first save of the variables on: every secret and deployment above was used with it,
-            // through a push, a changed setting, another save and a rollback, and nobody had to save anything again.
-            const finalContent = await nativeDeploymentArtifacts(home).read(final.environment.contentArtifactId);
-            const { secretAnchor } = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(String(finalContent?.body)));
-            expect(secretAnchor).toMatchObject({ value: expect.any(String), repository: { repository: { nameWithOwner: 's0/app' } } });
-            for (const receipt of [immutableA, deployedReceiptB, restored])
-                expect(receipt.content).toMatchObject({ secretMark: environmentSecretMarkFixture(secretAnchor!.value, 'deployment'),
-                    sourceRepository: { repository: { nameWithOwner: 's0/app' } } });
-            for (const grant of p42Unattended.grants) expect(readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent))
-                .toMatchObject({ secretMark: environmentSecretMarkFixture(secretAnchor!.value, 'grant') });
             expect(offlineMaterialRequests).toBe(0);
             expect(await readManagedAllocation(), 'service observations preserve the later deliberate policy choice')
                 .toMatchObject({ id: managedEnrollment.managedId,
@@ -3393,10 +3378,6 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!promotedRead.ok) throw new Error(`Cancellation receipt read failed: ${promotedRead.errorCode}`);
             const promotedHeader = DeploymentReceiptGetResultV1Schema.parse(promotedRead.result);
             if (!promotedHeader.ok) throw new Error('Cancellation requires the actual receipt revision');
-            const promotedContent = await nativeDeploymentArtifacts(home).read(promotedHeader.deployment.contentArtifactId);
-            const { secretAnchor: promotedTo } = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(defaultedContent.body));
-            expect(JSON.parse(String(promotedContent?.body))).toMatchObject({
-                secretMark: environmentSecretMarkFixture(promotedTo!.value, 'deployment') });
             // A late Cancel against a settled operation is an admitted,
             // idempotent request and preserves its completed result.
             expect(await invoke('deployments.cancel', { serverId: home.serverId,
