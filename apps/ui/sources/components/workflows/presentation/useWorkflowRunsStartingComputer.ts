@@ -1,11 +1,14 @@
 import * as React from 'react';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { useShallow } from 'zustand/react/shallow';
 
 import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isManagedMachineAsleep } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
@@ -50,6 +53,11 @@ function readStartingRun(machine: ManagedMachineReadSnapshotV1) {
     return { ...creation.run, errorCode: creation.errorCode };
 }
 
+const INBOX_SCOPE = {
+    profileScope: true, isDataReady: true, artifactsLoaded: true, artifactInboxLoaded: true,
+    artifactInventoryKindsLoaded: true, artifactInboxOrder: true,
+} as const;
+
 /** The Runs this person's new computers on one Home still have to start, for every list of Runs and the Workflow itself. */
 export function useWorkflowRunsStartingComputer(serverId: string | null | undefined, workflow?: string): readonly WorkflowRunStartingComputer[] {
     const homes = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
@@ -59,6 +67,31 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         const run = readStartingRun(machine);
         return run && (workflow === undefined || run.workflow === workflow) ? [{ machine, run }] : [];
     }), [machines, workflow]);
+    const asking = React.useMemo(() => starting.filter(({ machine, run }) =>
+        run.errorCode === 'approval_required' && machine.enrolledMachineId), [starting]);
+    const openQuestions = useStorage(useShallow(state => {
+        if (!asking.length || state.profileScope?.serverId !== serverId || !state.isDataReady
+            || !isArtifactInventoryLoaded(state, 'inboxOpen')) return null;
+        return asking.filter(({ machine, run }) => state.artifactInboxOrder.some(({ listedApproval }) => {
+            if (!listedApproval || listedApproval.artifact.header?.machineId !== machine.enrolledMachineId) return false;
+            const body = listedApproval.admitted?.parsed;
+            if (!body) return true;
+            if (body.family !== 'built_in') return false;
+            const args = body.request.actionArgs;
+            return args !== null && typeof args === 'object' && 'runId' in args && args.runId === run.runId;
+        })).map(({ run }) => run.runId);
+    }), asking.length ? INBOX_SCOPE : EMPTY_STORAGE_SCOPE);
+    // A Run already visible as queued can report that it asks before the Inbox receives the question.
+    const previous = React.useRef<{ serverId: typeof serverId; runs: ReadonlySet<string> }>(undefined);
+    const awaitingQuestion = React.useMemo(() => {
+        const prior = previous.current?.serverId === serverId ? previous.current?.runs : undefined;
+        return new Set(starting.flatMap(({ run }) => {
+            if (!run.errorCode || (run.errorCode === 'approval_required' && prior?.has(run.runId)
+                && !openQuestions?.includes(run.runId))) return [run.runId];
+            return [];
+        }));
+    }, [openQuestions, serverId, starting]);
+    React.useLayoutEffect(() => { previous.current = { serverId, runs: awaitingQuestion }; }, [awaitingQuestion, serverId]);
     // The Run shows itself as soon as it exists, a moment before its computer reports that it is done.
     const keys = React.useMemo(() => starting.map(({ run }) => workflowRunStoreKey(run.runId)), [starting]);
     const known = useStorage(state => keys.filter(key => state.workflowRunsById[key]).join(' '), { workflowRunsById: keys });
@@ -81,19 +114,22 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
     });
     return React.useMemo(() => {
         const shown = new Set(known.split(' '));
-        return starting.flatMap(({ machine, run }, index): WorkflowRunStartingComputer[] => shown.has(keys[index]!) ? [] : [{
-            runId: run.runId, title: run.title ?? (run.workflow ? readTitle(run.workflow) : null) ?? t('workflows.run.untitled'),
-            // Nobody tells the computer the answer, so this stays true after a no as well.
-            ...(run.errorCode === 'approval_required' ? { state: 'asks', mark: describeWorkflowRunState('waiting_for_review'),
-                line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
-                : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
-                : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
-                    ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
-            route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
-            ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
-            cancelling: cancelling === machine.id,
-        }]);
-    }, [cancel, cancelling, keys, known, readTitle, serverId, starting]);
+        return starting.flatMap(({ machine, run }, index): WorkflowRunStartingComputer[] => {
+            if (shown.has(keys[index]!) || (run.errorCode === 'approval_required' && machine.enrolledMachineId
+                && openQuestions && !openQuestions.includes(run.runId) && !awaitingQuestion.has(run.runId))) return [];
+            return [{
+                runId: run.runId, title: run.title ?? (run.workflow ? readTitle(run.workflow) : null) ?? t('workflows.run.untitled'),
+                ...(run.errorCode === 'approval_required' ? { state: 'asks', mark: describeWorkflowRunState('waiting_for_review'),
+                    line: t('workflows.destination.now.newComputerAsks'), detail: t('workflows.destination.now.newComputerAsksWhere') }
+                    : run.errorCode ? { state: 'failed', mark: describeWorkflowRunState('failed'), line: describeFailure(run.errorCode, 'start') }
+                    : { state: 'queued', mark: describeWorkflowRunState('claimed'), line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
+                        ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
+                route: run.errorCode === 'approval_required' ? '/inbox?view=needs_you' : `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
+                ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
+                cancelling: cancelling === machine.id,
+            }];
+        });
+    }, [awaitingQuestion, cancel, cancelling, keys, known, openQuestions, readTitle, serverId, starting]);
 }
 
 function describeFailure(rawCode: string, scope?: 'start'): string {
