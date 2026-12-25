@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { smokeSourceRuntimeReload } from './smokeSourceRuntimeReload.mjs';
+import { readSourceReloadRefusal } from '../shared/source_reload_refusal.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
 const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -285,7 +286,11 @@ test('unchanged source reloads reuse successful smoke, while changed inputs and 
   assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglite');
   server.sourceCapture.inputIdentity = 'failed-input';
   await writeFile(server.entrypoint, 'throw new Error("fixture boot failed");');
-  await assert.rejects(smokeSourceRuntimeReload(input), /exited before becoming ready/);
+  await assert.rejects(smokeSourceRuntimeReload(input), error => {
+    assert.match(error.message, /exited before becoming ready/);
+    assert.equal(readSourceReloadRefusal(error).serverError, 'Error: fixture boot failed');
+    return true;
+  });
   await writeFile(server.entrypoint, source);
   await smokeSourceRuntimeReload(input);
   assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglitepglite', 'failure never produces a reusable receipt');

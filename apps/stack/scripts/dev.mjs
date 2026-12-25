@@ -7,7 +7,7 @@ import { killProcessTree } from './utils/proc/proc.mjs';
 import { spawnProc } from './utils/proc/proc.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } from './utils/paths/paths.mjs';
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
-import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
+import { beginPendingSourceStart, publishSourceRestartFailure } from './runtime/shared/pending_source_start.mjs';
 import { fetchHappierHealth, getServerComponentName, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
 import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
@@ -1559,8 +1559,14 @@ async function main() {
   await new Promise(() => {});
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   emitSourceReloadRefusal(err);
+  // A restart controller sees only this process's exit code.
+  if (err?.serverError) {
+    await publishSourceRestartFailure({ stackBaseDir: getDefaultAutostartPaths().baseDir, runnerPid: process.pid,
+      failure: { code: err.code ?? 'ESOURCERESTARTFAILED', serverError: err.serverError } })
+      .catch(error => console.error('[local] restart failure publication failed:', error));
+  }
   if (err?.name === 'AbortError') process.exit(0);
   console.error('[local] failed:', err);
   process.exit(1);

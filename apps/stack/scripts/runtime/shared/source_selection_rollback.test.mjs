@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { isSourceSelectionRollbackComponentAbsent, readSourceSelectionRollbackPaths, recordSourceSelectionRollback,
+import { isSourceSelectionRollbackComponentAbsent, readSourceSelectionRollbackFailure, readSourceSelectionRollbackPaths, recordSourceSelectionRollback,
   restoreSourceSelectionRollback, settleSourceSelectionRollback } from './source_selection_rollback.mjs';
 
 // P03 ORCH 2026-11-17: a reload whose replacement fails readiness after the
@@ -27,7 +27,9 @@ test('a reload restores the selection it replaced, and only while that revision 
   await writeFile(selection('server'), JSON.stringify({ entrypoint: await entry('replacement-server') }));
   await writeFile(selection('daemon'), JSON.stringify({ entrypoint: await entry('replacement-daemon') }));
 
-  assert.deepEqual(await restoreSourceSelectionRollback({ stackBaseDir }), ['server', 'daemon']);
+  const error = Object.assign(new Error('stack dev.mjs exited (code=1)'), { serverError: 'Error: port map is missing' });
+  assert.deepEqual(await restoreSourceSelectionRollback({ stackBaseDir, error }), ['server', 'daemon']);
+  assert.equal((await readSourceSelectionRollbackFailure({ stackBaseDir })).message, 'Error: port map is missing');
   assert.deepEqual(await read('server'), { entrypoint: incumbentServer });
   await assert.rejects(readFile(selection('daemon')), { code: 'ENOENT' });
   // The incumbent's restart starts only what it ran: its null daemon is not started, never refused.

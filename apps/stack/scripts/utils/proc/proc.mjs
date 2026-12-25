@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
+import { createChildErrorLineReader } from './childErrorLine.mjs';
 import { terminateProcessGroup } from './terminate.mjs';
 import { spawnChildWithLauncherLifeline } from '../execution_host/foreground_child.mjs';
 import { resolveCommandInvocation } from '../process/resolveCommandInvocation.mjs';
@@ -329,7 +330,9 @@ export function spawnProc(label, cmd, args, env, options = {}) {
   })();
   const teeTimestamps = String(env?.HAPPIER_STACK_LOG_TEE_TIMESTAMPS ?? '') === '1';
 
+  const errorLine = createChildErrorLineReader(text => redactFailureDiagnostic(text, env));
   const emitLines = (stream, lines) => {
+    if (stream === 'stderr') errorLine.add(lines);
     if (typeof onLine !== 'function') return;
     for (const line of lines) {
       try {
@@ -362,6 +365,7 @@ export function spawnProc(label, cmd, args, env, options = {}) {
     ...spawnOptionsRest,
     ...(ownedProcessGroup ? { ownedProcessGroup: true } : {}),
   });
+  child.readErrorLine = errorLine.read;
   let spawnError = null;
   child.on('error', (error) => {
     spawnError ??= error;

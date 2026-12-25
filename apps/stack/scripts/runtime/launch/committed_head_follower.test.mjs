@@ -243,7 +243,7 @@ test('after a fallback repo-dev says so, leaves the failed version alone and tak
     executors: ['server', 'daemon'].map(target => ({ target,
       async build({ sourceRevision: { rev } }) {
         prepared.push(rev);
-        if (rev === refused) throw Object.assign(new Error('the Server did not build'), { code: 'EBUILD' });
+        if (rev === refused) throw Object.assign(new Error('node failed (code=1)'), { code: 'EBUILD', serverError: 'the Server did not build' });
       },
       async restart({ sourceRevision: { rev } }) { taken.push([target, rev]); } })),
   });

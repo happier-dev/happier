@@ -58,10 +58,11 @@ import { collectReservedStackPorts, getDefaultPortStart } from './port_reservati
 import { withStackEnv } from './stack_environment.mjs';
 import { readBackgroundServicePublication } from './background_server_publication.mjs';
 import { parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
+import { failureLine } from '../utils/proc/childErrorLine.mjs';
 import { spawnBackgroundStackRunner } from './background_runner.mjs';
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
-import { beginPendingSourceStart, isSourceRestartAwaitingReadiness, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
+import { beginPendingSourceStart, isSourceRestartAwaitingReadiness, readPendingSourceRestart, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
@@ -909,7 +910,7 @@ export async function runStackScriptWithStackEnv(input, dependencies = {}) {
       throw error;
     }
     delete error.sourceReloadRollback;
-    const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    const reason = failureLine(error);
     console.error(`[reload] replacement failed after the incumbent was retired (${reason}); restarting the incumbent revision`);
     let restored;
     try {
@@ -1890,6 +1891,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         if (preparedRestartRunner) {
           await preparedRestartRunner.failRestart({ code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'restart_failed' })
             .catch(publicationError => console.error('[stack] restart failure publication failed:', publicationError));
+          // The replacement published its Server's own error before it exited.
+          const { failure } = await readPendingSourceRestart({ stackBaseDir: baseDir }).catch(() => null) ?? {};
+          if (failure?.serverError && error && typeof error === 'object') error.serverError ??= failure.serverError;
           await terminateSpawnedRunnerForBootFailure(preparedRestartRunner.child, { preserveRuntimeState: true })
             .catch(cleanupError => console.error('[stack] replacement cleanup failed:', cleanupError));
         }

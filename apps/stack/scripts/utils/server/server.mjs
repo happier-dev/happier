@@ -192,6 +192,12 @@ export function createServerReadinessDeadline({
 }
 
 /** @returns {Promise<{ status: 'ready' | 'sign-in-required' }>} */
+/** Read when it is thrown: the child's last output can arrive after its exit. */
+function withServerError(error, childProcess) {
+  const serverError = childProcess.readErrorLine?.();
+  return serverError ? Object.assign(error, { serverError }) : error;
+}
+
 export async function waitForServerReady(url, {
   timeoutMs = 60_000,
   intervalMs = 300,
@@ -229,7 +235,7 @@ export async function waitForServerReady(url, {
 
   if (childProcess && typeof childProcess.once === 'function') {
     if (childProcess.exitCode !== null && childProcess.exitCode !== undefined) {
-      throw new Error(formatServerReadyEarlyExit(url, childProcess.exitCode, null));
+      throw withServerError(new Error(formatServerReadyEarlyExit(url, childProcess.exitCode, null)), childProcess);
     }
     childProcess.once('exit', onExit);
   }
@@ -238,7 +244,7 @@ export async function waitForServerReady(url, {
     while (true) {
       throwIfAborted();
       if (earlyExitError) {
-        throw earlyExitError;
+        throw withServerError(earlyExitError, childProcess);
       }
       if (deadline.isExpired()) {
         const childAlive = childProcess
@@ -286,7 +292,7 @@ export async function waitForServerReady(url, {
       }
     }
     if (earlyExitError) {
-      throw earlyExitError;
+      throw withServerError(earlyExitError, childProcess);
     }
     if (deadline.getPhase() === 'migration') {
       throw new Error(`Server migration timed out before readiness at ${url}`);

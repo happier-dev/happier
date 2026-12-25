@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { readJsonIfExists, writeJsonAtomic } from '../../utils/fs/json.mjs';
+import { failureLine } from '../../utils/proc/childErrorLine.mjs';
 
 import { resolveStackSourceRuntimeDir } from './runtime_paths.mjs';
 
@@ -135,7 +136,7 @@ export async function restoreSourceSelectionRollback({ stackBaseDir, error = nul
     changes.push({ component, path, selection });
   }
   if (error) await writeJsonAtomic(rollbackPath(stackBaseDir), { ...record, failure: { revision: failed ?? null,
-    code: error.code ?? null, message: String(error.message ?? error).split('\n')[0] } });
+    code: error.code ?? null, message: failureLine(error) } });
   const restored = [];
   for (const { component, path, selection } of changes) {
     if (selection) await writeJsonAtomic(path, selection);

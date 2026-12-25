@@ -10,7 +10,7 @@ const componentGraphs = Object.freeze({ daemon: 'daemon', cli: 'cli', server: 's
 
 /** @typedef {{component?: string, entryGraph?: string, firstFailingModule?: string,
  * code?: string|number, phase?: string, retryable?: boolean, sourceStack?: string,
- * reason?: string, nextAction?: string, missingMigrations?: string[], failedMigration?: string,
+ * reason?: string, serverError?: string, nextAction?: string, missingMigrations?: string[], failedMigration?: string,
  * dependencyIdentity?: string,
  * serverTopologyFailure?: {port: number, probe: string, code?: string|number, reason?: string},
  * pluginFailures?: {pluginId: string, diagnostic: {code: string, message?: string}}[]}} SourceReloadRefusal */
@@ -25,7 +25,7 @@ export function readSourceReloadRefusal(error, env = process.env) {
   if (!error || typeof error !== 'object') return {};
   /** @type {SourceReloadRefusal} */
   const refusal = {};
-  for (const field of ['component', 'entryGraph', 'firstFailingModule', 'phase', 'sourceStack', 'failedMigration', 'reason', 'nextAction']) {
+  for (const field of ['component', 'entryGraph', 'firstFailingModule', 'phase', 'sourceStack', 'failedMigration', 'reason', 'serverError', 'nextAction']) {
     const value = publicIdentifier(error[field], env);
     if (value) refusal[field] = value;
   }

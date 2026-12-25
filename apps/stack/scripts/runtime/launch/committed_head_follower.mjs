@@ -9,6 +9,7 @@ import {
 } from '../../../../../scripts/workspaces/revisionFeaturePolicies.mjs';
 import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.mjs';
 import { namesCommit, parseBoardPosts } from '../../perf/break-attribution.mjs';
+import { failureLine } from '../../utils/proc/childErrorLine.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { GENERATED_CURRENT_REF, resolveHeadReflogPath, resolveSourceRevisionIdentity } from '../../build/source_revision.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
@@ -151,7 +152,7 @@ export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, l
   if (!addressees.length) throw new Error('nobody to address on the board; set HAPPIER_STACK_OPERATOR');
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const code = error?.code ? ` (${error.code})` : '';
-  const message = redactFailureDiagnostic(String(error?.message ?? error).split('\n')[0], env);
+  const message = redactFailureDiagnostic(failureLine(error), env);
   const statusLines = notTaken ? [notTaken, `- act: ${code.trim()} ${message}`] : [
     `${stackName} could not advance to HEAD ${short(head)}; checkout stays at ${short(loaded)}`,
     `- act: advancing the committed checkout was refused${code}: ${message}`,
@@ -275,13 +276,13 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
     const { phase, loaded, head, error } = notServing ?? shown;
     if (runtimeStatePath) await recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase,
       loaded: loaded ?? null, head: head ?? null, at: new Date().toISOString(),
-      refusal: error ? { code: error.code ?? null, reason: redactFailureDiagnostic(String(error.message ?? error).split('\n')[0], env) } : null } });
+      refusal: error ? { code: error.code ?? null, reason: redactFailureDiagnostic(failureLine(error), env) } : null } });
   };
   const tellServing = async refusal => {
     notServing = refusal && { phase: 'refused', ...refusal };
     await record(shown).catch(error => logger.error(`[committed:${stackName}] could not record the state: ${error?.message ?? error}`));
     const { loaded, head, error } = refusal ?? {};
-    const reason = refusal && redactFailureDiagnostic(`${error.code ? `${error.code}: ` : ''}${String(error.message ?? error).split('\n')[0]}`, env);
+    const reason = refusal && redactFailureDiagnostic(`${error.code ? `${error.code}: ` : ''}${failureLine(error)}`, env);
     try {
       // Loaded here: the published package does not have the repository's own scripts.
       if (notePath) (await import('../../../../../scripts/landed/ownLine.mjs')).writeOwnLine(resolve(sourceRepoDir, notePath), `${stackName} (writes this line itself):`, refusal
@@ -291,7 +292,7 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
     }
     if (!refusal) return;
     const notTaken = `${stackName} ${head === loaded ? `runs ${short(head)}, but part of it failed` : `did not take ${short(head)} and runs ${short(loaded)}`}; the next move of the ref or a restart tries again`;
-    logger.error(`[committed:${stackName}] ${notTaken}: ${error.message ?? error}`);
+    logger.error(`[committed:${stackName}] ${notTaken}: ${error.serverError ?? error.message ?? error}`);
     await report({ loaded, head, error, notTaken }).catch(reportError =>
       logger.error(`[committed:${stackName}] refusal report failed: ${reportError?.message ?? reportError}`));
   };

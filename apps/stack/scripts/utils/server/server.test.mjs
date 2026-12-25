@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { spawnProc } from '../proc/proc.mjs';
 import { waitForBackgroundStackReadiness } from '../../stack/run_script_with_stack_env.mjs';
 
 import {
@@ -542,6 +543,28 @@ test('migration deadline stays bounded and child early exit still wins', async (
     );
   } finally {
     await fixture.close();
+  }
+});
+
+test('a server that ends before readiness names its own last error on one safe line', async () => {
+  const frames = 'function deep(n) { if (n) return deep(n - 1); throw failure; } deep(20);';
+  const starts = {
+    'an uncaught error': [`const failure = new Error('port map is missing'); ${frames}`, 'Error: port map is missing'],
+    // The Server's main function prints its error as a redacted object.
+    'an error printed as an object': [`console.error({ type: 'Error', message: 'first line\\n\\nsecond line that is long enough for the printer to put it on a line of its own', stack: 'Error: x\\n    at y', cause: { message: 'inner' } }); process.exit(1);`,
+      'first line second line that is long enough for the printer to put it on a line of its own'],
+    'an error with private values': [`throw new Error('cannot use postgres://me:pw@db/live with ' + process.env.HANDY_MASTER_SECRET + ' ' + 'x'.repeat(500));`,
+      /^Error: cannot use <redacted database URL> with <redacted> x{20,}…$/],
+  };
+  for (const [name, [script, expected]] of Object.entries(starts)) {
+    const child = spawnProc('server', process.execPath, ['-e', script], { ...process.env, HANDY_MASTER_SECRET: 'fixture-private-value' },
+      { silent: true, persistOutput: false });
+    const error = await waitForServerReady('http://127.0.0.1:9', { childProcess: child, canProbe: () => false, intervalMs: 20 })
+      .then(() => assert.fail('must not become ready'), failure => failure);
+    assert.match(error.message, /exited before becoming ready/);
+    if (expected instanceof RegExp) assert.match(error.serverError, expected, name);
+    else assert.equal(error.serverError, expected, name);
+    assert.ok(error.serverError.length <= 200);
   }
 });
 
