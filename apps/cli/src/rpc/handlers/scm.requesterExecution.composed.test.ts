@@ -98,6 +98,7 @@ import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProc
 import { createBackgroundServiceProcessServiceClient, type BackgroundServiceProcessBridgeValue } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBridge';
 import { logger } from '@/ui/logger';
 import type { WorkspaceEffectServices } from '@/workspaces/activation/workspaceEffectWorker';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
@@ -1234,13 +1235,18 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
       isMachineActionServerScopeCurrent: machine.isMachineActionServerScopeCurrent,
       invokeSessionPullRequestBinding: async () => { throw new Error('Unexpected Session binding'); },
     });
-    const status = (sessionId: string, cwd?: string) => execute({
-      actionId: 'scm.status.snapshot', input: { detail: 'facts', ...(cwd ? { cwd } : {}) },
-      context: {
-        ...reviewed.context, defaultSessionId: sessionId, externalActionTarget: undefined,
-        ...(sessionId === sharedSession ? { expectedSessionAddress: { serverId: f.home, sessionId } } : {}),
-      },
-      executeCanonicalAction: async () => { throw new Error('Unexpected Action'); },
+    // The plugin's Action asks for each of these as its own admitted child, as its invocation service issues them.
+    const executeAsChild = (actionId: 'scm.status.snapshot' | 'scm.diffSummary.capture', input: JsonValue, placement: Partial<ActionExecutorContext>) =>
+      invokeHostReviewedChildV1<unknown>({
+        parent: { actionId: 'action.invoke', input: { action, input: {} } }, context: reviewed.context, requesterCustodySource: reviewed.context,
+        child: { action: actionId, role: 'actions.execute', input },
+        admittedReview: { action: actionId, role: 'actions.execute', surface: 'plugin' },
+        execute: (childInput, context) => execute({ actionId, input: childInput, context: { ...context, externalActionTarget: undefined, ...placement },
+          executeCanonicalAction: async () => { throw new Error('Unexpected Action'); } }),
+      });
+    const status = (sessionId: string, cwd?: string) => executeAsChild('scm.status.snapshot', { detail: 'facts', ...(cwd ? { cwd } : {}) }, {
+      defaultSessionId: sessionId,
+      ...(sessionId === sharedSession ? { expectedSessionAddress: { serverId: f.home, sessionId } } : {}),
     });
     const response = await status(ownSession);
     expect(response, JSON.stringify(response)).toMatchObject({ success: true, snapshot: { repo: { isRepo: true } } });
@@ -1288,19 +1294,20 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     expect(gitLaunches()).toHaveLength(readCount);
     expect([...new Set(os.runAs.map(run => run.uid))]).toEqual(isolation === 'enabled' ? [2401] : []);
 
-    const capture = (sessionId: string, context = reviewed.context) => execute({
-      actionId: 'scm.diffSummary.capture',
-      input: { source: { kind: 'workingTree' }, projection: { kind: 'index' } },
+    const comparisonInput = { source: { kind: 'workingTree' }, projection: { kind: 'index' } };
+    const capture = (sessionId: string, context?: ActionExecutorContext) => context ? execute({
+      actionId: 'scm.diffSummary.capture', input: comparisonInput,
       context: { ...context, defaultSessionId: sessionId, externalActionTarget: undefined },
       executeCanonicalAction: async () => { throw new Error('Unexpected Action'); },
+    }) : executeAsChild('scm.diffSummary.capture', comparisonInput, { defaultSessionId: sessionId });
+    const ownComparison = (admittedMachineRole: 'use' | 'manage' | undefined) => retain({
+      ...root, binding: { ...root.binding, actionId: 'scm.diffSummary.capture', admittedMachineRole },
     });
     const sessionCaller: ActionExecutorContext = {
       ...reviewed.context,
       surface: 'agent', authority: 'account_automation',
       actionCaller: { kind: 'session', sessionId: ownSession, starterDepth: 0, turnDepth: 0 },
-      externalActionExecutionAuthorization: agentRole === 'use' ? reviewed.context.externalActionExecutionAuthorization : retain({
-        ...root, binding: { ...root.binding, admittedMachineRole: 'manage' },
-      }),
+      externalActionExecutionAuthorization: ownComparison(agentRole),
     };
     await expect(capture(foreignSession)).rejects.toMatchObject({
       rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
@@ -1314,9 +1321,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     });
     await expect(capture(ownSession, {
       ...reviewed.context,
-      externalActionExecutionAuthorization: retain({
-        ...root, binding: { ...root.binding, admittedMachineRole: undefined },
-      }),
+      externalActionExecutionAuthorization: ownComparison(undefined),
     })).rejects.toMatchObject({
       rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
     });
@@ -1326,10 +1331,10 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     // A member comparison uses its own process, without the host's comparison port.
     os.subprocessWorker = isolation === 'enabled';
     const memberLaunchCount = os.runAs.length;
-    const captureCallers = agentRole === 'use' ? [reviewed.context, sessionCaller] : [sessionCaller];
+    const captureCallers = agentRole === 'use' ? [undefined, sessionCaller] : [sessionCaller];
     for (const context of captureCallers) {
       const response = await capture(ownSession, context);
-      expect(response, JSON.stringify({ caller: context.actionCaller?.kind, response })).toMatchObject({ success: true });
+      expect(response, JSON.stringify({ caller: context?.actionCaller?.kind, response })).toMatchObject({ success: true });
       const comparison = ScmComparisonCaptureOutputSchema.parse(response);
       expect(comparison, JSON.stringify(comparison)).toMatchObject({
         success: true, comparison: { source: { kind: 'workingTree' }, repository: { rootPath: ownRepository },
@@ -1382,7 +1387,8 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
         expect(gitLaunches()).toHaveLength(gitCount);
       }
     }
-  }));
+    // Up to four of these reads each start a real worker process.
+  }), 120_000);
 
   it('reads history and switches branches for a reviewed Session Agent in its private repository', async () => {
     const f = await fixture({ privateHomeRepository: true, admissionCurrent: accountId => accountId !== 'other-account' });
