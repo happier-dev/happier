@@ -1286,8 +1286,9 @@ export async function executeContributedAction(params: Readonly<{
       ...(mountedHostedUiEffect ? { confirmationAuthority: 'present_user' as const } : {}),
       ...(params.approvalContext ? { approvalContext: sourceAdmittedPolicy
         ? { ...params.approvalContext, actionAutomationPort: undefined, actionAutomationAdmission: undefined }
-        : mountedHostedUiEffect ? { ...params.approvalContext, mountedHostedUiEffect: true as const }
-          : params.approvalContext } : {}),
+        // The Action's host steps read the same saved choices as the Action itself.
+        : { ...params.approvalContext, ...(accountActionsSettings ? { actionsSettings: accountActionsSettings } : {}),
+          ...(mountedHostedUiEffect ? { mountedHostedUiEffect: true as const } : {}) } } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
             installationId: params.approvalReplayInstallationId } }

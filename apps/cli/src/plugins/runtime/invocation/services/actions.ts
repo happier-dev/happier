@@ -46,6 +46,8 @@ import type {
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -385,6 +387,16 @@ function resolveInvocationActionCaller(
             ? { initiatingActionCaller: agentWitness.agentStartCaller }
             : {}),
     });
+}
+
+/** "Ask first" saved for this host step, for the surface the person used or for plugin callers. */
+function hasSavedAsk(actionId: ActionId, source: ActionExecutorContext | undefined): boolean {
+    if (!source?.actionsSettings) return false;
+    const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings, source.approvalProfileId, { actionId,
+        boundProfile: source.approvalProfile ?? null, context: source,
+        approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived });
+    return ([source.surface, 'plugin'] as const).some(surface =>
+        readExplicitActionApprovalPreferenceV1(actionId, settings, { ...source, surface }) === true);
 }
 
 function executorFailure(
@@ -1076,9 +1088,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedHostEffect = confirmedTaskDelete
             ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
+        // The press answers the default questions of the Action's own host steps, never an "Ask first" that the person,
+        // their Team or the profile saved for such a step.
+        const savedAsk = !confirmedHostEffect && params.seed.reviewedParentByPress === true && hasSavedAsk(spec.id, source);
         const reviewedParent = confirmedHostEffect
             ? confirmedParent
-            : (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup)
+            : savedAsk ? undefined : (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent : undefined;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
@@ -1121,7 +1136,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // The issuer preserves this ordinary plugin provenance and
                 // augments it with host-private review; it does not replace the caller.
                 childContext as typeof executionContext),
-        }) : invocationExecutor.execute(actionId, parsedPluginInput.data, executionContext);
+        }) : invocationExecutor.execute(actionId, parsedPluginInput.data, savedAsk
+            ? { ...executionContext, approvalDeciderRequirement: 'person' as const } : executionContext);
         const result = await execute().finally(() => {
             invocationRetirement?.abort();
         });
