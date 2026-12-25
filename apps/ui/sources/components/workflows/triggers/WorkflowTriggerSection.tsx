@@ -355,6 +355,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
+    const bringsSession = rowWhens.every((when) => when !== null && isSessionLifecycleWhen(when));
     const runsBeforeActions = rowWhens.some((when) => when?.kind === 'action' && when.phase === 'before');
     // The Home decides at write whether a before-trigger reaches other people's Actions (R22); until it says so
     // (a new trigger, no subject, a subject the author only views) it runs on the author's own Actions.
@@ -714,7 +715,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
-                {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} /> : null}
+                {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
                 {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
                         : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
@@ -746,7 +747,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
-            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} /> : null}
+            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
                     {sharedRows}
@@ -900,13 +901,19 @@ function useTriggerSetDefinition(props: Pick<WorkflowTriggerSectionProps, 'defin
 }
 
 /** The inputs the trigger set gives every run, asked for by the same fields a start by hand has. */
-function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<{ machineId: string | null }>): React.ReactElement | null {
+function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<{
+    machineId: string | null;
+    /** Every trigger in the set brings its own Session, which wins over a value given here. */
+    bringsSession: boolean;
+}>): React.ReactElement | null {
     const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
     // Text as it was typed, so a value that can't be used yet stays in its field.
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
     const definition = useTriggerSetDefinition(props);
-    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs: props.inputs, definition, values, rawTextValues }),
-        [props.inputs, definition, values, rawTextValues]);
+    const inputs = React.useMemo(() => props.bringsSession ? props.inputs.filter(input => input.name !== 'sourceSessionId') : props.inputs,
+        [props.bringsSession, props.inputs]);
+    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs, definition, values, rawTextValues }),
+        [inputs, definition, values, rawTextValues]);
     if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
     const changeValue = (name: string, value: JsonValue | undefined) => {
         const { [name]: _previous, ...rest } = values;

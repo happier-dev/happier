@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -67,6 +67,33 @@ it.each([
     ).length).toBeGreaterThan(0);
     expect(text).not.toContain('Changed Files');
     expect(text).not.toContain('Context Usage Percent');
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('asks for the source Session only when a trigger in the set does not bring it', async () => {
+  function Editor() {
+    const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>({ adds: [], updates: {}, removes: [] });
+    return (
+      <WorkflowTriggerSection testIDPrefix="session-input" set={null} presentation="sentence" draft={draft} onChangeDraft={setDraft}
+        status="ready" onRetry={() => {}} whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null}
+        inputs={[{ name: 'sourceSessionId', valueType: 'string', required: true }, { name: 'tone', valueType: 'string', required: true }]} />
+    );
+  }
+  const screen = await renderScreen(<Editor />);
+  const add = async (start: string) => {
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-input-sentence-add-trigger-menu')!;
+    await act(async () => { menu().props.onOpenChange(true); });
+    await act(async () => { menu().props.onSelect(start); });
+  };
+  const asksFor = (name: string) => screen.findHostByTestId(`session-input-trigger-input-${name}`) !== null;
+  try {
+    await add('session:turnEnds');
+    await vi.waitFor(() => expect(asksFor('tone')).toBe(true));
+    expect(asksFor('sourceSessionId')).toBe(false);
+    await add('schedule');
+    await vi.waitFor(() => expect(asksFor('sourceSessionId')).toBe(true));
   } finally {
     await screen.unmount();
   }
