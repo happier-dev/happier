@@ -46,6 +46,12 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
 }
 
 describe('moveSessionByRecap', () => {
+    it('starts a Session that never chose a permission mode with the default one', async () => {
+        const world = sessionWorld({ permissionMode: undefined });
+        expect(await world.move(BENS, { targetPath: '/home/ben/app' })).toMatchObject({ ok: true });
+        expect(world.started[0]?.[0].start).toMatchObject({ permissionMode: 'default', configuration: { permissionIntent: { value: 'default' } } });
+    });
+
     it('starts the stopped Session on the other computer as it was, and brings it back to where its Agent stopped', async () => {
         const world = sessionWorld({ allowedTools: ['Read'], workspaceWrites: 'deny', approvalProfileId: 'careful', permissionMode: 'plan' });
         expect(await world.move(BENS, { targetPath: '/home/ben/app' })).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });

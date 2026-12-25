@@ -46,7 +46,7 @@ async function projectMovedSessionStart(input: Readonly<{
         session: session as Session, machineId: target.machineId, directoryOverride: directory }));
     const start = drafts.buildSessionSpawnNewInputV2FromAuthoringDraft({
         draft: { ...draft, executionTarget: { kind: 'machine', target } },
-        permissionMode: draft.permissionMode ?? '', configurationUpdatedAtMs: draft.permissionModeUpdatedAt ?? 0, creationKey: requestId,
+        permissionMode: draft.permissionMode ?? 'default', configurationUpdatedAtMs: draft.permissionModeUpdatedAt ?? 0, creationKey: requestId,
     });
     const { allowedTools, unlistedTools, workspaceWrites, approvalProfileId } = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime ?? {};
     const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
