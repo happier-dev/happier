@@ -631,6 +631,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 });
                 setPhase('idle');
                 if (selection) props.onLaunchSelection?.(selection);
+                else setError(t('common.unavailable'));
                 return;
             }
             const comparisonStart = props.comparisonReview && boundedIntent === 'review'

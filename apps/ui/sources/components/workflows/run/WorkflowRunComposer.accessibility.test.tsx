@@ -87,17 +87,24 @@ describe('workflow composer accessibility', () => {
         const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
             const resolve = config.props?.onResolve;
             if (typeof resolve !== 'function') throw new Error('Expected the composition presenter settlement');
-            queueMicrotask(() => resolve({ kind: 'reviewComposition', input }));
+            finishPicker = () => resolve({ kind: 'reviewComposition', input });
+            pickerOpened();
             return 'hunt-picker';
         });
         const onRun = vi.fn();
+        let finishPicker!: () => void;
+        let pickerOpened!: () => void;
+        const opened = new Promise<void>(resolve => { pickerOpened = resolve; });
+        let rereadDefinition!: () => void;
         let selected!: () => void;
         const selectionApplied = new Promise<void>(resolve => { selected = resolve; });
         function Hunt() {
             const [directory, onChangeDirectory] = React.useState('/authored-repo');
             const [values, onChangeValues] = React.useState<WorkflowRunComposerProps['values']>({ cwd: '/repo', instructions: 'Find hidden defects' });
             const [rawTextValues, onChangeRawTextValues] = React.useState<Readonly<Record<string, string>>>({ cwd: '/authored-repo', instructions: 'An earlier focus' });
-            return <WorkflowRunComposer definition={definition} inputs={definition.inputs}
+            const [current, setCurrent] = React.useState(definition);
+            rereadDefinition = () => setCurrent(structuredClone(definition));
+            return <WorkflowRunComposer definition={current} inputs={current.inputs}
                 machineId="hunt-machine" directory={directory} onChangeDirectory={onChangeDirectory} serverId="server-a"
                 startPlacement={{ target: { machineId: 'hunt-machine', directory },
                     machineName: 'Hunt machine', onChange: target => { if (typeof target.directory === 'string') onChangeDirectory(target.directory); },
@@ -110,6 +117,12 @@ describe('workflow composer accessibility', () => {
         expect(screen.findByTestId('workflow-run-inputs-review-composition')).not.toBeNull();
         await act(async () => {
             await screen.pressByTestIdAsync('workflow-run-inputs-review-composition');
+            await opened;
+        });
+        // The page reads its saved workflow again while the picker is open: the same workflow, a new object.
+        await act(async () => { rereadDefinition(); });
+        await act(async () => {
+            finishPicker();
             await selectionApplied;
         });
         expect(show).toHaveBeenCalledOnce();

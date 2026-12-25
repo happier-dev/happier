@@ -936,7 +936,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts).toEqual([]);
         expect(home.requests.slice(requestsBeforeSave).filter(request => request.method !== 'GET'
-            && !(request.method === 'POST' && request.path === '/v1/plugins/availability/materializations/read'))).toEqual([]);
+            && !(request.method === 'POST' && ['/v1/plugins/availability/materializations/read', '/v2/sessions/read-batch'].includes(request.path)))).toEqual([]);
         expect(input().props.value).toBe('Inspect the current changes');
     });
     it('reports a failed mounted Hunt save to the agent and keeps the visible draft error', async () => {
@@ -1020,6 +1020,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts).toEqual([]);
         expect(outbound).toEqual([]);
+    });
+
+    it('says so when the page that asked for a Review selection can no longer take it', async () => {
+        const onLaunchSelection = vi.fn();
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', selectionIsCurrent: () => false, onLaunchSelection,
+            initialActionInput: { cwd: '/repo', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        await send('Review the repository', false);
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('common.unavailable')));
+        expect(onLaunchSelection).not.toHaveBeenCalled();
     });
 
     it('shows the captured PR as the fixed subject of a Review selection', async () => {

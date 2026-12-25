@@ -64,8 +64,9 @@ export function WorkflowReviewCompositionControl(props: Readonly<{
     const choose = useEventCallback(async () => {
         if (props.disabled || !props.serverId || lifetime === null) return;
         const { presentReviewExecutionRunLaunchSelection } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+        // The page may read the same workflow again meanwhile; the choice goes into the inputs it names then.
         const isCurrent = () => mounted.current && !current.current.disabled
-            && current.current.inputs === props.inputs && current.current.machineId === props.machineId
+            && current.current.machineId === props.machineId
             && current.current.directory === props.directory && current.current.serverId === props.serverId
             && (lifetime?.isCurrent() ?? true);
         if (!isCurrent()) return;
