@@ -184,8 +184,10 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
     expect(result).toMatchObject({ ok: true });
     expect(await readAgentIsolationMemberBindingForAccount(scope, 'member-a'))
       .toMatchObject({ username: f.identity.username, uid: 2401 });
-    // Member preparation runs the one real shim probe at its own OS boundary.
-    expect(nativeOs.readinessProbes + (f.preparation?.permissionQueries.length ?? 0)).toBe(1);
+    // Member preparation runs the one real shim probe at its own OS boundary. The launch asks
+    // the member once for its working folder, because this fixture's home exists for them only.
+    expect(f.preparation?.permissionQueries).toHaveLength(1);
+    expect(nativeOs.readinessProbes).toBe(1);
     assertNativeInvocation(f);
   }, 120_000);
 
@@ -226,8 +228,9 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
       return kill(pid, signal);
     });
     try {
+      // A cleanup that can't be confirmed is reported beside the refusal, never in its place.
       await expect(f.invoke(RPC_METHODS.CAPABILITIES_DETECT, probe.request, 'member-a', 'use'))
-        .resolves.toMatchObject(failure === 'launcher-exit' ? { errorCode: 'filesystem_identity_custody_unavailable' } : { code: 'indeterminate' });
+        .resolves.toMatchObject({ errorCode: 'filesystem_identity_custody_unavailable' });
       expect(refused).toBe(failure === 'cleanup-refused');
       expect(f.runAsUsers).toEqual([f.identity.username]);
       expect(await readFile(probe.ownerMarker, 'utf8').catch(() => '')).toBe('');

@@ -73,6 +73,14 @@ vi.mock('node:fs/promises', async original => {
     },
   };
 });
+// These journeys own their native inputs, even on a computer that runs Tailscale.
+vi.mock('@/processes/census/processCensus', async original => {
+  const actual = await original<typeof import('@/processes/census/processCensus')>();
+  return { ...actual, readProcessCensus: async (...args: Parameters<typeof actual.readProcessCensus>) => {
+    const census = await actual.readProcessCensus(...args);
+    return census.status === 'ok' ? { ...census, rows: census.rows.filter(row => row.name !== 'tailscaled') } : census;
+  } };
+});
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, spawn: (command: string, args: readonly string[] = [], options: SpawnOptions = {}) =>
@@ -369,7 +377,7 @@ export async function createNativeFilesystemMemberFixture(options: Readonly<{ re
     const desired = { machineId: f.machineId, enabled: true, memberProvisioning: 'linuxUsersV1' as const };
     const invokeSetup = invoke();
     const preview = MachineAgentIsolationPreviewResultV1Schema.parse(await invokeSetup('machines.agentIsolation.preview', desired, 'requester', 'manage'));
-    if (preview.kind !== 'ready') throw new Error('Reviewed member setup was not previewable');
+    if (preview.kind !== 'ready') throw new Error(`Reviewed member setup was not previewable: ${JSON.stringify(preview)}`);
     expect(await invokeSetup('machines.agentIsolation.set', { ...desired, expectedMetadataVersion: preview.metadataVersion,
       expectedPolicy: preview.policy, expectedPlanDigest: preview.plan.planDigest }, 'requester', 'manage')).toMatchObject({ kind: 'accepted' });
     expect(readMachineAgentIsolationPolicyV1(metadata)).toMatchObject({ status: 'ready', policy: { enabled: true, memberProvisioning: 'linuxUsersV1' } });
