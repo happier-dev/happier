@@ -2686,6 +2686,8 @@ or closed-app display.
 
 Committed ready, assignment and source-qualified permission/user-action transitions schedule this Home leg.
 Authenticated runtime composition decides whether the rich sender owns an ordinary owner alert;
+a Session process that was started with only its person's launch choices can't read their notification
+channels, so it names the Home as the sender of its ready alert;
 an exact accepted personal one-shot remains the Home's responsibility. Request scheduling
 carries the original committed request identity and the occurrence's captured source Turn,
 not opaque Agent-state changes or pending counts alone. Current development Home request events

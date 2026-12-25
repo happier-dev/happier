@@ -40,6 +40,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createNotificationAccountSnapshotFixture } from '@/testkit/notificationAccountSnapshot';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readSessionHostRequesterSettingsContext } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { sendReadyWithPushNotification } from '@/agent/runtime/notifications/sendReadyWithPushNotification';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createHostScmCommandRunner } from '@/scm/runtime';
@@ -79,6 +80,7 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'workers' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'failed_lead', failure: 'native' },
     { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true },
+    { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true, guest: true },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, keptOutsideHome: true },
   ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver, kept outside the Home=$keptOutsideHome)', async (scenario) => {
     const { hostAnswer, eagerStartup, retirePreview, omitReceipt, combinedCard, rejectDiff } = scenario;
@@ -89,6 +91,8 @@ describe('host ready after a provider successor starts', () => {
     const finishedHold = 'finishedHold' in scenario && scenario.finishedHold;
     // This runner took over an Agent that was still answering its crashed predecessor's turn.
     const takenOver = 'takenOver' in scenario && scenario.takenOver;
+    // Work for another person: this process holds their admitted launch choices, not their notification channels.
+    const guest = 'guest' in scenario && scenario.guest;
     // The Home keeps no conversation: nothing the person or the Agent says has a row.
     const keptOutsideHome = 'keptOutsideHome' in scenario && scenario.keptOutsideHome;
     if (takenOver) vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'taken-over-turn');
@@ -147,7 +151,7 @@ describe('host ready after a provider successor starts', () => {
     const readyOriginals: Array<{ localId: string; seq: number }> = [];
     const readyEvents: unknown[] = [];
     const sentNotifications: unknown[][] = [];
-    setActiveAccountSettingsSnapshot(createNotificationAccountSnapshotFixture());
+    if (guest) clearActiveAccountSettingsSnapshot(); else setActiveAccountSettingsSnapshot(createNotificationAccountSnapshotFixture());
     let providerDispatchCount = 0;
     let releaseSettledTurn: (() => void) | undefined;
     let prematureReadyCount: number | undefined;
@@ -326,7 +330,9 @@ describe('host ready after a provider successor starts', () => {
     const readyPreviews: Array<string | null | undefined> = [];
     const thinkingAtReady: boolean[] = [];
     const params: SessionLoopLifecycleParams = {
-      opts: { credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'ready-account' })).toString('base64url')}.signature`, encryption: null } },
+      opts: { credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'ready-account' })).toString('base64url')}.signature`, encryption: null },
+        ...(guest ? { accountSettingsContext: readSessionHostRequesterSettingsContext({ accountId: 'ready-account', serverId: 'home', sessionId,
+          versionFloor: 1, admitted: { version: 1, loadedAtMs: 1, values: {} } }) } : {}) },
       config: {
         flavor: 'default', policyAgentId: 'codex', backendDisplayName: 'Test Agent', uiLogPrefix: '[ReadyTest]',
         providerName: 'Test Agent', waitingForCommandLabel: 'Test Agent', agentMessageType: 'codex',
@@ -469,8 +475,9 @@ describe('host ready after a provider successor starts', () => {
       else await running;
       if (takenOver) {
         expect(terminalMutations).toEqual([expect.objectContaining({ action: 'complete', turnId: 'taken-over-turn' })]);
+        // Whoever is named here sends the notice; naming a sender that can't would lose it.
         // No prompt loop of this runner waits for that turn, but its end is reported like any other.
-        expect(readyEvents).toEqual([{ type: 'ready', completedTurnId: 'taken-over-turn', ownerActivityDelivery: 'rich_sender' }]);
+        expect(readyEvents).toEqual([{ type: 'ready', completedTurnId: 'taken-over-turn', ownerActivityDelivery: guest ? 'home_required' : 'rich_sender' }]);
         return;
       }
       if (finishedHold) {

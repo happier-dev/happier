@@ -352,7 +352,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ? params.config.createSendReady({ session: params.session, api: params.api })
     : createReadyNotificationDispatcher({
         session: params.session,
-        pushSender: params.api.push(),
+        // A process that holds only the person's launch choices can't open their notification channels: their Home sends the notice.
+        pushSender: params.opts.accountSettingsContext?.sessionHostLaunchOnly ? null : params.api.push(),
         waitingForCommandLabel: params.config.waitingForCommandLabel,
         logPrefix: params.config.uiLogPrefix,
         accountSettings: params.opts.accountSettingsContext?.settings ?? null,
