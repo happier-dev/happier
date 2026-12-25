@@ -126,6 +126,8 @@ function createHarness(options: Readonly<{
    */
   administration?: readonly JsonValue[];
   connect?: () => Promise<JsonValue>;
+  /** The names of the saved accounts, by account id. */
+  accountNames?: Readonly<Record<string, string>>;
 }>) {
   const recorded: Recorded[] = [];
   const answers: readonly JsonValue[] = options.administration
@@ -137,6 +139,14 @@ function createHarness(options: Readonly<{
     { action, input, signal }: Readonly<{ action: unknown; input: unknown; signal: AbortSignal }>,
   ): Promise<JsonValue> {
     recorded.push({ action, input });
+    if (action === 'connectedServices.accounts.list') return {
+      accounts: Object.entries(options.accountNames ?? {}).map(([accountId, displayName]) => ({
+        account: { ref: { service: { pluginId: PLUGIN_ID, localId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID }, accountId },
+          authenticationModeId: 'token', status: 'connected', configurationReady: true, configurationRevision: null,
+          displayName, scopes: [], revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' },
+        health: 'healthy',
+      })), pools: [], source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials',
+    };
     const ref = action as Readonly<{ pluginId?: string; localId?: string }>;
     if (ref.localId === 'author/list-units') return (typeof options.scopeUnits === 'function' ? options.scopeUnits(input, signal) : options.scopeUnits) ?? {
       kind: 'page', status: 'complete', selection: { kind: 'all' },
@@ -1130,6 +1140,18 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(page.getByText(
       'The connected account is no longer authorized. Reconnect it in Connected Accounts.',
     )).resolves.toBeDefined();
+  });
+
+  it('names an account that could not be read by its saved name, never by its id', async () => {
+    const failures = [{ binding: binding('account-2'), failure: { class: 'transient', code: 'provider-unreachable' } }];
+    const named = await mountSettings(createHarness({
+      discovery: { kind: 'complete', candidates: [], failures }, accountNames: { 'account-2': 'Bakery tracker' },
+    }));
+    await expect(named.getByText('Bakery tracker')).resolves.toBeDefined();
+    await expect(named.queryByText('account-2')).resolves.toBeUndefined();
+
+    const unnamed = await mountSettings(createHarness({ discovery: { kind: 'complete', candidates: [], failures } }));
+    await expect(unnamed.queryByText('account-2')).resolves.toBeUndefined();
   });
 
   it('reports a source that could not be reached rather than an empty list', async () => {

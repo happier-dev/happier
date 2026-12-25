@@ -406,6 +406,15 @@ export function createTriageSourceSettingsSurface(
             ...candidate, label: nativeLoginLabel, path: candidate.path ?? candidate.label,
           }
         )) };
+    // A failed read carries only the account's id: its saved name is read when one is to be named.
+    const namesFailedAccounts = createSavedAccountDraft === undefined && state.kind === 'listed'
+      && state.failures.some((entry) => entry.accountId !== null && entry.localInstanceKey === null);
+    React.useEffect(() => {
+      if (namesFailedAccounts) void readSavedAccounts({ service: connectedAccountService });
+    }, [namesFailedAccounts, readSavedAccounts]);
+    const savedAccountName = (accountId: string | null): string | undefined => savedRead.status === 'success'
+      ? savedRead.result.accounts.find(({ account }) => account.ref.accountId === accountId)?.account.displayName ?? undefined
+      : undefined;
     const configured = readTriageSourceConfiguredInstances(configuredRead.execution, identity.configuredInstanceKeyStability);
     const configuredNotice = describeTriageSourceConfiguredRead(configured, sourceDisplayName, text);
     const rows = projectTriageSourceSettingsRows({
@@ -623,7 +632,8 @@ export function createTriageSourceSettingsSurface(
               {state.failures.map((entry) => (
                 <Item
                   key={entry.key}
-                  title={entry.localInstanceKey ?? entry.accountId ?? nativeLoginLabel ?? sourceDisplayName}
+                  title={entry.localInstanceKey ?? (entry.accountId === null ? nativeLoginLabel : savedAccountName(entry.accountId))
+                    ?? sourceDisplayName}
                   subtitle={describeTriageSourceFailure(entry.failure, entry.accountId === null && nativeAuthenticationFailureLabel !== undefined
                     ? (key, fallback, values) => key === 'plugins.triage.sourceSettings.failure.authentication'
                       ? nativeAuthenticationFailureLabel
