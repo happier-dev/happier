@@ -132,7 +132,11 @@ export async function openCrewStartDocumentsV1(
     setup?.kind === 'preset' ? ports.openPreset(setup.presetId) : undefined,
   ]);
   if (leadRole.status === 'rejected') throw leadRole.reason;
-  if (!leadRole.value.ok) return leadRole.value;
+  if (!leadRole.value.ok) {
+    // The crew's own lead lost its Role: naming the crew says where to repair it.
+    return lead && leadRole.value.errorCode === 'role_target_unavailable'
+      ? refuse('role_target_unavailable', { roleId: lead.roleId, crewId: launchCrewId }) : leadRole.value;
+  }
   const openedRole = leadRole.value.role;
   // The row says how its member runs (checked above); the Role only suggested it. A Role made for a Session names no kind
   // of Run, so it does delegated work and keeps every limit of its own.

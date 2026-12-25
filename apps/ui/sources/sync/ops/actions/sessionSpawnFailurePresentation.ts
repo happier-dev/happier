@@ -255,7 +255,10 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
 
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
-    if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
+    if (result.errorCode === 'role_target_unavailable') {
+        // With a crew the Role is its lead's: that is changed in the crew, not in Start as.
+        return t(isRecord(result.details) && typeof result.details.crewId === 'string' ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
+    }
     if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
     if (result.errorCode === 'saved_secret_unavailable' && isRecord(result.details) && typeof result.details.name === 'string') {
