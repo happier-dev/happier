@@ -1431,12 +1431,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     placement => placement.viewport, selectedViewport?.frameId === activeFrameId ? selectedViewport.id : undefined,
     chrome === 'touch');
 
-  const exportBody = () => exportPlacement && (
+  const exportBody = (close: () => void) => exportPlacement && (
     <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} presentFailure={props.presentExportFailure} revision={props.exportRevision}
       modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
       resolveAsset={props.resolveAsset} fonts={props.fonts}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
-      renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm')} onIssue={({ issue, viewportId }) => {
+      renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm', close)} onIssue={({ issue, viewportId }) => {
         const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
         if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
         select(issue.frameId, [issue.nodeId], viewportId);
@@ -1687,10 +1687,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setSheet(null);
     setImproveSetup(props.keepImproving?.setup(navFrameId));
   } : undefined;
-  const implementButton = (frameId: string, className: string) => props.onImplement ? (
+  const implementButton = (frameId: string, className: string, onSent?: () => void) => props.onImplement ? (
     <button type="button" className={className} disabled={implementing} aria-busy={implementing} onClick={() => {
       setImplementing(true);
-      void props.onImplement!(frameId)
+      void props.onImplement!(frameId).then(onSent)
         .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
         .finally(() => setImplementing(false));
     }}><DesignIcon name="implement" />{say('plugins.design.text.implement', 'Implement')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
@@ -1949,7 +1949,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
         </DesignSheet> : null}
         {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
-          {exportBody()}
+          {exportBody(() => setSheet(null))}
         </DesignSheet> : null}
         {sheet === 'viewports' && props.place?.formats ? <DesignSheet label={say('plugins.design.ui.viewports', 'Viewports')} detent="medium" onClose={() => setSheet(null)}>
           <DesignViewportsPage viewports={props.place.formats} />

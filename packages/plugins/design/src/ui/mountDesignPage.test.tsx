@@ -317,6 +317,8 @@ it('hands a frame opened in Studio to a new Session from Export / Code', async (
     expect(button('Implement')).toBeDefined();
     await act(async () => button('Implement')!.click());
     expect(openNewSession).toHaveBeenCalledOnce();
+    // The new Session's composer opens over the page: the menu makes way for it.
+    expect(button('Implement')).toBeUndefined();
     const request = openNewSession.mock.calls[0]![0];
     const frame = Object.values(work.frames)[0]!;
     expect(request.prompt).toContain('Build the attached design');
