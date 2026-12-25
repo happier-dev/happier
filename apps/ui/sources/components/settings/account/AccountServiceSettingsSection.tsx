@@ -22,6 +22,7 @@ import {
 } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
 import { useAccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
+import { useHomeAccountServiceSummary } from '@/components/account/auth/useHomeAccountServiceEntry';
 import { resolveAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -264,6 +265,11 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         getDirectorySnapshot,
         getDirectorySnapshot,
     );
+    // The App's preset service is the person's only once they chose it or their Home names it. Until then its
+    // being away is no trouble of theirs, so the page doesn't report one.
+    const homeService = useHomeAccountServiceSummary(profiles.find((profile) =>
+        areServerProfileIdentifiersEquivalent(profile.id, activeServer.serverId)) ?? null);
+    const unusedServiceAway = connectionKind === 'unreachable' && endpoint.source === 'default' && homeService.kind === 'none';
     const connected = connectionKind === 'connected';
     const directoryRefreshing = directorySnapshot?.status === 'loading';
 
@@ -776,7 +782,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const serviceMark = <AccountServiceMark url={endpoint.url} size={PAGE_LIST_METRICS.rowLeadingColumnPx} inset={0} />;
     const toggleChangingService = () => setChangingService((current) => !current);
     // A notice that carries "Change service" itself hides the header's, so there is one way in.
-    const noticeCarriesChange = connectionKind === 'unsupported' || connectionKind === 'unreachable' || connectionKind === 'methodless';
+    const noticeCarriesChange = connectionKind === 'unsupported' || (connectionKind === 'unreachable' && !unusedServiceAway) || connectionKind === 'methodless';
     const signInMethods = discovery?.authenticationActions ?? null;
     const primaryMethod = signInMethods ? projectAccountServiceMethodStrip(signInMethods).primary : null;
     const primaryMethodPresentation = primaryMethod ? describeAccountServiceAuthenticationAction(primaryMethod, serviceName) : null;
@@ -1132,7 +1138,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         <AccountServiceBenefits />
                     </SectionContentRow>
                 )}
-                {primaryRows ? null : invitationFooter}
+                {primaryRows || unusedServiceAway ? null : invitationFooter}
                 <ChangeServiceDisclosure expanded={changingService} onExpandedChange={setChangingService}>
                     {changingService ? (
                         <AccountServiceChooser

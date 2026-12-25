@@ -219,6 +219,21 @@ describe('Account Service settings continuation composition', () => {
         expect(screen.findByTestId('settings-account-service-invitation')).toBeNull();
     });
 
+    it('says that a service cannot be reached only to a person who uses one', async () => {
+        const endpoint = { url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+        await TokenStorage.accountDirectoryAuthCredentials.logout({ endpoint: endpoint.url, serverIdentityId: endpoint.serverIdentityId });
+        boundary.request.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+        // The App's own preset; the Home in use names no sign-in service.
+        await setAccountServiceEndpoint({ ...endpoint, source: 'default' });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-change-service')).not.toBeNull());
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-methods-loading')).toBeNull());
+        expect(screen.findByTestId('settings-account-service-notice')).toBeNull();
+
+        await act(async () => { await setAccountServiceEndpoint({ ...endpoint, source: 'user' }); });
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-notice')).not.toBeNull());
+    });
+
     it('keeps checking a slow service instead of calling it unreachable', async () => {
         await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,

@@ -384,9 +384,16 @@ describe('HubAttentionSection', () => {
             'settings-overview-attention.service:happier.example/subscription/acct-1.action',
         ]);
 
-        actions.find((node) => node.props.testID === testIDs[0])!.props.onPress();
-        actions.find((node) => node.props.testID === testIDs[1])!.props.onPress();
-        expect(push).toHaveBeenCalledExactlyOnceWith('/(app)/settings/agents/claude');
+        // Both sign in where the person is: no page with a second "Sign in" in between.
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        for (const testID of testIDs) actions.find((node) => node.props.testID === testID)!.props.onPress();
+        await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.map(([shown]) => shown.chrome?.kind === 'card' && shown.chrome.testID).sort())
+            .toEqual(['agent-setup-sheet', 'connect-sheet']));
+        expect(vi.mocked(Modal.show).mock.calls).toContainEqual([expect.objectContaining({ props: {
+            target: expect.objectContaining({ agent: expect.objectContaining({ agentId: 'claude' }), machineId: 'machine-1', machineName: 'MacBook Pro' }),
+        } })]);
+        expect(push).not.toHaveBeenCalled();
     });
 
     it('names the expired account a row is about', async () => {

@@ -40,6 +40,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { refreshOrdinarySessionList } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { summarizeMachinesNeedingAttention, useMachinesNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
@@ -84,7 +85,7 @@ function useAgentsNeedingSignIn(): AttentionItem[] {
     const router = useRouter();
     const { theme } = useUnistyles();
     const catalog = useAgentAdministrationCatalog({ loadProjection: false, targetRows: 'selected' });
-    const { collection } = useAgentCollection(catalog, '', { detect: false });
+    const { collection, machineAgents } = useAgentCollection(catalog, '', { detect: false });
     const machine = catalog.executionTarget?.machine ?? null;
     const serverId = catalog.executionTarget?.serverId ?? null;
     return React.useMemo(() => collection.onMachine
@@ -105,8 +106,19 @@ function useAgentsNeedingSignIn(): AttentionItem[] {
                 ? t('settingsOverview.agentNeedsSignIn', { agent: row.entry.title, machine: catalog.machineLabel })
                 : t('settingsOverview.agentNeedsSignInNoMachine', { agent: row.entry.title }),
             actionLabel: t('settingsOverview.signIn'),
-            onAction: () => router.push((row.definition ? createCustomAcpAgentSettingsRoute(row.definition.id) : createAgentSettingsRoute(row.entry)) as never),
-        })), [catalog.machineLabel, catalog.projectionCurrent, collection.onMachine, machine?.id, router, serverId, theme.colors.text.secondary]);
+            onAction: () => {
+                const agent = machineAgents.find((candidate) => row.definition
+                    ? candidate.definitionId === row.definition.id
+                    : candidate.agentId === row.entry.agentId);
+                if (!agent || !machine || !serverId) {
+                    router.push((row.definition ? createCustomAcpAgentSettingsRoute(row.definition.id) : createAgentSettingsRoute(row.entry)) as never);
+                    return;
+                }
+                fireAndForget(import('@/components/machines/agents/AgentSetupSheet').then(({ showAgentSetupSheet }) => showAgentSetupSheet({
+                    agent, serverId, machineId: machine.id, machineName: getMachineSentenceName(machine),
+                })), { tag: 'HubAttentionSection.signInAgent' });
+            },
+        })), [catalog.machineLabel, catalog.projectionCurrent, collection.onMachine, machine, machineAgents, router, serverId, theme.colors.text.secondary]);
 }
 
 /**

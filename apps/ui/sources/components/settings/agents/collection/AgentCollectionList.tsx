@@ -273,6 +273,8 @@ export function useAgentCollection(
     return {
         collection,
         allCollection,
+        /** The Machine's own answer about each Agent, as its install and sign-in form takes it. */
+        machineAgents: inventory.agents,
         // The Machine's inventory is not known yet (never read, or its first read is under way): no agent can be placed
         // as on the Machine or available, so a surface holds the space of what will arrive.
         // An Agent still waiting for its place is the same fact for any surface that shows what is available.
