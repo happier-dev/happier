@@ -26,6 +26,8 @@ export type DesignViewport = Readonly<{
   name: string;
   width: number;
   height: number;
+  /** Came with one frame, so only that frame draws at it. */
+  frameOnly?: true | undefined;
 }>;
 
 export type DesignPageSummary = Readonly<{

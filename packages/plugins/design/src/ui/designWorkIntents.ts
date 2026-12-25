@@ -173,7 +173,7 @@ export function designUiContext(input: Readonly<{
 }
 
 /** The layers a message is about, as the attachment the Agent reads with it. */
-export function designSelectionAttachment(value: Readonly<Record<string, JsonValue>>) {
+export function designSelectionAttachment<Value extends Readonly<Record<string, JsonValue>>>(value: Value) {
   return { attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: {
     value,
     key: computeCanonicalDomainSeparatedDigest('design.selection.attachment.v1', [JSON.stringify(value)]),
