@@ -5062,6 +5062,11 @@ their hex-encoded username, so sudo does not skip a filename containing a dot.
 Setup, policy changes, removal and native observation use the same path owner.
 Each user's effect retains exact-content, root:root, mode 0440 and symlink
 checks; a grant belonging to another daemon user is neither replaced nor removed.
+None is saved before its grant is removed. Setting None again finishes an
+interrupted removal while the leftover grant still gives the daemon passwordless
+root, also after a restart; a changed file stays and the refusal says so. A
+daemon that sees its file but can't read it reports `managedDropIn: valid` while
+passwordless root works; the elevated owner compares the bytes.
 This is an unreleased 0.3 correction, with no change to the native frame grammar.
 
 The fixed `machine effect-internal` entry consumes one closed CHECK or APPLY

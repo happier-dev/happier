@@ -252,7 +252,7 @@ function managedPolicyRefusal(error: unknown): Extract<MachineElevatedResultV1, 
 export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAccessTransitionInput,
     dependencies: Omit<MachineElevationDependencies, 'verifyCurrent'>): Promise<MachineElevatedResultV1> {
     try {
-        const previousPolicy = MachineAdminAccessV1Schema.parse(input.previousPolicy);
+        let previousPolicy = MachineAdminAccessV1Schema.parse(input.previousPolicy);
         const policy = MachineAdminAccessV1Schema.parse(input.policy);
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
         const verifyCurrent = input.verifyCurrent;
@@ -263,8 +263,11 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
         if (previousPolicy.mode === 'none' && policy.mode === 'none') {
-            return observation.managedDropIn !== 'absent' || observation.reasonCode === 'observationFailed'
-                ? { outcome: 'not_applied', reasonCode: 'denied' } : { outcome: 'applied', observation };
+            if (observation.managedDropIn === 'absent' && observation.reasonCode !== 'observationFailed') return { outcome: 'applied', observation };
+            // None was saved before its grant was removed, and the removal didn't finish. The only grant that
+            // still works unattended is Happier's Preauthorized file; the file owner removes exactly those bytes.
+            if (resolveNativePreauthorization(observation).kind !== 'authorized') return { outcome: 'not_applied', reasonCode: 'denied' };
+            previousPolicy = { version: 1, mode: 'preauthorized' };
         }
         if (!observation.daemonUsername) return { outcome: 'not_applied', reasonCode: 'denied' };
         const steps = buildManagedSudoersSteps({ daemonUsername: observation.daemonUsername, previousPolicy, policy });

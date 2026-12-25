@@ -187,6 +187,7 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
     await chmod(MANAGED_SUDOERS_PATH, 0o440);
   }
   let rootAllowed = true;
+  let committedPolicy: MachineAdminAccessV1 = preauthorized;
   let lostNativeEvidence: 'terminal' | 'terminal-and-verification' | undefined;
   const launches: Parameters<MachineElevationSpawn>[0][] = [];
   const nativeFailures: unknown[] = [];
@@ -204,9 +205,9 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
     spawnElevation: invocation => {
       // The real desired cache must already contain the committed target policy.
       const committed = h.client.getMachineMetadataSnapshot();
-      expect(committed).toMatchObject({ metadata: { adminAccess: preauthorized } });
+      expect(committed).toMatchObject({ metadata: { adminAccess: committedPolicy } });
       if (committed.status !== 'ready') throw new Error('Desired policy is not committed');
-      expect(committed.metadataVersion).toBeGreaterThanOrEqual(2);
+      expect(committed.metadataVersion).toBeGreaterThanOrEqual(committedPolicy.mode === 'none' ? 1 : 2);
       launches.push(invocation);
       expect(invocation.executable).toBe('sudo');
       expect(invocation.args).toContain(initialPolicy.mode === 'ask' ? '-S' : '-n');
@@ -267,6 +268,7 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
   return { ...h, launches, nativeFailures, records, passwords,
     onNativeRead: (handler: NonNullable<typeof beforeNativeRead>) => { beforeNativeRead = handler; },
     denyRoot: () => { rootAllowed = false; },
+    expectWithdrawn: () => { committedPolicy = none; },
     loseNativeEvidence: (evidence: NonNullable<typeof lostNativeEvidence>) => { lostNativeEvidence = evidence; },
     readOperations: async () => {
       h.client.setRPCHandlers({ spawnSession: async () => { throw new Error('Administrator operation reads must not create a Session'); },
@@ -484,6 +486,28 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       });
       expect(h.counts().writes).toBe(0);
       expect(h.launches).toEqual([]);
+    } finally { await h.close(); }
+  });
+
+  // A withdrawal saves None first. When it is interrupted there, a restarted daemon knows only None and the file.
+  it.each(['owned', 'changed', 'absent'] as const)('finishes an interrupted withdrawal on Retry after a restart (%s file)', async file => {
+    const h = await createHostBoundary('plain'); h.expectWithdrawn();
+    try {
+      const [grant] = buildManagedSudoersSteps({ daemonUsername: 'happier', previousPolicy: none, policy: preauthorized });
+      if (grant?.content?.kind !== 'literal') throw new Error('Expected the canonical native grant');
+      const content = file === 'changed' ? `${grant.content.value}# kept by the administrator\n` : grant.content.value;
+      if (file !== 'absent') {
+        await writeFile(MANAGED_SUDOERS_PATH, content, { mode: 0o600 });
+        await chmod(MANAGED_SUDOERS_PATH, 0o440);
+      }
+      expect(await h.set({ adminAccess: none }, h.operation())).toMatchObject({ status: 'unchanged', policy: none,
+        effect: file === 'changed' ? { outcome: 'not_applied', failure: { reason: 'foreign_effect_conflict' } }
+          : { outcome: 'applied', observation: { managedDropIn: 'absent' } } });
+      expect(h.nativeFailures).toEqual([]);
+      expect(h.launches).toHaveLength(file === 'absent' ? 0 : 1);
+      if (file === 'changed') expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toBe(content);
+      else await expect(readFile(MANAGED_SUDOERS_PATH, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(h.counts().writes).toBe(0);
     } finally { await h.close(); }
   });
 

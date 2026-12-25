@@ -141,11 +141,13 @@ async function observeDaemonService(dependencies: MachineAdminAccessNativeDepend
   } catch { return { mode, startsAtBoot: null }; }
 }
 
-async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDependencies, daemonUsername: string | null): Promise<Readonly<{
+async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDependencies, daemonUsername: string | null,
+  passwordlessSudoToRoot: MachineAdminAccessObservationV1['passwordlessSudoToRoot']): Promise<Readonly<{
   state: MachineAdminAccessObservationV1['managedDropIn'];
   reasonCode?: MachineAdminAccessObservationV1['reasonCode'];
 }>> {
   const fileSystem = dependencies.fileSystem ?? { lstat, readFile };
+  let present = false;
   try {
     if (!daemonUsername) return { state: 'unknown', reasonCode: 'observationFailed' };
     const path = resolveManagedSudoersPath(daemonUsername);
@@ -153,6 +155,7 @@ async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDepend
     if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== 0 || stat.gid !== 0 || (stat.mode & 0o7777) !== 0o440) {
       return { state: 'invalid', reasonCode: 'dropInInvalid' };
     }
+    present = true;
     const content = await fileSystem.readFile(path, 'utf8');
     // The effect builder owns exact byte recognition; observation never invents sudoers grammar.
     const state = recognizeManagedSudoersDropIn(content, daemonUsername);
@@ -160,6 +163,9 @@ async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDepend
   } catch (error) {
     const code = errorCode(error);
     if (code === 'ENOENT') return { state: 'absent' };
+    // A daemon without root can't read its own root-only file. The file is there and its power works;
+    // the bytes are compared by the elevated owner before it changes or removes them.
+    if (present && passwordlessSudoToRoot === 'allowed' && (code === 'EACCES' || code === 'EPERM')) return { state: 'valid' };
     return { state: 'unknown', reasonCode: code === 'EACCES' || code === 'EPERM' ? 'needs_admin_to_check' : 'observationFailed' };
   }
 }
@@ -196,7 +202,7 @@ export async function observeMachineAdminAccess(dependencies: MachineAdminAccess
   ]);
   const [tailscaledOperator, dropIn, accountGroups, daemonAccount, daemonService] = await Promise.all([
     readOperator(daemonUsername),
-    platform === 'linux' ? observeManagedDropIn(dependencies, daemonUsername) : unsupportedDropIn,
+    platform === 'linux' ? observeManagedDropIn(dependencies, daemonUsername, passwordlessSudoToRoot) : unsupportedDropIn,
     platform === 'linux' && daemonUsername ? readId(execute, '-Gn', daemonUsername) : null,
     observeDaemonAccount(dependencies, daemonUsername, daemonUid),
     observeDaemonService(dependencies, daemonUid, execute),

@@ -322,6 +322,18 @@ describe('Machine administrator access native observation', () => {
     } })).toMatchObject({ managedDropIn: 'invalid', reasonCode: 'dropInInvalid' });
   });
 
+  it.each([{ allowed: true, managedDropIn: 'valid' }, { allowed: false, managedDropIn: 'unknown' }])(
+    'reports its own unreadable grant while it is in force (passwordless root: $allowed)', async ({ allowed, managedDropIn }) => {
+      const boundary = nativeBoundary();
+      if (!allowed) boundary.denyRoot();
+      const observation = await observeMachineAdminAccess({ ...boundary.dependencies, fileSystem: {
+        lstat: async () => ({ uid: 0, gid: 0, mode: 0o440, isFile: () => true, isSymbolicLink: () => false }),
+        readFile: async () => { throw Object.assign(new Error('unreadable'), { code: 'EACCES' }); },
+      } });
+      expect(observation).toMatchObject({ managedDropIn });
+      expect(observation.reasonCode).toBe(allowed ? undefined : 'needs_admin_to_check');
+    });
+
   it('recognizes exact files from the canonical sudoers builder and refuses modified bytes', async () => {
     for (const daemonUsername of ['happier', 'qa-native-1116']) for (const policy of [{ version: 1, mode: 'preauthorized' },
       { version: 1, mode: 'ask', administratorUsername: 'ops.admin' }] as const) {
