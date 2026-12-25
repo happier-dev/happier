@@ -92,6 +92,8 @@ type SessionTranscriptProjection = {
   stream?: Readonly<{ provider: ACPProvider; bridge: RuntimeMessageDeltaBridge }>;
   sessionScopedToolIds?: true;
   liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
+  /** The main answer a person's Stop cut off. The Agent hands the same text over once more afterwards. */
+  stoppedAnswer?: string;
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
@@ -494,6 +496,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled';
   interruptedReason?: string;
   turnId: string;
+  stoppedProjection?: SessionTranscriptProjection;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
   try {
@@ -511,6 +514,10 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
     );
   }
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
+  if (params.stoppedProjection) {
+    params.stoppedProjection.stoppedAnswer = summaries.flatMap((summary) => summary.segments)
+      .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === null).at(-1)?.interruptedText?.trim();
+  }
   return readFlushedAssistantReceipt(summaries);
 }
 
@@ -1074,6 +1081,7 @@ async function projectRuntimeTranscriptEventContent(
       eventKind: event.kind,
       turnId: event.turnId,
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
+      stoppedProjection: getSessionTranscriptProjection(params.session),
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1126,6 +1134,14 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
   }
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
+  const projection = getSessionTranscriptProjection(params.session);
+  if (event.role === 'assistant' && !event.turnId && !event.sidechainId && !event.peer
+    && projection.stoppedAnswer && event.text.trim() === projection.stoppedAnswer) {
+    // The stopped turn's row already holds this text; the Agent only names it now.
+    projection.stoppedAnswer = undefined;
+    committedLocalIds.add(event.messageId);
+    return { projected: true, kind: event.kind };
+  }
   const provider = params.provider;
   const channel = event.role;
   const commit = async (): Promise<TranscriptMessageCommitResult> => {

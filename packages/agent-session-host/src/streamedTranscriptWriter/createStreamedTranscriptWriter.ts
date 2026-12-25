@@ -73,6 +73,7 @@ function buildFlushSummary(params: {
     ...(didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered
       && segment.lastCommittedSequence !== undefined ? { committedSequence: segment.lastCommittedSequence } : {}),
     lastCommittedState: segment.lastCommittedState,
+    ...(params.expectedState(segment) === 'interrupted' ? { interruptedText: segment.accumulatedText } : {}),
   }));
 
   const buildAggregate = (kind: SegmentKind, sidechainId?: string | null) => {

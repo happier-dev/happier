@@ -611,6 +611,29 @@ describe('projectRuntimeTranscriptEvent', () => {
     },
   );
 
+  it('keeps one copy of an answer the person stopped when the Agent hands over the same text afterwards', async () => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const { bodies, enqueueAgentMessageCommitted } = createCommittedAgentMessageCapture();
+    const session = { sessionId: 'stopped-session', requiresDurableTurnCompletionMarker: true as const, enqueueAgentMessageCommitted };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+    const project = (input: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'claude',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...input }) });
+    const messages = () => bodies.flatMap(body => body.type === 'message' ? [body.message] : []);
+    try {
+      await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters. ' });
+      await project({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' });
+      const stopped = messages();
+      expect(new Set(stopped)).toEqual(new Set(['Measuring the counters. ']));
+      await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.' }))
+        .resolves.toMatchObject({ projected: true });
+      expect(messages()).toEqual(stopped);
+      // The same words as a real answer, or other words outside a turn, are messages of their own.
+      await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'other', text: 'A helper finished.' });
+      await project({ kind: 'transcript-message-committed', role: 'assistant', turnId: 'next-turn', messageId: 'next', text: 'Measuring the counters.' });
+      expect(messages()).toEqual([...stopped, 'A helper finished.', 'Measuring the counters.']);
+    } finally { bridge.clear(); }
+  });
+
   it.each([undefined, 'named-message'])('retains the checkpoint identity when native final custody is refused and retried (messageId=%s)', async messageId => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');

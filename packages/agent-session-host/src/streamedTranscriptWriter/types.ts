@@ -44,6 +44,8 @@ export type StreamedTranscriptSegmentFlushSummary = Readonly<{
   /** Home's receipt for this exact snapshot; absent for journal-only custody. */
   committedSequence?: number;
   lastCommittedState: StreamedTranscriptSegmentState | null;
+  /** What a cut-off segment had said so far. */
+  interruptedText?: string;
 }>;
 
 export type StreamedTranscriptFlushSummary = Readonly<{
