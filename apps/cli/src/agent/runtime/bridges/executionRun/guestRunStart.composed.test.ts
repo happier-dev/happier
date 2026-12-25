@@ -29,6 +29,8 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
   let encrypted = false;
   await runRequesterAttributionCase('protected child', false, { parentRuntime: true, computerOwnerAccountId, agentNativeHome: true,
     runtimePluginIds: ['happier.agent.custom-acp'],
+    // The guest's device sent no Agent along, and the daemon says so.
+    readBroughtAgents: async () => ({ brought: null }),
     acpCatalog: directory => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'their-agent', name: 'their-agent', title: 'My Agent',
       launch: { kind: 'command', command: process.execPath, args: [writeAcpTestAgentScript({ dir: directory, fileName: 'their-agent.mjs', source: `
         import { createInterface } from 'node:readline';
