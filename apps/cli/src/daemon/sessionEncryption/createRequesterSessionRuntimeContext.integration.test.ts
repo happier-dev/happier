@@ -768,7 +768,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         const freshPool = guestPool;
         signedOutGuestAccountId = runAccountId;
         const requester = runtime;
-        const movedOn = await runWithServerHttpBaseUrl('https://alice-home.test', () => requester.resolveManagedPurposeBindingIntentSelection({
+        const movedOn = await runWithServerHttpBaseUrl('https://alice-home.test', () => requester.resolveManagedPurposeBindingIntentSelection!({
           purpose, target: poolBinding.target, serviceRefs: [runService], signal: new AbortController().signal }));
         expect({ account: movedOn.resolved?.account.accountId, poolWrites }).toEqual({ account: 'second',
           poolWrites: ['https://bob-home.test/v4/connect/qualified/group/active-account guest'] });

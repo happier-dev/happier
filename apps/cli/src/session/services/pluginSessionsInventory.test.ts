@@ -155,7 +155,7 @@ it('the daemon plugin invocation decodes an inline raster without a Session read
   const sharp = (await import('sharp')).default;
   const png = await sharp({ create: { width: 80, height: 40, channels: 3, background: '#112233' } }).png().toBuffer();
   const base64 = png.toString('base64');
-  const createServices = createPluginInvocationServicesFactory({ sessions: { bind: () => sessions } });
+  const createServices = createPluginInvocationServicesFactory({ loggerSink: { write() {} }, sessions: { bind: () => sessions } });
   const services = createServices({
     plugin: { id: 'test.inline-image', version: '1.0.0' },
     contribution: { id: 'extract', qualifiedId: 'test.inline-image/actions/extract' },
@@ -185,7 +185,7 @@ it.each([
   { turn: 'a turn that starts by itself after a guest', requester: null, fromAnotherPerson: true as const },
 ])('keeps a plugin Action in $turn to its own Session', async ({ requester, fromAnotherPerson }) => {
   const rows = ['shared', 'private'].map(id => rawSession({ id }));
-  const createServices = createPluginInvocationServicesFactory({ sessions: { bind: (seed, binding) => createTestPluginSessionsInventory({
+  const createServices = createPluginInvocationServicesFactory({ loggerSink: { write() {} }, sessions: { bind: (seed, binding) => createTestPluginSessionsInventory({
     credentials, currentSessionId: seed.session?.id ?? null, isCurrent: () => true, readStoragePolicy: async () => 'optional',
     ...(binding.sessionScopes ? { sessionScopes: binding.sessionScopes } : {}),
     fetchPage: async ({ archivedOnly }) => ({ sessions: archivedOnly ? [] : rows, nextCursor: null, hasNext: false }),

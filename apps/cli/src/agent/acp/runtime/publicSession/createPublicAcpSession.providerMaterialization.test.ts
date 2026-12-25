@@ -23,6 +23,7 @@ describe('ACP config an Agent generated itself', () => {
       let launched: unknown;
       const captured = new Error('Launch captured before process start');
       const exec = createStableRunnerPluginExecService({ signal, isOccurrenceCurrent: () => true,
+        agentCli: { checkReadiness: async () => ({ launchable: [] }) },
         resolveSystemTool: async () => { throw new Error('Already resolved'); },
         resolveExecutable: async () => ({ command: process.execPath }),
         authorizeLaunch: async () => { throw new Error('Unexpected public launch'); },

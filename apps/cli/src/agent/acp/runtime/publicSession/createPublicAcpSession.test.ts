@@ -3714,7 +3714,7 @@ describe('createPublicAcpSession', () => {
         kind: 'create', sessionId: 'tool-list', cwd: dir,
         configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: intent, updatedAtMs: 0 }, options: {}, allowedTools: [...allowedTools], unlistedTools: 'deny' },
-      }, { ...fixture.options, ...(permissionModeMapping ? { definition: { ...fixture.options.definition, permissionModeMapping } } : {}) },
+      }, { ...fixture.options, ...(permissionModeMapping ? { definition: { permissionModeMapping } } : {}) },
       fixture.dependencies);
       if (starts) await (await opening).dispose();
       else await expect(opening).rejects.toMatchObject({ code: 'agent_tool_list_unsupported', retryable: false,

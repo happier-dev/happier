@@ -463,7 +463,7 @@ describe('ScmDiffSummaryProfile', () => {
         // The host refuses every tool here, so an Agent that can't promise a write denial can still summarize.
         expect(decideExecutionRunRolePolicy({ scope: 'detached', hasParentSessionCustody: false, agentExposesSessionRuntime: true,
           executionRunCapabilities: null, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
-          workspaceWrites: disabled?.workspaceWrites })).toMatchObject({ status: 'enforceable' });
+          workspaceWrites: disabled?.workspaceWrites as 'allow' | 'deny' | undefined })).toMatchObject({ status: 'enforceable' });
         const savedInput = ExecutionRunScmDiffSummaryInputV1Schema.parse(prepared!.intentInput);
         const savedScope = { cwd, resultId: savedInput.resultId! };
         expect(await scmDiffSummaryResultStore.prepareInvestigation(savedScope)).toEqual({
