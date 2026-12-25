@@ -47,9 +47,11 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     return [sessionId, manager] as const;
   }));
   let activityRequests = 0;
+  let runnersUnavailable = false;
   network.server.on('connection', socket => {
     socket.on(SOCKET_RPC_EVENTS.CALL, async (request: SocketRpcRequestPayload, ack: (reply: unknown) => void) => {
       activityRequests += 1;
+      if (runnersUnavailable) { ack({ ok: false, error: 'RPC method not available' }); return; }
       const manager = runners.get(request.method.split(':')[0]);
       if (!manager) throw new Error('Unexpected Session RPC target');
       ack({ ok: true, result: await manager.handleRequest(request) });
@@ -58,7 +60,6 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
   const homeRequests: string[] = [];
   const claimRequests: string[] = [];
   let assignmentRequests = 0;
-  let homeUnavailable = false;
   // Only Home HTTP and its network socket endpoint are substituted. Startup,
   // control IPC, inventory, Session transport, RPC codec and host input stay real.
   vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -71,7 +72,6 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     }
     if (path === '/v3/automations/worker/run-lifecycle') return { status: 200, data: { sources: [] } };
     homeRequests.push(path);
-    if (homeUnavailable) throw new Error('Fixture Home unavailable');
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
@@ -122,8 +122,7 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(startedAt);
-    worker.resume();
-    await worker.refreshAssignments();
+    await worker.resume();
     unsubscribeDecisions = inventory.subscribe(decision => { decisions.push(decision); });
     const waitFor = async (check: () => boolean) => {
       const deadline = performance.now() + 2_000;
@@ -139,19 +138,21 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     homeRequests.length = 0;
     activityRequests = 0;
     claimRequests.length = 0;
-    // Each step crosses the real worker's 45–60s reconciliation (including jitter). The
-    // publication is the passive completion boundary, not a fresh inventory read.
+    // A worker with nothing scheduled holds no timer; each step wakes it as a new connection to Home does.
+    // The passive read joins the refresh that the claim started; it is not a fresh all-owner confirmation.
     for (let elapsed = 60_000; elapsed <= 300_000; elapsed += 60_000) {
       const beforeClaims = claimRequests.length;
-      const beforePublications = decisions.length;
       await vi.advanceTimersByTimeAsync(60_000);
       for (const tracked of sessions.values()) await fixture.runtime.onTrackedSessionHealthy(tracked);
-      await waitFor(() => claimRequests.length > beforeClaims);
+      await worker.catchUp();
+      expect(claimRequests.length).toBe(beforeClaims + 1);
       // Assert the cost before joining publication: the broken owner starts
       // unnecessary Session transports that need not have settled to violate it.
       expect(homeRequests.filter(path => ids.some(id => path === `/v2/sessions/${id}`))).toEqual([]);
-      await waitFor(() => decisions.length > beforePublications);
+      // An empty claim is not work: the computer stays unused since the same moment, and nobody is told again.
+      expect(await inventory.read('changed')).toMatchObject({ coverage: 'complete', idleSince: initial.idleSince });
     }
+    expect(decisions).toEqual([]);
     expect(claimRequests).toHaveLength(5);
     expect(homeRequests.filter(path => ids.some(id => path === `/v2/sessions/${id}`))).toEqual([]);
     expect(homeRequests).toEqual([]);
@@ -166,7 +167,6 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     const explicit = await inventory.read();
     expect(explicit).toMatchObject({ coverage: 'complete', idleSince: initial.idleSince });
     expect(activityRequests - beforeExplicit).toBe(2);
-    for (const id of ids) expect(homeRequests).toContain(`/v2/sessions/${id}`);
     homeRequests.length = 0;
     activityRequests = 0;
 
@@ -182,13 +182,13 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     queues[0].pushImmediate('fixture input', 'mode');
     const busy = await hint();
     expect(busy).toMatchObject({ kind: 'busy', reasons: expect.arrayContaining(['input']) });
-    expect(activityRequests).toBe(2);
-    expect(homeRequests.length).toBeGreaterThan(0);
+    // Only the Session that reported a change is asked again.
+    expect(activityRequests).toBe(1);
 
     queues[0].discardMatching(() => true);
-    homeUnavailable = true;
+    runnersUnavailable = true;
     expect(await hint()).toMatchObject({ kind: 'unknown' });
-    homeUnavailable = false;
+    runnersUnavailable = false;
     const beforeRecovery = activityRequests;
     const recovered = await inventory.read();
     expect(recovered).toMatchObject({ coverage: 'complete', idleSince: expect.any(Number) });

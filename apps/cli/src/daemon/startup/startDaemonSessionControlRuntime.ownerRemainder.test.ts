@@ -5,7 +5,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import type { StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { logger } from '@/ui/logger';
 import type { TrackedSession } from '../types';
@@ -61,7 +61,12 @@ it('settles a physically exited Stop without recovering unrelated requesters or 
             // The HTTP boundary fails before a runtime can be constructed.
             const bootstrap = await resolveRequesterSessionBootstrapFromCustody({
                 happyHomeDir: home, sessionId, serverId: configuration.activeServerId,
-                serverHttpBaseUrl: configuration.apiServerUrl, legacyOwnerCredentials: credentials,
+                serverHttpBaseUrl: configuration.apiServerUrl,
+                // Only a sign-in that names this very Session is asked for at Home.
+                legacyOwnerCredentials: bindRequesterSessionCredentialScope({ ...credentials }, {
+                    serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
+                    requesterSession: { sessionId, homeServerIdentityId: 'home', attribution: { serverId: configuration.activeServerId,
+                        accountId: 'owner', machineId: 'machine', installationId: 'installation' } } }),
                 machineAdmissionBoundary: { machineId: 'machine', daemonToken: credentials.token,
                     isHomeCurrent: () => true,
                     readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }) },
@@ -101,7 +106,9 @@ it('settles a physically exited Stop without recovering unrelated requesters or 
         areTrackedRunnersExited: physicallyExited, waitForTrackedRunnersExit: physicallyExited });
     let stopping: ReturnType<typeof stop> | undefined;
     try {
-        await vi.waitFor(() => expect(requests).toHaveLength(expectedRequesterRecoveries), { timeout: 10000 });
+        await vi.waitFor(() => expect(requesterSessionIds).toHaveLength(expectedRequesterRecoveries), { timeout: 10000 });
+        // Recoveries with the same sign-in wait for one read at Home.
+        await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 10000 });
         let receipt: Awaited<ReturnType<typeof stop>> | undefined;
         // Observe the file-log boundary without replacing its implementation.
         const phases = vi.spyOn(logger, 'debug');
@@ -111,10 +118,11 @@ it('settles a physically exited Stop without recovering unrelated requesters or 
         await vi.waitFor(() => expect(receipt).toEqual({ status: 'stopped' }), { timeout: 10000 });
         // Work is bounded by native observation: no requester recovery per owner,
         // even though the independent attribution read remains blocked at Home.
-        expect(requests).toHaveLength(expectedRequesterRecoveries);
+        expect(requesterSessionIds).toHaveLength(expectedRequesterRecoveries);
+        expect(requests).toHaveLength(1);
         expect(requests.every(url => url.endsWith('/v1/account/profile'))).toBe(true);
         console.info('[owner-remainder] Stop while Home is blocked', { elapsedMs: stopElapsedMs,
-            pendingRequesterReads: requests.length,
+            pendingRequesterRecoveries: requesterSessionIds.length,
             phases: phases.mock.calls.flatMap(([message, detail]) =>
                 message === '[process-ownership] Observation phase settled' || message === '[process-ownership] Root source settled'
                     ? [detail] : []),
