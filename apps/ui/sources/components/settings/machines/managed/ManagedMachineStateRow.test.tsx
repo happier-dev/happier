@@ -42,6 +42,22 @@ const renderScreen: typeof renderTestScreen = (element, options = {}) => renderT
     wrapper: ({ children }) => <AccountNoticeInvestigationBoundary>{children}</AccountNoticeInvestigationBoundary> });
 
 describe('managed lifecycle presentation', () => {
+  it('says once when a deleted machine was seen to be gone', async () => {
+    const { ManagedMachineFullV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const { t } = await import('@/text');
+    const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+    const machine = ManagedMachineFullV1Schema.parse({ id: 'deleted-machine', homeId: 'home', custodianAccountId: 'owner',
+      launch: { provider, schemaVersion: 1, name: 'Deleted machine', choices: {} },
+      controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'confirmed-absent', creationState: 'active',
+      resource: { contributionRef: provider, schemaVersion: 1, value: { instance: 'gone' } }, desired: 'delete', desiredWhen: 'now',
+      intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+      observation: { observedAt: 1_700_000_000_000, availability: 'absent' } });
+    const screen = await renderScreen(<ManagedCreationProgress machine={machine} handlers={{ remove: vi.fn() }} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('files.pane.page.deletedAt', { time: '' }).trim());
+    expect(text).not.toContain(t('surfaceState.asOf', { time: '' }).trim());
+  });
+
   it.each(['newer-unknown', 'no-observation', 'older-observation', 'same-time-observation', 'confirmed-absent', 'absent-without-operation', 'newer-clear'] as const)(
     'shows current acquisition Details for %s', async scenario => {
       const { ManagedMachineFullV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');

@@ -159,7 +159,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     // A failure that can't be retried yet carries Check now itself; the freshness row must not offer it twice.
     const failureChecks = Boolean(failure && !stateRowChecks && !(canRetryInstallation && props.handlers?.reinstall) && checkNow);
     const observationChecks = !(stateRowChecks || failureChecks || !checkNow || machine.enrolledMachineId && !failure);
-    const observationRow = machine.observation || staleRead ? <Item testID="managed-machine.observation" mode="info" showChevron={false}
+    // "Deleted at" is that same observation, so its time isn't said twice.
+    const saysWhen = state.kind === 'absent' && state.deletedAt !== undefined && !staleRead;
+    const observationRow = !saysWhen && (machine.observation || staleRead) ? <Item testID="managed-machine.observation" mode="info" showChevron={false}
         title={machine.observation ? t('surfaceState.asOf', { time: formatAsOfTime(machine.observation.observedAt) })
             : t('managedMachines.detail.loadFailed')}
         subtitle={machine.observation && staleRead ? t('managedMachines.detail.loadFailed') : undefined}
@@ -171,7 +173,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             : <RoundButton title={t('managedMachines.inspect.checkNow')} display="inverted" size="small"
                 loading={props.checking === true} testID="managed-machine.observation-check" onPress={checkNow} />} /> : null;
     // With nothing to retry or check on it, the observation's time is the state row's own quiet meta, not a second row.
-    const asOfOnStateRow = machine.observation && !staleRead && !observationChecks
+    const asOfOnStateRow = machine.observation && !saysWhen && !staleRead && !observationChecks
         ? t('surfaceState.asOf', { time: formatAsOfTime(machine.observation.observedAt) }) : undefined;
     // A recovery the owner names (update, restart) is one row: the problem, what the press does and when it was seen,
     // with the button trailing. Its freshness joins that line instead of a second row (TH N6); a failed re-read keeps its own.
