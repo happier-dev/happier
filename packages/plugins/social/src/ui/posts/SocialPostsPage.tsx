@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Collection,
+  ContentInset,
   EmptyState,
   HappierStatusDot,
   LoadingState,
@@ -1164,25 +1165,27 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       {props.feedback}
       {connectionNotice}
       {posted ? (
-        <Row gap="small" align="center" testID="social.posted">
-          <Text
-            variant="body"
-            value={[
-              posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
-              posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
-              posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
-                ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
-            ].filter(Boolean).join(' ')}
-          />
-          {posted.published > 0 ? (
-            <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
-              onPress={() => onTab('published')} testID="social.posted.view" />
-          ) : null}
-          {posted.scheduled > 0 ? (
-            <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
-              onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
-          ) : null}
-        </Row>
+        <ContentInset>
+          <Row gap="small" align="center" testID="social.posted">
+            <Text
+              variant="body"
+              value={[
+                posted.published === 1 ? t('plugins.social.posted.nowOne', 'Posted to 1 account.') : posted.published > 1 ? t('plugins.social.posted.now', 'Posted to {count} accounts.', { count: posted.published }) : '',
+                posted.scheduled === 1 ? t('plugins.social.posted.scheduledOne', 'Scheduled 1 post.') : posted.scheduled > 1 ? t('plugins.social.posted.scheduled', 'Scheduled {count} posts.', { count: posted.scheduled }) : '',
+                posted.approvalRequested === 1 ? t('plugins.social.posted.approvalOne', 'Awaiting approval for 1 account.') : posted.approvalRequested > 1
+                  ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
+              ].filter(Boolean).join(' ')}
+            />
+            {posted.published > 0 ? (
+              <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
+                onPress={() => onTab('published')} testID="social.posted.view" />
+            ) : null}
+            {posted.scheduled > 0 ? (
+              <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
+                onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
+            ) : null}
+          </Row>
+        </ContentInset>
       ) : null}
       <Tabs
         value={tab}

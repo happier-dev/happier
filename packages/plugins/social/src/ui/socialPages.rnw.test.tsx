@@ -1831,7 +1831,6 @@ describe('Growth → Social → New post', () => {
     const pending: Promise<unknown>[] = [];
     return {
       fromFile,
-      putArtifact: (artifactId: string, bytes: Uint8Array) => artifacts.set(artifactId, bytes),
       prepare: (input: unknown) => {
         const result = host.invokeAction('media/prepare', input as JsonValue, { surface: 'ui' });
         pending.push(result);
@@ -1932,14 +1931,18 @@ describe('Growth → Social → New post', () => {
     }] }] }]);
   });
 
-  it('opens the Artifact source and undoes one removal without changing the other attachment', async () => {
-    const media = await realMediaPrepare();
-    media.putArtifact('artifact-card', PNG);
+  it('focuses the project file field and undoes one removal without changing the other attachment', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'social-attach-'));
+    tempDirs.push(directory);
     const photo = Uint8Array.of(255, 216, 255, 217);
-    media.putArtifact('artifact-photo', photo);
+    await writeFile(join(directory, 'card.png'), PNG);
+    await writeFile(join(directory, 'photo.jpg'), photo);
+    const project = { machineId: 'machine-1', directory };
+    const media = await realMediaPrepare();
     const prepared: unknown[] = [];
     const sent: unknown[] = [];
     const page = await liveComposer(['x'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'scheduled-list': queuedFrom(project),
       'media/prepare': (input) => { prepared.push(input); return media.prepare(input); },
     }, {
       physicalFocus(target) {
@@ -1950,44 +1953,48 @@ describe('Growth → Social → New post', () => {
     const addAttachment = await page.queryByRole('button', { name: 'Add attachment' });
     expect(addAttachment).toBeDefined();
     await page.press(addAttachment!);
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Artifact ID');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('File path in the project');
     expect(prepared).toEqual([]);
     expect(byTestId('social.compose.attach')).not.toBeNull();
-    expect(byTestId('social.compose.attach.source')).toBeNull();
-    expect([...document.querySelectorAll('input')].some(field => field.getAttribute('aria-label') === 'File path in the project')).toBe(false);
-    expect(byTestId('social.compose.attach.noProject')?.textContent).toContain('scheduled from a project');
-    await enterText('Artifact ID', 'artifact-card');
+    expect(byTestId('social.compose.attach.noProject')).toBeNull();
+    await enterText('File path in the project', 'card.png');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     await media.settled();
-    expect(prepared).toEqual([{ artifactId: 'artifact-card' }]);
-    expect(media.fromFile).toEqual([]);
-    await enterText('Artifact ID', 'artifact-photo');
+    expect(prepared).toEqual([{ path: 'card.png', project }]);
+    await enterText('File path in the project', 'photo.jpg');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     await media.settled();
-    await enterText('Alt text for Image 2', 'Release photo');
+    await enterText('Alt text for photo.jpg', 'Release photo');
     expect(byTestId('social.compose.media.0')?.textContent).toContain('PNG');
     expect(byTestId('social.compose.media.1')?.textContent).toContain('JPEG');
-    await page.press(await page.getByRole('button', { name: 'Remove Image 1' }));
+    await page.press(await page.getByRole('button', { name: 'Remove card.png' }));
     expect(byTestId('social.compose.media.0')?.textContent).toContain('JPEG');
     expect(byTestId('social.compose.media.1')).toBeNull();
     await page.press(await page.getByRole('button', { name: 'Add attachment' }));
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Artifact ID');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('File path in the project');
     expect(byTestId('social.compose.media.0')?.textContent).toContain('JPEG');
     expect(byTestId('social.compose.media.1')).toBeNull();
     await page.press(await page.getByRole('button', { name: 'Undo' }));
     expect(byTestId('social.compose.media.0')?.textContent).toContain('PNG');
     expect(byTestId('social.compose.media.1')?.textContent).toContain('JPEG');
-    expect(prepared).toEqual([{ artifactId: 'artifact-card' }, { artifactId: 'artifact-photo' }]);
+    expect(prepared).toEqual([{ path: 'card.png', project }, { path: 'photo.jpg', project }]);
     await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
-      { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
+      { path: 'card.png', artifactId: 'artifact-1', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
         sha256: sha256(PNG), size: PNG.byteLength, mimeType: 'image/png' },
-      { path: 'attachment.jpg', artifactId: 'artifact-photo', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
+      { path: 'photo.jpg', artifactId: 'artifact-2', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
         sha256: sha256(photo), size: photo.byteLength, mimeType: 'image/jpeg', altText: 'Release photo' },
     ] }] }]);
   });
 
-  it('attaches a project file or an Artifact through media/prepare and publishes its verified digest', async () => {
+  it('never asks for an Artifact ID: without a project it says when files can be attached', async () => {
+    await liveComposer(['x'], () => ({ status: 'published' }), {}, { 'media/prepare': () => { throw new Error('unused'); } });
+    expect(byTestId('social.compose.attach.noProject')?.textContent).toBe('Project files can be attached once a post is scheduled from a project.');
+    expect(byTestId('social.compose.attach.value')).toBeNull();
+    expect(byTestId('social.compose.addAttachment')).toBeNull();
+  });
+
+  it('attaches a project file through media/prepare and publishes its verified digest', async () => {
     const prepared: unknown[] = [];
     const sent: unknown[] = [];
     const digest = { sha256: 'b'.repeat(64), size: 2048, mimeType: 'image/png' };
@@ -1995,11 +2002,9 @@ describe('Growth → Social → New post', () => {
       'scheduled-list': queuedFrom(lumenProject),
       'media/prepare': (input) => {
         prepared.push(input);
-        const source = input as { path?: string; artifactId?: string };
+        const source = input as { path: string };
         if (source.path === 'missing.png') throw new PluginError({ code: 'media_invalid' });
-        return source.artifactId
-          ? { path: 'attachment.png', artifactId: source.artifactId, artifactRevision: { bodyVersion: 2 }, ...digest }
-          : { path: source.path!, ...digest };
+        return { path: source.path, ...digest };
       },
     });
     await enterText('File path in the project', 'missing.png');
@@ -2007,27 +2012,24 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.media.0')).toBeNull();
     await enterText('File path in the project', 'assets/launch-card.png');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
-    await page.press(await page.getByRole('radio', { name: 'Artifact' }));
-    await enterText('Artifact ID', 'artifact-card');
-    await page.press(await page.getByRole('button', { name: 'Attach' }));
     expect(prepared).toEqual([
-      { path: 'missing.png', project: lumenProject }, { path: 'assets/launch-card.png', project: lumenProject }, { artifactId: 'artifact-card' },
+      { path: 'missing.png', project: lumenProject }, { path: 'assets/launch-card.png', project: lumenProject },
     ]);
     expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
     await enterText('Alt text for launch-card.png', 'Launch card');
     await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
       { path: 'assets/launch-card.png', altText: 'Launch card', ...digest },
-      { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 2 }, ...digest },
     ] }] }]);
   });
 
   it('lets Instagram publish an attached image once it has a public link', async () => {
     const sent: unknown[] = [];
     const page = await liveComposer(['instagram'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'scheduled-list': queuedFrom(lumenProject),
       'media/prepare': () => ({ path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png' }),
     });
-    await enterText('Artifact ID', 'launch-card');
+    await enterText('File path in the project', 'launch-card.png');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     await enterText('Public link for launch-card.png', 'https://cdn.lumen.dev/launch-card.png');
