@@ -2949,7 +2949,6 @@ export const fr: TranslationStructure = {
       savedSecret: "Secret enregistré",
       commandVariable: "Variable de commande de session",
       commandConsequence: "L’agent peut lire ce secret dans les commandes de la session jusqu’à sa fin.",
-      commandConsent: "Je comprends",
       sendPrivately: "Envoyer en privé",
       requestSent: "Secret envoyé à la session",
       noSavedChoices: "Aucun secret enregistré n’est disponible. Vous pouvez saisir le secret une fois.",

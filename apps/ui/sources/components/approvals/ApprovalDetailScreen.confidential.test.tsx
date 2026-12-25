@@ -1063,7 +1063,7 @@ describe('confidential approval human continuation', () => {
     });
 
     it.each([['composer', 'saved'], ['inbox', 'saved'], ['composer', 'once']] as const)(
-        'answers a Session command secret from %s using %s only after private consent', async (surface, choiceMode) => {
+        'answers a Session command secret from %s using %s, and Send privately is the decision', async (surface, choiceMode) => {
         savedResourceForChoice = true;
         const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
         const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
@@ -1098,8 +1098,9 @@ describe('confidential approval human continuation', () => {
             </SessionTranscriptSourceProvider>);
         await enterOnceValue(screen);
         expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true);
-        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('approvals.secret-command-consent')?.props.accessibilityState.checked).toBe(false);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
+        expect(screen.findByTestId('approvals.secret-command-consent')).toBeFalsy();
+        expect(screen.getTextContent()).toContain('approvals.confidential.commandConsequence');
         expect(screen.getTextContent()).toContain(actionArgs.purpose);
         expect(screen.getTextContent()).toContain(actionArgs.delivery.variable);
         // What it is for is said once: the private section states it, no second list of the request's fields does.
@@ -1111,7 +1112,6 @@ describe('confidential approval human continuation', () => {
             holdPrivateReply = new Promise<void>(resolve => { releaseReply = resolve; });
             try {
                 await act(async () => { screen.findByTestId('approvals.secret-remember')?.props.onValueChange(true); });
-                await screen.pressByTestIdAsync('approvals.secret-command-consent');
                 await act(async () => {
                     screen.findByTestId('approvals.secret-value')?.props.onSubmitEditing();
                     await vi.waitFor(() => expect(deliveries).toHaveLength(1));
@@ -1142,12 +1142,10 @@ describe('confidential approval human continuation', () => {
         await screen.pressByTestIdAsync(`saved-secret:${savedResourceRef}`);
         expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
         expect(screen.findByTestId('approvals.secret-remember')).toBeFalsy();
-        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
         expect(deliveries).toEqual([]);
         expect(writes).toEqual([]);
         expect(materialReads).toBe(priorMaterialReads);
         expect(destinations).toEqual([]);
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('approvals.secret-continue');
         await vi.waitFor(() => expect(deliveries).toEqual([expect.objectContaining({ actionId,
@@ -1280,24 +1278,24 @@ describe('confidential approval human continuation', () => {
         } finally { releaseReply?.(); }
     });
 
-    it('keeps the consequence attached to the required consent beside the private-entry decisions', async () => {
+    it('says what sending allows beside Send, and asks for nothing more than the entry', async () => {
         const { screen } = await renderSecretTray(applyCommandSecretRequest());
         await settleTray(screen);
+        const send = () => screen.findByTestId('approvals.secret-continue')?.props;
+        expect(send()?.disabled).toBe(true);
         await enterOnceValue(screen);
 
         const foot = screen.findByTestId('approval-prompt-decision');
         expect(foot?.findAllByProps({ testID: 'approvals.secret-continue' }).length).toBeGreaterThan(0);
-        const consentBlock = screen.findByTestId('approvals.secret-command-consent-block');
-        expect(consentBlock?.findAllByProps({ testID: 'approvals.secret-command-consent' }).length).toBeGreaterThan(0);
-        expect(consentBlock?.findAllByProps({ children: 'approvals.confidential.commandConsequence' }).length).toBeGreaterThan(0);
-        expect(foot?.parent?.findAllByProps({ testID: 'approvals.secret-command-consent-block' }).length).toBeGreaterThan(0);
-        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toContain('approvals.confidential.commandConsent');
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
-        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
+        const consequence = foot?.parent?.findAllByProps({ testID: 'approvals.secret-command-consequence' }) ?? [];
+        expect(consequence.length).toBeGreaterThan(0);
+        expect(consequence[0]?.props.children).toBe('approvals.confidential.commandConsequence');
+        expect(send()?.accessibilityHint).toContain('approvals.confidential.commandConsequence');
+        expect(send()?.disabled).toBe(false);
+        expect(deliveries).toEqual([]);
     });
 
-    it('retains explicit consent as its block moves and keeps Send disabled without it in either position', async () => {
+    it('keeps the consequence in the card when a short room moves it into the scrolled facts', async () => {
         // The card compares web targets with this browser class, which the node test environment lacks.
         vi.stubGlobal('HTMLElement', class {});
         onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -1305,40 +1303,28 @@ describe('confidential approval human continuation', () => {
         await settleTray(screen);
         await enterOnceValue(screen);
 
-        const consentId = 'approvals.secret-command-consent';
-        const blockId = 'approvals.secret-command-consent-block';
-        const sendDisabled = () => screen.findByTestId('approvals.secret-continue')?.props.disabled;
-        const blockInFacts = () => (screen.findByTestId('approval-prompt-facts')?.findAllByProps({ testID: blockId }).length ?? 0) > 0;
-        const blockWrapper = screen.findByTestId(blockId)?.parent;
-        // Moving the block changes what the facts scroll, and the browser reports that new height.
+        const lineId = 'approvals.secret-command-consequence';
+        const lineInFacts = () => (screen.findByTestId('approval-prompt-facts')?.findAllByProps({ testID: lineId }).length ?? 0) > 0;
+        // Moving the line changes what the facts scroll, and the browser reports that new height.
         const reportFactsHeight = (height: number) => act(async () => {
             screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, height);
         });
+        let wrapper = screen.findByTestId(lineId)?.parent;
+        while (wrapper && !wrapper.props.onLayout) wrapper = wrapper.parent;
         await act(async () => {
             screen.findByTestId('approval-prompt-head')!.props.onLayout({ nativeEvent: { layout: { height: 75 } } });
             screen.findByTestId('approval-prompt-decision')!.props.onLayout({ nativeEvent: { layout: { height: 42 } } });
-            blockWrapper!.props.onLayout({ nativeEvent: { layout: { height: 108 } } });
+            wrapper!.props.onLayout({ nativeEvent: { layout: { height: 108 } } });
             screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, 130);
         });
-        expect(blockInFacts()).toBe(false);
-        expect(sendDisabled()).toBe(true);
-        await screen.pressByTestIdAsync(consentId);
-        expect(sendDisabled()).toBe(false);
-
+        expect(lineInFacts()).toBe(false);
         await resize(208);
-        expect(blockInFacts()).toBe(true);
         await reportFactsHeight(130 + 108);
-        expect(blockInFacts()).toBe(true);
-        expect(screen.findByTestId(consentId)?.props.accessibilityState.checked).toBe(true);
-        expect(sendDisabled()).toBe(false);
-        await screen.pressByTestIdAsync(consentId);
-        expect(sendDisabled()).toBe(true);
-
+        expect(lineInFacts()).toBe(true);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
         await resize(480);
-        expect(blockInFacts()).toBe(false);
         await reportFactsHeight(130);
-        expect(blockInFacts()).toBe(false);
-        expect(sendDisabled()).toBe(true);
+        expect(lineInFacts()).toBe(false);
         expect(deliveries).toEqual([]);
     });
 
@@ -1412,7 +1398,6 @@ describe('confidential approval human continuation', () => {
         storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
         const { screen, phases } = await renderSecretTray(request);
         await enterOnceValue(screen);
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
         // Sync refuses this Machine's content after the entry was prepared, so the transport stops before it sends anything.
         await act(async () => { storage.getState().applyMachines([{ ...presentMachine(true),
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true, { sourceServerId: request.serverId }); });
@@ -1434,7 +1419,6 @@ describe('confidential approval human continuation', () => {
         storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
         const { screen, phases } = await renderSecretTray(request);
         await enterOnceValue(screen);
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
         await act(async () => { storage.getState().applyMachines([{ ...presentMachine(true),
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true, { sourceServerId: request.serverId }); });
         await screen.pressByTestIdAsync('approvals.secret-continue');
@@ -1449,7 +1433,6 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
         expect(phases).not.toContain('dismissed');
         await act(async () => { screen.changeTextByTestId('approvals.secret-value', 'second-made-up-value'); });
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
         await screen.pressByTestIdAsync('approvals.secret-continue');
         await flushHookEffects();
         expect(deliveries).toHaveLength(1);
@@ -1461,7 +1444,6 @@ describe('confidential approval human continuation', () => {
         commandRefusal = 'target_unavailable';
         const { screen } = await renderSecretTray(request);
         await enterOnceValue(screen);
-        await screen.pressByTestIdAsync('approvals.secret-command-consent');
         await screen.pressByTestIdAsync('approvals.secret-continue');
         const expectOutcome = () => {
             expect(screen.getTextContent()).toContain('approvals.confidential.inputsFailed');

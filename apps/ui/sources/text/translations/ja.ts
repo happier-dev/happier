@@ -3101,7 +3101,6 @@ export const ja: TranslationStructure = {
       savedSecret: "保存済みシークレット",
       commandVariable: "セッションコマンドの変数",
       commandConsequence: "エージェントはセッションが終了するまで、セッションコマンドでこのシークレットを読み取れます。",
-      commandConsent: "理解しました",
       sendPrivately: "非公開で送信",
       requestSent: "セッションにシークレットを送信しました",
       noSavedChoices: "利用できる保存済みシークレットはありません。一度だけ入力できます。",

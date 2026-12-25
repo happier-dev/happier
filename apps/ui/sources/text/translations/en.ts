@@ -1811,7 +1811,6 @@ const enApprovals = {
       savedSecret: "Saved secret",
       commandVariable: "Session command variable",
       commandConsequence: "The agent can read this secret in Session commands until the Session ends.",
-      commandConsent: "I understand",
       sendPrivately: "Send privately",
       requestSent: "Secret sent to the Session",
       noSavedChoices: "No saved secrets are available. You can type the secret once.",

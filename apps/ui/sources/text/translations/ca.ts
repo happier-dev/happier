@@ -2958,7 +2958,6 @@ export const ca: TranslationStructure = {
       savedSecret: "Secret desat",
       commandVariable: "Variable d’ordres de sessió",
       commandConsequence: "L’agent pot llegir aquest secret a les ordres de la sessió fins que acabi.",
-      commandConsent: "Ho entenc",
       sendPrivately: "Envia en privat",
       requestSent: "Secret enviat a la sessió",
       noSavedChoices: "No hi ha secrets desats disponibles. Pots escriure el secret un cop.",

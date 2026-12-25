@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierApprovalFirstFactContext, HappierPressable, joinHappierFacts, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
+import { HappierApprovalFirstFactContext, joinHappierFacts, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
 import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -13,7 +13,6 @@ import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
 import { ITEM_ROW_PADDING_HORIZONTAL } from '@/components/ui/lists/itemDensityMetrics';
 import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { Text } from '@/components/ui/text/Text';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
@@ -194,7 +193,6 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const [retrying, setRetrying] = React.useState(false);
     const [drafts, setDrafts] = React.useState<Readonly<Record<string, Draft>>>({});
     const [submit, setSubmit] = React.useState(false);
-    const [consent, setConsent] = React.useState(false);
     const [editing, setEditing] = React.useState(false);
     const [dismissedCause, setDismissedCause] = React.useState<ConfidentialEntryBlock['cause'] | null>(null);
     const { theme } = useUnistyles();
@@ -211,7 +209,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const mounted = React.useRef(false);
     const started = React.useRef(false);
     const controller = React.useRef<AbortController | null>(null);
-    const clearDraft = React.useCallback(() => { setDrafts({}); setSubmit(false); setConsent(false); setEditing(false); }, []);
+    const clearDraft = React.useCallback(() => { setDrafts({}); setSubmit(false); setEditing(false); }, []);
     const draftFor = (path: string) => drafts[path] ?? EMPTY_DRAFT;
 
     React.useEffect(() => {
@@ -281,12 +279,10 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     };
     const disabled = busy || settlement !== null || props.isDeciding || !props.isOpen || blocked;
     // Every requested input has a choice, and every value to remember has a name.
-    const choicesReady = inputs.every(input => {
+    const ready = inputs.every(input => {
         const draft = draftFor(input.path);
         return readChoice(draft) !== null && (draft.saved !== null || !draft.remember || draft.name.trim().length > 0);
     });
-    const ready = choicesReady && (!command || consent);
-    const consentMissing = Boolean(command) && choicesReady && !consent && !disabled && prepared !== null;
     const continueFill = async () => {
         if (disabled || started.current || !prepared || !prepared.account.accountLifetime.isCurrent() || !ready) return;
         const choices = inputs.map(input => ({ path: input.path, choice: readChoice(draftFor(input.path))! }));
@@ -368,8 +364,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         mode="info" showChevron={false} testID="approvals.secret-outcome" /> : null;
     const suffix = (index: number) => index === 0 ? '' : `.${index}`;
     const updateDraft = (input: ConfidentialActionInput, next: Draft) => {
-        // A command secret's consent covers the choice it was given beside; changing the kind asks again.
-        if (command && next.mode !== draftFor(input.path).mode) { setConsent(false); setEditing(false); }
+        if (command && next.mode !== draftFor(input.path).mode) setEditing(false);
         setDrafts(current => ({ ...current, [input.path]: next }));
     };
     const entry = (input: ConfidentialActionInput, index: number) => <CredentialEntry input={input} draft={draftFor(input.path)}
@@ -384,7 +379,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         return message ? <Item title={message} mode="info" showChevron={false} testID={`approvals.secret-remembered${suffix(index)}`} /> : null;
     };
     const entryAction = { testID: 'approvals.secret-continue', label: approveTitle, busy,
-        accessibilityHint: consentMissing ? joinHappierFacts(t('approvals.confidential.commandConsequence'), t('approvals.confidential.commandConsent')) : undefined,
+        accessibilityHint: command ? t('approvals.confidential.commandConsequence') : undefined,
         disabled: disabled || !prepared || !ready, onPress: continueFill };
     const decisions = <ApprovalDecisionBar layout={props.tray ? 'inline' : 'stacked'} size={props.tray ? 'small' : undefined}
             busy={busy || props.isDeciding || retrying} quiet={blocked}
@@ -404,18 +399,10 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         if (block && block.cause === dismissedCause) return null;
         const input = inputs[0]!;
         const showEntry = busy || (props.isOpen && !started.current && !blocked);
-        const consequence = <Text variant="meta" style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text>;
-        const consentControl = <HappierPressable accessibilityRole="checkbox" checked={consent}
-            onPress={() => setConsent(previous => !previous)} disabled={disabled}
-            testID="approvals.secret-command-consent" style={styles.commandCheckbox}
-            accessibilityLabel={joinHappierFacts(t('approvals.confidential.commandConsent'), t('approvals.confidential.commandConsequence'))}>
-            <SelectionCheckGlyph state={consent ? 'checked' : 'unchecked'} />
-            <Text variant="meta" emphasis="medium" style={styles.commandConsentLabel}>{t('approvals.confidential.commandConsent')}</Text>
-        </HappierPressable>;
-        const consentBlock = showEntry ? <View testID="approvals.secret-command-consent-block" style={styles.commandConsent}>
-            {consequence}{consentControl}
-        </View> : null;
-        // One left edge: the page's rows hold the choice and the consent, the tray's body holds the rows.
+        // What sending allows stands beside Send: typing and Send privately are the decision.
+        const consequence = showEntry ? <Text variant="meta" testID="approvals.secret-command-consequence"
+            style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text> : null;
+        // One left edge: the page's rows hold the choice and the consequence, the tray's body holds the rows.
         const onRowEdge = (content: React.ReactNode) => props.tray || !content ? content
             : <SectionContentRow showDivider={false} continuesRow>{content}</SectionContentRow>;
         const body = <View style={styles.commandBody}>
@@ -425,14 +412,14 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
                 : <Item title={command.purpose} subtitle={t('approvals.confidential.commandVariable')} detail={command.variable}
                     titleLines={0} mode="info" showChevron={false} />}
             {showEntry ? <>{onRowEdge(modeChoice(input, 0))}{entry(input, 0)}</> : null}
-            {props.tray ? null : onRowEdge(consentBlock)}
+            {props.tray ? null : onRowEdge(consequence)}
             {unavailableRow}
             {outcomeRow}
             {rememberedRow(input, 0)}
         </View>;
         if (!props.tray) return <><ItemGroup>{body}</ItemGroup>{decisionBar}</>;
-        return props.tray.render(<SectionRowBleedContext.Provider value={trayRowPaddingPx}>{body}</SectionRowBleedContext.Provider>, decisions, command.purpose, consentBlock ? {
-            content: consentBlock, reveal: consentMissing && !editing,
+        return props.tray.render(<SectionRowBleedContext.Provider value={trayRowPaddingPx}>{body}</SectionRowBleedContext.Provider>, decisions, command.purpose, consequence ? {
+            content: consequence, reveal: ready && !editing && !disabled && prepared !== null,
         } : undefined);
     }
     if (!fill) {
@@ -479,12 +466,6 @@ export type ConfidentialSecretTrayPresentation = Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     commandBody: { gap: theme.space.s8 },
-    commandConsent: {
-        alignItems: 'flex-start',
-        gap: theme.space.s6,
-    },
     commandConsequence: { color: theme.colors.text.secondary },
     commandVariable: { color: theme.colors.text.secondary },
-    commandConsentLabel: { color: theme.colors.state.warning.foreground, flexShrink: 1 },
-    commandCheckbox: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));

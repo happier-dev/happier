@@ -2956,7 +2956,6 @@ export const ru: TranslationStructure = {
       savedSecret: "Сохранённый секрет",
       commandVariable: "Переменная для команд сеанса",
       commandConsequence: "Агент сможет читать этот секрет в командах сеанса до его завершения.",
-      commandConsent: "Понятно",
       sendPrivately: "Отправить приватно",
       requestSent: "Секрет отправлен в сеанс",
       noSavedChoices: "Нет доступных сохранённых секретов. Секрет можно ввести один раз.",

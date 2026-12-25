@@ -2935,7 +2935,6 @@ export const zhHans: TranslationStructure = {
       savedSecret: "已保存的密钥",
       commandVariable: "会话命令变量",
       commandConsequence: "在会话结束前，智能体可以在会话命令中读取此密钥。",
-      commandConsent: "我已了解",
       sendPrivately: "私密发送",
       requestSent: "密钥已发送到会话",
       noSavedChoices: "没有可用的已保存密钥。你可以输入一次密钥。",

@@ -2955,7 +2955,6 @@ export const pl: TranslationStructure = {
       savedSecret: "Zapisany sekret",
       commandVariable: "Zmienna poleceń sesji",
       commandConsequence: "Agent może odczytywać ten sekret w poleceniach sesji aż do jej zakończenia.",
-      commandConsent: "Rozumiem",
       sendPrivately: "Wyślij prywatnie",
       requestSent: "Sekret wysłany do sesji",
       noSavedChoices: "Brak dostępnych zapisanych sekretów. Możesz wpisać sekret jednorazowo.",
