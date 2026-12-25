@@ -55,7 +55,7 @@ describe('bundled plugin publication record scope', () => {
         const publication = await loadPublicationWithRecord([
             uiRecord('inspector', 'happier.inspector', currentDigest('@happier-dev/plugins-inspector')),
             uiRecord('triage', 'happier.triage', olderGraph),
-            uiRecord('xai', 'happier.voice.xai', currentDigest('@happier-dev/plugins-xai')),
+            { ...uiRecord('xai', 'happier.voice.xai', currentDigest('@happier-dev/plugins-xai')), requiredByHost: true },
         ]);
         expect(publication.readCurrentBundledPluginPublicationFailures()).toEqual([
             expect.objectContaining({ pluginId: 'happier.inspector' }),

@@ -364,7 +364,7 @@ describe('bundled plugin locators', () => {
             }),
         ]));
     });
-    it('reads ignored publication failures and keeps required host imports fatal during ingest', () => {
+    it('reads ignored publication failures and leaves out any plugin with an unreadable manifest', () => {
         const root = mkdtempSync(join(tmpdir(), 'happier-bundled-failures-'));
         const execPathDescriptor = Object.getOwnPropertyDescriptor(process, 'execPath')!;
         try {
@@ -386,11 +386,14 @@ describe('bundled plugin locators', () => {
             ]);
             const badManifest = { ...locator(), manifest: { id: 'invalid' } };
             expect(loadBundledPluginLocatorResult([badManifest]).pluginFailures).toHaveLength(1);
-            expect(() => loadBundledPluginLocatorResult([{
+            expect(loadBundledPluginLocatorResult([{
                 ...badManifest,
                 pluginId: 'happier.agent.codex',
                 sourceSpec: { ...badManifest.sourceSpec, locator: '@happier-dev/plugins-codex' },
-            }])).toThrow(/required by host code/);
+            }, locator()])).toMatchObject({
+                pluginFailures: [{ pluginId: 'happier.agent.codex', diagnostic: { code: 'plugin_manifest_invalid' } }],
+                loadedPlugins: [{ pluginId: 'happier.provider.fixture' }],
+            });
         } finally {
             Object.defineProperty(process, 'execPath', execPathDescriptor);
             rmSync(root, { recursive: true, force: true });

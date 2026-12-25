@@ -289,6 +289,7 @@ it('derives isolated source daemon projections while keeping committed-output ch
       .rejects.toThrow(/separate from its source checkout/u);
     const requiredRoot = writeBundledPluginSourceInputs({ repoRoot, pluginId: 'codex' });
     writeFileSync(join(requiredRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-codex', version: '0.0.0' }));
+    writeFileSync(join(happyCliDir, 'src/required.ts'), "import '@happier-dev/plugins-codex';\n");
     await expect(main(['--root', repoRoot, '--daemon-projections', '--daemon-output-root', join(repoRoot, 'required-output')]))
       .rejects.toThrow(/required by host code/u);
   } finally { cleanup(); }

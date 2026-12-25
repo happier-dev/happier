@@ -51,6 +51,9 @@ test('default CLI preparation reports required compiler failures and isolates op
           ...(app === 'cli' ? { bundledDependencies: [packageName] } : {}),
         }));
       }
+      await mkdir(join(repoRoot, 'apps', 'cli', 'src'), { recursive: true });
+      await writeFile(join(repoRoot, 'apps', 'cli', 'src', 'start.ts'),
+        required ? `import '${packageName}/${exportName}';\n` : `export const later = () => import('${packageName}/${exportName}');\n`);
       const protocolDist = join(repoRoot, 'packages', 'protocol', 'dist');
       await mkdir(protocolDist, { recursive: true });
       await writeFile(join(protocolDist, 'index.js'), 'export {};\n');

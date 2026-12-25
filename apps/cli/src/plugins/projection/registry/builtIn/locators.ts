@@ -4,7 +4,6 @@ import { formatPluginManifestIngestionDiagnostics, readPluginManifestReferencedP
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { assertHostCanExcludeBundledPlugin } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
 import { readCurrentBundledPluginPublicationFailures, resolveInstalledBundledPluginRootPath } from './publication';
 export { readCurrentBundledPluginPublicationFailures, readAdmittedBundledPluginPublicationFailures } from './publication';
 
@@ -190,9 +189,6 @@ export function loadBundledPluginLocatorResult(
     const loadedPlugins: LoadedPlugin[] = [];
     const pluginFailures: BundledPluginAdmissionFailure[] = [...publicationFailures];
     const failedPluginIds = new Set(publicationFailures.map((failure) => failure.pluginId));
-    const agentPluginIds = new Set(registrationBindings
-        .filter(binding => binding.registrationFamily === 'agents')
-        .map(binding => binding.identity.pluginId));
     for (let index = 0; index < queue.length; index += 1) {
         const locator = queue[index]!;
         if (seenPluginIds.has(locator.pluginId)) {
@@ -248,12 +244,7 @@ export function loadBundledPluginLocatorResult(
             ...(compiledAccountResourceIds ? { compiledAccountResourceIds } : {}),
         }));
         } catch (error) {
-            // Required package imports/builds remain host obligations. An
-            // unavailable Agent declaration cannot authorize that Agent, but
-            // does not remove its package's independent host-imported code.
-            if (!agentPluginIds.has(locator.pluginId)) {
-                assertHostCanExcludeBundledPlugin('', locator.sourceSpec.locator, error);
-            }
+            // Leaves out what this plugin declares. Code the CLI imports from its package was loaded before this.
             failedPluginIds.add(locator.pluginId);
             pluginFailures.push(Object.freeze({
                 packageName: locator.sourceSpec.locator,
@@ -304,9 +295,6 @@ export function loadBundledPluginLocatorResult(
         const fatal = diagnostics.find(isPluginAdmissionExclusion);
         if (!fatal) continue;
         const plugin = loadedPlugins.find(candidate => candidate.pluginId === pluginId)!;
-        if (!agentPluginIds.has(pluginId)) {
-            assertHostCanExcludeBundledPlugin('', plugin.sourceSpec.locator, new Error(fatal.message));
-        }
         pluginFailures.push({ packageName: plugin.sourceSpec.locator, pluginId, diagnostic: fatal });
     }
     return Object.freeze({

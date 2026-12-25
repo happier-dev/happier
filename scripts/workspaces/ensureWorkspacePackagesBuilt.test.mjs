@@ -2014,7 +2014,8 @@ test('component publication retains a valid plugin when another plugin has a mis
   for (const name of ['broken', 'healthy', 'codex']) {
     const dir = join(repoRoot, 'packages', 'plugins', name);
     mkdirSync(join(dir, 'src'), { recursive: true });
-    writeFileSync(join(dir, 'src', 'index.ts'), 'export const ready = true;\n');
+    // Source of its own: this computer's output store must not answer for an earlier run.
+    writeFileSync(join(dir, 'src', 'index.ts'), `export const ready = ${JSON.stringify(repoRoot)};\n`);
     writeFileSync(join(dir, 'package.json'), JSON.stringify({
       name: `@happier-dev/plugins-${name}`,
       version: '0.0.0',
@@ -2040,8 +2041,7 @@ test('component publication retains a valid plugin when another plugin has a mis
   assert.equal(result.pluginFailures[0].diagnostic.code, 'plugin_package_build_failed');
   assert.match(result.pluginFailures[0].diagnostic.message, /index\.js/);
   assert.equal(existsSync(join(repoRoot, 'packages', 'plugins', 'healthy', 'dist', 'index.js')), true);
-  // Requiredness comes from the shared reviewed host policy, not an ad hoc
-  // source scan. Codex has a real executable host edge and must remain fatal.
+  // The CLI imports Codex while it loads here, so its failure must stop the build.
   writeFileSync(join(uiDir, 'package.json'), JSON.stringify({
     name: '@happier-dev/ui',
     dependencies: {
@@ -2049,8 +2049,8 @@ test('component publication retains a valid plugin when another plugin has a mis
       '@happier-dev/plugins-healthy': '0.0.0',
     },
   }));
-  mkdirSync(join(uiDir, 'sources'), { recursive: true });
-  writeFileSync(join(uiDir, 'sources', 'required.ts'), "import '@happier-dev/plugins-codex';\n");
+  mkdirSync(join(repoRoot, 'apps', 'cli', 'src'), { recursive: true });
+  writeFileSync(join(repoRoot, 'apps', 'cli', 'src', 'required.ts'), "import '@happier-dev/plugins-codex';\n");
   await assert.rejects(
     () => ensureWorkspacePackagesBuiltForComponent(uiDir, { workspaceBuildBoundary, isolatePluginFailures: true }),
     (error) => {

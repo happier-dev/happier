@@ -7,6 +7,7 @@ export type BundledPluginPublicationFailure = Readonly<{
     code: BundledPluginPublicationDiagnosticCode;
     message: string;
   }>;
+  requiredByHost?: true;
 }>;
 
 
@@ -19,6 +20,7 @@ export declare function createBundledPluginPublicationFailure(input: Readonly<{
   error: unknown;
 }>): BundledPluginPublicationFailure;
 
+export declare function readHostRequiredBundledPlugins(repoRoot: string): ReadonlySet<string>;
 export declare function assertHostCanExcludeBundledPlugin(repoRoot: string, packageName: string, originalError?: unknown): void;
 export declare function resolveBundledPluginPublicationFailuresPath(repoRoot: string): string;
 export declare function readBundledPluginPublicationFailures(repoRoot: string): BundledPluginPublicationFailure[];

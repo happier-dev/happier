@@ -1,12 +1,72 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { assertHostCanExcludeBundledPlugin, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures, readBundledPluginUiArtifactsDigest } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, isPluginTestSupportPath, parseBundledPluginPublicationFailures, readBundledPluginUiArtifactsDigest } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { BuildInputDriftError, WorkspacePackageBuildError } from './buildInputConvergence.mjs';
 
-export { assertHostCanExcludeBundledPlugin } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-
 const MAX_DIAGNOSTIC_BYTES = 2_048;
+const HOST_SOURCE_ROOTS = ['apps/cli/src', 'packages/cli-common/src'];
+const BUNDLED_PLUGIN_SPECIFIER = /^@happier-dev\/plugins-[^/]+/u;
+
+function importsValue(ts, statement) {
+  if (ts.isImportDeclaration(statement)) {
+    const clause = statement.importClause;
+    if (!clause) return true;
+    if (clause.isTypeOnly) return false;
+    return Boolean(clause.name) || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)
+      || clause.namedBindings.elements.some((element) => !element.isTypeOnly);
+  }
+  return ts.isExportDeclaration(statement) && !statement.isTypeOnly
+    && (!statement.exportClause || !ts.isNamedExports(statement.exportClause)
+      || statement.exportClause.elements.some((element) => !element.isTypeOnly));
+}
+
+/**
+ * Bundled plugins the CLI imports while it loads: without one of them it doesn't start. A type
+ * import and an `import()` inside a function don't count. Read from the source each time.
+ */
+export function readHostRequiredBundledPlugins(repoRoot) {
+  const ts = createRequire(import.meta.url)('typescript');
+  const required = new Set();
+  const visit = (directory) => {
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (!['__tests__', '__mocks__', 'node_modules'].includes(entry.name) && !isPluginTestSupportPath(entry.name)) visit(path);
+        continue;
+      }
+      if (!/\.[cm]?[jt]sx?$/u.test(entry.name) || /\.(?:test|spec|d)\./u.test(entry.name) || isPluginTestSupportPath(entry.name)) continue;
+      const source = readFileSync(path, 'utf8');
+      if (!source.includes('@happier-dev/plugins-')) continue;
+      for (const statement of ts.createSourceFile(path, source, ts.ScriptTarget.Latest).statements) {
+        const specifier = statement.moduleSpecifier;
+        if (!specifier || !ts.isStringLiteral(specifier) || !importsValue(ts, statement)) continue;
+        const packageName = specifier.text.match(BUNDLED_PLUGIN_SPECIFIER)?.[0];
+        if (packageName) required.add(packageName);
+      }
+    }
+  };
+  for (const sourceRoot of HOST_SOURCE_ROOTS) visit(resolve(repoRoot, sourceRoot));
+  return required;
+}
+
+/** A development build leaves out a failed plugin unless the CLI needs it to start. A release refuses every failure. */
+export function assertHostCanExcludeBundledPlugin(repoRoot, packageName, originalError) {
+  if (!readHostRequiredBundledPlugins(repoRoot).has(packageName)) return;
+  const detail = originalError instanceof Error ? originalError.message : String(originalError ?? '').trim();
+  throw new Error(
+    `Bundled plugin '${packageName}' is required by host code${detail ? `: ${detail}` : ''}`,
+    originalError instanceof Error ? { cause: originalError } : undefined,
+  );
+}
 
 export function resolveBundledPluginPublicationFailuresPath(repoRoot) {
   return resolve(repoRoot, 'apps', 'cli', BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH);
@@ -101,6 +161,7 @@ export function createBundledPluginPublicationFailure({
       code,
       message: boundedMessage(error instanceof Error ? error.message : error),
     }),
+    ...(readHostRequiredBundledPlugins(repoRoot).has(packageName) ? { requiredByHost: true } : {}),
     // A UI record is scoped to the graph it evaluated, so readers can tell it from
     // a later publication of that package (a stale per-host record never applies).
     ...(code === 'plugin_ui_artifact_invalid' ? {

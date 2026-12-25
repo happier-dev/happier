@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { it as test } from 'vitest';
 
-import { assertHostCanExcludeBundledPlugin, createBundledPluginPublicationFailure, readBundledPluginPublicationFailures, writeBundledPluginPublicationFailures } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
-import { BUNDLED_PLUGIN_PUBLICATION_DIAGNOSTIC_CODES, REQUIRED_BUNDLED_PLUGIN_PACKAGES, classifyBundledPluginPublicationFailures, parseBundledPluginPublicationFailures, readBundledPluginUiArtifactsDigest } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { assertHostCanExcludeBundledPlugin, createBundledPluginPublicationFailure, readBundledPluginPublicationFailures, readHostRequiredBundledPlugins, writeBundledPluginPublicationFailures } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
+import { BUNDLED_PLUGIN_PUBLICATION_DIAGNOSTIC_CODES, classifyBundledPluginPublicationFailures, parseBundledPluginPublicationFailures, readBundledPluginUiArtifactsDigest } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 
 test.each([
   ['cliproxyapi', 'happier.provider.cliproxyapi'],
@@ -23,19 +23,12 @@ test.each([
   });
 });
 
-test.each(['codex', 'elevenlabs', 'openai', 'xai'])(
-  'keeps %s publication fatal while consumed generated imports remain', (packageId) => {
-    assert.throws(() => createBundledPluginPublicationFailure({
-      repoRoot: '', packageName: `@happier-dev/plugins-${packageId}`, pluginId: `happier.${packageId}`,
-      error: new Error('plugin publication failed'),
-    }), /required by host code/);
-  },
-);
-
 test('a UI record carries the graph it evaluated and a later publication supersedes it', () => {
   const root = mkdtempSync(join(tmpdir(), 'happier-ui-record-scope-'));
   try {
     const pluginRoot = join(root, 'packages', 'plugins', 'codex');
+    mkdirSync(join(root, 'apps', 'cli', 'src'), { recursive: true });
+    writeFileSync(join(root, 'apps', 'cli', 'src', 'start.ts'), "import { start } from '@happier-dev/plugins-codex/start';\n");
     const created = createBundledPluginPublicationFailure({
       repoRoot: root, packageName: '@happier-dev/plugins-codex', pluginId: 'happier.agent.codex',
       code: 'plugin_ui_artifact_invalid', error: new Error('Bundled Plugin UI artifact manifest is missing'),
@@ -66,24 +59,35 @@ test('one publication diagnostic code set validates persisted failures', () => {
   }
 });
 
-test('required plugin admission follows the reviewed host dependency set, not comments or testkits', () => {
+test('a development build stops only for a plugin the CLI imports while it loads', () => {
   const root = mkdtempSync(join(tmpdir(), 'happier-required-plugin-'));
+  const write = (path: string, source: string) => {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), source);
+  };
   try {
-    mkdirSync(join(root, 'apps', 'cli', 'src', 'dev', 'testkit'), { recursive: true });
-    writeFileSync(join(root, 'apps', 'cli', 'src', 'dev', 'testkit', 'fixture.ts'),
-      "import '@happier-dev/plugins-inspector';\n");
-    writeFileSync(join(root, 'apps', 'cli', 'src', 'comment.ts'),
-      "// import '@happier-dev/plugins-inspector';\n");
-    assert.doesNotThrow(() => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-inspector'));
-    assert.doesNotThrow(() => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-channels'));
-    assert.doesNotThrow(() => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-triage'));
-    assert.throws(() => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-openai'), /required by host code/);
-    assert.throws(() => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-xai'), /required by host code/);
+    write('apps/cli/src/start.ts', [
+      "// import '@happier-dev/plugins-comment';",
+      "import type { A } from '@happier-dev/plugins-type';",
+      "import { type B } from '@happier-dev/plugins-inline-type';",
+      "import { value, type C } from '@happier-dev/plugins-value/facts';",
+      "export const later = () => import('@happier-dev/plugins-later');",
+    ].join('\n'));
+    write('packages/cli-common/src/effect.ts', "import '@happier-dev/plugins-effect';\nexport { x } from '@happier-dev/plugins-reexport';\n");
+    write('apps/cli/src/start.test.ts', "import '@happier-dev/plugins-test';\n");
+    write('apps/cli/src/dev/testkit/fixture.ts', "import '@happier-dev/plugins-testkit';\n");
+    write('apps/ui/sources/page.ts', "import '@happier-dev/plugins-app';\n");
+    assert.deepEqual([...readHostRequiredBundledPlugins(root)].sort(), [
+      '@happier-dev/plugins-effect', '@happier-dev/plugins-reexport', '@happier-dev/plugins-value']);
     const original = new Error('the package export is missing');
     assert.throws(
-      () => assertHostCanExcludeBundledPlugin(root, '@happier-dev/plugins-codex', original),
-      (error: unknown) => error instanceof Error && error.cause === original && /the package export is missing/.test(error.message),
+      () => createBundledPluginPublicationFailure({ repoRoot: root, packageName: '@happier-dev/plugins-value', error: original }),
+      (error: unknown) => error instanceof Error && error.cause === original
+        && /plugins-value' is required by host code: the package export is missing/.test(error.message),
     );
+    const left = createBundledPluginPublicationFailure({ repoRoot: root, packageName: '@happier-dev/plugins-later', error: original });
+    assert.equal(left.diagnostic.message, 'the package export is missing');
+    assert.equal(left.requiredByHost, undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -108,45 +112,9 @@ test('scoped publication replaces only evaluated packages and preserves unrelate
   }
 });
 
-test('required-plugin policy equals host value imports including executable Voice projections', () => {
-  // Compiler API parses real imports; comments, type-only imports and test fixtures
-  // cannot turn an optional package into a host runtime requirement.
-  const ts: typeof import('typescript') = createRequire(import.meta.url)('typescript');
-  const repoRoot = new URL('../../../../', import.meta.url);
-  const imports = new Map<string, string>();
-  function visitDirectory(directory: URL): void {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, directory);
-      if (entry.isDirectory()) {
-        if (!['testkit', '__tests__', '__mocks__'].includes(entry.name)) visitDirectory(path);
-        continue;
-      }
-      if (!/\.[cm]?[jt]sx?$/.test(entry.name) || /(?:\.test\.|\.spec\.|\.d\.[cm]?ts$)/.test(entry.name)) continue;
-      const source = readFileSync(path, 'utf8');
-      if (!source.includes('@happier-dev/plugins-')) continue;
-      const ast = ts.createSourceFile(path.pathname, source, ts.ScriptTarget.Latest, true);
-      for (const statement of ast.statements) {
-        if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-        if (ts.isExportDeclaration(statement) && statement.isTypeOnly) continue;
-        if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)
-            && statement.exportClause.elements.every((element) => element.isTypeOnly)) continue;
-        const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
-        if (clause?.isTypeOnly) continue;
-        if (clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings)
-            && clause.namedBindings.elements.every((element) => element.isTypeOnly)) continue;
-        const specifier = statement.moduleSpecifier;
-        if (!specifier || !ts.isStringLiteral(specifier)) continue;
-        const packageName = specifier.text.match(/^@happier-dev\/plugins-[^/]+/)?.[0];
-        if (packageName) imports.set(packageName, path.pathname);
-      }
-    }
-  }
-  for (const root of ['apps/cli/src/', 'apps/ui/sources/', 'packages/cli-common/src/']) {
-    visitDirectory(new URL(root, repoRoot));
-  }
-  assert.ok(imports.size > 0);
-  for (const [packageName, path] of imports) {
-    assert.throws(() => assertHostCanExcludeBundledPlugin('', packageName), /required by host code/, path);
-  }
-  assert.deepEqual([...REQUIRED_BUNDLED_PLUGIN_PACKAGES].sort(), [...imports.keys()].sort());
+test('the required plugins are read from this checkout', () => {
+  const required = readHostRequiredBundledPlugins(fileURLToPath(new URL('../../../../', import.meta.url)));
+  assert.ok(required.has('@happier-dev/plugins-claude'));
+  assert.throws(() => assertHostCanExcludeBundledPlugin(
+    fileURLToPath(new URL('../../../../', import.meta.url)), '@happier-dev/plugins-claude'), /required by host code/);
 });
