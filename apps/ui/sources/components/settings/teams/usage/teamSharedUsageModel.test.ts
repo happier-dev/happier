@@ -67,7 +67,7 @@ describe('what a Team shares, added up', () => {
 
 describe('the names behind what a Team shares', () => {
   const repository = { kind: 'github', deployment: 'https://github.com', repository: 'invented/harbor' } as const;
-  const lines = (rows: ReturnType<typeof teamSharedUsageProjectRows>) => rows.map((row) =>
+  const lines = (rows: ReturnType<typeof teamSharedUsageSessionRows>) => rows.map((row) =>
     [row.kind, row.name, row.accountIds.join('+'), addTeamSharedUsageAmounts(row.amounts, 'cost').value]);
 
   it('adds two members up only where both work in one repository, and accounts for every amount in words', () => {

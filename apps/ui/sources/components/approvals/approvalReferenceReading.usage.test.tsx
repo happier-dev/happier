@@ -5,12 +5,12 @@ import { describeApprovalActionFields, describeApprovalRequestFields } from '@ha
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { renderHook, renderScreen } from '@/dev/testkit';
-import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 // The Machine's answer is a transport boundary; the Action port, its result check and the Account stay real.
 const machineRpc = vi.hoisted(() => vi.fn());
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+// After the line above: the test kit reads the App's texts while it loads.
+const { renderHook, renderScreen, standardCleanup } = await import('@/dev/testkit');
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 const { createQualifiedQuotaTestHarness, quotaTestSnapshot, quotaTestResponse } = await import('@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness');
 const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
@@ -19,7 +19,7 @@ const { presentActionApproval } = await import('./actionApprovalPresentation');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 
 const ref = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' };
-const meter = (meterId: string, label: string) => ({ meterId, label, used: 100, limit: 100, unit: 'count' as const, utilizationPct: 100, resetsAt: null, status: 'ok' as const });
+const meter = (meterId: string, label: string) => ({ meterId, label, used: 100, limit: 100, unit: 'count' as const, utilizationPct: 100, resetsAt: null, status: 'ok' as const, details: {} });
 const usage = (clears: readonly string[]) => ({ ...quotaTestSnapshot, ref, meters: [meter('seven_day_opus', 'Weekly Opus')],
     recoveryCredits: { availableCount: 1, credits: [{ id: 'credit-1', kind: 'quota_reset' as const, status: 'available' as const }] },
     recoveryCreditDetails: { 'credit-1': { remainingCount: 1, appliesToProviderLimitIds: [...clears] } } });

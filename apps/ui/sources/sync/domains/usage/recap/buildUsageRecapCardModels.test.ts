@@ -11,6 +11,19 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { usageAgentTitle, usageDimensionLabel } from '../usageLabels';
 
+const insights = {
+    activeDays: 10,
+    longestStreakDays: 6,
+    sessionsUsed: 4,
+    messagesUsed: 10,
+    modelsTried: 1,
+    favoriteModel: { key: 'gpt-5.4', label: 'GPT-5.4' },
+    favoriteModelChangeCount: 2,
+    busiestMonth: { key: '2026-04', label: 'Apr 2026' },
+    busiestDay: { key: '2026-04-10', label: 'Fri' },
+    busiestHour: { key: '08', label: '8 AM' },
+};
+
 const response = UsageAnalyticsQueryResponseSchema.parse({
     v: 1,
     totals: {
@@ -43,18 +56,7 @@ const response = UsageAnalyticsQueryResponseSchema.parse({
         backendMode: [{ key: 'openai:codex-app-server', label: 'openai:codex-app-server', eventCount: 4, tokens: { input: 100, output: 40, reasoning: 20, cacheRead: 0, cacheWrite: 0, total: 160 }, cost: { reportedUsd: 12, estimatedUsd: 8, currency: 'USD' } }],
         source: [],
     },
-    insights: {
-        activeDays: 10,
-        longestStreakDays: 6,
-        sessionsUsed: 4,
-        messagesUsed: 10,
-        modelsTried: 1,
-        favoriteModel: { key: 'gpt-5.4', label: 'GPT-5.4' },
-        favoriteModelChangeCount: 2,
-        busiestMonth: { key: '2026-04', label: 'Apr 2026' },
-        busiestDay: { key: '2026-04-10', label: 'Fri' },
-        busiestHour: { key: '08', label: '8 AM' },
-    },
+    insights,
     activity: {
         calendarDays: Array.from({ length: 14 }, (_, index) => ({
             date: `2026-04-${String(index + 1).padStart(2, '0')}`,
@@ -231,7 +233,7 @@ describe('buildUsageRecapCardModels', () => {
     it('counts its facts in the right number and leaves out a fact that counted nothing', () => {
         const filters = { period: '30days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const viewModel = buildUsageAnalyticsViewModel({ ...response,
-            insights: { ...response.insights, favoriteModelChangeCount: 0 },
+            insights: { ...insights, favoriteModelChangeCount: 0 },
             activity: { ...response.activity, weekdayHourBuckets: [{ weekday: 6, hour: 8, eventCount: 1 }] },
         }, filters);
         const cards = buildUsageRecapCardModels({ viewModel, filters });
@@ -241,7 +243,7 @@ describe('buildUsageRecapCardModels', () => {
         expect(model).not.toContain(t('usage.modelSwitchesCount', { count: 0, shown: '0' }));
         expect(model.startsWith('0')).toBe(false);
         const one = buildUsageRecapCardModels({ viewModel: buildUsageAnalyticsViewModel({ ...response,
-            insights: { ...response.insights, favoriteModelChangeCount: 1 } }, filters), filters }).find(card => card.id === 'model');
+            insights: { ...insights, favoriteModelChangeCount: 1 } }, filters), filters }).find(card => card.id === 'model');
         expect(one?.subtitle).toContain(t('usage.modelSwitchesCount', { count: 1, shown: '1' }));
     });
 

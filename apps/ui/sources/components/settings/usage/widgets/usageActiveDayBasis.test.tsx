@@ -27,11 +27,12 @@ const startMs = Date.UTC(2026, 10, 2);
 const query = normalizeUsageQuery({ period: { startMs, endMs: startMs + 7 * day }, includeActivity: true, includeSessionEvidence: false });
 const tokens = { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
 const cost = { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' };
+const calendarDays = [{ date: '2026-11-02', eventCount: 1 }, { date: '2026-11-03', eventCount: 1 }];
 const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 2, tokens, cost },
   contributions: [0, 1].map(index => UsageAnalyticsContributionSchema.parse({ id: `turn-${index}`, observedAtMs: startMs + index * day + 1000, sessionId: 's1', turnId: `turn-${index}`,
     agentId: 'claude', modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
     sourceContext: { path: 'runtime', execution: 'happier' }, eventCount: 1, tokens, cost })),
-  activity: { calendarDays: [{ date: '2026-11-02', eventCount: 1 }, { date: '2026-11-03', eventCount: 1 }],
+  activity: { calendarDays,
     weekdayHourBuckets: [{ weekday: 1, hour: 0, eventCount: 2 }] } };
 const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: accounting }],
   howYouWork: [{ query, asOfMs: startMs + 7 * day, detail: { status: 'available', facts: [{ kind: 'busy', workId: 'work',
@@ -155,7 +156,7 @@ it('keeps the Agent time place while its read runs, and gives it up only when th
 
 // VISUAL-344 D10: a one-day streak read "Dec 15 – Dec 15".
 it.each([[1, 1], [2, 2]] as const)('names the day of a %i-day streak once per distinct date', async (days, dates) => {
-  const value = { ...accounting, activity: { ...accounting.activity!, calendarDays: accounting.activity!.calendarDays.slice(0, days) },
+  const value = { ...accounting, activity: { ...accounting.activity!, calendarDays: calendarDays.slice(0, days) },
     contributions: accounting.contributions!.slice(0, days) };
   // The records read their days with the witnessed work, as the card's own query asks.
   const recordsQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: true });

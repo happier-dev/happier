@@ -96,7 +96,7 @@ describe('buildProjectsTreeRows (lab p-projects RULES)', () => {
         const projects = buildProjectsTreeProjects({
             groups: [{ projectKey: { projectKey: 'anchor' }, items: refs }],
             projectName: () => 'first', machine: () => ({ name: 'devbox', homeDir: null, online: null }),
-            sources: [{ id: 'source-a', revision: 1, createdByAccountId: 'owner', name: 'Repository', audience: [{ principal: { kind: 'team', teamId: 'team-a' }, level: 'view' }] }],
+            sources: [{ id: 'source-a', revision: 1, owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', name: 'Repository', audience: [{ principal: { kind: 'team', teamId: 'team-a' }, level: 'view' }] }],
             teamName: (teamId: string) => teamId === 'team-a' ? 'Acme' : null,
             checkoutFacts: (ref: typeof refs[number]) => ref.rootPath === '/work/first'
                 ? { branch: 'main', isWorktree: false, attention: 'working' as const, newFromSession: false }
@@ -104,7 +104,7 @@ describe('buildProjectsTreeRows (lab p-projects RULES)', () => {
         });
         expect(projects[0]).toMatchObject({ name: 'first', teamLabel: 'Acme', newFromSession: true });
         expect(projects[0]).toHaveProperty('source', { serverId: 'home-a', source: {
-            id: 'source-a', revision: 1, createdByAccountId: 'owner', name: 'Repository',
+            id: 'source-a', revision: 1, owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', name: 'Repository',
             audience: [{ principal: { kind: 'team', teamId: 'team-a' }, level: 'view' }],
         } });
         expect(projects[0]?.checkouts.map(row => [row.refId, row.label, row.branch, row.isWorktree, row.attention]))

@@ -718,7 +718,7 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
       const accounting = props.slice.accounting!;
       const slice = { ...props.slice, accounting: { ...accounting, coverage: { ...accounting.coverage!, status: 'partial' as const,
         reasons: ['incomplete_history'] as never, range: { startMs: start, endMs: start + 3 * day, complete: false } } } };
-      const body = <WidgetPresentationProvider value={{ ...medium, size }}><UsageDailyWidget {...props} slice={slice} model={{ ...props.model, slice }} /></WidgetPresentationProvider>;
+      const body = <WidgetPresentationProvider value={{ ...medium, size }}><UsageDailyWidget {...props} slice={slice} /></WidgetPresentationProvider>;
       const screen = await renderScreen(<UsageWidgetPageHeaderContext.Provider value={page}>{body}</UsageWidgetPageHeaderContext.Provider>);
       expect(screen.findByTestId('daily.empty')).not.toBeNull();
       expect(screen.findByTestId('daily.empty-scene') !== null).toBe(scene);

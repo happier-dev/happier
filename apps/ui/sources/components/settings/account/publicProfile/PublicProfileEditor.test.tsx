@@ -193,7 +193,7 @@ describe('PublicProfileEditor', () => {
     });
     expect(visitorView?.layout.items.map(item => item.id)).toEqual(chartItems.map(item => item.id));
     function Preview() {
-      const usage = usePublicProfileUsageHost('guest-preview', chartSnapshot.period);
+      const usage = usePublicProfileUsageHost('guest-preview', chartSnapshot);
       return editor({ mode: 'preview', visitorView, usage });
     }
     const screen = await renderScreen(<Preview />);

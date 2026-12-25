@@ -88,8 +88,8 @@ describe('private stat card renderer', () => {
         const model = { ...buildUsageStatCardModel(composed), style: 'holo' as const };
         const screen = await renderScreen(<UsageStatCard model={model} tone="light" testID="night" />);
         try {
-            const uri = () => screen.findAllByType('Image').map(node => node.props.source?.uri);
-            await vi.waitFor(() => expect(uri()).toEqual(['claude', 'codex'].map(id => getAgentUiConfig(id).brandArtwork!.dark!.uri)));
+            const marks = () => screen.findAllByType('img').map(node => ({ uri: node.props.src }));
+            await vi.waitFor(() => expect(marks()).toEqual(['claude', 'codex'].map(id => getAgentUiConfig(id).brandArtwork!.dark)));
         } finally { standardCleanup(); }
     });
     it('renders measured token parts from the canonical recap composer with their qualifier', async () => {

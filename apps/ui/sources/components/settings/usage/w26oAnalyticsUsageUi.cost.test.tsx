@@ -24,7 +24,7 @@ import { readUsageWidgetPageScope } from './usageWidgetPageContext';
 import { useUsageWidgetPageContext } from './useUsageWidgetPageContext';
 import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
 import { UsageCoachWidget } from './widgets/UsageCoachWidget';
-import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
+import type { UsageBodyProps } from './widgets/usageBodyKit';
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -35,16 +35,12 @@ describe('W26-O UI analytics, usage & quota performance cost contracts', () => {
     it('caches Intl.NumberFormat instances across repeated Product Analytics and Plan Quota formatting calls', () => {
         const OriginalNumberFormat = Intl.NumberFormat;
         let constructed = 0;
-        const SpyNumberFormat = function (
-            this: unknown,
-            locales?: Intl.LocalesArgument,
-            options?: Intl.NumberFormatOptions,
-        ) {
-            constructed += 1;
-            return new OriginalNumberFormat(locales, options);
-        } as unknown as typeof Intl.NumberFormat;
-        Object.setPrototypeOf(SpyNumberFormat, OriginalNumberFormat);
-        SpyNumberFormat.prototype = OriginalNumberFormat.prototype;
+        class SpyNumberFormat extends OriginalNumberFormat {
+            constructor(locales?: Intl.LocalesArgument, options?: Intl.NumberFormatOptions) {
+                super(locales, options);
+                constructed += 1;
+            }
+        }
         vi.stubGlobal('Intl', { ...Intl, NumberFormat: SpyNumberFormat });
 
         try {
@@ -69,6 +65,7 @@ describe('W26-O UI analytics, usage & quota performance cost contracts', () => {
                         limit: 50_000,
                         baseLimit: 50_000,
                         granted: 0,
+                        remaining: 49_000 - i * 10,
                     },
                     '2026-12-31T00:00:00.000Z',
                     'en-US',
@@ -136,11 +133,7 @@ describe('W26-O UI analytics, usage & quota performance cost contracts', () => {
     it('scopes UsageCoachWidget store subscription so unrelated profile updates never wake it', async () => {
         const query = normalizeUsageQuery({ period: { relative: '7days' } });
         const slice = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
-        const model: UsageWidgetBodyModel = {
-            status: 'ready',
-            slice,
-            refresh: vi.fn(),
-        };
+        const model: UsageBodyProps['model'] = { refresh: async () => {} };
 
         let groupLengthReads = 0;
         const originalState = storage.getState();

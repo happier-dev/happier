@@ -103,10 +103,13 @@ it('keeps already-open widget bodies in the grid and the group below the build w
     let viewport = { width: 1440, height: 900 };
     const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ ...viewport, scale: 1, fontScale: 1 }));
     const listeners = new Set<() => void>();
-    const dimensionEvents = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((_event, listener) => {
+    const addPlatformListener = Dimensions.addEventListener.bind(Dimensions);
+    const dimensionEvents = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((event, listener) => {
         const notify = () => listener({ window: Dimensions.get('window'), screen: Dimensions.get('screen') });
         listeners.add(notify);
-        return { remove: () => { listeners.delete(notify); } };
+        const subscription = addPlatformListener(event, () => {});
+        const remove = subscription.remove.bind(subscription);
+        return Object.assign(subscription, { remove: () => { listeners.delete(notify); remove(); } });
     });
     const container = document.createElement('div');
     document.body.append(container);

@@ -188,7 +188,7 @@ it('does not redraw the cold Overview for an empty list of omitted widgets', asy
       if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
       if (request.method === 'GET' && request.path.startsWith('/v1/artifacts/')) {
         layoutStarted.resolve();
-        return releaseLayout.promise.then(() => artifacts.handle(request.url.toString(), { method: request.method }));
+        return releaseLayout.promise.then(() => artifacts.handle(request.url.toString(), { method: request.method }) ?? undefined);
       }
       return artifacts.handle(request.url.toString(), { method: request.method })
         ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
