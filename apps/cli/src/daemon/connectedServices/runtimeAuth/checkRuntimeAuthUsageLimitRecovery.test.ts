@@ -191,6 +191,41 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     }
   });
 
+  it("waits for a pool again after Cancel only when 'wait and resume' is pressed", async () => {
+    const sessionId = 'cancelled-pool-session';
+    const usedUp = { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] };
+    const failureTimes: unknown[] = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, recover: async ({ classification }) => {
+      failureTimes.push(classification.replayedFailureObservedAtMs);
+      return usedUp;
+    } });
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+      profileId: 'work', groupId: 'pool', resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    };
+    try {
+      const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: 'cancelled-pool-report', sessionId, switchesThisTurn: 0, classification });
+      await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId, profileId: 'work', groupId: 'pool',
+        expectedAttemptId: attemptId, result: usedUp, classificationFailureKind: 'usage_limit', classificationResetsAtMs: 5_000 });
+      const [cancelled] = await scheduler.cancelExact({ sessionId, attemptId: attemptId! });
+      // The card offers the wait by this reason.
+      expect(cancelled).toMatchObject({ status: 'cancelled', lastError: 'no_eligible_member' });
+      await expect(checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: attemptId! })).resolves.toMatchObject({ ok: false });
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+
+      const pressWait = () => checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: attemptId!, waitAgain: true });
+      await expect(Promise.all([pressWait(), pressWait()])).resolves.toEqual([{ ok: true, status: 'waiting' }, { ok: true, status: 'waiting' }]);
+      expect(failureTimes).toHaveLength(1);
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ attemptId, status: 'waiting', nextRetryAtMs: 5_000 })]);
+      // The wait can be cancelled again like the first one.
+      await scheduler.cancelExact({ sessionId, attemptId: attemptId! });
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'cancelled', lastSettledTransition: 'terminal' })]);
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('ends the wait and asks for a new sign-in when the account refuses its sign-in before the reset', async () => {
     const sessionId = 'refused-account-session';
     const scheduler = new RuntimeAuthRecoveryScheduler({

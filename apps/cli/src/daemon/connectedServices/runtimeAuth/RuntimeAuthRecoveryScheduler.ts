@@ -1791,7 +1791,31 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     await Promise.all(wakes);
   }
 
-  async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>> {
+  /** A person turns a cancelled limit wait on again. The same attempt goes on, so a Session never has two. */
+  async #reopenCancelledUsageLimitWait(sessionId: string, attemptId: string): Promise<void> {
+    const cancelled = this.#readForSession(sessionId).find((intent) => intent.attemptId === attemptId && intent.status === 'cancelled');
+    if (!cancelled) return;
+    await this.#scheduler.transact<void>({
+      sessionId: this.#keyForIntent(cancelled), schedule: false,
+      transaction: (value) => {
+        const current = normalizeRuntimeAuthRecoveryIntent(value);
+        if (current?.attemptId !== attemptId || current.status !== 'cancelled' || current.classification.kind !== 'usage_limit') {
+          return { intent: value, result: undefined };
+        }
+        const { pendingVisibleEvents: _cancellation, ...rest } = current;
+        return { result: undefined, intent: {
+          ...rest, status: 'waiting', lastSettledTransition: 'working', nextRetryAtMs: null, terminalAtMs: null, terminalReason: null,
+          // Newer than the cancellation the Home keeps, and still the time of the failure for the pool.
+          armedAtMs: current.armedAtMs + 1,
+        } };
+      },
+    });
+  }
+
+  async wake(input: Readonly<{
+    sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom'; waitAgain?: boolean;
+  }>): Promise<Readonly<{ status: string }>> {
+    if (input.waitAgain && input.attemptId !== undefined) await this.#reopenCancelledUsageLimitWait(input.sessionId, input.attemptId);
     const intents = this.#readForSession(input.sessionId);
     let intent = input.attemptId !== undefined
       ? intents.find((candidate) => candidate.attemptId === input.attemptId && isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? null

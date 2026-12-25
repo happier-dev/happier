@@ -382,6 +382,17 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, readLatestUsageLimitFailureIssue(params.rawSession))?.issueFingerprint.startsWith('temporary-throttle:')) {
     return await routeSessionUsageLimitRecoveryCheckNow({ ...params, request: { sessionId: params.sessionId } });
   }
+  const currentIssue = readLatestUsageLimitFailureIssue(params.rawSession);
+  if (currentIssue && readRuntimeAuthUsageLimitRecoveryAttemptId(params.metadata, currentIssue)) {
+    // The daemon owns this wait, so only the daemon can start it again; a mark in the Session alone would never go on.
+    const context = await ensureLocalInactiveControlContext(params);
+    if (!context.ok) return context.result;
+    return await routeRuntimeAuthUsageLimitRecoveryCheckNow({
+      sessionId: params.sessionId, metadata: context.metadata, currentIssue, waitAgain: true,
+      resumePromptMode: params.request.resumePromptMode,
+      checkRuntimeAuthUsageLimitRecovery: params.checkRuntimeAuthUsageLimitRecovery,
+    });
+  }
   if (params.rawSession.active === true) {
     const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
       sessionId: params.sessionId,

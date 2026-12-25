@@ -7,6 +7,8 @@ export type CheckRuntimeAuthUsageLimitRecovery = (input: Readonly<{
   sessionId: string;
   attemptId: string;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+  /** 'Wait and resume' was pressed: a cancelled wait goes on. Check now leaves it cancelled. */
+  waitAgain?: boolean;
 }>) => Promise<unknown> | unknown;
 
 export type ReadCurrentUsageLimitRecoveryIssue = (sessionId: string) => Promise<SessionRuntimeIssueV1 | null>;
@@ -26,6 +28,7 @@ export async function routeRuntimeAuthUsageLimitRecoveryCheckNow(input: Readonly
   currentIssue?: SessionRuntimeIssueV1 | null;
   readCurrentUsageLimitRecoveryIssue?: ReadCurrentUsageLimitRecoveryIssue | null;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+  waitAgain?: boolean;
   checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery | null;
 }>): Promise<ReturnType<typeof normalizeUsageLimitRecoveryOperationResult> | null> {
   const storedAttemptId = readRuntimeAuthUsageLimitRecoveryAttemptId(input.metadata);
@@ -47,6 +50,7 @@ export async function routeRuntimeAuthUsageLimitRecoveryCheckNow(input: Readonly
     ? await input.checkRuntimeAuthUsageLimitRecovery({
         sessionId: input.sessionId, attemptId,
         ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
+        ...(input.waitAgain ? { waitAgain: true } : {}),
       })
     : { ok: false, errorCode: 'session_usage_limit_recovery_control_inactive' };
   return normalizeUsageLimitRecoveryOperationResult(result, { sessionId: input.sessionId });

@@ -80,6 +80,13 @@ function isTerminal(recovery: SessionUsageLimitRecoveryV1): boolean {
     || (recovery.status === 'paused' && Boolean(recovery.runtimeAuthRecoveryAttemptId));
 }
 
+/** The wait was cancelled and turned on again: the Home still shows the cancelled state of this same attempt. */
+function isEarlierStateOfAttempt(stored: SessionUsageLimitRecoveryV1, recovery: SessionUsageLimitRecoveryV1): boolean {
+  return recovery.runtimeAuthRecoveryAttemptId !== undefined
+    && stored.runtimeAuthRecoveryAttemptId === recovery.runtimeAuthRecoveryAttemptId
+    && stored.issueFingerprint === recovery.issueFingerprint && stored.armedAtMs < recovery.armedAtMs;
+}
+
 export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
@@ -106,7 +113,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   if (currentValue !== undefined && !currentParsed.success) return { status: 'superseded' };
   if (currentParsed.success) {
     const current = currentParsed.data;
-    if (isTerminal(current) || !hasSameUsageLimitRecoveryIdentity(current, recovery) || current.resetAtMs !== recovery.resetAtMs
+    if ((!isEarlierStateOfAttempt(current, recovery) && (isTerminal(current) || !hasSameUsageLimitRecoveryIdentity(current, recovery)))
+      || current.resetAtMs !== recovery.resetAtMs
       || !matchesAuth(current.selectedAuth, recovery.selectedAuth)) return { status: 'superseded' };
   }
 
@@ -166,7 +174,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
         || source?.groupId !== freshSource?.groupId) return false;
       const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
       return (!current.success && metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] === undefined)
-        || (current.success && !isTerminal(current.data) && (input.requestedResumePromptMode !== undefined || resumePromptMode === 'off' || current.data.resumePromptMode !== 'off')
+        || (current.success && (!isTerminal(current.data) || isEarlierStateOfAttempt(current.data, recovery)) && (input.requestedResumePromptMode !== undefined || resumePromptMode === 'off' || current.data.resumePromptMode !== 'off')
         && current.data.armedAtMs <= recovery.armedAtMs
         && (!current.data.runtimeAuthRecoveryAttemptId || current.data.runtimeAuthRecoveryAttemptId === recovery.runtimeAuthRecoveryAttemptId));
     },

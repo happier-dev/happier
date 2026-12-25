@@ -41,12 +41,12 @@ import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionSe
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { sealSessionMessageContent, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub,
   createSessionTurnMutationAppliedSocketAck, resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
-import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
+import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
@@ -202,6 +202,8 @@ async function createProtectedRecoveryHome() {
     currentMachineId: 'machine',
     ownsProtectedSessionUsageLimitRecovery: daemon.ownsProtectedSessionUsageLimitRecovery,
     settleLostRuntimeAuthUsageLimitWait: daemon.settleLostRuntimeAuthUsageLimitWait,
+    checkRuntimeAuthUsageLimitRecovery: daemon.checkRuntimeAuthUsageLimitRecovery,
+    cancelConnectedServiceRuntimeAuthRecovery: daemon.cancelConnectedServiceRuntimeAuthRecovery,
     scheduleInactiveSessionUsageLimitRecoveryCheck: input => checkOwner.schedule({ ...input, scheduler }),
     ...(daemon.externalActionIngressOwner ? { externalActionIngressOwner: daemon.externalActionIngressOwner } : {}),
   });
@@ -533,24 +535,27 @@ it("turns a running protected Session's wait on and off through its daemon, refu
   expect(writes).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
 }, 30_000);
 
-it("keeps an account's wait without a reset time while this computer cannot read the account yet", async () => {
-  const home = await createProtectedRecoveryHome();
-  const { h, row, token, storeMetadata } = home;
+/** A stopped Session whose last turn met the limit of one of its Account's connected accounts. */
+function seedAccountLimit(home: ProtectedRecoveryHome, resetAtMs: number | null) {
+  const { h, row, material, storeMetadata } = home;
   const now = Date.now();
   const serviceId = 'happier.agent.codex/openai-codex';
   storeMetadata({ connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' } } } });
   const issue = makeUsageLimitIssue(now, 'account-turn');
-  Object.assign(row, { active: false, latestTurnStatus: 'failed', latestTurnId: issue.agentTurnId, latestTurnStatusObservedAt: now,
-    lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs: null, connectedService: { serviceId, profileId: 'work', groupId: null } } } });
+  issue.usageLimit = { ...issue.usageLimit!, resetAtMs, connectedService: { serviceId, profileId: 'work', groupId: null } };
+  Object.assign(row, { active: false, latestTurnStatus: 'failed', latestTurnId: issue.agentTurnId, latestTurnStatusObservedAt: now, lastRuntimeIssue: issue });
   const readHome = vi.mocked(axios.get).getMockImplementation()!;
+  const turnInput = createTurnInputFixture({ content: sealSessionMessageContent({ mode: 'e2ee',
+    ctx: { encryptionKey: material.dataKey, encryptionVariant: 'dataKey' }, payload: { role: 'user', content: { type: 'text', text: 'Work on it.' } } }) });
   const accountReads: string[] = [];
   const continuedTurnReads: string[] = [];
   vi.mocked(axios.get).mockImplementation(async (url, request) => {
-    const turnRead = answerLatestTurnInputsRead(String(url), h.sessionId, issue.agentTurnId!);
+    const turnRead = answerLatestTurnInputsRead(String(url), h.sessionId, issue.agentTurnId!, [turnInput]);
     if (turnRead) {
       continuedTurnReads.push(String(url));
       return turnRead;
     }
+    if (String(url).endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (new URL(String(url)).pathname !== '/v4/connect/qualified/credential') return await readHome(url, request);
     accountReads.push(String(new Headers(request?.headers as Record<string, string>).get('authorization')));
     return { status: 200, data: { ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
@@ -558,14 +563,67 @@ it("keeps an account's wait without a reset time while this computer cannot read
       metadata: { scopes: [], providerIdentity: { accountId: 'provider-work' } }, content: home.sealAccountCredential({ token: 'account-token' }) } };
   });
   const scheduler = (boundary.control as Parameters<typeof startDaemonControlServer>[0]).runtimeAuthRecoveryScheduler!;
-  await scheduler.beginClassifiedFailure({ reportId: 'account-wait', sessionId: h.sessionId, switchesThisTurn: 0, classification: {
-    kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'work', groupId: null, resetsAtMs: null, retryAfterMs: null,
+  const report = async () => await scheduler.beginClassifiedFailure({ reportId: 'account-wait', sessionId: h.sessionId, switchesThisTurn: 0, classification: {
+    kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'work', groupId: null, resetsAtMs: resetAtMs, retryAfterMs: null,
     quotaScope: 'account', providerLimitId: null, action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
-    sourceProviderAccountId: 'provider-work',
+    sourceProviderAccountId: 'provider-work', runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue),
   } });
+  return { issue, scheduler, report, accountReads, continuedTurnReads };
+}
+
+it("keeps an account's wait without a reset time while this computer cannot read the account yet", async () => {
+  const home = await createProtectedRecoveryHome();
+  const { h, token } = home;
+  const { scheduler, report, accountReads, continuedTurnReads } = seedAccountLimit(home, null);
+  await report();
   await scheduler.wake({ sessionId: h.sessionId, reason: 'timer' });
   expect(new Set(accountReads)).toEqual(new Set([`Bearer ${token}`]));
   // Continuing starts by reading the stopped turn; a wait doesn't get that far.
   expect(continuedTurnReads).toEqual([]);
   expect(scheduler.readForSession(h.sessionId)).toEqual([expect.objectContaining({ status: 'waiting' })]);
+}, 30_000);
+
+it("waits for a connected account's reset again when 'wait and resume' is pressed after Cancel, and goes on once", async () => {
+  const home = await createProtectedRecoveryHome();
+  const { h, readRecovery, readWait } = home;
+  const resetAtMs = Date.now() + 60_000;
+  const { issue, scheduler, report } = seedAccountLimit(home, resetAtMs);
+  const answerPost = vi.mocked(axios.post).getMockImplementation()!;
+  const sentToSession: string[] = [];
+  vi.mocked(axios.post).mockImplementation(async (url, body, request) => {
+    const path = new URL(String(url)).pathname;
+    const localId = String((body as { localId?: unknown }).localId);
+    if (path === `/v2/sessions/${h.sessionId}/pending`) {
+      sentToSession.push(localId);
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    }
+    if (path !== `/v2/sessions/${h.sessionId}/messages`) return await answerPost(url, body, request);
+    return { status: 200, data: { didWrite: true, message: { id: localId, seq: 1, localId, createdAt: Date.now() } } };
+  });
+  const invoke = createSignedControls(home, issue.agentTurnId!);
+  const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
+  const { attemptId } = await report();
+  const pressWait = () => invoke(waitResumeEnable, { sessionId: h.sessionId, issueFingerprint, resumePromptMode: 'standard' });
+  const readWaits = () => scheduler.readForSession(h.sessionId);
+  await scheduler.wake({ sessionId: h.sessionId, reason: 'manual', attemptId: attemptId! });
+  await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'waiting', runtimeAuthRecoveryAttemptId: attemptId, nextCheckAtMs: resetAtMs });
+
+  await expect(invoke(waitResumeCancel, { sessionId: h.sessionId, issueFingerprint,
+    armedAtMs: readRecovery()!.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'cancelled' });
+  expect(readWaits()).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+
+  await expect(pressWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+  await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs });
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: resetAtMs });
+  expect(readWaits()).toEqual([expect.objectContaining({ status: 'waiting', nextRetryAtMs: resetAtMs })]);
+  await expect(pressWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+  expect(readWaits()).toEqual([expect.objectContaining({ status: 'waiting', nextRetryAtMs: resetAtMs })]);
+  expect(sentToSession).toEqual([]);
+
+  vi.spyOn(Date, 'now').mockReturnValue(resetAtMs);
+  await scheduler.wake({ sessionId: h.sessionId, reason: 'timer' });
+  await scheduler.wake({ sessionId: h.sessionId, reason: 'timer' });
+  expect(sentToSession).toHaveLength(1);
+  expect(readWaits()).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
 }, 30_000);

@@ -5,6 +5,7 @@ export async function checkRuntimeAuthUsageLimitRecovery(input: Readonly<{
   sessionId: string;
   attemptId: string;
   resumePromptMode?: 'standard' | 'off' | 'custom';
+  waitAgain?: boolean;
 }>): Promise<unknown> {
   const scheduler = input.scheduler;
   const current = scheduler?.readForSession(input.sessionId).find(intent => intent.attemptId === input.attemptId);
@@ -12,6 +13,7 @@ export async function checkRuntimeAuthUsageLimitRecovery(input: Readonly<{
   const result = await scheduler.wake({
     sessionId: input.sessionId, attemptId: input.attemptId, reason: 'manual',
     ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
+    ...(input.waitAgain ? { waitAgain: true } : {}),
   });
   if ('multiProviderPoolRecoveryV1' in result) return result;
   const settled = scheduler.readForSession(input.sessionId).find(intent => intent.attemptId === input.attemptId);
