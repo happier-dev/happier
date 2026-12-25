@@ -12,6 +12,7 @@ import {
   ExternalSessionsSourceSchema,
   MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION,
   MAX_AGENT_ROUTING_ID_BYTES,
+  PluginAgentContributionV2Schema,
   type PluginAgentContributionV2,
 } from '@happier-dev/protocol';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
@@ -148,6 +149,7 @@ const codexContribution = {
   primary: 'sessions',
   capabilities: {
     sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+    surfaces: ['externalSessions'],
   },
   surfaces: {
     externalSession: {
@@ -212,11 +214,11 @@ const codexContribution = {
   },
 } satisfies PluginAgentContributionV2;
 
-function agent(contribution: PluginAgentContributionV2 = codexContribution) {
+function agent(contribution: PluginAgentContributionV2 = codexContribution, pluginId: string = 'happier.codex') {
   return {
     id: contribution.id,
-    identity: { pluginId: 'happier.codex', localId: contribution.id },
-    richDefinition: { provenance: 'first_party' as const, definition: contribution },
+    identity: { pluginId, localId: contribution.id },
+    richDefinition: { provenance: 'first_party' as const, definition: PluginAgentContributionV2Schema.parse(contribution) },
   };
 }
 
@@ -1354,6 +1356,7 @@ describe('configured external-session source materializer', () => {
       createSessionHooksFixture(): { service: { startServer: ReturnType<typeof vi.fn> } };
       createPluginContextFixture(terminal: unknown, events: unknown, overrides?: unknown): {
         agentRuntime: Pick<AgentSessionHostServices, 'transcripts'>;
+        logger: AgentSessionRuntimeContext['services']['logger'];
       };
     };
     const sdk = await import(sdkPath) as { createClaudeAgentSdkTurnOperations(input: unknown): {
@@ -4318,11 +4321,7 @@ describe('configured external-session source materializer', () => {
       id: 'flaky',
       title: 'Flaky',
     };
-    const flakyAgent = {
-      id: flakyContribution.id,
-      identity: { pluginId: 'acme.flaky', localId: flakyContribution.id },
-      richDefinition: { provenance: 'first_party' as const, definition: flakyContribution },
-    };
+    const flakyAgent = agent(flakyContribution, 'acme.flaky');
     const healthyOps: ExternalSessionProviderOps = {
       validateSource: async ({ source }) => ({ ok: true, source }),
       listCandidates: async () => ({
@@ -4427,11 +4426,7 @@ describe('configured external-session source materializer', () => {
       id: 'flaky-diagnostics',
       title: 'Flaky diagnostics',
     };
-    const flakyAgent = {
-      id: flakyContribution.id,
-      identity: { pluginId: 'acme.flaky-diagnostics', localId: flakyContribution.id },
-      richDefinition: { provenance: 'first_party' as const, definition: flakyContribution },
-    };
+    const flakyAgent = agent(flakyContribution, 'acme.flaky-diagnostics');
     let revision = 'settings:1';
     const notifyRevision: {
       current: ((next: string) => void) | null;
