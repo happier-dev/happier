@@ -44,6 +44,9 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
     const [retry, setRetry] = React.useState(0);
     const [draft, setDraft] = React.useState<DeploymentCreationDefaultsV1 | null>(null);
     const saving = React.useRef<{ preferences: DeploymentCreationDefaultsV1 } | null>(null);
+    // A row keeps the callback of an earlier render; it still edits what was saved last.
+    const shown = React.useRef(value);
+    shown.current = value;
     React.useEffect(() => {
         if (!lifetime || !presented) return;
         setValue(null);
@@ -76,15 +79,16 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
         target: { kind: 'ownServer', machines: [] },
     }) : null;
     const save = async (edit: React.SetStateAction<DeploymentCreationDefaultsV1>) => {
-        if (!lifetime || !value?.canManage || error) return;
-        const previous = saving.current?.preferences ?? value.preferences;
+        const current = shown.current;
+        if (!lifetime || !current?.canManage || error) return;
+        const previous = saving.current?.preferences ?? current.preferences;
         const preferences = typeof edit === 'function' ? edit(previous) : edit;
         if (retainIfEqual(previous, preferences) === previous) return;
         setDraft(preferences);
         if (saving.current) { saving.current.preferences = preferences; return; }
         const pending = { preferences };
         saving.current = pending;
-        let confirmed = value;
+        let confirmed = current;
         try {
             while (true) {
                 const sent = pending.preferences;
@@ -92,6 +96,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
                     accountId: lifetime.scope.accountId, current: confirmed, preferences: sent, execute: execution.executeValue });
                 if (!lifetime.isCurrent()) break;
                 setValue(confirmed);
+                shown.current = confirmed;
                 if (retainIfEqual(sent, pending.preferences) === sent) break;
             }
         } catch (failure) { Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('common.unavailable'))); }

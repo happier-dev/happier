@@ -126,6 +126,48 @@ describe('Project deployment defaults', () => {
         } finally { standardCleanup(); controller.retire(); context.dispose(); await account.dispose(); }
     });
 
+    it('keeps the first change when the next one is pressed just as it finishes saving', async () => {
+        const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
+        let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'source-app', sourceRevision: 1, revision: 0, content: null });
+        const revisions: number[] = [];
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: { v: 1,
+            approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } } }),
+            handleRequest: async (path, init) => {
+                if (path.startsWith('/v1/projects/sources/source-app')) return Response.json({ ok: true, canManage: true,
+                    source: { id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account-a' }, audience: [], createdByAccountId: 'account-a' } });
+                if (path.startsWith('/v1/projects/source-app/deployment-defaults')) {
+                    if (init?.method === 'PUT') {
+                        const input = ProjectDeploymentDefaultsSetInputV1Schema.parse(JSON.parse(String(init.body)));
+                        revisions.push(input.expectedRevision);
+                        if (!metadata.ok || input.expectedRevision !== metadata.revision) return Response.json({ ok: false, error: 'project_defaults_conflict' }, { status: 409 });
+                        metadata = { ...metadata, revision: metadata.revision + 1, content: input.content };
+                    }
+                    return Response.json(metadata);
+                }
+                return null;
+            } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId="source-app" demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(false));
+            // The page redraws after the save, so a quick second press still uses the row it was drawn with.
+            const press = screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'deployment-defaults.controller')!.props.onSelectMachine;
+            await act(async () => { retention().props.onCommit('4'); });
+            await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeTruthy());
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+            await act(async () => press(createMachineFixture({ id: 'project-controller' })));
+            await vi.waitFor(() => expect(revisions).toHaveLength(2));
+            expect(revisions).toEqual([0, 1]);
+            if (!metadata.ok || !metadata.content) throw new Error('Expected published defaults');
+            expect(JSON.parse(String((await context.readArtifactContent(metadata.content.contentArtifactId))?.body)).deploymentDefaults)
+                .toEqual({ retainPreviousDeployments: 4, controllerMachineId: 'project-controller' });
+        } finally { standardCleanup(); context.dispose(); await account.dispose(); }
+    });
+
     it('keeps the Account owner in the defaults Artifact audience when a Team administrator saves', async () => {
         const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
         let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'shared-source', sourceRevision: 1, revision: 0, content: null });
