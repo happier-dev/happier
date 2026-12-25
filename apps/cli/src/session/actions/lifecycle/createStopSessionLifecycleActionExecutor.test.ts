@@ -4,13 +4,19 @@ import { logger } from '@/ui/logger';
 import { createMachineSessionStopLifecycleActionExecutor } from './createStopSessionLifecycleActionExecutor';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import { recoverStrandedTerminalControlServiceability } from '@/daemon/sessions/recoverStrandedTerminalControlServiceability';
-import { retireExactTerminalControlServiceability } from '@/daemon/sessions/retireTerminalControlServiceability';
 import { StopSessionResultSchema } from '@/daemon/sessions/stopSessionContract';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 describe('createMachineSessionStopLifecycleActionExecutor', () => {
-  it.each(['machine-current', 'machine-foreign'] as const)(
-    'keeps pre-runner Stop refusal typed through the real lifecycle owner (%s)', async currentMachineId => {
+  it.each([
+    { name: 'settles a Session whose runner was never recorded', currentMachineId: 'machine-current', runner: {},
+      outcome: { status: 'stopped' } },
+    { name: 'keeps an unreadable runner record typed', currentMachineId: 'machine-current', runner: { hostPid: 0 },
+      outcome: { status: 'incomplete', reason: 'missing_topology_proof' } },
+    { name: 'leaves the Session of another computer alone', currentMachineId: 'machine-foreign', runner: {},
+      outcome: { status: 'not_found' } },
+  ])(
+    'Stop before a runner exists, through the real lifecycle owner: $name', async ({ currentMachineId, runner, outcome }) => {
       const credentials = { token: 'token', encryption: null };
       const stopSession = createStopSession({
         trackedSessionsByKey: new Map(),
@@ -22,15 +28,14 @@ describe('createMachineSessionStopLifecycleActionExecutor', () => {
           await recoverStrandedTerminalControlServiceability({ ...input, credentials, currentMachineId,
             resolveAccountEncryptionMode: async () => 'plain',
             fetchSession: async () => createSessionRecordFixture({ id: 'session-starting', encryptionMode: 'plain',
-              metadataLayoutVersion: 0, metadata: JSON.stringify({ machineId: 'machine-current', terminal: { mode: 'plain' } }) }),
+              metadataLayoutVersion: 0, metadata: JSON.stringify({ machineId: 'machine-current', terminal: { mode: 'plain' }, ...runner }) }),
             loadTerminalHostAdapters: async () => ({}),
-            retireExactTerminalControlServiceability: input => retireExactTerminalControlServiceability({ credentials, ...input }),
+            retireExactTerminalControlServiceability: async () => 'retired',
           }),
       });
       const executor = createMachineSessionStopLifecycleActionExecutor({ stopSession });
       const result = await executor.execute('session.stop', { sessionId: 'session-starting' });
-      expect(result).toEqual({ ok: true, result: currentMachineId === 'machine-current'
-        ? { status: 'incomplete', reason: 'missing_topology_proof' } : { status: 'not_found' } });
+      expect(result).toEqual({ ok: true, result: outcome });
       if (!result.ok) throw new Error('Expected a typed lifecycle result');
       expect(StopSessionResultSchema.parse(result.result)).toEqual(result.result);
     },

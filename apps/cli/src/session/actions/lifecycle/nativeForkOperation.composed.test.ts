@@ -32,7 +32,10 @@ import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 const machineRpc = vi.hoisted(() => vi.fn());
 // Only the serialized network hop is substituted; its receiving RPC, operation
 // owner and native lifecycle stay real. Private acceptance cannot cross this hop.
-vi.mock('@/session/transport/rpc/machineRpc', () => ({ callMachineRpc: machineRpc, callExactMachineRpc: machineRpc }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callMachineRpc: machineRpc, callExactMachineRpc: machineRpc,
+}));
 
 let runtimeHome = '';
 beforeAll(async () => {

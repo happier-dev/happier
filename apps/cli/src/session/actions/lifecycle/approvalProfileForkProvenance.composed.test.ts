@@ -36,7 +36,10 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } f
 const machineRpc = vi.hoisted(() => vi.fn());
 // Only the serialized network hop is substituted; its receiving RPC, operation
 // owner and native lifecycle stay real. Private acceptance cannot cross this hop.
-vi.mock('@/session/transport/rpc/machineRpc', () => ({ callMachineRpc: machineRpc, callExactMachineRpc: machineRpc }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callMachineRpc: machineRpc, callExactMachineRpc: machineRpc,
+}));
 
 let runtimeHome = '';
 beforeAll(async () => {
@@ -109,7 +112,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       if (url.endsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
       } });
-      if (url.endsWith('/v1/account/profile')) return Response.json({ id: 'fixture-account' });
+      if (new URL(url).pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
       if (url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
       unexpectedRequests.push(url);
       return Response.json({}, { status: 404 });
@@ -182,7 +185,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     } });
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId: parentSessionId, mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home',
-      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(32),
+      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(64),
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ actionsSettingsV1: accountPolicy }) }),
       machineActionDirectTargetTransport: { machineId, invoke: (method, input, options) => manager.invokeLocal(method, input, options) },
     }));

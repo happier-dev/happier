@@ -93,6 +93,7 @@ export async function continueSessionWithReplay(
     }
 
     let approvalProfileId = params.approvalProfileId;
+    let approvalProfileTeamOrGroupDerived = false;
     let sourceMetadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
     try {
         const [sourceSession, currentness] = await Promise.all([
@@ -111,6 +112,8 @@ export async function continueSessionWithReplay(
         errorMessage: 'Unable to read source session metadata' };
     if (approvalProfileId === undefined) {
         approvalProfileId = readSessionStateFieldFromMetadata(sourceMetadata, 'intent.approvalProfileId') ?? null;
+        // A Team's profile stays a Team's profile: it can't lift what the person's own settings ask.
+        approvalProfileTeamOrGroupDerived = sourceMetadata.approvalProfileTeamOrGroupDerived === true;
     }
     // A source in a managed target continues there, as its fork would, whatever folder the request names.
     const sourceRecipe = readSessionCreationCorrespondence(sourceMetadata)?.recipe;
@@ -198,6 +201,7 @@ export async function continueSessionWithReplay(
             backendTarget: resolvedBackend.backendTargetV2,
             spawnNonce: replaySpawnNonce,
             approvalProfileId,
+            approvalProfileTeamOrGroupDerived,
             ...(typeof approvedNewDirectoryCreation === 'boolean' ? { approvedNewDirectoryCreation } : {}),
             ...(normalizedPermissionMode ? { permissionMode: normalizedPermissionMode } : {}),
             ...(typeof normalizedPermissionModeUpdatedAt === 'number'
