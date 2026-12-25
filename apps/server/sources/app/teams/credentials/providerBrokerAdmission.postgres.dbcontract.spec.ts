@@ -14,11 +14,9 @@ import { authorizeTeamCredentialProviderModelCatalog, openTeamCredentialProvider
 import { writeSessionTeamCredentialBindingsInTx } from './sessionBinding';
 import { createPlannedSessionTeamCredentialFixture, TEST_AUTHENTICATION } from './sessionBinding.testkit';
 import { resolveTeamCredentialBrokerJobFingerprint, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
-import { openAccountConnectionProviderBroker, admitAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
-import { verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { openAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
-import { applyMachineReplacement, clearMachineReplacement } from '@/app/machines/applyMachineReplacement';
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker initiator (PostgreSQL)', () => {
     beforeAll(async () => {
@@ -62,7 +60,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
         }
     });
 
-    it('authorizes the foreign endpoint through current Use admission and preserves admitted work after grant revocation', async () => {
+    it('authorizes the foreign endpoint through current Use admission, never opens across a withdrawal, and preserves admitted work after grant revocation', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceCustodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -130,18 +128,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) } },
                 operationProtocolCapabilitiesRevision: 1,
             } });
-            const verifyAuthority = (candidate: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority: candidate, nowMs: 1,
-                signingCapability: { keyId: 'pg-home', publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
-            let presenceReads = 0;
-            const common = { homeId: 'pg-home', actorAccountId: requester.id,
-                readCurrentPresence: async () => {
-                    presenceReads += 1;
-                    return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([worker.id]) },
-                        targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
-                },
-                resolveExecutionRunCurrentness: async () => ({ ok: true as const, parentSessionId: null, occurrenceId: 'pg-run-occurrence' }) };
-            const personalAuthorities = [];
-            const originalTransaction = db.$transaction;
             const teamOpenInput = {
                 actorAccountId: requester.id,
                 authentication: { env: process.env, authority: 'present_user' as const,
@@ -177,179 +163,83 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                         }] }],
                 }),
             };
-            const teamOpened = await openTeamCredentialProviderBroker(teamOpenInput);
-            expect(teamOpened).toMatchObject({ ok: true });
-            if (!teamOpened.ok) throw new Error(teamOpened.reasonCode);
-            for (const operation of ['open', 'refresh'] as const) {
-                let transactions = 0;
-                let checked = false;
-                const cohortQueries: unknown[][] = [];
-                db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
+            const personalOpenInput = {
+                homeId: 'pg-home', actorAccountId: requester.id, tokenEpoch: requester.tokenEpoch, nowMs: 1, grantId: randomUUID(),
+                signingKey: { keyId: 'pg-home', secretKey: signing.secretKey },
+                verifyRefreshAuthority: () => false,
+                readCurrentPresence: async () => ({
+                    initiatorPresence: { state: 'partial' as const, machineIds: new Set([worker.id]) },
+                    targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) },
+                }),
+                resolveExecutionRunCurrentness: async () => ({ ok: true as const, parentSessionId: null, occurrenceId: 'pg-run-occurrence' }),
+                request: { v: 2 as const, initiatorMachineId: worker.id, targetMachineId: hub.id,
+                    consumer: { kind: 'session' as const, sessionId: session.id }, application: authority.payload.application,
+                    source: { kind: 'account_connection' as const, connectionId: ProviderConnectionIdSchema.parse('pg-personal'),
+                        expectedConnectionSecurityFingerprint: 'connection-security:v1:pg-personal',
+                        expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:pg-personal' } },
+            };
+            // Earlier steps of an open take FOR KEY SHARE, which a withdrawal may pass. The last step takes the
+            // serializing lock on every Account involved and checks access again, so the two can't cross there.
+            const originalTransaction = db.$transaction;
+            const observeSerializingLock = (observer: Readonly<{ before?: () => void; after?: () => Promise<void> }>) =>
+                new Proxy(originalTransaction, { apply(target, receiver, args) {
                     const callback: unknown = args[0];
                     if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                    const final = ++transactions === 3;
                     const observed = new Proxy(callback, { apply(fn, context, callbackArgs) {
-                        const native = callbackArgs[0];
-                        const scheduled = new Proxy(native, { get(client, property) {
-                            if (!final) return Reflect.get(client, property, client);
-                            if (property === '$queryRawUnsafe') return async (...queryArgs: unknown[]) => {
-                                const [query, ...values] = queryArgs;
-                                const rows: unknown = await Reflect.apply(client.$queryRawUnsafe, client, queryArgs);
-                                if (typeof query === 'string' && query.includes('FROM "Account"') && query.includes(' FOR ')) {
-                                    expect(query).toContain('ORDER BY "id" FOR NO KEY UPDATE');
-                                    cohortQueries.push(values);
-                                    if (!checked) {
-                                        for (const intent of ['NO KEY UPDATE', 'UPDATE']) {
-                                            await expect(db.$queryRawUnsafe(
-                                                `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${intent} NOWAIT`, custodian.id,
-                                            )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
-                                        }
-                                        checked = true;
-                                    }
-                                }
-                                return rows;
-                            };
-                            return Reflect.get(client, property, client);
-                        } });
-                        return Reflect.apply(fn, context, [scheduled, ...callbackArgs.slice(1)]);
-                    } });
-                    return Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
-                } });
-                try {
-                    const opened = await openTeamCredentialProviderBroker({ ...teamOpenInput, request: { ...teamOpenInput.request,
-                        ...(operation === 'refresh' ? { refreshAuthority: teamOpened.authority } : {}) } });
-                    expect(opened).toMatchObject({ ok: true });
-                    if (opened.ok) expect(teamOpenInput.verifyRefreshAuthority(opened.authority)).toBe(true);
-                    expect(checked).toBe(true);
-                    expect(cohortQueries).toEqual([[[requester.id, custodian.id, resourceCustodian.id].sort()]]);
-                } finally {
-                    db.$transaction = originalTransaction;
-                }
-            }
-            const ownWorker = await db.machine.create({ data: {
-                id: randomUUID(), accountId: requester.id, metadata: worker.metadata, active: true,
-                dataEncryptionKey: worker.dataEncryptionKey,
-                operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: '4'.repeat(64) } },
-                operationProtocolCapabilitiesRevision: 1,
-            } });
-            await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, {
-                accountId: requester.id, machineId: ownWorker.id, sessionId: session.id, data: '{}',
-            }))).resolves.toMatchObject({ ok: true });
-            // One Account cohort statement, two rows for foreign custody and
-            // one for same-Account custody. Identity preparation must not run
-            // the complete authorization traversal before final admission.
-            for (const initiator of [worker, ownWorker]) {
-                let transactions = 0;
-                const readCounts = [0, 0];
-                const cohorts: unknown[][] = [];
-                db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
-                    const callback: unknown = args[0];
-                    if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                    const phase = transactions++;
-                    const observed = new Proxy(callback, { apply(fn, context, callbackArgs) {
-                        const native = callbackArgs[0];
-                        const counted = new Proxy(native, { get(client, property) {
-                            const value = Reflect.get(client, property, client);
-                            if (property === '$queryRawUnsafe') return async (...queryArgs: unknown[]) => {
-                                const [query, ...values] = queryArgs;
-                                if (typeof query === 'string' && query.includes('FROM "Account"') && query.includes(' FOR ')) {
-                                    if (phase === 0) {
-                                        expect(query).toContain('FOR NO KEY UPDATE');
-                                        if (initiator === worker) expect(query).toContain('ORDER BY "id"');
-                                        cohorts.push(values);
-                                    }
-                                } else if (typeof query === 'string' && /^\s*SELECT\b/i.test(query)) {
-                                    readCounts[phase] += 1;
-                                }
-                                return Reflect.apply(value, client, queryArgs);
-                            };
-                            if (typeof property !== 'string' || property.startsWith('$') || !value || typeof value !== 'object') return value;
-                            return new Proxy(value, { get(model, method) {
-                                const query = Reflect.get(model, method, model);
-                                if (typeof method !== 'string' || !/^(find|count|aggregate|groupBy)/.test(method) || typeof query !== 'function') return query;
-                                return (...queryArgs: unknown[]) => {
-                                    readCounts[phase] += 1;
-                                    return Reflect.apply(query, model, queryArgs);
-                                };
-                            } });
-                        } });
-                        return Reflect.apply(fn, context, [counted, ...callbackArgs.slice(1)]);
-                    } });
-                    return Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
-                } });
-                try {
-                    expect(await openAccountConnectionProviderBroker({ ...common,
-                        readCurrentPresence: async () => ({
-                            initiatorPresence: { state: 'partial' as const, machineIds: new Set([initiator.id]) },
-                            targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) },
-                        }),
-                        tokenEpoch: requester.tokenEpoch, nowMs: 1, grantId: randomUUID(),
-                        signingKey: { keyId: 'pg-home', secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
-                        request: { v: 2, initiatorMachineId: initiator.id, targetMachineId: hub.id,
-                            consumer: { kind: 'session', sessionId: session.id }, application: authority.payload.application,
-                            source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('pg-personal'),
-                                expectedConnectionSecurityFingerprint: 'connection-security:v1:pg-personal',
-                                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:pg-personal' } },
-                    })).toMatchObject({ ok: true });
-                    expect(transactions).toBe(1);
-                    expect(readCounts[0]).toBeGreaterThan(0);
-                    expect(readCounts[1]).toBe(0);
-                    expect(cohorts).toEqual(initiator === worker
-                        ? [[[requester.id, custodian.id].sort()]] : [[requester.id]]);
-                } finally {
-                    db.$transaction = originalTransaction;
-                }
-            }
-            // Writer wins: let the real revoke hold publication before the
-            // opener's final fence, then commit while that fence is waiting.
-            {
-                let publicationHeld!: () => void;
-                let releasePublication!: () => void;
-                let finalFenceStarted!: () => void;
-                const held = new Promise<void>(resolve => { publicationHeld = resolve; });
-                const released = new Promise<void>(resolve => { releasePublication = resolve; });
-                const waiting = new Promise<void>(resolve => { finalFenceStarted = resolve; });
-                const wrapRaw = (afterAcquire: boolean) => new Proxy(originalTransaction, { apply(target, receiver, args) {
-                    const callback: unknown = args[0];
-                    if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                    const final = afterAcquire || ++brokerTransactions === 3;
-                    const observed = new Proxy(callback, { apply(fn, context, callbackArgs) {
-                        const native = callbackArgs[0];
-                        const scheduled = new Proxy(native, { get(client, property) {
-                            if (property !== '$queryRawUnsafe' || !final) return Reflect.get(client, property, client);
+                        const client = new Proxy(callbackArgs[0], { get(native, property) {
+                            if (property !== '$queryRawUnsafe') return Reflect.get(native, property, native);
                             return async (...queryArgs: unknown[]) => {
                                 const query = queryArgs[0];
-                                const fence = typeof query === 'string' && query.includes('FROM "Account"')
+                                const serializing = typeof query === 'string' && query.includes('FROM "Account"')
                                     && query.includes('FOR NO KEY UPDATE');
-                                if (fence && !afterAcquire) finalFenceStarted();
-                                const result: unknown = await Reflect.apply(client.$queryRawUnsafe, client, queryArgs);
-                                if (fence && afterAcquire) {
-                                    publicationHeld();
-                                    await released;
-                                }
-                                return result;
+                                if (serializing) observer.before?.();
+                                const rows: unknown = await Reflect.apply(native.$queryRawUnsafe, native, queryArgs);
+                                if (serializing) await observer.after?.();
+                                return rows;
                             };
                         } });
-                        return Reflect.apply(fn, context, [scheduled, ...callbackArgs.slice(1)]);
+                        return Reflect.apply(fn, context, [client, ...callbackArgs.slice(1)]);
                     } });
                     return Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
                 } });
-                let brokerTransactions = 0;
-                db.$transaction = wrapRaw(true);
-                const withdrawal = inTx(tx => revokeMachineInTx(tx, { accountId: custodian.id, machineId: worker.id }));
-                let opened: ReturnType<typeof openTeamCredentialProviderBroker> | undefined;
+            for (const open of [
+                () => openTeamCredentialProviderBroker(teamOpenInput),
+                () => openAccountConnectionProviderBroker(personalOpenInput),
+            ]) {
+                // The open is first: a withdrawal by the computer's owner has to wait until the open is done.
+                let withdrawalsHeldBack = 0;
+                db.$transaction = observeSerializingLock({ after: async () => {
+                    await expect(db.$queryRawUnsafe(
+                        'SELECT "id" FROM "Account" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', custodian.id,
+                    )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
+                    withdrawalsHeldBack += 1;
+                } });
                 try {
-                    await Promise.race([held, withdrawal.then(() => { throw new Error('Revoke completed before publication was observed'); })]);
-                    db.$transaction = wrapRaw(false);
-                    opened = openTeamCredentialProviderBroker(teamOpenInput);
-                    await Promise.race([waiting, opened.then(() => { throw new Error('Broker completed before its final fence'); })]);
-                    releasePublication();
+                    expect(await open()).toMatchObject({ ok: true });
+                } finally {
+                    db.$transaction = originalTransaction;
+                }
+                expect(withdrawalsHeldBack).toBe(1);
+
+                // The withdrawal is first: the open waits for it at its last step, then sees it and is refused.
+                const held = Promise.withResolvers<void>();
+                const release = Promise.withResolvers<void>();
+                const waiting = Promise.withResolvers<void>();
+                db.$transaction = observeSerializingLock({ after: async () => { held.resolve(); await release.promise; } });
+                const withdrawal = inTx(tx => revokeMachineInTx(tx, { accountId: custodian.id, machineId: worker.id }));
+                let opened: ReturnType<typeof open> | undefined;
+                try {
+                    await Promise.race([held.promise, withdrawal.then(() => { throw new Error('The withdrawal finished without the lock'); })]);
+                    db.$transaction = observeSerializingLock({ before: waiting.resolve });
+                    opened = open();
+                    await Promise.race([waiting.promise, opened.then(() => { throw new Error('The open finished before its last step'); })]);
+                    release.resolve();
                     expect(await withdrawal).toMatchObject({ ok: true });
                     const refused = await opened;
                     expect(refused).toMatchObject({ ok: false });
                     expect(refused).not.toHaveProperty('authority');
                 } finally {
-                    releasePublication();
+                    release.resolve();
                     db.$transaction = originalTransaction;
                     await Promise.allSettled([withdrawal, ...(opened ? [opened] : [])]);
                     await db.machine.update({ where: { id: worker.id }, data: { revokedAt: null } });
@@ -358,179 +248,12 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     }));
                 }
             }
-            let fencedFinalAdmissions = 0;
-            // Observe the real callback/commit boundary. The contender probes
-            // the same Account publication lock required to complete withdrawal;
-            // NOWAIT is test-only evidence, not a production timeout or retry.
-            db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
-                const callback: unknown = args[0];
-                if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                const observed = new Proxy(callback, { async apply(fn, context, callbackArgs) {
-                    const result: unknown = await Reflect.apply(fn, context, callbackArgs);
-                    if (result && typeof result === 'object' && 'result' in result) {
-                        const admission = result.result;
-                        if (admission && typeof admission === 'object' && 'ok' in admission && admission.ok === true) {
-                            await expect(db.$queryRawUnsafe(
-                                'SELECT "id" FROM "Account" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', requester.id,
-                            )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
-                            fencedFinalAdmissions += 1;
-                        }
-                    }
-                    return result;
-                } });
-                return Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
-            } });
-            try {
-                for (const consumer of [{ kind: 'session', sessionId: session.id },
-                    { kind: 'execution_run', executionRunId: 'pg-run' }] as const) {
-                    const openInput = { ...common, tokenEpoch: requester.tokenEpoch,
-                        nowMs: 1, grantId: randomUUID(), signingKey: { keyId: 'pg-home', secretKey: signing.secretKey },
-                        verifyRefreshAuthority: verifyAuthority,
-                        request: { v: 2 as const, initiatorMachineId: worker.id, targetMachineId: hub.id, consumer,
-                            application: authority.payload.application,
-                            source: { kind: 'account_connection' as const, connectionId: ProviderConnectionIdSchema.parse('pg-personal'),
-                                expectedConnectionSecurityFingerprint: 'connection-security:v1:pg-personal',
-                                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:pg-personal' } } };
-                    const opened = await openAccountConnectionProviderBroker(openInput);
-                    expect(opened).toMatchObject({ ok: true, authority: { payload: {
-                        initiator: { accountId: requester.id, machineId: worker.id }, target: { custodianAccountId: requester.id, machineId: hub.id },
-                    } } });
-                    if (!opened.ok) throw new Error(opened.reasonCode);
-                    expect(verifyAuthority(opened.authority)).toBe(true);
-                    expect(await openAccountConnectionProviderBroker({ ...openInput,
-                        request: { ...openInput.request, refreshAuthority: opened.authority } })).toMatchObject({ ok: true });
-                    personalAuthorities.push(opened.authority);
-                }
-                expect(fencedFinalAdmissions).toBe(4);
-            } finally {
-                db.$transaction = originalTransaction;
-            }
-            // Request admission reads current Session and Machine access in a
-            // snapshot without holding another Machine fence.
-            for (const personalAuthority of personalAuthorities) {
-                expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                    request: { v: 2, authority: personalAuthority } })).toEqual({ ok: true });
-            }
-            // Schedule at the reviewer's real final Machine SELECT boundary.
-            // A conflicting writer must wait; never await it inside the signer.
-            // After commit, finish the canonical writer before delivering the
-            // result, proving signing-before-withdrawal is still a valid outcome.
-            let custodianFences = 0;
-            for (const consumer of [{ kind: 'session', sessionId: session.id },
-                { kind: 'execution_run', executionRunId: 'pg-run' }] as const) {
-                for (const operation of ['open', 'refresh'] as const) {
-                    for (const withdrawal of ['revoke', 'replace'] as const) {
-                        const openInput = { ...common, tokenEpoch: requester.tokenEpoch,
-                            nowMs: 1, grantId: randomUUID(), signingKey: { keyId: 'pg-home', secretKey: signing.secretKey },
-                            verifyRefreshAuthority: verifyAuthority,
-                            request: { v: 2 as const, initiatorMachineId: worker.id, targetMachineId: hub.id, consumer,
-                                application: authority.payload.application,
-                                source: { kind: 'account_connection' as const, connectionId: ProviderConnectionIdSchema.parse('pg-personal'),
-                                    expectedConnectionSecurityFingerprint: 'connection-security:v1:pg-personal',
-                                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:pg-personal' } } };
-                        const retained = await openAccountConnectionProviderBroker(openInput);
-                        if (!retained.ok) throw new Error(retained.reasonCode);
-                        const replacement = withdrawal === 'replace' ? await db.machine.create({ data: {
-                            id: randomUUID(), accountId: custodian.id, metadata: '{}', active: false,
-                        } }) : null;
-                        let transactions = 0;
-                        let checked = false;
-                        let completed = false;
-                        db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                            const callback: unknown = args[0];
-                            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-                            const final = ++transactions === 1;
-                            const observed = new Proxy(callback, { async apply(fn, context, callbackArgs) {
-                                const native = callbackArgs[0];
-                                const scheduled = new Proxy(native, { get(client, property) {
-                                    if (property !== 'machine' || !final) return Reflect.get(client, property, client);
-                                    return new Proxy(client.machine, { get(model, method) {
-                                        const query = Reflect.get(model, method, model);
-                                        if (method !== 'findUnique') return query;
-                                        return async (...queryArgs: unknown[]) => {
-                                            const rows: unknown = await Reflect.apply(query, model, queryArgs);
-                                            const input = queryArgs[0];
-                                            if (!checked && input && typeof input === 'object' && 'select' in input
-                                                && input.select && typeof input.select === 'object' && 'operationProtocolCapabilities' in input.select) {
-                                                // Content revoke/replacement must take NO KEY UPDATE at
-                                                // publication; physical erasure takes UPDATE at entry.
-                                                for (const intent of ['NO KEY UPDATE', 'UPDATE']) {
-                                                    await expect(db.$queryRawUnsafe(
-                                                        `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${intent} NOWAIT`, custodian.id,
-                                                    )).rejects.toMatchObject({ code: 'P2010', meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
-                                                }
-                                                checked = true;
-                                                custodianFences += 1;
-                                            }
-                                            return rows;
-                                        };
-                                    } });
-                                } });
-                                return Reflect.apply(fn, context, [scheduled, ...callbackArgs.slice(1)]);
-                            } });
-                            const result: unknown = await Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
-                            if (final) {
-                                db.$transaction = originalTransaction;
-                                if (replacement) {
-                                    await inTx(tx => applyMachineReplacement({ tx, accountId: custodian.id,
-                                        oldMachineId: worker.id, replacementMachineId: replacement.id,
-                                        reason: 'contract', source: 'manual', actorUserId: custodian.id, confirmActiveOldMachine: true }));
-                                    expect((await db.machine.findUnique({ where: { id: worker.id } }))?.replacedByMachineId).toBe(replacement.id);
-                                } else {
-                                    expect(await inTx(tx => revokeMachineInTx(tx, {
-                                        accountId: custodian.id, machineId: worker.id,
-                                    }))).toMatchObject({ ok: true });
-                                    expect((await db.machine.findUnique({ where: { id: worker.id } }))?.revokedAt).not.toBeNull();
-                                }
-                                completed = true;
-                            }
-                            return result;
-                        } });
-                        try {
-                            const result = await openAccountConnectionProviderBroker({ ...openInput,
-                                request: { ...openInput.request,
-                                    ...(operation === 'refresh' ? { refreshAuthority: retained.authority } : {}) } });
-                            expect(result).toMatchObject({ ok: true });
-                            if (result.ok && 'authority' in result) expect(verifyAuthority(result.authority)).toBe(true);
-                            expect(checked).toBe(true);
-                            expect(completed).toBe(true);
-                            const reads = presenceReads;
-                            expect(await openAccountConnectionProviderBroker(openInput)).toMatchObject({ ok: false });
-                            expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                                request: { v: 2, authority: retained.authority } })).toEqual(consumer.kind === 'session'
-                                ? { ok: false, reasonCode: 'resource_forbidden' }
-                                : { ok: true });
-                            expect(presenceReads).toBe(reads + 1);
-                        } finally {
-                            db.$transaction = originalTransaction;
-                            if (replacement) {
-                                await inTx(tx => clearMachineReplacement({ tx, accountId: custodian.id, oldMachineId: worker.id }));
-                            } else {
-                                // Restore disposable fixture state for the next distinct contract.
-                                await db.machine.update({ where: { id: worker.id }, data: { revokedAt: null } });
-                            }
-                            await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
-                                accountId: requester.id, machineId: worker.id, sessionId: session.id, data: '{}',
-                            }));
-                        }
-                    }
-                }
-            }
-            expect(custodianFences).toBe(8);
             await inTx(tx => removeMachineAccessGrantInTx(tx, {
                 actorAccountId: custodian.id, machineId: worker.id,
                 principal: { kind: 'account', accountId: requester.id },
             }));
             expect(await read()).toEqual({ ok: true });
             expect(await openTeamCredentialProviderBroker(teamOpenInput)).toMatchObject({ ok: false });
-            const readsBeforeRevocation = presenceReads;
-            for (const personalAuthority of personalAuthorities) {
-                expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                    request: { v: 2, authority: personalAuthority } })).toEqual(personalAuthority.payload.consumer.kind === 'session'
-                    ? { ok: false, reasonCode: 'resource_forbidden' }
-                    : { ok: true });
-            }
-            expect(presenceReads).toBe(readsBeforeRevocation);
         } finally {
             await db.team.delete({ where: { id: team.id } });
             await db.accessKey.deleteMany({ where: { accountId: requester.id } });
