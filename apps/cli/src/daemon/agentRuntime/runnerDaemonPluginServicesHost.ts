@@ -590,6 +590,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     }>>;
 }>): RunnerDaemonPluginServicesHost {
     const invocations = new Map<string, Invocation>();
+    const closingManagedProviders = new Set<Invocation>();
     const pendingCreations = new Map<
         AbortController,
         Promise<void>
@@ -862,6 +863,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         }
         invocation.disposed = true;
         invocations.delete(invocation.key);
+        if (invocation.managedProvider) closingManagedProviders.add(invocation);
         invocation.controller.abort();
         invocation.disposal = (async () => {
             const cleanupFailures: unknown[] = [];
@@ -952,6 +954,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             } catch (error) {
                 cleanupFailures.push(error);
             }
+            closingManagedProviders.delete(invocation);
             if (cleanupFailures.length === 1) {
                 throw cleanupFailures[0];
             }
@@ -1022,6 +1025,20 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     );
                 }
                 if (!replacesRun) await disposeInvocation(existing);
+            }
+            if (!dispatchInput.executionRunSnapshotId) {
+                // A Session holds its managed Provider once, and an Agent opens again while its last start still lets go.
+                const closing = [...closingManagedProviders]
+                    .filter(candidate => candidate.sessionId === sessionId).map(candidate => candidate.disposal);
+                if (closing.length > 0) await new Promise<void>((resolve, reject) => {
+                    const stop = () => reject(signal?.reason);
+                    if (signal?.aborted) return stop();
+                    signal?.addEventListener('abort', stop, { once: true });
+                    void Promise.allSettled(closing).then(() => {
+                        signal?.removeEventListener('abort', stop);
+                        resolve();
+                    });
+                });
             }
             if (disposed) {
                 return fail(

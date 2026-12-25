@@ -1517,6 +1517,55 @@ describe('runner daemon PluginServices host', () => {
         });
     });
 
+    it.each(['lets go', 'fails to let go', 'is stopped'] as const)(
+        "starts a Session's managed Provider again when its last start %s", async (ending) => {
+        const services = createUnavailablePluginServices();
+        let finish!: () => void;
+        const slowCleanup = new Promise<void>(resolve => { finish = resolve; });
+        let held = 0;
+        const createInvocation = vi.fn(async () => {
+            // The purpose owner refuses a second binding for one Session.
+            if (held > 0) throw new Error('connected_account_managed_provider_operation_binding_already_active');
+            held += 1;
+            return {
+                services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                authorizeOperation: () => true, authorizeManagedProviderMaterialization: () => true,
+                executeCurrentGlobalAction: services.actions.execute, currentGlobalMcp: services.mcp,
+                currentGlobalExternalSessions: services.sessions.external,
+                managedProvider: {
+                    bootstrap: managedProviderBootstrap(), connectedAccounts: null, start: async () => {},
+                    readSupervisionLaunchAuthority: () => null, isCurrent: async () => true,
+                    materializeAgentBinding() { throw new Error('Unexpected Provider materialization'); },
+                },
+                async dispose() {
+                    await slowCleanup;
+                    held -= 1;
+                    if (ending === 'fails to let go') throw new Error('Provider cleanup failed');
+                },
+            };
+        });
+        const host = createRunnerDaemonPluginServicesHost({ createInvocation });
+        const operation = (invocationId: string) => ({ ...requestBase({ lifecycle: true }), invocationId });
+        const stopped = new AbortController();
+        await host.dispatch({ ...direct, operation: { kind: 'plugin_services.prepare_v1', ...operation('before') } });
+        const closing = host.dispatch({ ...direct, operation: { kind: 'plugin_services.close_v1', ...operation('before') } }).catch(() => undefined);
+        const reopened = host.dispatch({ ...direct, signal: stopped.signal,
+            operation: { kind: 'plugin_services.prepare_v1', ...operation('after') } }).then(() => 'started', (error: unknown) => error);
+        if (ending === 'is stopped') {
+            const reason = new Error('Session stopped');
+            stopped.abort(reason);
+            // The last start is still letting go.
+            expect(await reopened).toBe(reason);
+            expect(createInvocation).toHaveBeenCalledOnce();
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        finish();
+        if (ending !== 'is stopped') expect(await reopened).toBe('started');
+        await closing;
+        await host.dispose().catch(() => undefined);
+    });
+
     it('disposes a created invocation that settles after host retirement without installing it', async () => {
         const services = createUnavailablePluginServices();
         let releaseCreation!: () => void;
