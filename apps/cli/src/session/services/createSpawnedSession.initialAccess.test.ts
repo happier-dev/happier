@@ -6,6 +6,15 @@ import { accountSettingsParse, deriveSessionCreationTagV1, SessionCreationKeyV1S
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+
+/** The Action asks the computer for the folder before it starts the Session, and hands the answer on. */
+const checkedFolder = { surface: 'cli', authority: 'present_user', sessionCreationPreparedTarget: { ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null } } as const;
+/** The computer's Agent inventory is read across the daemon boundary; it has no probe for this Agent and leaves the start to the launch. */
+const invokeAgentReadinessAction = async () => ({ ok: true as const, result: { items: [], unavailable: [
+  { agentId: 'codex', reason: 'probe_failed', errorCode: 'unknown-capability' },
+] } });
 
 describe('fresh spawn initial access transport', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -36,14 +45,15 @@ describe('fresh spawn initial access transport', () => {
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       sessionSpawnDirectTargetTransport: {
         machineId: 'machine-1',
-        prepare: async () => ({ ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        prepare: async () => { throw new Error('The folder was already checked'); },
         spawnedSession: { spawn: async () => { throw new Error('Native runner must wait for server birth'); },
           resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
       } });
     await deps.sessionSpawnNew({ ...launch, discussionParticipant, originKind: 'discussion', workDepth: 37,
       creationKey: SessionCreationKeyV1Schema.parse('discussion-slot'),
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'discussion', creationKey: 'discussion-slot' }),
-      actionCaller: { kind: 'host' },
+      actionCaller: { kind: 'host' }, context: checkedFolder, invokeAgentReadinessAction,
     });
     expect(observed).toMatchObject({ originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch, workDepth: 37,
       ownerMetadata: { t: 'plain', v: { system: { sessionCreationCorrespondenceV1: {
@@ -87,7 +97,8 @@ describe('fresh spawn initial access transport', () => {
       sessionId: 'parent', mode: 'plain', ctx: null,
       sessionSpawnDirectTargetTransport: {
         machineId: 'machine-1',
-        prepare: async () => ({ ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        prepare: async () => { throw new Error('The folder was already checked'); },
         spawnedSession: {
           spawn: async (request) => { observed = request; throw new Error('transport unavailable'); },
           resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
@@ -103,7 +114,7 @@ describe('fresh spawn initial access transport', () => {
       connectedServices: { v: 2, bindingsByServiceId: {} },
       actionCaller: { kind: 'host' },
       initialAccess,
-      primaryTeamId: 'team-1',
+      primaryTeamId: 'team-1', context: checkedFolder, invokeAgentReadinessAction,
     });
     expect(observed).toMatchObject({ initialAccess, primaryTeamId: 'team-1' });
     expect(observed?.sessionCreationCorrespondence?.recipe).not.toHaveProperty('initialAccess');
@@ -125,10 +136,11 @@ describe('fresh spawn initial access transport', () => {
   });
 
   it('reports the exact daemon update requirement before dispatch to an unsupported peer', async () => {
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: {
-      id: 'old-daemon', revokedAt: null, replacedByMachineId: null,
-      operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: 1,
-    } } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/machines/old-daemon')
+      ? { machine: MachinePublishedRowV1Schema.parse({ id: 'old-daemon', revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
+        metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, managedMachineRef: null,
+        operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: 1 }) }
+      : createAccountEncryptionCurrentnessFixture() }));
     const post = vi.spyOn(axios, 'post');
     const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'parent', mode: 'plain', ctx: null });
     const result = await deps.sessionSpawnNew({

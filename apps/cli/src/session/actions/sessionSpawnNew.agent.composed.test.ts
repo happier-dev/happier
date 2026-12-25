@@ -80,6 +80,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
     type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
   }));
   const executor = createActionExecutor({ sessionSpawnNew, resolveAgentStartContext: deps.resolveAgentStartContext,
+    prepareSessionSpawnNewInput: deps.prepareSessionSpawnNewInput,
     ...(observed ? { observeActionExecution: async () => {} } : {}),
   } as unknown as ActionExecutorDeps);
   const bridge = createActionToolExecutorBridge({ surface: 'agent', defaultSessionMachineId: machineId,
@@ -320,6 +321,7 @@ it.each(['missing-capability', 'malformed-preparation', 'target-refused'] as con
     if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
       id: machineId, managedMachineRef: null, active: true, activeAt: Date.now(),
       revokedAt: null, replacedByMachineId: null,
+      metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: 1,
     } } };

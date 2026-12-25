@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Credentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { runAddedHostedSession, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { __resetApplyAccountSettingsToProcessEnvStateForTests } from '@/settings/applyAccountSettingsToProcessEnv';
@@ -426,7 +427,12 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
       randomBytes: length => new Uint8Array(length).fill(1) });
     await bootstrapAccountSettingsContext({ credentials, refresh: 'force',
       deps: { fetchFromServer: async () => ({ settingsContent: { t: 'encrypted', c: ciphertext }, settingsVersion: 1 }) } });
-    vi.spyOn(axios, 'get').mockRejectedValue(new Error('Network unavailable'));
+    // Home answers who the Account is and holds no older keys for it; no Settings read may reach it.
+    const currentness = createAccountEncryptionCurrentnessRequestFixture(nextCredentials);
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return currentness();
+      throw new Error(`Unexpected read ${url}`);
+    });
     const pending = reader === 'live'
       ? applyAccountSettingsV2Update({ credentials: nextCredentials, update: { content: { t: 'encrypted', c: ciphertext }, version: 1 } })
       : reader === 'bootstrap' ? bootstrapAccountSettingsContext({ credentials: nextCredentials, minSettingsVersion: 1 })
@@ -714,12 +720,10 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
     });
 
     releaseOldCacheWrite();
-    await expect(oldBootstrap).resolves.toMatchObject({
-      settingsVersion: 8,
-      settings: expect.objectContaining({
-        sessionPendingQueueDeliveryTiming: 'after_runtime_idle',
-      }),
-    });
+    // The old caller holds other keys, so it is refused rather than handed the new material's Settings.
+    await expect(oldBootstrap).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_SCOPE_CHANGED' });
+    expect(getActiveAccountSettingsSnapshot()).toMatchObject({ settingsVersion: 8,
+      settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(accountANew) });
     expect(persistedCiphertexts).toEqual(['new-a']);
     expect(appliedSettings.at(-1)).toMatchObject({
       sessionPendingQueueDeliveryTiming: 'after_runtime_idle',
