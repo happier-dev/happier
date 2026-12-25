@@ -237,7 +237,7 @@ export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(
 function withoutRefusedTeamGrants(row: ArtifactAccessFacts): ArtifactAccessFacts {
     const refused = row.teamCredentialsRefused;
     if (!refused) return row;
-    const opens = (grant: ArtifactAccessFacts['grants'][number]) => {
+    const opens = (grant: Pick<ArtifactAccessFacts['grants'][number], 'teamId' | 'teamGroup'>) => {
         const teamId = grant.teamId ?? grant.teamGroup?.team.id;
         return teamId === undefined || !refused.has(teamId);
     };
@@ -344,7 +344,12 @@ export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudien
     return currentRecipient ? admitted.map(row => ({ ...row, currentRecipient })) : admitted;
 }
 
-export function artifactGrantContributionFacts(row: Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind' | 'grants'> & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'folderPath'>,
+/** What a stored grant contributes; a reader that qualifies Teams elsewhere need not load their sign-in policy. */
+type ArtifactGrantContributionRow = Pick<ArtifactAccessFacts['grants'][number], 'principalKind' | 'accessLevel' | 'accountId' | 'account' | 'teamId' | 'teamGroupId'>
+    & Readonly<{ team: ResourceGrantAccessFacts['teamGrants'][number]['team'] | null; teamGroup: ResourceGrantAccessFacts['groupGrants'][number]['teamGroup'] | null }>;
+type ArtifactGrantContributions = Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'> & Readonly<{ grants: readonly ArtifactGrantContributionRow[] }>;
+
+export function artifactGrantContributionFacts(row: ArtifactGrantContributions & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'folderPath'>,
     admittingKindWrite = false): Pick<ResourceGrantAccessFacts, 'accountGrants' | 'teamGrants' | 'groupGrants'> {
     const grants = projectResourceGrantRows(row.grants);
     const inherited = inheritedArtifactGrantFacts(row, admittingKindWrite);
@@ -354,7 +359,7 @@ export function artifactGrantContributionFacts(row: Pick<StoredArtifactAudienceF
 }
 
 /** Legacy generic grant consumers are Account-owner only; Team admission uses resolveArtifactAccessFromFacts. */
-export function artifactGrantFacts(row: Pick<StoredArtifactAudienceFacts, 'accountId' | 'account' | 'kind' | 'grants'> & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent' | 'folderPath'>,
+export function artifactGrantFacts(row: ArtifactGrantContributions & Pick<StoredArtifactAudienceFacts, 'account'> & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent' | 'folderPath'>,
     admittingKindWrite = false): ResourceGrantAccessFacts {
     if (row.accountId === null) throw new Error('Team-owned Artifact requires Artifact access resolution');
     const mode = row.account ? resolveEffectiveAccountEncryptionModeFromAccountRow(row.account) : null;
