@@ -38,6 +38,7 @@ import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/proto
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretListOutputV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema,
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -889,9 +890,10 @@ describe('Source admission through the default Account Action host', () => {
             targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: 'preview-link', environmentId: 'preview-env', contentArtifactId: 'preview-link-content' }), content: {} }] });
         const historyBase = createDeploymentReceiptDetailV1();
         const history = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'history', environmentId: retained.environment.id,
-            targetLinkId: 'retained-link', contentArtifactId: 'history-content', state: 'succeeded' }), content: { ...historyBase.content,
+            targetLinkId: 'retained-link', contentArtifactId: 'history-content', state: 'succeeded' }),
+            content: DeploymentOwnServerContentV1Schema.parse({ ...historyBase.content,
                 machines: ['decommissioned-history'], buildMachineId: 'decommissioned-builder',
-                machineResults: [{ ...historyBase.content.machineResults[0]!, machineId: 'decommissioned-history' }] } });
+                machineResults: [{ ...historyBase.content.machineResults[0]!, machineId: 'decommissioned-history' }] }) });
         const all = [detail, retained, previewDetail];
         await requireMoveReview(serverId, mode === 'e2ee' ? secret : undefined);
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: all.map(item => item.environment), nextCursor: null } });

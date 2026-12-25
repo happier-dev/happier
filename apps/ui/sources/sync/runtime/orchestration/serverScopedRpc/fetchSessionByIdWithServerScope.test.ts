@@ -11,6 +11,8 @@ import { openSessionOwnerDisplayEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 }
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { Encryption } from '@/sync/encryption/encryption';
+
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from './fetchSessionByIdWithServerScope';
 
 // Mutation writers escape the read; this test invocation owns their finite
@@ -456,14 +458,17 @@ describe('fetchSessionByIdWithServerScope', () => {
         });
         const borrowRoot = vi.fn(async (fingerprint: string) =>
             rotating && fingerprint === rotatedContentKeyFingerprint ? contentRoot : undefined);
+        const encryption = await Encryption.create(ACCOUNT_SECRET);
+        await encryption.initializeSessions(new Map([['current-session', null]]));
         const result = await fetchMutationSnapshotForTest({
             sessionId: 'current-session',
             activeCredentials: { token: 'active-token', secret: Buffer.from(ACCOUNT_SECRET).toString('base64url') },
             activeEncryption: {
                 borrowAdmittedRotatedContentRoot: borrowRoot,
-                getSessionEncryption: () => ({ encryptRaw: async () => 'encrypted-payload',
-                    decryptAgentState: async () => null, decryptMetadata: async () => null }),
-            } as Parameters<typeof fetchMutationSnapshotForTest>[0]['activeEncryption'],
+                decryptEncryptionKey: (value, options) => encryption.decryptEncryptionKey(value, options),
+                initializeSessions: (keys, options) => encryption.initializeSessions(keys, options),
+                getSessionEncryption: sessionId => encryption.getSessionEncryption(sessionId),
+            },
             sessionDataKeys: new Map(), activeRequest: vi.fn(), applySessions: vi.fn(), log: { log: vi.fn() },
         });
         const writer = result.metadataTupleWriterContext;

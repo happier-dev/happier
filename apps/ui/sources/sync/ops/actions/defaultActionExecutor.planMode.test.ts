@@ -17,7 +17,7 @@ import {
 import {
   sealSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -711,7 +711,7 @@ describe('default Action executor mode and catalog contracts', () => {
     if (ended || kind === 'text while starting') {
       installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
         active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(kind === 'resume, managed folder'
-          ? { host: 'tester.local', machineId: 'machine-a', flavor: 'claude', sessionDirectoryV1: { v: 1, kind: 'managed' } } : metadata,
+          ? { path: '', host: 'tester.local', machineId: 'machine-a', flavor: 'claude', sessionDirectoryV1: { v: 1, kind: 'managed' } } : metadata,
           { v: 1, cause: 'explicit_stop', requestId: 'stop-before-send', requestedAtMs: 1 }) : metadata }));
     } else {
       installSession(sessionId, { ...metadata,
@@ -977,8 +977,11 @@ describe('default Action executor mode and catalog contracts', () => {
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
-    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, pendingCount: 0, pendingVersion: 0,
-      metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }), keys);
+    const row = await sealSessionForEncryptedAccount({
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
+        metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
+      pendingCount: 0, pendingVersion: 0,
+    }, keys);
     if (agent) {
       const callerMetadata = { path: '/repo', host: 'alice.local', flavor: 'claude' };
       const callerRow = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
@@ -1048,8 +1051,11 @@ describe('default Action executor mode and catalog contracts', () => {
     const sessionId = `after-own-stop-${mode}-${policy.replace('_', '-')}`;
     const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
     const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37));
-    let row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, pendingCount: 0, pendingVersion: 0,
-      metadata: writeSessionExplicitStopV1ToMetadata(metadata, { v: 1, cause: 'explicit_stop', requestId: 'own-stop', requestedAtMs: 1 }) });
+    let row: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> = {
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
+        metadata: writeSessionExplicitStopV1ToMetadata(metadata, { v: 1, cause: 'explicit_stop', requestId: 'own-stop', requestedAtMs: 1 }) }),
+      pendingCount: 0, pendingVersion: 0,
+    };
     if (mode === 'e2ee') row = await sealSessionForEncryptedAccount(row, keys);
     const read = installSession(sessionId, metadata, serverId, 1, row);
     // The app reads the Session from its Home, as after opening it.
@@ -1778,7 +1784,7 @@ describe('default Action executor mode and catalog contracts', () => {
       return invokeHostReviewedChildV1({
         parent: { actionId: 'action.invoke', input: { action: { pluginId: triageCaller.pluginId, localId: triageCaller.contributionLocalId } } },
         context: triageContext,
-        child: { action: 'session.message.send', role: 'actions.execute', input },
+        child: { action: 'session.message.send', role: 'actions.execute', input: projectNativeJsonValueForTransport(input) },
         admittedReview: { action: 'session.message.send', role: 'actions.execute', surface: 'plugin' },
         execute: (operand, childContext, childActionId) => executor.execute(childActionId, operand, childContext),
       });
