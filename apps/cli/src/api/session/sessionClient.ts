@@ -228,6 +228,7 @@ import {
 import {
     AgentStateRequestStore,
     AgentStateResponseTargetDispatcher,
+    retireCompletedRequestHistory,
     type PermissionResponseClaim,
 } from '@/agent/permissions/agentStateRequestStore';
 import { HAPPIER_ACTION_REQUEST_SOURCE } from '@/agent/permissions/requestKind';
@@ -707,6 +708,8 @@ export class ApiSessionClient extends EventEmitter {
     private projectAccountRowsHold: SessionProjectAccountRowsHold | null = null;
     private agentState: AgentState | null;
     private agentStateRequestStore: AgentStateRequestStore | null = null;
+    /** Permissions answered before this (the latest Turn's end, else this runner's start) are history. */
+    private answeredRequestHistoryCutoffMs = Date.now();
     private questionAnswerDeliveryRegistered = false;
     private sessionActionConfirmationRequestStore: AgentStateRequestStore | null = null;
     private readonly agentStateResponseTargetDispatcher = new AgentStateResponseTargetDispatcher();
@@ -5300,11 +5303,7 @@ export class ApiSessionClient extends EventEmitter {
                     },
                     mutation: {
                         kind: 'agentState',
-                        // Agent-authored request content is redacted once, where the request store builds its entry.
-                        update: (state: AgentState) => {
-                            const next = handler(state);
-                            return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
-                        },
+                        update: (state: AgentState) => this.projectAgentStateWrite(state, handler),
                     },
                 }));
             });
@@ -5334,6 +5333,18 @@ export class ApiSessionClient extends EventEmitter {
         return this.metadataAuthorityKind === 'shared_editor' && this.transport.sessionDetailProof !== undefined;
     }
 
+    /**
+     * Agent state travels whole in every write, so answered permissions leave it after their Turn.
+     * Agent-authored request content is redacted once, where the request store builds its entry.
+     */
+    private projectAgentStateWrite(state: AgentState, handler: (state: AgentState) => AgentState): AgentState {
+        const next = retireCompletedRequestHistory(handler(state), {
+            settledBeforeMs: this.answeredRequestHistoryCutoffMs,
+            published: state,
+        });
+        return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
+    }
+
     private updateSessionKeyRuntimeAgentState(handler: (state: AgentState) => AgentState): Promise<void> {
         const queuedAt = performance.now();
         return this.metadataLock.inLock(async () => {
@@ -5341,11 +5352,7 @@ export class ApiSessionClient extends EventEmitter {
                 durationMs: Math.round(performance.now() - queuedAt) });
             await this.commitSessionKeyRuntimeTuple('agent_state', {
                 kind: 'agentState',
-                // Agent-authored request content is redacted once, where the request store builds its entry.
-                update: (state: AgentState) => {
-                    const next = handler(state);
-                    return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
-                },
+                update: (state: AgentState) => this.projectAgentStateWrite(state, handler),
             });
             this.agentStateRequestStore?.confirmAppliedCompletions();
         });
@@ -5444,6 +5451,7 @@ export class ApiSessionClient extends EventEmitter {
 
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
+        if (observed.isTerminal) this.answeredRequestHistoryCutoffMs = mutation.observedAt;
         let publication: Promise<void> | undefined;
         const persistedUpdate = mutation.action === 'begin'
             ? new Promise<void>((resolve, reject) => {

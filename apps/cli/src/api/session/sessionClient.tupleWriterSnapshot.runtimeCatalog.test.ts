@@ -46,7 +46,7 @@ const currentFeatures = FeaturesResponseSchema.parse({
   capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 3 }, publisherAuthority: { protocolVersion: 1 } } },
 });
 
-function createOwnerSession(id: string, accountMode: 'plain' | 'e2ee' = 'plain') {
+function createOwnerSession(id: string, accountMode: 'plain' | 'e2ee' = 'plain', agentState: AgentState | null = null) {
   const credentials: StoredCredentials = accountMode === 'plain'
     ? { token: 'tok', encryption: null }
     : { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
@@ -56,7 +56,7 @@ function createOwnerSession(id: string, accountMode: 'plain' | 'e2ee' = 'plain')
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }).contentPublicKeyFingerprint),
   });
-  const session = createPlainSessionFixture({ id });
+  const session = createPlainSessionFixture({ id, agentState });
   const tuple = buildSessionMetadataEnvelopeFields({
     writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     credentials, accountEncryptionMode: accountMode,
@@ -386,6 +386,37 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(client.getMetadataSnapshot()?.path).toBe('/after');
   });
 
+  it.each(['owner', 'another person'] as const)('drops permissions that were answered in earlier turns from the Session state (%s)', async runner => {
+    const decided = (completedAt: number, extra: Record<string, unknown> = {}) => ({ tool: 'execute', kind: 'permission' as const,
+      arguments: { command: 'ls' }, createdAt: completedAt - 1, completedAt, status: 'approved' as const, decision: 'approved' as const, ...extra });
+    const earlier = Date.now() - 60_000;
+    const before = {
+      requests: { open: { tool: 'execute', kind: 'permission' as const, arguments: { command: 'ls' }, createdAt: earlier } },
+      completedRequests: { old: decided(earlier), grant: decided(earlier, { decision: 'approved_for_session' }) },
+    };
+    let client: ApiSessionClient;
+    if (runner === 'owner') {
+      const owner = createOwnerSession('answered-permissions', 'plain', before as unknown as AgentState);
+      row = owner.row;
+      serve(owner.currentness);
+      client = createClient(owner.session, owner.credentials);
+    } else {
+      ({ client } = await createProtectedHostClient('answered-permissions-protected', {}, before as unknown as AgentState));
+    }
+    const answer = async (id: string) => {
+      await client.updateAgentState(state => ({ ...state, completedRequests: { ...state.completedRequests, [id]: decided(Date.now()) } } as never));
+      return Object.keys(client.getAgentStateSnapshot()?.completedRequests ?? {}).sort();
+    };
+
+    expect(await answer('thisTurn')).toEqual(['grant', 'thisTurn']);
+    expect(await answer('alsoThisTurn')).toEqual(['alsoThisTurn', 'grant', 'thisTurn']);
+    // Only the Turn's end matters here; its delivery to Home has its own tests.
+    void client.enqueueSessionTurnMutation({ v: 1, sessionId: row.id, mutationId: 'end', turnId: 'turn', action: 'complete',
+      observedAt: Date.now() + 1 }).catch(() => undefined);
+    expect(await answer('nextTurn')).toEqual(['grant', 'nextTurn']);
+    expect(Object.keys(client.getAgentStateSnapshot()?.requests ?? {})).toEqual(['open']);
+  });
+
   it('retains the accepted Team binding from its own model-selection commit without re-reading', async () => {
     const owner = createOwnerSession('tuple-writer-team-commit');
     row = owner.row;
@@ -622,7 +653,7 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
 
   // Blocker 23: an E2EE owner's reopened runner keeps owner Session authority, but launch
   // lends it only the Session key. Its startup writes still carry owner fields.
-  async function createProtectedHostClient(id: string, retainedMetadata: Record<string, unknown>) {
+  async function createProtectedHostClient(id: string, retainedMetadata: Record<string, unknown>, agentState: AgentState | null = null) {
     const ownerCredentials: StoredCredentials = {
       token: 'tok',
       encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(30) },
@@ -640,16 +671,16 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 12 });
     const key = await createResourceDataKey({ credentials: ownerCredentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
     if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
-    const session = createPlainSessionFixture({ id });
+    const session = createPlainSessionFixture({ id, agentState });
     const fields = buildSessionMetadataEnvelopeFields({
       credentials: ownerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
       encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
-      metadata: { ...session.metadata, ...retainedMetadata }, agentState: null,
+      metadata: { ...session.metadata, ...retainedMetadata }, agentState,
     });
     row = createSessionRecordFixture({
       id, metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: session.metadataVersion,
-      ownerMetadata: fields.ownerMetadata, agentState: null, agentStateVersion: session.agentStateVersion,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: session.agentStateVersion,
       dataEncryptionKey: key.dataEncryptionKey, encryptionMode: 'e2ee', share: null,
     });
     serve(currentness);
