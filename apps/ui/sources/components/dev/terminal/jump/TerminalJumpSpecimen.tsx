@@ -91,11 +91,11 @@ function useSpecimenModel(query: string) {
             workspaceTabs: WORKSPACE_TABS,
             activeTabId: 'zsh',
             sessionId: 'session-specimen',
-            ownTerminalKeys: new Set(),
+            shownTerminals: new Set(),
             machineId: 'machine-mbp',
             machineName: 'MacBook Pro',
             folderName: 'happier',
-            others: {
+            listed: {
                 status: 'ready',
                 terminals: [
                     { terminalId: 'craft-vite', terminalKey: 'key-craft-vite', cwd: '/Users/leeroy/happier', sessionId: 'session-craft', ended: false, exit: null },

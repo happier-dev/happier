@@ -145,7 +145,7 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     const reset = { source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' } as const,
       recordId: previous.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
     let rows = [{ localId: 'pending', reset }];
-    let current = previous;
+    let current: ProviderAccountUsageSnapshotV1 = previous;
     let authorityCurrent = true;
     const released: string[] = [];
     const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { ...noTimedHolds, withSession: async (_sessionId, run) => run({
