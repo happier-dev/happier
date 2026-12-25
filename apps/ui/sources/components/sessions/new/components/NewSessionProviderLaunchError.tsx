@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
+import { describeOwnUnreadableKey } from '@/providers/connection/unreadableKey';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
 export function NewSessionProviderLaunchError(props: Readonly<{
@@ -12,7 +13,7 @@ export function NewSessionProviderLaunchError(props: Readonly<{
 
     return (
         <ItemGroup>
-            <ProviderErrorItems error={props.error} retry={props.retry} />
+            <ProviderErrorItems error={props.error} reason={describeOwnUnreadableKey(props.error)} retry={props.retry} />
         </ItemGroup>
     );
 }

@@ -571,6 +571,8 @@ export function useCreateNewSession(params: Readonly<{
     managedDefaultsAuthoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
+    /** The shared connection of the chosen Team model, for a refusal that has to name it. */
+    sharedModelConnection?: import('@/providers/connection/unreadableKey').SharedConnectionName | null;
     spaceMembership?: import('@happier-dev/protocol/actions').SessionSpaceMembershipTargetV1 | null;
     /** Fresh admission of inherited Connected Account purpose defaults; explicit choices bypass in their owner. */
     requireConnectedAccountDefaultsReady?: () => void;
@@ -2987,7 +2989,7 @@ export function useCreateNewSession(params: Readonly<{
                         href => current.router.push(href), launchDialogs.alert,
                         requestId)) {
                         const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
-                        showStartFailure({ ...startFailureTitle(failure.errorCode), reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
+                        showStartFailure({ ...startFailureTitle(failure.errorCode), reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details', current.sharedModelConnection),
                             code: failure.errorCode, failureCause: failure.failureCause,
                             context: spawnFailureContext,
                             requestId,

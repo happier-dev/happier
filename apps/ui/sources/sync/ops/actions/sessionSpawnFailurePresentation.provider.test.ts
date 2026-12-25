@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
@@ -8,6 +9,8 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 installReactNativeWebMock();
 const { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
 const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { applyProviderCatalogSnapshot, resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
 const { createPresentedFirstTurnSettlement } = await import('@/components/sessions/new/modules/presentedFirstTurnSettlement');
 
 describe('Provider causes in Session-start failures', () => {
@@ -221,4 +224,48 @@ describe('Provider causes in Session-start failures', () => {
             expect(settlements).toEqual([{ state: 'failed', message, draftId: 'draft-a', failure: result }]);
         },
     );
+
+    it('names in every language the connection whose key cannot be read, and who can help with a shared one', async () => {
+        const scope = { serverId: 'unreadable-key-home', accountId: 'account-a' };
+        const previousScope = storage.getState().settingsScope;
+        storage.setState({ settingsScope: scope });
+        applyProviderCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog: ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: 'pc_work', createdAt: 1, updatedAt: 1, revision: 1, role: 'named',
+                displayName: 'Work gateway', displayNameMode: 'custom',
+                source: { kind: 'contribution', contributionKey: 'happier.provider.openai/openai' } }] }) }, true);
+        const refused = (carrier: object) => {
+            const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: true, ...carrier });
+            if (result.type !== 'error') throw new Error('Expected a spawn refusal');
+            return result;
+        };
+        const own = (connectionId: string) => refused({ providerError: createProviderErrorV1('provider_secret_unavailable', { connectionId }) });
+        const shared = refused({ launchError: { kind: 'launch_error', code: 'provider_secret_unavailable', message: 'PRIVATE_DAEMON_BODY' } });
+        try {
+            for (const language of SUPPORTED_LANGUAGE_CODES) {
+                await preloadTranslations(language);
+                setPreferredLanguageFromSettings(language);
+                const sentences = [resolveSessionSpawnNewResultFailureMessage(own('pc_work')),
+                    resolveSessionSpawnNewResultFailureMessage(shared, undefined, 'details', { connectionName: 'Work gateway', sharedBy: 'Ada' }),
+                    resolveSessionSpawnNewResultFailureMessage(shared, undefined, 'details', { connectionName: 'Work gateway', sharedBy: null })];
+                expect(new Set(sentences).size, language).toBe(3);
+                for (const sentence of sentences) {
+                    expect(sentence, language).toContain('Work gateway');
+                    expect(sentence, language).not.toMatch(/PRIVATE_DAEMON_BODY|settingsProviders\.|undefined|null/);
+                }
+                expect(sentences[1], language).toContain('Ada');
+            }
+            await preloadTranslations('en');
+            setPreferredLanguageFromSettings('en');
+            expect(resolveSessionSpawnNewResultFailureMessage(own('pc_work')))
+                .toBe('The key of Work gateway can’t be read right now. Try again, or save the key again in Settings.');
+            expect(resolveSessionSpawnNewResultFailureMessage(shared, undefined, 'details', { connectionName: 'Work gateway', sharedBy: 'Ada' }))
+                .toBe('The key of Work gateway can’t be read right now. Try again, or ask Ada.');
+            // A connection this device cannot name keeps the cause without inventing a name.
+            expect(resolveSessionSpawnNewResultFailureMessage(own('pc_unknown'))).toContain(t('settingsProviders.errors.secretUnavailableDescription'));
+        } finally {
+            setPreferredLanguageFromSettings('en');
+            storage.setState({ settingsScope: previousScope });
+            resetProviderCatalogSnapshotsForTests();
+        }
+    });
 });

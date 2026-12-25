@@ -24,7 +24,7 @@ import {
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
-import { buildTeamCredentialModelPickerSections, createTeamCredentialModelEligibility, teamCredentialDeliveryLabel, presentTeamCredentialPickerName, teamCredentialUnavailableReason } from './buildTeamCredentialModelPickerSections';
+import { buildTeamCredentialModelPickerSections, namesOwnRecovery, createTeamCredentialModelEligibility, teamCredentialDeliveryLabel, presentTeamCredentialPickerName, teamCredentialUnavailableReason } from './buildTeamCredentialModelPickerSections';
 import {
     isTeamCredentialProviderModelPickerValue,
     sessionModelSelectionKey,
@@ -453,12 +453,13 @@ export function buildSessionModelPickerSections(input: Readonly<{
         const teamRecoveryPresentation = teamResource
             ? teamCredentialRecoveryPresentation(teamResource.recoveryAction, { isSourceCustodian: false })
             : null;
-        const teamRecovery = teamRecoveryPresentation
+        const teamRecovery = teamRecoveryPresentation && !namesOwnRecovery(teamResource!, input.teamCredentialDisplayNames)
             ? teamCredentialRecoveryLabel(teamRecoveryPresentation)
             : null;
         const teamUnavailableReason = teamResource
             ? teamCredentialUnavailableReason(teamResource,
                 isTeamCredentialProviderModelPickerValue(selectedValue) ? selectedValue.deliveryMode : undefined,
+                false, input.teamCredentialDisplayNames,
             ) ?? t('teams.credentials.detail.notFound')
             : null;
         const accessibilityLabel = recovery?.displaySnapshot

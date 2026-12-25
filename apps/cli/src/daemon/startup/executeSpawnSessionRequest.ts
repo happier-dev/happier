@@ -1018,13 +1018,13 @@ export async function executeSpawnSessionRequest(
             }
             if (hasTeamSelection && (!scopedSession || scopedTeamCredentials)) {
                 const credentials = scopedTeamCredentials ?? params.credentials;
-                const homeDomainAction = createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction;
+                const { homeDomainAction, privateLabelOpen } = createAccountServerActionDeps({ token: credentials.token, credentials });
                 try {
                     const normalized = await prepareSessionTeamCredentialLaunch({
                         options: { ...options, ...(modelSelection ? { modelSelection } : {}),
                             ...(normalizedExistingSessionId ? { existingSessionId: normalizedExistingSessionId } : {}) },
                         agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
-                        lease: appliedPluginRuntimeLease, homeDomainAction,
+                        lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
                         executionMachineId: options.machineId,
                         acceptedTeamCredentialBinding: retainedTeamBinding,
                         readInstalledTeamCredentialProviderModel: params.readInstalledTeamCredentialProviderModel,
@@ -1081,7 +1081,7 @@ export async function executeSpawnSessionRequest(
             let poolTeamLaunch: Awaited<ReturnType<typeof preparePoolTeamCredentialLaunch>> | null = null;
             if (poolIsModelSource && !preparedProviderRestart && modelSelection) {
                 const poolRef = modelSelection.ref;
-                const { homeDomainAction } = createAccountServerActionDeps({ token: params.credentials.token, credentials: params.credentials });
+                const { homeDomainAction, privateLabelOpen } = createAccountServerActionDeps({ token: params.credentials.token, credentials: params.credentials });
                 try {
                     const active = requesterOwnsPool ? await readPoolActiveTeamCredential({
                         openHome: async () => ({ token: params.credentials.token, homeDomainAction }),
@@ -1091,7 +1091,7 @@ export async function executeSpawnSessionRequest(
                         : retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null && retainedTeamBinding.teamId
                             ? { teamId: retainedTeamBinding.teamId, resourceId: retainedTeamBinding.resourceId } : null;
                     if (active) poolTeamLaunch = await preparePoolTeamCredentialLaunch({ active, ref: poolRef,
-                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction,
+                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
                         directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
                         executionMachineId: options.machineId, signal: params.signal });
                 } catch (error) {

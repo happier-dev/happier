@@ -55,12 +55,13 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
   // Binding/open guards without a lower-level reason retain the established selection code.
   // Launch and catalog decisions always supply their exact code and phase.
   constructor(readonly code: TeamCredentialLaunchFailureCode = 'team_credential_provider_selection_not_current',
-    readonly phase: TeamCredentialLaunchFailurePhase = 'binding', cause?: unknown) {
-    super(code === 'broker_unavailable'
+    readonly phase: TeamCredentialLaunchFailurePhase = 'binding', cause?: unknown,
+    /** The sentence of a caller that knows more than the code, such as the connection's name. */ message?: string) {
+    super(message ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
       ? describeProviderRefusalV1(createProviderErrorV1(code))
-      : `The Team credential could not be used (${code}). Choose an available credential for this Session.`);
+      : `The Team credential could not be used (${code}). Choose an available credential for this Session.`));
     // The runner may fail before its webhook. Its existing stderr cause record
     // must retain this closed refusal independently of the process exit code.
     const refusal = createTeamCredentialLaunchFailureCause(code, phase);

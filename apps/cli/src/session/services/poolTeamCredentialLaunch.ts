@@ -188,6 +188,7 @@ export async function preparePoolTeamCredentialLaunch(input: Readonly<{
     connectedServices: ConnectedServiceBindingsV2 | null;
     lease: PluginRuntimeRegistryLease;
     homeDomainAction: ActionExecutorDeps['homeDomainAction'];
+    privateLabelOpen?: ActionExecutorDeps['privateLabelOpen'];
     directory: string;
     agentId: string | null;
     agentTargetKey: string;
@@ -206,7 +207,7 @@ export async function preparePoolTeamCredentialLaunch(input: Readonly<{
             source: 'team_resource', teamId: active.teamId, resourceId: active.resourceId, expectedResourceRevision: 0,
             deliveryMode: 'brokered', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } } },
         agentId: input.agentId, agentTargetKey: input.agentTargetKey, lease: input.lease,
-        homeDomainAction: input.homeDomainAction, executionMachineId: input.executionMachineId,
+        homeDomainAction: input.homeDomainAction, privateLabelOpen: input.privateLabelOpen, executionMachineId: input.executionMachineId,
         ...(input.signal ? { signal: input.signal } : {}),
     });
     const binding = options.teamCredentialBindings?.find(candidate => candidate.slot.kind === 'provider_model');

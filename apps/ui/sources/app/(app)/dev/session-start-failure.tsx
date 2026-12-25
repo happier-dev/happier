@@ -12,7 +12,8 @@ const CAUSES: readonly SessionStartFailureSpecimenCause[] = ['retry', 'blocked',
 /** Dev-only: the Session start-failure notice. `?cause=retry|blocked|plugin|model|teamRefusal` (default: all). */
 export default function SessionStartFailureDevScreen() {
     const params = useLocalSearchParams<{ cause?: string }>();
-    if (params.cause === 'catalog' || params.cause === 'launch' || params.cause === 'workspace' || params.cause === 'teamModel') return <ComposerStartFailureSpecimen cause={params.cause} />;
+    if (params.cause === 'catalog' || params.cause === 'launch' || params.cause === 'workspace' || params.cause === 'teamModel'
+        || params.cause === 'unreadableKey' || params.cause === 'sharedUnreadableKey') return <ComposerStartFailureSpecimen cause={params.cause} />;
     const cause = CAUSES.find(value => value === params.cause) ?? 'all';
     return <SessionStartFailureSpecimen cause={cause} />;
 }

@@ -18,7 +18,8 @@ type TeamModelDraft = Readonly<{
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
 }>;
 
-export type NewSessionTeamModelCatalog = Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'condition'>;
+export type NewSessionTeamModelCatalog = Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'condition'>
+    & Partial<Pick<HomeTeamCredentialModelCatalog, 'displayNames'>>;
 type TeamModelAccess = Readonly<{ primaryTeamId: string | null; access: SessionInitialAccessDraftV1 | null }>;
 export type NewSessionTeamModelRequirement = NewSessionCreateRequirement & Readonly<{
     providerErrorCode?: import('@happier-dev/protocol/providers/errors').ProviderErrorCodeV1;
@@ -55,7 +56,7 @@ export function resolveNewSessionTeamModelRequirement(input: Readonly<{
     const resource = catalog.resources.find(row => row.teamId === selection.teamId && row.id === selection.resourceId);
     if (!resource) return { ready: false, reason: chooseTeamModel() };
     if (!resourceHasAvailableTeamCredentialProviderModel(resource, selection)) {
-        return { ready: false, reason: teamCredentialUnavailableReason(resource, selection.deliveryMode) ?? chooseTeamModel(),
+        return { ready: false, reason: teamCredentialUnavailableReason(resource, selection.deliveryMode, false, catalog.displayNames) ?? chooseTeamModel(),
             providerErrorCode: findCurrentTeamCredentialProviderModel(resource, selection)?.deliveryUnavailableReason
                 ?? resource.deliveryUnavailableReason };
     }

@@ -8,6 +8,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { ProviderErrorCodeV1Schema, createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
 import { describeCallerLimitRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { describeOwnUnreadableKey } from '@/providers/lifecycle/describeOwnUnreadableKey';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { CallerInputConstraintsV1, SpawnFailureV1 } from '@happier-dev/protocol';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -92,7 +93,8 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
     return { type: 'error', code: 'spawn_failed', retryable: providerError.retryable,
       providerError,
       launchError: { kind: 'launch_error', code: providerError.code,
-        message: describeCallerLimitRefusal(providerError.code, input.callerInputConstraints) ?? providerError.code,
+        message: describeCallerLimitRefusal(providerError.code, input.callerInputConstraints)
+          ?? describeOwnUnreadableKey(providerError) ?? providerError.code,
         ...(failureCause ? { failureCause } : {}) } };
   }
   const detail = SessionSpawnLaunchErrorV1Schema.safeParse(input.errorDetail);

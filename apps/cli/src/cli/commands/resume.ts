@@ -43,6 +43,7 @@ import {
   readPersistedProviderResumeState,
 } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { describeOwnUnreadableKey } from '@/providers/lifecycle/describeOwnUnreadableKey';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
 import { buildCliSessionRowModel, runsOnAnotherComputer } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
@@ -507,7 +508,7 @@ export async function handleResumeCliCommand(
     });
   } catch (error) {
     if (error instanceof PersistedProviderResumeBindingError) {
-      console.error(errorFrame("Couldn't resume the session", presentProviderCliRefusal(error.providerError)));
+      console.error(errorFrame("Couldn't resume the session", presentProviderCliRefusal(error.providerError, describeOwnUnreadableKey(error.providerError))));
     } else {
       console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
     }

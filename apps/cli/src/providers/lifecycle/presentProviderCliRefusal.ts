@@ -54,10 +54,11 @@ function presentBoundedCliContext(label: string, value: string): string {
 /**
  * Materializes a bounded human refusal from the closed Provider error contract.
  * It never accepts transport prose or arbitrary payload fields.
+ * `named` replaces the general sentence where the caller knows the connection's name.
  */
-export function presentProviderCliRefusal(error: ProviderErrorV1): readonly string[] {
+export function presentProviderCliRefusal(error: ProviderErrorV1, named?: string): readonly string[] {
   return Object.freeze([
-    ...summarizeProviderRefusalV1(error),
+    ...(named ? [named] : summarizeProviderRefusalV1(error)),
     ...(error.savedSecretReason ? [`Saved Secret: ${SAVED_SECRET_REASON_DETAILS[error.savedSecretReason]}`] : []),
     ...(error.reason ? [presentBoundedCliContext('Reason', error.reason)] : []),
     ...(error.failureCause ? [presentBoundedCliContext('Cause',

@@ -144,6 +144,20 @@ export function describeProviderRefusalV1(refusal: ProviderErrorV1, modelId?: st
   return `${summary}${asked} ${recovery}`;
 }
 
+const UNREADABLE_KEY = ['The key of ', ' can’t be read right now. Try again, or '] as const;
+
+/**
+ * A connection whose key could not be read at a start. Only the side that knows the connection's name can say this;
+ * without one the general sentence above stands. `sharedBy` is absent for the person's own connection, and null when
+ * the person who shares it is not known by name.
+ */
+export function describeUnreadableConnectionKeyV1(connection: Readonly<{ name: string; sharedBy?: string | null }>): string {
+  const plain = (name: string) => name.replace(/\p{Cc}+/gu, ' ').trim();
+  const way = connection.sharedBy === undefined ? 'save the key again in Settings'
+    : `ask ${connection.sharedBy && plain(connection.sharedBy) || 'the person who shares it'}`;
+  return `${UNREADABLE_KEY[0]}${plain(connection.name)}${UNREADABLE_KEY[1]}${way}.`;
+}
+
 /** A Provider refusal as the Action failure every caller reads. */
 export function failProviderActionV1(refusal: ProviderErrorV1): ActionExecuteFailure & { details: ProviderErrorV1 } {
   return { ok: false, errorCode: refusal.code, error: describeProviderRefusalV1(refusal), details: refusal };
@@ -170,5 +184,7 @@ export function readProviderRefusalCodeV1(failure: Readonly<{ error?: unknown; e
   if (refusal) return refusal.code;
   const { error, errorCode, failureCause } = failure;
   const code = ProviderErrorCodeV1Schema.safeParse(isRecord(failureCause) && failureCause.errorCode || errorCode).data;
-  return code && typeof error === 'string' && error.includes(`(${code})`) ? code : undefined;
+  if (!code || typeof error !== 'string') return undefined;
+  return error.includes(`(${code})`) || code === 'provider_secret_unavailable' && error.startsWith(UNREADABLE_KEY[0])
+    && error.includes(UNREADABLE_KEY[1]) ? code : undefined;
 }

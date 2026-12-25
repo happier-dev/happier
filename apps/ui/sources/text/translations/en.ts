@@ -7690,6 +7690,9 @@ const enSettingsProviders = {
       'This provider uses a public endpoint. Enable it for your Account instead of only this machine.',
     secretUnavailableTitle: 'Saved Secret unavailable',
     secretUnavailableDescription: 'Refresh your Saved Secrets, then try again.',
+    keyUnreadableOwn: ({ connection }: { connection: string }) => `The key of ${connection} can’t be read right now. Try again, or save the key again in Settings.`,
+    keyUnreadableSharedNamed: ({ connection, owner }: { connection: string; owner: string }) => `The key of ${connection} can’t be read right now. Try again, or ask ${owner}.`,
+    keyUnreadableShared: ({ connection }: { connection: string }) => `The key of ${connection} can’t be read right now. Try again, or ask the person who shares it.`,
     sourceUnavailableTitle: 'Provider plugin unavailable',
     sourceUnavailableDescription:
       'Re-enable or reinstall the plugin that provides this connection.',

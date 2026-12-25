@@ -51,6 +51,7 @@ import { resolveSessionStartBackendTarget, resolveSessionStartModelSelection } f
 import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { describeOwnUnreadableKey } from '@/providers/lifecycle/describeOwnUnreadableKey';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { createForegroundActionExecutionError, createForegroundAdmissionError, DirectProviderLaunchError } from './foregroundAdmissionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
@@ -1128,7 +1129,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const { reportSessionRunnerFailure } = await import('./resolveSessionRunnerFailureExitCode');
       const exitCode = reportSessionRunnerFailure(error);
       const rawLines = error instanceof DirectProviderLaunchError
-        ? presentProviderCliRefusal(error.providerError)
+        ? presentProviderCliRefusal(error.providerError, describeOwnUnreadableKey(error.providerError))
         : [error instanceof Error ? error.message : 'Unknown error'];
       console.error(errorFrame('Error:', rawLines));
       if (sessionEnvironment.DEBUG) {

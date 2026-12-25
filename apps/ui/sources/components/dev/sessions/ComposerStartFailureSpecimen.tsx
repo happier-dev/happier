@@ -7,17 +7,27 @@ import { buildNewSessionTeamModelBlockLine } from '@/components/sessions/new/hoo
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
 const noop = () => {};
 const noSuggestions = async () => [];
 const noKinds = [] as const;
+const UNREADABLE_KEY = 'provider_secret_unavailable';
+const CONNECTION = 'Work gateway';
 /** Real composer and refusal presenter; local fixture recovery issues no RPC or account writes. */
-export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catalog' | 'launch' | 'workspace' | 'teamModel' }>) {
+export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catalog' | 'launch' | 'workspace' | 'teamModel' | 'unreadableKey' | 'sharedUnreadableKey' }>) {
     const { theme } = useUnistyles();
     const [blocked, setBlocked] = React.useState(true);
     const retry = React.useCallback(() => setBlocked(false), []);
     const line = !blocked ? null : cause === 'catalog' ? buildConnectedAccountDefaultsBlockLine('connected_account_purpose_catalog_unavailable', retry)
-        : cause === 'teamModel' ? buildNewSessionTeamModelBlockLine({ providerErrorCode: 'provider_incompatible_with_agent' }, 'Codex', retry) : null;
+        : cause === 'teamModel' ? buildNewSessionTeamModelBlockLine({ providerErrorCode: 'provider_incompatible_with_agent' }, 'Codex', retry)
+        : cause === 'sharedUnreadableKey' ? { text: resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: true,
+            launchError: { kind: 'launch_error', code: UNREADABLE_KEY, message: UNREADABLE_KEY } }, undefined, 'details',
+        { connectionName: CONNECTION, sharedBy: 'Ada' }), wrapText: true, action: { label: t('common.retry'), onPress: retry },
+        secondaryAction: { label: t('approvals.technicalDetails'), onPress: noop } } : null;
+    const alerts = cause === 'launch' || cause === 'workspace';
     const showFailure = React.useCallback(() => {
         const failureCause = cause === 'workspace'
             ? { code: 'workspace_access_denied', phase: 'workspace', failureReason: 'workspace_preparation_failed' } as const
@@ -26,10 +36,12 @@ export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catal
             launchError: { kind: 'launch_error', code: failureCause.code, message: 'Session launch failed', failureCause } } as const;
         alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details'), code: result.launchError.code });
     }, [cause]);
-    React.useEffect(() => { if (cause !== 'catalog' && cause !== 'teamModel') showFailure(); }, [cause, showFailure]);
+    React.useEffect(() => { if (alerts) showFailure(); }, [alerts, showFailure]);
     return <View style={styles.root}><View style={styles.composer}>
+        {cause === 'unreadableKey' && blocked ? <ItemGroup><ProviderErrorItems error={createProviderErrorV1(UNREADABLE_KEY)} retry={retry}
+            reason={t('settingsProviders.errors.keyUnreadableOwn', { connection: CONNECTION })} /></ItemGroup> : null}
         <AgentInput autocompleteKinds={noKinds} autocompleteSuggestions={noSuggestions} voiceAffordance="none" engineControls="none" value="Help me finish the storefront" placeholder={t('newSession.title')} onChangeText={noop}
-            onSend={cause !== 'catalog' && cause !== 'teamModel' ? showFailure : noop} disabled={Boolean(line)}
+            onSend={alerts ? showFailure : noop} disabled={Boolean(line)}
             submitAccessibilityLabel={t('common.start')}
             connectionStatus={line ? { ...line, color: theme.colors.text.secondary, dotColor: theme.colors.text.secondary } : undefined} />
     </View></View>;

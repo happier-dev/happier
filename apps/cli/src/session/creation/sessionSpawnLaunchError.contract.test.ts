@@ -29,6 +29,12 @@ import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/erro
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { logger } from '@/ui/logger';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 
 describe('Session launch cause transport', () => {
   it('retains the Home sign-in refusal through daemon control and the strict Action result', () => {
@@ -426,5 +432,23 @@ describe('Session launch cause transport', () => {
         httpStatus: null,
       },
     });
+  });
+
+  it('names the person\'s own connection whose key could not be read, up to the words of the command line', () => {
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: 'account:unreadable-own-key',
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: ProviderConnectionsCatalogV1Schema.parse({
+        ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: 'pc_work', createdAt: 1, updatedAt: 1, revision: 1, role: 'named',
+          displayName: 'Work gateway', displayNameMode: 'custom',
+          source: { kind: 'contribution', contributionKey: 'happier.provider.openai/openai' } }] }) } });
+    try {
+      const sentence = (connectionId: string) => {
+        const refusal = projectSessionSpawnFailure(buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_unavailable', { connectionId })));
+        const failure = projectSessionSpawnNewRefusalFailureV1(SessionSpawnNewResultV1Schema.parse(refusal) as typeof refusal);
+        return projectCliActionFailure({ errorCode: failure.errorCode, errorMessage: failure.error, details: failure.details }).message;
+      };
+      expect(sentence('pc_work')).toBe('The key of Work gateway can’t be read right now. Try again, or save the key again in Settings.');
+      expect(sentence('pc_unknown')).toBe(describeProviderRefusalV1(createProviderErrorV1('provider_secret_unavailable', { connectionId: 'pc_unknown' })));
+    } finally { clearActiveAccountSettingsSnapshot(); }
   });
 });

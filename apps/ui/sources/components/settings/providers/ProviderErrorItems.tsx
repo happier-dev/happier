@@ -35,6 +35,8 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
     layout?: 'inline';
     /** The source the failure is about (a connection); a `'line'` leads with it so a list of failures stays attributable. */
     subject?: string | null;
+    /** Replaces the general description where the caller can name what it is about. */
+    reason?: string | null;
     retry?: () => void | Promise<void>;
     loadModel?: () => void | Promise<void>;
     reviewAndRestart?: () => void | Promise<void>;
@@ -122,7 +124,7 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
         layout={props.layout}
         kind={presentation.severity === 'danger' ? 'error' : presentation.severity === 'warning' ? 'warning' : 'unavailable'}
         title={t(presentation.titleKey)}
-        reason={t(presentation.descriptionKey)}
+        reason={props.reason ?? t(presentation.descriptionKey)}
         // Details names the shared Action cause when one exists, and the request to quote to support.
         diagnosticCode={presentation.context.failureCause?.errorCode ?? code}
         diagnosticDetail={presentation.context.requestId ?? null}

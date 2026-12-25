@@ -10,6 +10,7 @@ import { readQualifiedSessionTeamCredentialResources, readSessionTeamCredentialA
 import { assertSessionTeamCredentialNativeModel, type SessionTeamCredentialInstalledModelRead } from '@/providers/broker/sessionTeamCredentialNativeBinding';
 import { assertTeamCredentialModelAdmission } from '@/providers/broker/teamCredentialModelCompatibility';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectTeamCredentialLaunchFailure } from '@/session/services/sessionTeamCredentialLaunchError';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 
@@ -23,6 +24,7 @@ export async function prepareSessionTeamCredentialLaunch(input: Readonly<{
     agentTargetKey: string;
     lease: PluginRuntimeRegistryLease;
     homeDomainAction: ActionExecutorDeps['homeDomainAction'];
+    privateLabelOpen?: ActionExecutorDeps['privateLabelOpen'];
     signal?: AbortSignal;
 }>): Promise<NormalizedSessionTeamCredentialLaunch> {
     const { agentId, homeDomainAction } = input;
@@ -65,5 +67,10 @@ export async function prepareSessionTeamCredentialLaunch(input: Readonly<{
         contributions: input.lease.registry.contributes, applications,
         readCatalog: scope => readQualifiedSessionTeamCredentialResources({ ...scope, homeDomainAction,
             lease: input.lease, agentId, signal: input.signal, executionMachineId: input.executionMachineId }),
+        // A name that cannot be opened leaves the refusal without one; it never replaces the refusal.
+        readConnectionName: async resource => await input.privateLabelOpen?.({
+            binding: teamCredentialDisplayNamePrivateLabelBindingV1(resource.id), label: resource.displayName,
+            readPolicy: { kind: 'team-resource' }, ...(input.signal ? { signal: input.signal } : {}),
+        }, { surface: 'cli' }).catch(() => null) ?? null,
     });
 }

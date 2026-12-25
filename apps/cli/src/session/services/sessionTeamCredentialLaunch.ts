@@ -18,6 +18,7 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import { selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 
+import { describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
 
 export { readSessionTeamCredentialResourceCatalog };
@@ -41,6 +42,8 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   applications: readonly ProviderBrokerApplicationBindingV1[];
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
     'teamIds' | 'resourceId' | 'resourceIds' | 'applications'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
+  /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
+  readConnectionName?(resource: TeamCredentialResourceCatalogEntryV1): Promise<string | null>;
 }>): Promise<NormalizedSessionTeamCredentialLaunch> {
   const typedModel = input.options.modelSelection?.v === 2 ? input.options.modelSelection : undefined;
   const requestedOptions = typedModel ? { ...input.options, teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
@@ -227,8 +230,10 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   }
   const readinessRefusal = projectTeamCredentialLaunchReadinessRefusal(resource, deliveryMode, 'readiness');
   if (readinessRefusal) {
+    const name = readinessRefusal.code === 'provider_secret_unavailable' ? await input.readConnectionName?.(resource) : null;
     throw new SessionTeamCredentialLaunchUnavailableError(readinessRefusal.code, 'readiness',
-      readinessRefusal.failureCause ? readinessRefusal : undefined);
+      readinessRefusal.failureCause ? readinessRefusal : undefined,
+      name?.trim() ? describeUnreadableConnectionKeyV1({ name, sharedBy: resource.sourceOwnerDisplayName }) : undefined);
   }
   const matchingRows = resource.providerModels.filter(candidate => (
     candidate.selection.resourceId === resourceId

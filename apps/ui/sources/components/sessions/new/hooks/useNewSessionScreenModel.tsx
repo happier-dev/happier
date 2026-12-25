@@ -210,6 +210,7 @@ import { useNewSessionProfileEditPersistence } from '@/components/sessions/new/h
 import { buildNewSessionScreenVariantModel } from '@/components/sessions/new/hooks/screenModel/buildNewSessionScreenVariantModel';
 import { useNewSessionTranscriptStorageState } from '@/components/sessions/new/hooks/screenModel/useNewSessionTranscriptStorageState';
 import { useNewSessionAgentAuthoringOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState';
+import { readSharedConnectionName } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import { buildNewSessionTeamModelBlockLine, canRetainNewSessionModelSelection, useNewSessionTeamCredentialModelState, useRetireNewSessionTeamCredentialModel } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
 import { useNewSessionPermissionModeState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPermissionModeState';
 import { useNewSessionPromptAutomationState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState';
@@ -2661,6 +2662,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     // A default or Preset that needs Team visibility brings it to this start; the person's own sharing stays theirs.
     const inheritedTeamVisibility = teamCredentialModelRequirement.inheritedTeamVisibility;
+    const sharedModelResource = selectedTeamCredentialModel && teamCredentialCatalog.resources.find(resource =>
+        resource.teamId === selectedTeamCredentialModel.teamId && resource.id === selectedTeamCredentialModel.resourceId);
+    const sharedModelConnection = sharedModelResource ? readSharedConnectionName(sharedModelResource, teamCredentialCatalog.displayNames) : null;
     const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
     const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
     const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),
@@ -4974,6 +4978,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         cancelManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
         teamCredentialPresentation,
+        sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
         managedDefaultsUnavailable: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         managedDefaultsAuthoredChoices: {

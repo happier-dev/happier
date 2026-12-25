@@ -597,17 +597,21 @@ describe('Session Team launch composition', () => {
     expect(reads).toBe(1);
   });
 
-  it('names the key, not the computer, when the shared connection\'s key could not be read', async () => {
+  it.each([
+    ['its owner by name', 'Shared Pool', 'Ada', 'The key of Shared Pool can’t be read right now. Try again, or ask Ada.'],
+    ['nobody by name', 'Shared Pool', null, 'The key of Shared Pool can’t be read right now. Try again, or ask the person who shares it.'],
+    ['no connection it cannot name', null, 'Ada', describeProviderRefusalV1(createProviderErrorV1('provider_secret_unavailable'))],
+  ])('names the shared connection whose key could not be read, and %s', async (_name, connectionName, sourceOwnerDisplayName, message) => {
     const error = await normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
       teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
         teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' }],
     }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
-      readCatalog: async () => [{ ...resource, providerModels: [], deliveryUnavailableReason: 'provider_secret_unavailable',
+      readConnectionName: async () => connectionName,
+      readCatalog: async () => [{ ...resource, sourceOwnerDisplayName, providerModels: [], deliveryUnavailableReason: 'provider_secret_unavailable',
         readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
       }],
     }).catch((error: unknown) => error);
-    expect(error).toMatchObject({ code: 'provider_secret_unavailable', phase: 'readiness',
-      message: describeProviderRefusalV1(createProviderErrorV1('provider_secret_unavailable')) });
+    expect(error).toMatchObject({ code: 'provider_secret_unavailable', phase: 'readiness', message });
   });
 
   it('refuses a stale brokered selection when the current source cannot project its models', async () => {

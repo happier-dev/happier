@@ -1,5 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
@@ -333,6 +333,14 @@ describe('Action failure presentation', () => {
         // A refusal that says more than the standard sentence keeps its own words.
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: refusal.code, error: 'Work has no model “x”.', details: refusal },
             'fallback')).toBe('Work has no model “x”.');
+        // A stored start keeps the named English sentence and its cause, but no details.
+        const unreadable = 'provider_secret_unavailable';
+        for (const sharedBy of [undefined, null, 'Ada']) {
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'spawn_failed',
+                error: describeUnreadableConnectionKeyV1({ name: 'Work', sharedBy }),
+                failureCause: { phase: 'session.launch', errorClass: 'Error', errorCode: unreadable, httpStatus: null } }, 'fallback'))
+                .toBe(t('settingsProviders.errors.secretUnavailableDescription'));
+        }
     });
 
     it('says what a typed refusal means and what the person can do, never its code', () => {

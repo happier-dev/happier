@@ -3,6 +3,7 @@ import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protoco
 
 import { t } from '@/text';
 import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
+import { resolveNewSessionTeamModelRequirement } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
 import { buildTeamCredentialModelPickerSections } from './buildTeamCredentialModelPickerSections';
 
 describe('Team accounts in the model list', () => {
@@ -51,6 +52,30 @@ describe('Team accounts in the model list', () => {
         expect(section?.options[0]?.standaloneDescription).toBe(`First · Studio · ${visible}`);
         expect(section?.options[2]?.standaloneDescription).toBe(`First · Studio · ${visible} ${readable}`);
         expect(section?.options[0]?.source?.label).toBe('First · Studio');
+    });
+});
+
+describe('a shared connection whose key could not be read', () => {
+    it('names the connection and its owner in the list and beside Start, and says "try again" once', () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'gateway', teamId: 'studio', displayName: null, sourceOwnerDisplayName: 'Ada', resourceRevision: 1,
+            readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
+            deliveryUnavailableReason: 'provider_secret_unavailable',
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            sourcePresentation: { kind: 'provider', provider: null }, providerModels: [],
+        });
+        const sentence = t('settingsProviders.errors.keyUnreadableSharedNamed', { connection: 'Work gateway', owner: 'Ada' });
+        const [section] = buildTeamCredentialModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey,
+            teamCredentialResources: [resource], teamCredentialDisplayNames: { gateway: 'Work gateway' }, teamNameById: { studio: 'Studio' },
+        });
+        expect(section?.options[0]?.description).toBe(sentence);
+        expect(resolveNewSessionTeamModelRequirement({
+            selection: { kind: 'team_credential_provider_model', teamId: 'studio', resourceId: 'gateway', expectedResourceRevision: 1,
+                deliveryMode: 'brokered', agentTargetKey, modelId: 'gpt-5' },
+            catalog: { resources: [resource], resourceStatusByKey: new Map([['studio:gateway', { kind: 'current' }]]), condition: null,
+                displayNames: { gateway: 'Work gateway' } },
+        })).toMatchObject({ ready: false, reason: sentence, providerErrorCode: 'provider_secret_unavailable' });
     });
 });
 

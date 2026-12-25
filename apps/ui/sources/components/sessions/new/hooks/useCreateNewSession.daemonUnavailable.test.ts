@@ -1184,6 +1184,22 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it('names the shared connection of the chosen model when its key could not be read', async () => {
+    const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({
+      type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: 'provider_secret_unavailable', message: 'The key of Work gateway can’t be read right now.' },
+    }));
+    const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
+      targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only',
+      sharedModelConnection: { connectionName: 'Work gateway', sharedBy: 'Ada' } });
+    const hook = await renderHook(() => context.useCreateNewSession(params));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const failure = readStartFailure(hook.getCurrent());
+    expect(failure.text).toContain('settingsProviders.errors.keyUnreadableSharedNamed');
+    expect(failure.retry).toBeTypeOf('function');
+    await hook.unmount();
+  });
+
   it('retains the terminal creation explanation and its typed Technical details', async () => {
     const launchMessage = 'The workspace could not be prepared';
     const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({

@@ -10,6 +10,7 @@ import { resolveProviderModelCapabilityCompatibilityV1 } from '@happier-dev/prot
 
 import { t } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { describeSharedUnreadableKey, type SharedConnectionName } from '@/providers/connection/unreadableKey';
 import { resolveAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { deliveryModeLabel as teamCredentialDeliveryLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { teamCredentialDeliveryLabel };
@@ -25,8 +26,20 @@ import type { FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavo
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 import { sessionModelProtocolEligible } from './sessionModelProtocolEligibility';
 
-function teamCredentialDeliveryUnavailableReason(reason: ProviderErrorCodeV1, deliveryMode?: TeamCredentialProviderModelSelectionV1['deliveryMode'], short = false): string {
+type TeamCredentialDisplayNames = Readonly<Record<string, string | null>> | undefined;
+
+/** The shared connection by name, for a sentence about it; null where its private name can't be read. */
+export function readSharedConnectionName(
+    resource: Pick<TeamCredentialResourceCatalogEntryV1, 'id' | 'sourceOwnerDisplayName'>, displayNames: TeamCredentialDisplayNames,
+): SharedConnectionName | null {
+    const connectionName = displayNames?.[resource.id]?.trim();
+    return connectionName ? { connectionName, sharedBy: resource.sourceOwnerDisplayName } : null;
+}
+
+function teamCredentialDeliveryUnavailableReason(reason: ProviderErrorCodeV1, connection: SharedConnectionName | null,
+    deliveryMode?: TeamCredentialProviderModelSelectionV1['deliveryMode'], short = false): string {
     if (short) return t(presentProviderError(reason).titleKey);
+    if (reason === 'provider_secret_unavailable' && connection) return describeSharedUnreadableKey(connection);
     if (deliveryMode === 'vendor-native' && reason === 'provider_credential_transport_unavailable') {
         return t('teams.credentials.errors.nativeDeliveryUnavailable');
     }
@@ -37,10 +50,11 @@ export function teamCredentialUnavailableReason(
     resource: TeamCredentialResourceCatalogEntryV1,
     deliveryMode?: TeamCredentialProviderModelSelectionV1['deliveryMode'],
     short = false,
+    displayNames?: TeamCredentialDisplayNames,
 ): string | null {
     if (resource.deliveryUnavailableReason) {
         const unavailableMode = deliveryMode ?? (resource.allowedRoutes?.includes('vendor-native') ? 'vendor-native' : undefined);
-        return teamCredentialDeliveryUnavailableReason(resource.deliveryUnavailableReason, unavailableMode, short);
+        return teamCredentialDeliveryUnavailableReason(resource.deliveryUnavailableReason, readSharedConnectionName(resource, displayNames), unavailableMode, short);
     }
     const readiness = deliveryMode ? readTeamCredentialDeliveryReadinessV1(resource.readiness, deliveryMode) : resource.readiness;
     if (short) return readiness.kind === 'available' ? null : resourceShortUnavailableLabel(readiness);
@@ -58,16 +72,21 @@ export function teamCredentialUnavailableReason(
     }
 }
 
+/** The sentence about an unreadable key already says what to do, so nothing repeats it. */
+export function namesOwnRecovery(resource: TeamCredentialResourceCatalogEntryV1, displayNames: TeamCredentialDisplayNames): boolean {
+    return resource.deliveryUnavailableReason === 'provider_secret_unavailable' && readSharedConnectionName(resource, displayNames) !== null;
+}
+
 /** A saved share can outlive its catalog row or the person's membership. */
 export function retainedTeamModelUnavailableReason(
     ref: Extract<FavoriteModelRef, { source: 'team_resource' }>,
-    input: Pick<Parameters<typeof buildSessionModelPickerSections>[0], 'teamCredentialResources' | 'teamCredentialResourceStatusByKey'>
+    input: Pick<Parameters<typeof buildSessionModelPickerSections>[0], 'teamCredentialResources' | 'teamCredentialResourceStatusByKey' | 'teamCredentialDisplayNames'>
         & Readonly<{ teamCredentialCatalogCondition?: Pick<TeamsDirectoryUnavailableHome, 'reason'> | null }>,
 ): string {
     const status = input.teamCredentialResourceStatusByKey?.get(`${ref.teamId}:${ref.resourceId}`);
     const resource = input.teamCredentialResources?.find(candidate => candidate.teamId === ref.teamId && candidate.id === ref.resourceId);
     return (status && teamCredentialCatalogStatusLabel(status))
-        ?? (resource ? teamCredentialUnavailableReason(resource, ref.deliveryMode) : null)
+        ?? (resource ? teamCredentialUnavailableReason(resource, ref.deliveryMode, false, input.teamCredentialDisplayNames) : null)
         ?? (input.teamCredentialCatalogCondition ? teamsUnavailableHomeReason(input.teamCredentialCatalogCondition) : null)
         ?? t(resource ? 'settingsProviders.models.connectionUnavailable' : 'teams.credentials.detail.notFound');
 }
@@ -75,11 +94,13 @@ export function retainedTeamModelUnavailableReason(
 function teamCredentialModelUnavailableReason(
     resource: TeamCredentialResourceCatalogEntryV1,
     row: TeamCredentialResourceCatalogEntryV1['providerModels'][number],
+    displayNames: TeamCredentialDisplayNames,
     short = false,
 ): string | null {
-    if (row.deliveryUnavailableReason) return teamCredentialDeliveryUnavailableReason(row.deliveryUnavailableReason, row.selection.deliveryMode, short);
+    if (row.deliveryUnavailableReason) return teamCredentialDeliveryUnavailableReason(row.deliveryUnavailableReason,
+        readSharedConnectionName(resource, displayNames), row.selection.deliveryMode, short);
     switch (row.availability) {
-        case 'available': return teamCredentialUnavailableReason(resource, row.selection.deliveryMode, short);
+        case 'available': return teamCredentialUnavailableReason(resource, row.selection.deliveryMode, short, displayNames);
         case 'source_owner_required': return t(short ? 'teams.credentials.unavailableShort.askOwner' : 'teams.credentials.errors.sourceOwnerRequired');
         case 'resource_corrupt': return short ? resourceShortUnavailableLabel({ kind: 'resource_corrupt' }) : resourceStateLabel({ kind: 'resource_corrupt' });
         case 'policy_denied': return short ? resourceShortUnavailableLabel({ kind: 'policy_denied' }) : t('teams.credentials.forbidden');
@@ -176,12 +197,13 @@ export function buildTeamCredentialModelPickerSections(
             const consequence = available ? describeTeamCredentialSelectionConsequence(
                 projectTeamCredentialSelectionConsequence(resource, row.selection.deliveryMode),
             ) : null;
-            const unavailableReason = policyReason ?? (current ? teamCredentialModelUnavailableReason(resource, row) : teamCredentialCatalogStatusLabel(status));
+            const unavailableReason = policyReason ?? (current ? teamCredentialModelUnavailableReason(resource, row, input.teamCredentialDisplayNames) : teamCredentialCatalogStatusLabel(status));
             // Recovery remains a description unless this consumer can open the resource.
             const recoveryPresentation = available || policyReason ? null : teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
-            const recovery = recoveryPresentation === null ? null : teamCredentialRecoveryLabel(recoveryPresentation);
+            const recovery = recoveryPresentation === null || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
+                ? null : teamCredentialRecoveryLabel(recoveryPresentation);
             return [{
                 value: row.selection,
                 upstreamRef: row.descriptor.upstreamRef,
@@ -202,7 +224,7 @@ export function buildTeamCredentialModelPickerSections(
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
                 availability: available ? 'available' : 'unavailable',
                 unavailableReason: available ? null : policyReason
-                    ?? (current ? teamCredentialModelUnavailableReason(resource, row, true) ?? t('common.unavailable')
+                    ?? (current ? teamCredentialModelUnavailableReason(resource, row, input.teamCredentialDisplayNames, true) ?? t('common.unavailable')
                         : resourceShortUnavailableLabel(resource.readiness, status)),
                 ...(!available && !policyReason && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
@@ -215,12 +237,13 @@ export function buildTeamCredentialModelPickerSections(
             }];
         });
         if (options.length === 0) {
-            const unavailableReason = teamCredentialUnavailableReason(resource);
+            const unavailableReason = teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
             if (!unavailableReason) return [];
             const recoveryPresentation = teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
-            const recovery = recoveryPresentation === null ? null : teamCredentialRecoveryLabel(recoveryPresentation);
+            const recovery = recoveryPresentation === null || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
+                ? null : teamCredentialRecoveryLabel(recoveryPresentation);
             options.push({
                 value: null,
                 key: `team-resource:${resource.teamId}:${resource.id}`,
