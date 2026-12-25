@@ -18,12 +18,13 @@ function isQuotaSnapshotStale(input: Readonly<{
     const snapshot = input.state?.quotaSnapshot;
     const capturedAtMs = snapshot?.capturedAtMs;
     if (!snapshot || typeof capturedAtMs !== 'number' || !Number.isFinite(capturedAtMs)) return true;
-    // A pre-reset zero is no evidence about the new allowance window. Probe once;
-    // a response observed at/after reset remains authoritative even if still exhausted.
+    // A pre-reset zero is no evidence about the new allowance window. A vendor can also go on answering
+    // zero for a moment after the reset, so a later zero counts only for half as long as the time that
+    // had passed since the reset when it was read. That asks again soon and less often from then on.
     if ((snapshot.meters ?? []).some(meter =>
         meter.remainingPct !== null && meter.remainingPct <= 0
-        && meter.resetAtMs !== null && capturedAtMs < meter.resetAtMs
-        && meter.resetAtMs <= input.nowMs
+        && meter.resetAtMs !== null && meter.resetAtMs <= input.nowMs
+        && (capturedAtMs < meter.resetAtMs || input.nowMs - capturedAtMs > (capturedAtMs - meter.resetAtMs) / 2)
     )) return true;
     const probeIfSnapshotOlderThanMs =
         typeof input.policy.probeIfSnapshotOlderThanMs === 'number'

@@ -28,6 +28,25 @@ describe('resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds', () => {
     expect(resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({ ...input, nowMs: resetAtMs + elapsed })).toEqual([]);
   });
 
+  // Tries of a waiting Session come about 1 s, 31 s and 62 s after the reset; each needs a new answer.
+  it.each([
+    { readAfterReset: 900, askedAfterReset: 1_000, asks: false },
+    { readAfterReset: 900, askedAfterReset: 30_700, asks: true },
+    { readAfterReset: 31_000, askedAfterReset: 32_000, asks: false },
+    { readAfterReset: 31_000, askedAfterReset: 61_500, asks: true },
+  ])('asks again about an account still used up $readAfterReset ms after its reset at $askedAfterReset ms: $asks', ({ readAfterReset, askedAfterReset, asks }) => {
+    const resetAtMs = 1_000_000;
+    expect(resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({
+      activeProfileId: 'active', allowCurrentProfileRetry: true, nowMs: resetAtMs + askedAfterReset,
+      members: [{ profileId: 'active', priority: 1, createdAtMs: 1, enabled: true }],
+      memberStatesByProfileId: new Map([['active', { quotaSnapshot: {
+        capturedAtMs: resetAtMs + readAfterReset, staleAfterMs: 300_000, effectiveRemainingPercent: 0,
+        meters: [{ meterId: 'session', limitCategory: 'usage_limit' as const, remainingPct: 0, resetAtMs, providerLimitId: null }],
+      } }]]),
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, preTurnProbeMode: 'when_stale' },
+    })).toEqual(asks ? ['active'] : []);
+  });
+
   it('keeps source-valid quota without a probe and probes source-expired quota despite a later probe preference', () => {
     const nowMs = 1_000_000;
     const resolve = (staleAfterMs: number) => resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({
