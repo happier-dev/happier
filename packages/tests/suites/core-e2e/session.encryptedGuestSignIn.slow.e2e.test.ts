@@ -1,25 +1,19 @@
 // @happier-test-preparation host-native
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -28,16 +22,12 @@ import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
-import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { fetchJson } from '../../src/testkit/http';
+import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
-import { repoRootDir } from '../../src/testkit/paths';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
@@ -47,7 +37,6 @@ import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 /** The variables of the Project folder below. The Agent notes a digest of each. */
 const SHOP_NAMES = ['SHOP_TOKEN', 'SHOP_LATER_GONE', 'SHOP_FROM_START', 'SHOP_OWNER_ONLY'] as const;
-const SERVICE = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
 type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
 type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
 
@@ -61,28 +50,6 @@ function accountIdOf(person: Person) {
   const accountId = readAccountIdFromToken(person.credentials.token);
   if (!accountId) throw new Error('Fixture credential omitted its Account');
   return accountId;
-}
-
-/** The encrypted guest connects an AI account of their own. */
-async function connectAccount(baseUrl: string, person: Person) {
-  const headers = { Authorization: `Bearer ${person.credentials.token}` };
-  const { accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
-    new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, { headers })).data);
-  const key = `sk-ant-synthetic-${randomUUID()}`;
-  const ref = { service: SERVICE, accountId: randomUUID() };
-  const metadata = { displayName: 'Own Anthropic key', providerIdentity: { accountId: ref.accountId } };
-  const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
-  if (!material) throw new Error('An encrypted Account seals its accounts');
-  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), randomBytes,
-    payload: projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
-      payload: { v: 1, values: { token: key } }, metadata, now: Date.now() }) });
-  const saved = await fetchJson<unknown>(`${baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
-      ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
-  expect(saved.status, JSON.stringify(saved.data)).toBe(200);
-  return { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(SERVICE)]:
-    { source: 'connected', selection: 'profile', profileId: ref.accountId } } };
 }
 
 /** One person's own Project in a folder of the computer: the variables it names, each filled from a secret of theirs unless it has no value. */
@@ -138,11 +105,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  // The App ships Claude's declaration, which says what of a sign-in may be lent. This test App has no packaged plugins.
-  const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
-    join(repoRootDir(), 'apps/cli/assets/bundled-plugin-manifests/claude.json')));
-  onTestFinished(installBundledPluginUiDeclarationsForTests([await projectBundledPluginUiDeclaration({
-    packageName: '@happier-dev/plugins-claude', packageVersion: manifest.version, manifest, artifactGraphs: [] })]));
+  onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-${randomUUID()}`);
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
   onTestFinished(() => fixture.stop());
@@ -158,7 +121,7 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   await accept(owner, 'machines.access.prepareKeys', machine.target);
-  const connectedServices = await connectAccount(fixture.server.baseUrl, guest);
+  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
   return { fixture, owner, guest, agent, machine, connectedServices };
 }
 

@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -15,6 +15,7 @@ import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -30,10 +31,6 @@ type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
 /** What a person starts, and how they read its answer or stop it. */
 type Call = readonly [ActionId, unknown, Parameters<Execute>[2]?];
 type Work = Readonly<{ sessionId?: string; read: Call; stop: Call }>;
-/** An encrypted Account's Runs stay on its own computers; on another person's computer a Session or a Workflow starts. */
-const attachedRunRefusal = ['"errorCode":"execution_run_not_allowed"', 'your own Machine', '"runCreation":"noRunCreated"'];
-const refusedOnAnotherPersonsComputer: Partial<Record<Way, readonly string[]>> = { 'attached Run': attachedRunRefusal,
-  'attached Run with an own key': attachedRunRefusal, 'background Run': ['"errorCode":"pq_account_foreign_machine"'] };
 /** To anyone else this work doesn't exist. */
 const unknownToOthers: Record<Way, string> = { Session: 'not_found', 'attached Run': 'session_not_found',
   'attached Run with an own key': 'session_not_found', 'background Run': 'execution_run_not_found', 'Workflow step': 'run_not_found' };
@@ -59,8 +56,13 @@ async function startComputer(fixture: ProjectDaemonFixture, testDir: string, mod
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...exported, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(member) } });
-  if (mode === 'encrypted') await accept(owner, 'machines.access.prepareKeys', machine.target);
-  return { agent, machine, exported, askers: {
+  const ownConnectedKey = mode === 'encrypted' ? `sk-ant-synthetic-${randomUUID()}` : undefined;
+  if (ownConnectedKey) await accept(owner, 'machines.access.prepareKeys', machine.target);
+  const ownConnectedAccount = ownConnectedKey ? {
+    key: ownConnectedKey,
+    connectedServices: await connectEncryptedClaudeAccount(fixture.server.baseUrl, member, ownConnectedKey),
+  } : undefined;
+  return { agent, machine, exported, ownConnectedAccount, askers: {
     owner: await asker(owner, 'owner'),
     'another person': await asker(member, 'member'),
   } };
@@ -119,6 +121,7 @@ describe('one message from the person who asks to the Agent and back', () => {
   beforeAll(async () => {
     const startedAt = performance.now();
     restore.push(installPersonFirstUseAnswerBoundary(), installPersonTransientConfirmationBoundary());
+    restore.push(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
     const testDir = createRunDirs({ runLabel: 'core' }).testDir(`agent-path-${randomUUID()}`);
     fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
       serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_API_RATE_LIMITS_ENABLED: '0' } });
@@ -149,15 +152,17 @@ describe('one message from the person who asks to the Agent and back', () => {
     describe.each(['owner', 'another person'] as const)('%s', asker => {
       for (const way of ways) {
         it(way, async () => {
-          const { agent, machine, exported, askers } = computers[mode];
+          const { agent, machine, exported, ownConnectedAccount, askers } = computers[mode];
           const { person, key, selectedKey } = askers[asker];
           const { machineId } = machine.target;
           const onMachine = { executionRunTargetMachineId: machineId,
             externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
           const message = `path-message-${randomUUID()}`;
-          // The App sends a chosen key with a Run. With a Session it does so only for a start that leaves the Account's own computers.
-          const sendsKey = !['Session', 'attached Run'].includes(way) || (mode === 'encrypted' && asker === 'another person');
-          const refusal = mode === 'encrypted' && asker === 'another person' ? refusedOnAnotherPersonsComputer[way] : undefined;
+          const encryptedGuest = mode === 'encrypted' && asker === 'another person';
+          const attachedToInheritedSession = encryptedGuest && way === 'attached Run';
+          const connected = encryptedGuest && way !== 'Session' && way !== 'attached Run' ? ownConnectedAccount : undefined;
+          const sendsSavedKey = !encryptedGuest && way !== 'Session' && way !== 'attached Run';
+          const expectedKey = connected?.key ?? (sendsSavedKey || encryptedGuest ? key : undefined);
 
           const answeredWork = await person.withPersonActionClient(async execute => {
             const act = async (actionId: ActionId, input: unknown, context: Parameters<Execute>[2] = {}) => {
@@ -167,7 +172,7 @@ describe('one message from the person who asks to the Agent and back', () => {
             };
             const openSession = async () => {
               const started = SessionSpawnNewActionResultV1Schema.parse(await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
-                await execute('session.spawn_new', { ...(mode === 'encrypted' && asker === 'another person' ? selectedKey : {}), executionTarget: machine.target,
+                await execute('session.spawn_new', { ...(encryptedGuest ? selectedKey : {}), executionTarget: machine.target,
                   directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
                   approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } }))
                 .then(settled => settled.ok ? settled.result : Promise.reject(new Error(`Session start refused: ${JSON.stringify(settled)}`))));
@@ -187,7 +192,7 @@ describe('one message from the person who asks to the Agent and back', () => {
               'Workflow step': async () => {
                 const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', { runId: randomUUID(),
                   executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: { version: 1, inputs: [],
-                    defaults: { ...selectedKey, agentTarget, conversation: { kind: 'fresh' } },
+                    defaults: { ...(connected ? { connectedServices: connected.connectedServices } : selectedKey), agentTarget, conversation: { kind: 'fresh' } },
                     roles: [{ roleId: 'helper', name: 'Helper', instructions: [], engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
                       runsAs: { kind: 'background_run', intent: 'task' } }],
                     blocks: [{ kind: 'step', id: 'ask', document: { text: message, references: [], attachments: [] }, input: [],
@@ -199,9 +204,10 @@ describe('one message from the person who asks to the Agent and back', () => {
             const startRun = async (sessionId: string | null): Promise<Work> => {
               if (way !== 'background Run') sessionId ??= await openSession();
               const target = sessionId ? {} : onMachine;
-              const { runId } = ExecutionRunStartResponseSchema.parse(await act('execution.run.start', { ...(sendsKey ? selectedKey : {}), sessionId,
+              const { runId } = ExecutionRunStartResponseSchema.parse(await act('execution.run.start', { ...(sendsSavedKey ? selectedKey : {}),
+                ...(connected ? { connectedServices: connected.connectedServices } : {}), sessionId,
                 ...(sessionId ? {} : { cwd: machine.workspaceDir }), intent: 'agent', backendTarget: agentTarget, instructions: message,
-                modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+                ...(attachedToInheritedSession ? {} : { modelSelection: null }), permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
               target));
               return { ...(sessionId ? { sessionId } : {}), read: ['execution.run.get', { sessionId, runId, includeStructured: true }, target],
                 stop: ['execution.run.stop', { sessionId, runId }, target] };
@@ -229,9 +235,9 @@ describe('one message from the person who asks to the Agent and back', () => {
               const environment = events.find(event => event.type === 'invocation' && event.invocationId === deliveries[0]!.invocationId)?.environmentAttestation;
               expect(environment).toEqual({ ...(asker === 'owner' ? ownerExports(exported) : absentExports),
                 // A picked key is the Agent's only sign-in: nothing exported competes with it or moves it elsewhere.
-                ...(sendsKey ? { ...absentSignIns, ANTHROPIC_API_KEY: expect.objectContaining({ sha256: sha256(key) }) } : {}) });
+                ...(expectedKey ? { ...absentSignIns, ANTHROPIC_API_KEY: expect.objectContaining({ sha256: sha256(expectedKey) }) } : {}) });
 
-              const readable = readableColumns(fixture.server.dataDir, [message, answer, ...(mode === 'encrypted' ? [key] : [])]);
+              const readable = readableColumns(fixture.server.dataDir, [message, answer, ...(mode === 'encrypted' && expectedKey ? [expectedKey] : [])]);
               if (mode === 'encrypted') expect(readable).toEqual([]);
               console.info(`[agent-path] ${mode}, ${asker}, ${way}: readable at Home in ${readable.join(', ') || 'nothing'}`);
               if (way === 'Session') {
@@ -243,13 +249,7 @@ describe('one message from the person who asks to the Agent and back', () => {
               }
               return { work, answer };
             };
-            let settled: Awaited<ReturnType<typeof answered>> | undefined;
-            if (refusal) {
-              const refused = await start[way]().then(() => 'started', String);
-              for (const part of refusal) expect(refused).toContain(part);
-              expect(readableColumns(fixture.server.dataDir, [message, key])).toEqual([]);
-              expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => JSON.stringify(event).includes(message))).toEqual([]);
-            } else settled = await answered();
+            const settled = await answered();
 
             if (asker === 'owner') return undefined;
             const foreign = ownerWork.get(`${mode} ${way}`);
