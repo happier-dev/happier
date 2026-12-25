@@ -2728,8 +2728,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 followProviderSession = async (
                     request,
                     listener,
-                ) => await externalSessionHostOperations
-                    .executeProviderSessionFollow({
+                ) => {
+                    // This route is admitted by the stored identity as well.
+                    await hostRuntimeParams.waitForProviderSessionIdPublication?.(request.providerSessionId, request.signal);
+                    return await externalSessionHostOperations.executeProviderSessionFollow({
                         agentId: request.agentId,
                         providerSessionId: request.providerSessionId,
                         ...(providerSessionFollowOps
@@ -2748,6 +2750,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         },
                         listener,
                     });
+                };
             }
             const transcriptMediaPublisher = hostRuntimeParams.transcriptSession.sendAgentSessionMediaCommitted?.bind(
                 hostRuntimeParams.transcriptSession,
