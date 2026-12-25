@@ -108,7 +108,7 @@ it('shares the Account-qualified Overview sample and retries the same retained r
     home.answer(homeId, '/v1/machines', { body: [], respondAfter: new Promise<void>(() => {}) });
     accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://overview-freshness.test', accountId: 'owner', request: home.request });
     const serverId = accountConnection.serverId;
-    const machine = createMachineFixture({ id: 'freshness-machine', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    const machine = createMachineFixture({ id: 'freshness-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain' });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
     const authority = await renderHook(() => ({ binding: useServerCredentialAccountScopeBinding(serverId).binding,
         managedEnrolled: useManagedEnrolledMachine({ enrolledMachineId: machine.id, serverId }) }));
@@ -136,7 +136,7 @@ it('shares the Account-qualified Overview sample and retries the same retained r
     boundary.rpc.mockImplementation(() => pending.promise);
     let refreshing!: Promise<void>;
     await act(async () => { refreshing = machineResourceStore.retry(key); });
-    expect(screen.findByTestId('machine-vitals-checking')).not.toBeNull();
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-checking')).not.toBeNull()); });
     expect(screen.findByTestId('machine-vitals-retry')).toBeNull();
     sampledAt = Date.now();
     snapshot = { ...snapshot, sample: { ...snapshot.sample, sampledAt } };

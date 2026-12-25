@@ -213,6 +213,8 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             if (before !== selected) store.reconfigure({ ...input, view: selected });
         };
     }
+    /** Machines whose figures a person asked to read again. */
+    const retrying = new Set<string>();
     const markUnsupported = (input: MachineResourceKey, failure: MachineDaemonRpcFailure) => {
         unsupported.add(machineKey(input));
         store.publish({ ...input, view: 'summary' }, { kind: 'not_reported', failure, errorCode: failure.errorCode });
@@ -237,8 +239,11 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             // A live stream starts with the full snapshot. Passive reads still use the snapshot RPC.
             if (subscriberCount > 0 && clients.streamClient && !views.get(machineKey(input))?.legacyWatch) {
                 // `not_reported` here means the Machine was updated since it last refused: ask it again.
-                return state.status === 'error' || state.status === 'slow' || state.status === 'not_reported' || state.snapshot?.state === 'unavailable'
-                    ? retainState(state, { ...state, status: 'loading' }) : state;
+                if (state.status === 'error' || state.status === 'slow' || state.status === 'not_reported' || state.snapshot?.state === 'unavailable') {
+                    return retainState(state, { ...state, status: 'loading' });
+                }
+                // An open stream that went quiet sends nothing by itself, so a person's Retry reads.
+                if (!retrying.has(machineKey(input))) return state;
             }
             const result = await snapshotClient({ ...input, signal });
             if (signal?.aborted) return state;
@@ -365,10 +370,14 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
     }
     async function readForView(input: MachineResourceStoreInput, retry = false): Promise<void> {
         const release = acquireView(input);
+        const key = machineKey(input);
         try {
-            if (retry) store.invalidate(input);
+            if (retry) {
+                retrying.add(key);
+                store.invalidate(input);
+            }
             await store.read(input, { nowMs });
-        } finally { release(); }
+        } finally { retrying.delete(key); release(); }
     }
     return {
         getState: getHeldState,
