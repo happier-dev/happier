@@ -329,7 +329,7 @@ describe('Provider usage presentation demand', () => {
         await screen.unmount();
     });
 
-    it.each(['endpoint', 'parser', 'key', 'key revision', 'billing origin', 'billing headers'] as const)('retires and cancels the shared read for a real %s change, then reads the new authority once', async change => {
+    it.each(['machine grant', 'endpoint', 'parser', 'key', 'key revision', 'billing origin', 'billing headers'] as const)('retires and cancels the shared read for a real %s change, then reads the new authority once', async change => {
         const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
@@ -375,7 +375,10 @@ describe('Provider usage presentation demand', () => {
         await act(async () => { finishes[0]!({ status: 'success', sources: [] }); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().view?.result.status).toBe('success'));
         const beforeUnrelatedChange = hook.getCurrent().view;
-        await hook.rerender({ ...initial, secretBindings: { account: { apiKey: 'secret-a', unused: 'unused-b' } } });
+        const machineGrant = (machineId: string) => ProviderConnectionsCatalogV1Schema.parse({ ...catalog, machineGrants: [
+            { v: 1, machineId, connectionId: 'pc_a', endpointSetFingerprint: 'endpoints', connectionSecurityFingerprint: 'connection', confirmedAt: 1 }] });
+        await hook.rerender({ ...initial, grants: machineGrant('machine-b'),
+            secretBindings: { account: { apiKey: 'secret-a', unused: 'unused-b' } } });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(finishes).toHaveLength(1);
         expect(hook.getCurrent().view).toBe(beforeUnrelatedChange);
@@ -388,6 +391,7 @@ describe('Provider usage presentation demand', () => {
             return source;
         });
         const next: IdentityInput = { ...initial, sources,
+            ...(change === 'machine grant' ? { grants: machineGrant('machine-a') } : {}),
             declaration: { ...declaration, definition: { ...declaration.definition, usageSources: [...sources] } },
             connection: change === 'endpoint' ? { ...initial.connection!, endpointOverrides: [{
                 endpointTemplateId: sources[0]!.endpointTemplateId, baseUrl: 'https://alternate.example/v1',

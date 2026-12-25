@@ -1131,6 +1131,27 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(stored.writes).toBe(0);
     });
 
+    it('says a public address works on every machine, also where it was enabled for one machine', async () => {
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
+            requiresApiKey: false, catalog: 'manual',
+        });
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'custom', template }, role: 'named',
+            displayName: 'Acme', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        });
+        // A computer somebody shares answers with its own scope: its consent counts there alone.
+        state.connection = connection({ scope: 'machine', revision: saved.revision,
+            endpoints: [{ endpointTemplateId: template.endpointTemplates[0]!.id, protocol: 'openai-chat',
+                baseUrl: 'https://acme.test/v1', effectiveSource: 'template' }],
+            grants: { enabledMachineIds: ['machine-a'], machineState: 'valid', effectiveState: 'valid' } });
+        installDetailCatalog({ saved });
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const descriptions = screen.findAllByType(ItemGroup).map(group => group.props.description);
+        expect(descriptions).toContain('settingsProvidersCollection.connectionDescription');
+        expect(descriptions).not.toContain('settingsProvidersCollection.connectionLocalDescription');
+    });
+
     it('can restore the Machine grant for a saved Machine endpoint after all grants are off', async () => {
         const template = buildCustomProviderTemplate({
             ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
@@ -1145,6 +1166,8 @@ describe('ProviderConnectionDetailScreen', () => {
         });
         // A machine with its own address always answers with its own scope.
         state.connection = connection({ scope: 'machine', revision: saved.revision,
+            endpoints: [{ endpointTemplateId: template.endpointTemplates[0]!.id, protocol: 'openai-chat',
+                baseUrl: 'http://127.0.0.1:8080/v1', effectiveSource: 'machineOverride' }],
             grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent',
                 machineState: 'absent', effectiveState: 'absent' } });
         const stored = installDetailCatalog({ saved });

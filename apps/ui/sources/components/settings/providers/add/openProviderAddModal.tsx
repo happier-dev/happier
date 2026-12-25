@@ -135,6 +135,7 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
                 accessibilityLabel: row => [title(row), description(row)].filter(Boolean).join(', '),
                 testID: row => `${TEST_ID}:item:${row.key}` }),
             empty: <EmptyState layout="line" title={t(search.trim() ? 'settingsProviders.searchEmptyTitle' : 'settingsProviders.emptyTitle')} /> },
+        // What the computer could not say concerns the servers found on it; a catalog provider needs only the Account.
         renderDetail: row => <>
             <CapabilityDetailHeader title={title(row)} purpose={purpose(row) ?? undefined} mark={mark(row, 28)}
                 facts={row.kind === 'found' && row.found.kind === 'candidate' ? (() => {
@@ -150,7 +151,7 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
                 : row.contribution
                     ? <ProviderAddDetailSections name={row.contribution.provider.name}
                         detail={row.contribution.detail} testID={`${TEST_ID}:detail:${row.key}`} /> : null}
-            {query.error || query.machineError || foundContinuation.mutation.error || foundContinuation.selectionError
+            {query.error || row.kind === 'found' && query.machineError || foundContinuation.mutation.error || foundContinuation.selectionError
                 ? <ProviderErrorItems size="line" error={foundContinuation.selectionError ?? foundContinuation.mutation.error ?? query.error ?? query.machineError}
                     retry={foundContinuation.mutation.error ? foundContinuation.mutation.retry : refresh} /> : null}
         </>,

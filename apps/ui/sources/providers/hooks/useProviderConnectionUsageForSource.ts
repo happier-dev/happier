@@ -7,7 +7,7 @@ import { readConnectedServiceCredentialKindRefusal } from '@happier-dev/protocol
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
-import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { readProviderCatalogSourceProjectionInput, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -71,6 +71,8 @@ export function useProviderConnectionUsageForSource(input: Readonly<{
     const bindings = useProviderCatalogSelection(React.useCallback((snapshot: ProviderCatalogSnapshot | null) => connectionId
         ? snapshot?.data?.secretBindingsByConnectionId[connectionId] : undefined,
     [connectionId]), scope, { enabled: input.active });
+    const grants = useProviderCatalogSelection(React.useCallback((snapshot: ProviderCatalogSnapshot | null) =>
+        readProviderCatalogSourceProjectionInput(snapshot?.scope, input.connectionId), [input.connectionId]), scope, { enabled: input.active });
     const declarations = useDaemonMergedProjectionInputs({ machineId: input.machineId, serverId: input.serverId,
         sections: ['familiesById.providers'], enabled: input.active && input.declarationContext === undefined && Boolean(input.machineId) });
     const context = input.declarationContext ?? providerDeclarationContext(input.machineId,
@@ -80,7 +82,7 @@ export function useProviderConnectionUsageForSource(input: Readonly<{
     const sources = declaration?.definition.usageSources ?? [];
     const { refreshProviderConnectionUsage } = useProviderActionClient(input.serverId);
     const authority = providerConnectionUsageAuthority({ sources, connection, declaration,
-        secretBindings: bindings, machineId: input.machineId });
+        secretBindings: bindings, grants, machineId: input.machineId });
     // A loading catalog/declaration is not a replacement credential authority.
     // Do not let its placeholder identity retire another surface's admitted read.
     const usage = useProviderConnectionUsage({ scope: sources.length > 0 ? scope : null, connectionId: input.connectionId,

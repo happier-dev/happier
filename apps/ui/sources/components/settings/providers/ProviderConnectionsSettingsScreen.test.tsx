@@ -669,6 +669,22 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(details.findByTestId(`providers.add:detail:${key}:works-with`)).not.toBeNull();
     });
 
+    it('offers a catalog provider without a fault when only the Machine could not answer', async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () =>
+            ({ status: 'error', error: createProviderErrorV1('agent_error', { machineId: machine.id }) }));
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation-add')).not.toBeNull());
+        const picker = await openProviderPicker(screen, 'settings-providers-invitation-add');
+        await picker.select(picker.config().catalog.itemKey(picker.config().catalog.items[0]));
+        await waitForHomeGovernance(() => expect(providerConnectionReads().length).toBeGreaterThan(0));
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        // What the Machine could not say concerns the servers found on it; connecting needs only the Account.
+        expect(picker.modal.findByTestId('providers.add:primary')?.props.disabled).not.toBe(true);
+        expect(picker.modal.findByTestId('provider-error:agent_error')).toBeNull();
+    });
+
     it('finds Ollama in Add when only the opening route names the Machine', async () => {
         await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
         await account.selectMachine(account.serverId, null);

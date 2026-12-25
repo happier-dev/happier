@@ -1687,6 +1687,75 @@ describe('runtime provider services', () => {
     });
   });
 
+  it('reads usage with the saved key it was admitted with while a sibling reads that key again', async () => {
+    const token = 'provider-sibling-read';
+    const machineKey = new Uint8Array(32).fill(11);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const resourceDataKey = new Uint8Array(32).fill(7);
+    const resourceId = 'sibling-secret';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: { type: 'dataKey', machineKey, publicKey } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} })))));
+    const material = { status: 200, data: { resources: [{
+      resourceId, encryptionMode: 'e2ee',
+      entry: {
+        ref, source: 'shared_resource', relationship: 'owner', name: 'Provider key', kind: 'apiKey',
+        ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
+      },
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
+        randomBytes: length => new Uint8Array(length).fill(3),
+        content: { v: 1, name: 'Provider key', kind: 'apiKey', value: 'saved-value' } }),
+      recipientEnvelope: { recipientContentPublicKeyFingerprint: 'owner-content-key',
+        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
+          dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64') },
+    }] } };
+    const credentialRegistry = { providersByContributionKey: new Map([[contributionKey, { ...contribution,
+      definition: ProviderContributionV1Schema.parse({ ...definition,
+        usageSources: [{ id: 'credits', endpointTemplateId: 'chat', path: '/credits', parser: 'credits-v1' }],
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+          transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['probe'],
+            destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] } }) }]]),
+      providerActivationOccurrenceIdsByPluginId: new Map([['acme.static', 'sibling-read']]) };
+    setActiveAccountSettingsSnapshot({ ...providerSnapshot(ProviderSettingsV1Schema.parse({ ...grantedSettings(credentialRegistry),
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: ref } } } })), source: 'network',
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+    const get = vi.spyOn(axios, 'get').mockResolvedValue(material);
+    const dialing = createDeferred<void>();
+    const dial = createDeferred<void>();
+    const transport = vi.fn(async (_request: ProviderProbeTransportRequest) => ({ status: 200,
+      headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ data: [{ id: 'probe-a' }] })) }));
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-sibling-read-'));
+    temporaryPaths.push(happyHomeDir);
+    const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir, registry: credentialRegistry,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      resolveAddresses: async () => ['1.1.1.1'], featureGate: { isEnabled: () => true },
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => {
+        dialing.resolve();
+        await dial.promise;
+        return ['1.1.1.1'];
+      }, transport }),
+      resolveContributedUsageParsers: async () => ({ activationOccurrenceId: 'sibling-read', isCurrent: () => true,
+        parsersByFormat: { 'credits-v1': () => ({ meters: [] }) } }),
+    });
+    const admitted = services.refreshUsage({ connectionId, machineId: 'machine-a' });
+    await dialing.promise;
+    // The sibling's read withdraws the live row and zeroes its opened key until the Home answers.
+    const home = createDeferred<typeof material>();
+    get.mockImplementation(() => home.promise);
+    const sibling = hydrateSavedSecretCatalog({ token });
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    dial.resolve();
+
+    await expect(admitted).resolves.toMatchObject({ status: 'success', sources: [{ sourceId: 'credits', status: 'ok' }] });
+    expect(transport).toHaveBeenLastCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ authorization: 'Bearer saved-value' }),
+    }));
+    home.resolve(material);
+    await sibling;
+  });
+
   it('projects one opaque probe-observation identity from exact request, authorization, and grant facts', async () => {
     const identityConnectionId = ProviderConnectionIdSchema.parse('pc_observation_identity');
     const identityContributionKey = 'acme.identity/identity';

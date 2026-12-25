@@ -45,7 +45,8 @@ type SavedUsageRead<TTicket, TCredentialRef> = UsageReadCommon & Readonly<{
   connection: ResolvedProviderConnectionRecord;
   providerSettings: ProviderSettingsV1;
   authorization: ProviderProbeAuthorizationPort<TTicket, TCredentialRef>;
-  admitSource(sourceId: string): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: UsageError }>>;
+  admitSource(sourceId: string): Promise<Readonly<{ ok: true; snapshot?: ProviderProbeOperationScope['admittedSnapshot'] }>
+    | Readonly<{ ok: false; error: UsageError }>>;
 }>;
 
 type UsageIdentity = NonNullable<Parameters<typeof createProviderErrorV1>[1]>;
@@ -83,7 +84,9 @@ async function prepareSavedUsageSource<TTicket, TCredentialRef>(
   };
   const admission = await input.admitSource(source.id);
   if (!admission.ok) return { status: 'error', error: admission.error };
-  const authorization = await input.authorization.authorize(request, input.operationScope);
+  const authorization = await input.authorization.authorize(request, {
+    ...input.operationScope, ...(admission.snapshot ? { admittedSnapshot: admission.snapshot } : {}),
+  });
   if (!authorization.ok) return { status: 'error', error: authorization.error };
   const credentialRef = authorization.credentialRef;
   const contributionKey = connection.source.contributionKey;

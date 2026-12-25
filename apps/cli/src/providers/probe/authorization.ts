@@ -40,6 +40,8 @@ export type ProviderProbeOperationScope = Readonly<{
   dnsEvidenceByConnectionId?: ReadonlyMap<string, ProviderEndpointDnsEvidence>;
   lifetime: ProviderOperationLifetime;
   getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
+  /** The rows and keys this operation was admitted with. Any later read withdraws the live ones. */
+  admittedSnapshot?: ActiveAccountSettingsSnapshot;
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: import('../modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
   invokeConnectedAccountNativeModels?: import('../modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels;

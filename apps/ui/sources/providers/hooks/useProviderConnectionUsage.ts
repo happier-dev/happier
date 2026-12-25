@@ -19,6 +19,7 @@ import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/cont
 import { projectProviderUsageSourceSecurityFactsV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
+import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveEffectiveProviderEndpointV1, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { isAccountProviderHttpUrlV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -29,6 +30,8 @@ export function providerConnectionUsageAuthority(input: Readonly<{
   connection: ProviderConnectionV1 | null | undefined;
   declaration: AccountProviderDeclarationV1 | null;
   secretBindings?: SavedSecretSlotBindingsV1;
+  /** Where this connection is enabled. A refusal read before that must not outlast it. */
+  grants?: Pick<ProviderConnectionsCatalogV1, 'accountGrants' | 'machineGrants'> | null;
   machineId: string | null;
 }>): Readonly<{ identity: string; secretBindings: SavedSecretSlotBindingsV1 | undefined; machineId: string | null }> {
   const definition = input.declaration?.definition;
@@ -76,7 +79,10 @@ export function providerConnectionUsageAuthority(input: Readonly<{
   const secretBindings = input.secretBindings ? { account: accountBindings,
     ...(machineId ? { byMachineId: { [machineId]: deviceBindings } } : {}) } : undefined;
   const bindings = machineId ? { ...accountBindings, ...deviceBindings } : accountBindings;
-  return { machineId, identity: stableJsonStringify([input.declaration?.contributionKey, input.connection?.deployment, requests, bindings]), secretBindings };
+  const connectionId = input.connection?.id;
+  const grants = [input.grants?.accountGrants.find(grant => grant.connectionId === connectionId),
+    machineId ? input.grants?.machineGrants.find(grant => grant.connectionId === connectionId && grant.machineId === machineId) : undefined];
+  return { machineId, identity: stableJsonStringify([input.declaration?.contributionKey, input.connection?.deployment, requests, bindings, grants]), secretBindings };
 }
 
 type Invoke = Parameters<typeof acquireProviderConnectionUsageRefreshResource>[0]['invoke'];

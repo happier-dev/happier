@@ -76,7 +76,7 @@ import {
 import { useProviderConnectionMutation } from '@/providers/hooks/useProviderConnectionMutation';
 import { useProviderEndpointConfiguration } from '@/providers/hooks/useProviderEndpointConfiguration';
 import { useProviderConnectionMachineViews } from '@/providers/hooks/useProviderConnectionMachineViews';
-import { buildProviderConnectionEnableMutation } from '@/providers/connection/enableMutation';
+import { buildProviderConnectionEnableMutation, findLocalProviderAddress } from '@/providers/connection/enableMutation';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
 import { useProviderModelPickerVisibility } from '@/providers/hooks/useProviderModelPickerVisibility';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
@@ -804,6 +804,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.snapshot]);
     const gatewayModelRoles = React.useMemo(() => gatewayDeclarations?.length
         ? readProviderGatewayModelRoles(query.declarationContext, localizePluginText) : [], [gatewayDeclarations?.length, query.declarationContext, localizePluginText]);
+    const addresses = connection?.endpoints.flatMap(endpoint => endpoint.baseUrl ?? []) ?? [];
+    // Consent for one machine says nothing about where the address answers.
+    const worksWhereLocalAddressIsReached = addresses.length > 0
+        ? findLocalProviderAddress(addresses) !== null : connection?.scope === 'machine';
     const availabilityVisible = connection !== null && (gateway !== null || connection.scope === 'account' || connection.grants.accountState !== 'absent');
     const teamsSharingAvailable = Boolean(teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId);
     // An intentionally absent grant reports Off, not a broken configuration. Stale grants and actual
@@ -1553,7 +1557,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             ) : (
             <ItemGroup
                 title={t('settingsProvidersCollection.connectionTitle')}
-                description={connection.scope === 'machine'
+                description={worksWhereLocalAddressIsReached
                     ? t('settingsProvidersCollection.connectionLocalDescription')
                     : t('settingsProvidersCollection.connectionDescription')}
             >
@@ -1635,7 +1639,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 <ProviderConnectionUsageSection
                     connectionId={connection.connectionId}
                     {...providerConnectionUsageAuthority({ sources: usageSources, connection: storedConnection,
-                        declaration: usageDeclaration, machineId,
+                        declaration: usageDeclaration, machineId, grants: query.catalog,
                         secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })}
                     providerName={presentation.title}
                     websiteUrl={websiteUrl}
