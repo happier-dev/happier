@@ -1,3 +1,4 @@
+import type { StoredCredentials } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -662,7 +663,7 @@ describe('ApiMachineClient machine admission transport', () => {
       ...encodeStoredCredentials(actorCredentials), token: actorCredentials.token,
     },
       purpose: { kind: 'machine_rpc', method: publicMethod, params: input }, installationPublicKey: targetKey.publicKey, randomBytes: tweetnacl.randomBytes });
-    const makeReceiver = (machineId: string, installationId: string, key: typeof targetKey, credentials: typeof actorCredentials) =>
+    const makeReceiver = (machineId: string, installationId: string, key: typeof targetKey, credentials: StoredCredentials) =>
       new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: (message, fields) => {
         if (machineId !== fixture.sourceRef.machineId) return;
         const value = fields && typeof fields === 'object' ? fields : {};

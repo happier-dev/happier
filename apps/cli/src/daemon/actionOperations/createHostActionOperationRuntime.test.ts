@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
@@ -936,10 +937,11 @@ describe('finite host operation custody', () => {
       selectedDeploymentId: 'deployment', actionOperationId: 'parent-operation',
       input: { serverId: 'home', environmentId: 'environment', targetLinkId: 'link', expectedRevision: 1,
         expectedTargetLinkRevision: 1, requestKey: 'request', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } });
-    const originalActionEnvelope = { v: 1, requestId: root.binding.requestId, target: root.binding.target, input: job.input } as const;
+    const originalActionEnvelope = { v: 1, requestId: root.binding.requestId, target: root.binding.target,
+      input: StrictJsonValueSchema.parse(job.input) } as const;
     root.binding.requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope);
     const proof = createDeploymentChildExecutionProofV1({ method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, originalActionEnvelope,
-      requestId: 'member-request', params: job, externalActionExecution: { v: 1, authorization: root,
+      requestId: 'member-request', params: StrictJsonValueSchema.parse(job), externalActionExecution: { v: 1, authorization: root,
         effectActionId: 'deployments.deploy', target: root.binding.target, installationId: 'controller-install',
         machineSignature: 'a'.repeat(86), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
       { environmentId: 'environment', deploymentId: 'deployment', holderMachineId: 'holder', holderInstallationId: 'holder-install' });
