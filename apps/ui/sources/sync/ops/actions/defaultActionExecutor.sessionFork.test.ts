@@ -654,7 +654,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     const { t } = await import('@/text');
     const alert = vi.spyOn(Modal, 'alert');
     const screen = await renderScreen(React.createElement(SessionForkStrategyModal, {
-      onClose: vi.fn(), navigate: vi.fn(), navigation: { push: vi.fn() },
+      onClose: vi.fn(), navigate: vi.fn(), navigation: { push: vi.fn() }, onConfigureNewSession: null,
       request: { parentSessionId: 'sess_parent', serverId, machineId: 'machine_shared', forkPoint: { type: 'latest' as const } },
       availability: { native: true, replay: true, configure: false, nativeUnavailableReason: null },
     }));

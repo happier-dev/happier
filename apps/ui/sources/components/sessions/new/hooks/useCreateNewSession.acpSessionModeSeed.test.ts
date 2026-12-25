@@ -3,6 +3,7 @@ import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } f
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import 'fake-indexeddb/auto';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
@@ -846,7 +847,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return { ok: true, result: null };
         },
       });
-      return await executor.execute(request.actionId, request.input, {
+      return await executor.execute(ActionIdSchema.parse(request.actionId), request.input, {
         surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
         presentUserConfirmation: invocation.presentUserConfirmation,
         ...(invocation.mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),

@@ -20,7 +20,7 @@ import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/cre
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -479,6 +479,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const grantedOption = buildSessionModelPickerSections({
       ...picker,
       declarationContext: picker.declarationContext,
+      nativeModels: picker.nativeModels ?? [],
+      providerGroups: picker.providerGroups ?? [],
       hiddenNativeModelKeys: picker.hiddenNativeModelKeys ?? new Set(),
     }).flatMap((section) => section.options).find((option) => option.label === 'GPT-6 Luna');
     expect(grantedOption).toBeDefined();
@@ -914,7 +916,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const { EmbedSessionCreationFailure } = await import('@/embed/runtime/creationFailure');
     const params = createRetryParams(storageState.settings, {
       directoryKind: 'managed', promptStore: createNewSessionPromptStore('Keep me'),
-      selectedMachine: createMachineFixture({ id: 'm1', metadata: { displayName: 'studio-mac', host: 'studio-mac' } }),
+      selectedMachine: createMachineFixture({ id: 'm1', metadata: createMachineMetadataFixture({ displayName: 'studio-mac', host: 'studio-mac' }) }),
     });
     const host = await embeddedHost({ onCreate: async () => { throw new EmbedSessionCreationFailure(refusal); }, onHandedOff: vi.fn() });
     const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');

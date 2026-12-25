@@ -158,7 +158,7 @@ describe('useProviderModelProjection', () => {
         const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
             serverIdentityId: 'srv_provider_whole_picker_guest', machines: [shared],
             catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
-                role: 'named', displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] } });
+                deployment: { kind: 'external' }, role: 'named', displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] } });
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const whole = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
             serverId: guest.serverId, agentTargetKey, includeSavedConnections: true,
@@ -682,8 +682,7 @@ describe('useProviderModelProjection', () => {
         const { buildTeamCredentialModelPickerSections } = await import('@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections');
         const sections = buildTeamCredentialModelPickerSections({
             declarationContext: { kind: 'machine', projection: declarationProjection },
-            agentTargetKey, providerGroups: [], hiddenNativeModelKeys: new Set<string>(),
-            providerProjectionAuthoritative: true, teamCredentialResources: hook.getCurrent().resources,
+            agentTargetKey, teamCredentialResources: hook.getCurrent().resources,
             teamCredentialResourceStatusByKey: hook.getCurrent().resourceStatusByKey,
         });
         expect(sections[0]?.options[0]).toMatchObject({ availability: 'available',

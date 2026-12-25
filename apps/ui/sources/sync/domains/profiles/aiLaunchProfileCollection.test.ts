@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadProfileCatalogV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import {
     appendAiLaunchProfile,
@@ -25,7 +25,7 @@ const slim = {
     compatibilityByTargetKey: {},
     createdAt: 2,
     updatedAt: 2,
-};
+} satisfies LaunchProfileV2;
 const future = { v: 99, id: 'future', opaque: { untouched: true } };
 const malformed = { v: 2, id: '', malformed: true };
 
