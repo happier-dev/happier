@@ -17,7 +17,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
-const offlineObserversModule = await import('@/components/projects/deployments/useServiceCheckOfflineObservers');
+const machineActivityModule = await import('@/sync/domains/machines/machineActivity');
 const storeKindsModule = await import('@/components/store/catalog/storeKinds');
 const operationalInventoryModule = await import('@/components/store/inventory/managedOperationalInventory');
 const attentionModule = await import('@/components/store/inventory/useManagedInventoryAttention');
@@ -151,7 +151,7 @@ describe('MonitoringScreen read-storm reductions (PATTERN-HIT #3)', () => {
         rpc.reset();
     });
 
-    it('calls useServiceCheckOfflineObservers once across MonitoringBody + ServiceCheckList while preserving standalone ServiceCheckList', async () => {
+    it('follows an observer machine once for the whole page and asks the Home for its plan once', async () => {
         const observer = createMachineFixture({
             id: 'observer-1',
             active: false,
@@ -164,62 +164,62 @@ describe('MonitoringScreen read-storm reductions (PATTERN-HIT #3)', () => {
             { sourceServerId: scope.serverId, sourceAccountId: scope.accountId },
         );
         const rows = [checkRow(scope, observer.id)];
+        const list = { rows, scope, selection: SELECTION, accessibilityLabel: 'Checks' };
 
-        const observerSpy = vi.spyOn(offlineObserversModule, 'useServiceCheckOfflineObservers');
-        const screen = await renderScreen(
+        // Counts subscriptions, not draws: a page may draw again when an answer arrives.
+        let opened = 0;
+        let open = 0;
+        const subscribe = machineActivityModule.subscribeMachineActivity;
+        vi.spyOn(machineActivityModule, 'subscribeMachineActivity').mockImplementation((...args) => {
+            const stop = subscribe(...args);
+            opened += 1;
+            open += 1;
+            return () => { open -= 1; stop(); };
+        });
+        const planReads = () => account.home.requests.filter(request => request.path.startsWith('/v1/account/plan')).length;
+        const planReadsBefore = planReads();
+
+        const page = (view: 'list' | 'grid') => (
             <MonitoringBody
                 rows={rows}
                 scope={scope}
-                view="list"
+                view={view}
                 onView={() => {}}
                 selection={SELECTION}
                 pending={null}
                 reading={false}
                 more={null}
-            />,
+            />
         );
-        let monitoringBodyCalls = 0;
+        const screen = await renderScreen(page('list'));
         try {
-            monitoringBodyCalls = observerSpy.mock.calls.length;
-            expect(monitoringBodyCalls).toBeGreaterThanOrEqual(1);
             expect(screen.getTextContent()).toContain('is offline');
+            // The Home's plan answer adds the button: the page draws again for it.
+            await vi.waitFor(() => expect(screen.findByTestId('monitoring.addCheck')).toBeTruthy());
+            expect({ open, planReads: planReads() - planReadsBefore }).toEqual({ open: 1, planReads: 1 });
+            // Drawing again neither follows the machine nor asks for the plan anew.
+            const openedBefore = opened;
+            await screen.update(page('grid'));
+            expect({ opened, open, planReads: planReads() - planReadsBefore }).toEqual({ opened: openedBefore, open: 1, planReads: 1 });
         } finally {
             await screen.unmount();
         }
+        expect(open).toBe(0);
 
-        // Passing precomputed offlineObservers to ServiceCheckList avoids calling useServiceCheckOfflineObservers entirely (0x).
-        observerSpy.mockClear();
+        // A list that gets the verdict from its page follows no machine itself; one on its own does.
+        opened = 0;
         const supplied = await renderScreen(
-            <ServiceCheckList
-                testID="supplied.checks"
-                rows={rows}
-                scope={scope}
-                offlineObservers={new Set([observer.id])}
-                selection={SELECTION}
-                accessibilityLabel="Checks"
-            />,
+            <ServiceCheckList {...list} testID="supplied.checks" offlineObservers={new Set([observer.id])} />,
         );
         try {
-            expect(observerSpy).toHaveBeenCalledTimes(0);
+            expect(opened).toBe(0);
             expect(supplied.getTextContent()).toContain('is offline');
         } finally {
             await supplied.unmount();
         }
-
-        // Standalone ServiceCheckList without offlineObservers prop calls it the exact same number of times (1x per render),
-        // proving MonitoringBody + ServiceCheckList no longer double-subscribes (2x -> 1x).
-        observerSpy.mockClear();
-        const standalone = await renderScreen(
-            <ServiceCheckList
-                testID="standalone.checks"
-                rows={rows}
-                scope={scope}
-                selection={SELECTION}
-                accessibilityLabel="Checks"
-            />,
-        );
+        const standalone = await renderScreen(<ServiceCheckList {...list} testID="standalone.checks" />);
         try {
-            expect(observerSpy).toHaveBeenCalledTimes(monitoringBodyCalls);
+            expect(open).toBe(1);
             expect(standalone.getTextContent()).toContain('is offline');
         } finally {
             await standalone.unmount();
