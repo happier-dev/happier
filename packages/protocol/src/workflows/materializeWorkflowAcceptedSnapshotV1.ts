@@ -11,6 +11,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
@@ -125,7 +126,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   roleOverrides?: WorkflowRoleOverridesV1;
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
-    reviewScope?: ReviewNewRoundScopeV1 }>;
+    reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean }>;
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
@@ -1449,7 +1450,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (boundParticipants) sidecar.participantBindings = boundParticipants;
       if (boundEngines) sidecar.engineBindings = boundEngines;
       if (leaf.kind === 'action') {
-        const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen
+        // Today's code prepares another round, so it returns today's round, not what the first round's version returned.
+        const preparesAnotherRound = replay?.anotherRound === true && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1;
+        const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen && !preparesAnotherRound
           ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
         if (!admissionContract) return unavailable(leaf.id);
         const { retrySafe, ...contract } = admissionContract;

@@ -2144,6 +2144,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides: input.roleOverrides,
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
+          anotherRound: replayRequest.intent === 'another_round',
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: args.context.surface === 'agent' ? { kind: 'agent',
         admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(args.context, {

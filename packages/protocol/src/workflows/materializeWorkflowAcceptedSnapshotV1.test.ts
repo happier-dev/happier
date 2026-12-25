@@ -982,6 +982,24 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       snapshot: { materializedLeaves: original.snapshot.materializedLeaves } });
   });
 
+  it('prepares another round with today\'s round contract, so a Review keeps working after an update', async () => {
+    const contract = (output: string) => ({ inputSchema: {}, outputSchema: { type: 'object', properties: { [output]: {} }, additionalProperties: false } });
+    const original = await materialize({ definition: { version: 1, blocks: [
+      { kind: 'action', id: 'prepare', actionId: 'review.prepare_round', input: { reviewInput: { kind: 'literal', value: { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review' } }, reviewRound: { kind: 'literal', value: { reviewId: 'review', roundOrdinal: 1 } } } },
+      { kind: 'action', id: 'goal', actionId: 'session.goal.set', input: { sessionId: { kind: 'literal', value: 'origin' }, objective: { kind: 'literal', value: 'Finish' } } }] },
+      effects: { resolveTargetAvailability: available, readActionContract: async () => contract('before') } });
+    if (!original.ok) throw new Error(original.error.code);
+    const replayed = async (anotherRound: boolean) => {
+      const replay = await materialize({ definition: original.snapshot.definition, replay: { snapshot: original.snapshot, anotherRound },
+        effects: { resolveTargetAvailability: available, readActionContract: async () => contract('today') } });
+      if (!replay.ok) throw new Error(replay.error.code);
+      return replay.snapshot.materializedLeaves.map(leaf => leaf.actionContract?.outputSchema);
+    };
+    const [before, today] = [contract('before').outputSchema, contract('today').outputSchema];
+    expect(await replayed(true)).toEqual([today, before]);
+    expect(await replayed(false)).toEqual([before, before]);
+  });
+
   it('requires an explicit side-effect opt-in to retry an Action without a retry-safe contract', async () => {
     const published = actionSpecToActionDefinitionV1(getActionSpec('session.goal.set'));
     const contract = { inputSchema: published.inputSchema, outputSchema: published.outputSchema ?? {} };
