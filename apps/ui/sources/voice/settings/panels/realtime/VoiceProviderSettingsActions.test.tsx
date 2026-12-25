@@ -32,6 +32,7 @@ import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderReg
 import { createElevenLabsSettingsRuntimeTestHarness, createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from '../voiceSettingsAccountTestHarness';
 import { VoiceProviderSettingsJsonValueV1Schema } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
+import { capturedPredecessorVoice } from '@/sync/domains/settings/voiceSettings.predecessorVectors';
 
 let accountFixture: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>>;
 let registration: ExternalVoiceProviderRegistration | null = null;
@@ -283,6 +284,40 @@ describe('VoiceProviderSettingsActions', () => {
       runtimeConfig: state.config,
       mutationAttempts: state.mutationAttempts,
     })).toBe('agent_created');
+  });
+
+  it('keeps the new agent and the chosen computer when it is the first Voice change after 0.2', async () => {
+    const { invokeVoiceProviderSettingsAction } = await import('@/voice/settings/voiceProviderSettingsActionInvoker');
+    const captured = capturedPredecessorVoice('plain');
+    const adapters = captured.adapters as Record<string, Record<string, object>>;
+    const predecessorVoice = { ...captured, adapters: { ...adapters,
+      realtime_elevenlabs: { ...adapters.realtime_elevenlabs, byo: { agentId: null, apiKey: null },
+        tts: { ...adapters.realtime_elevenlabs!.tts, voiceId: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts.voiceId } },
+      local_conversation: { ...adapters.local_conversation, agent: { ...adapters.local_conversation!.agent,
+        machineTargetMode: 'fixed', machineTargetId: 'machine-desk' } } } };
+    // Opening the Account moved the own key only; every other choice still stands in the 0.2 root.
+    const upgraded = { voice: predecessorVoice,
+      voiceSettingsV1: { credentialBindings: accountFixture.settings.voiceSettingsV1.credentialBindings } };
+    const resources = [...accountFixture.resources];
+    await accountFixture.dispose();
+    accountFixture = await createVoiceSettingsAccountTestHarness(settingsParse(upgraded), { rawSettings: upgraded });
+    accountFixture.resources.push(...resources);
+    await refreshSavedSecretCatalog(accountFixture.scope);
+    expect(accountFixture.persistedRawSettings).toEqual(upgraded);
+    expect(accountFixture.persistedSettings.voice).toMatchObject({ providerId: PROVIDER_ID,
+      executionMachine: { mode: 'fixed', machineId: 'machine-desk' } });
+
+    let pending!: ReturnType<typeof invokeVoiceProviderSettingsAction>;
+    await act(async () => { pending = invokeVoiceProviderSettingsAction({ providerId: PROVIDER_ID, owner, declaration: action }); });
+    await waitForConfirmation(1);
+    await act(async () => humanConfirmations[0]!());
+    expect(await pending).toEqual({ status: 'completed' });
+
+    const reopened = accountFixture.persistedSettings;
+    expect(reopened.voice.providers[PROVIDER_ID]?.config).toMatchObject({ agentId: 'agent_created', billingMode: 'byo' });
+    expect(reopened.voice).toMatchObject({ providerId: PROVIDER_ID, assistantLanguage: 'de',
+      executionMachine: { mode: 'fixed', machineId: 'machine-desk' } });
+    expect(reopened.voiceSettingsV1.credentialBindings).toEqual(upgraded.voiceSettingsV1.credentialBindings);
   });
 
   it('refuses a mounted contributed operation before provider confirmation or effects while adjacent settings writes remain allowed', async () => {

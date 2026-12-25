@@ -6,6 +6,8 @@ import type { VoiceProviderSettingsActionDeclaration } from '@happier-dev/protoc
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storage';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { readVoiceProviderSettingsConfig, voiceSettingsParse, writeVoiceProviderSettingsConfig, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { getExternalVoiceProviderRegistration, type ExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
@@ -236,15 +238,16 @@ export const settingsActionInvoker = createHostPluginSettingsActionInvoker<Actio
         if (!isContextCurrent(context) || signal.aborted) {
           throw actionError('voice_provider_settings_action_retired');
         }
-        const voice = voiceSettingsParse(raw.voiceSettingsV1);
-        const currentConfig = readActionConfig(context, voice);
+        // An upgraded Account may still hold its Voice choices in the 0.2 root.
+        const settings = settingsParse(raw);
+        const currentConfig = readActionConfig(context, settings.voice);
         const nextConfig = currentConfig
           ? context.owner.parseConfig({ ...currentConfig, ...patch })
           : null;
         if (!nextConfig) throw actionError('voice_provider_settings_action_patch_invalid');
-        const nextVoice = writeVoiceProviderSettingsConfig(voice, context.providerId, nextConfig);
+        const nextVoice = writeVoiceProviderSettingsConfig(settings.voice, context.providerId, nextConfig);
         return Object.freeze({
-          settings: { ...raw, voiceSettingsV1: nextVoice },
+          settings: { ...raw, ...normalizeVoiceSettingsLocalDelta({ voice: nextVoice }, settings) },
           value: undefined,
         });
       },
