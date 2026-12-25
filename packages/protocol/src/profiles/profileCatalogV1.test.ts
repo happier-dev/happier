@@ -16,10 +16,11 @@ function roleArtifactBoundary() {
   const roles = new Map<string, NonNullable<Awaited<ReturnType<RoleArtifactStoreV1['read']>>>>();
   const artifactStore: Pick<RoleArtifactStoreV1, 'read' | 'create'> = {
     read: async id => roles.get(id) ?? null,
-    create: async ({ artifactId, header, body }) => {
+    create: async ({ artifactId, header, body, includeAcknowledgedContent }) => {
       const revision = { headerVersion: 1, bodyVersion: 1 };
-      roles.set(artifactId, { artifactId, header, body, revision, ownerAccountId: 'account', access: 'owner' });
-      return { artifactId, revision };
+      const acknowledged = { artifactId, header, body, revision, ownerAccountId: 'account', access: 'owner' as const };
+      roles.set(artifactId, acknowledged);
+      return { artifactId, revision, ...(includeAcknowledgedContent ? { acknowledged } : {}) };
     },
   };
   return { accountId: 'account', artifactStore, roles };
