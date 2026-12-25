@@ -183,7 +183,14 @@ async function storedShapes(): Promise<
         nativeMetadata: '{}',
       },
       'native-import': devinSession('devin-native'),
+      'personal-access-token': { personalAccessToken: `cog_${fake('devin-pat')}`, credentialMode: 'personal-access-token' },
     },
+    'happier.agent.kiro/kiro-account': {
+      'native-import': { accessToken: fake('kiro'), expiresAt: new Date(Date.UTC(2100, 0, 1)).toISOString(),
+        profileArn: 'arn:aws:codewhisperer:us-east-1:123456789012:profile/AAAACCCCXXXX', provider: 'Google', expiresAtMs: future },
+    },
+    'happier.agent.droid/factory-cloud': { token: { token: `fk-${fake('factory')}` } },
+    'happier.agent.codex/openai-codex-access-token': { token: { token: fake('codex-workspace') } },
     'happier.agent.muse/muse-account': {
       device: await museNative('muse', 'device'),
       'api-key': await museApiKey(),
@@ -205,6 +212,7 @@ async function storedShapes(): Promise<
         'copilot-token',
         'fine-grained-pat',
         'native-import',
+        'github-app-installation',
       ].map((mode) => [
         mode,
         {
@@ -225,6 +233,9 @@ const INNER_SECRETS: Readonly<Record<string, string>> = {
   'happier.review.coderabbit/coderabbit-account/native-login': fake('coderabbit'),
   'happier.review.coderabbit/coderabbit-account/native-import': fake('coderabbit'),
 };
+
+/** A mode whose short-lived credential the host only puts on its own requests; it never enters a Session. */
+const HEADERS_ONLY: ReadonlySet<string> = new Set(['happier.scm.forge.github/github-account/github-app-installation']);
 
 /** Every destination a bundled Agent requests from these services; one key or file per request. */
 const ENVIRONMENT_KEYS = [
@@ -252,6 +263,8 @@ const ENVIRONMENT_KEYS = [
   'GOOGLE_ANTIGRAVITY_CREDENTIAL',
   'COPILOT_GITHUB_TOKEN',
   'GH_TOKEN',
+  'FACTORY_API_KEY',
+  'accessToken',
 ];
 const FILE_IDS = [
   '.credentials.json',
@@ -287,11 +300,11 @@ async function readBundledAgentDeliveredServices(): Promise<
       !existsSync(join(PLUGINS_ROOT, dir, 'src', 'manifest.ts'))
     )
       return;
-    const packageManifest = JSON.parse(readFileSync(packageJson, 'utf8')) as { name: string; exports?: Record<string, unknown> };
+    const packageManifest = JSON.parse(readFileSync(packageJson, 'utf8')) as { exports?: Record<string, unknown> };
     // Only a package that publishes its manifest entry contributes bundled declarations here.
     if (!packageManifest.exports || !Object.hasOwn(packageManifest.exports, './manifest')) return;
-    const name = packageManifest.name;
-    const loaded = (await import(`${name}/manifest`)) as Record<
+    // By its folder: a plugin that isn't bundled is no dependency of the CLI.
+    const loaded = (await import(join(PLUGINS_ROOT, dir, 'src', 'manifest.ts'))) as Record<
       string,
       unknown
     >;
@@ -461,6 +474,10 @@ describe('bundled Connected Account transcript secret coverage', () => {
           continue;
         }
         const { output, secretValues } = await readDelivered(service.runtime, mode.id, values);
+        if (HEADERS_ONLY.has(row)) {
+          if (output) leaks.push(`${row}: reaches a Session's environment or files`);
+          continue;
+        }
         if (!output.includes('fake-secret-')) {
           leaks.push(`${row}: delivers no credential`);
           continue;

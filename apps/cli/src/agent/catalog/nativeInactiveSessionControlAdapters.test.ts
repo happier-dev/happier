@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
 import axios from 'axios';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -807,6 +808,9 @@ describe('native inactive Agent session controls', () => {
           mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
           recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
         } };
+        // Whom the stopped turn worked for decides whose message goes on.
+        const turnInputs = answerLatestTurnInputsRead(String(url), sessionId, 'canonical-failed-turn');
+        if (turnInputs) return turnInputs;
         if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: { ...raw, metadata: JSON.stringify(stored) } } };
         throw new Error(`Unexpected read: ${url}`);
       });

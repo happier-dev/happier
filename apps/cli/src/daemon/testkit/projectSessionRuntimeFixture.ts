@@ -67,7 +67,9 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   registerCleanup(() => lifetime.abort());
   const directory = await mkdtemp(join(tmpdir(), 'project-session-runtime-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
-  registerCleanup(async () => { env.restore(); reloadConfiguration(); await rm(directory, { recursive: true, force: true }); });
+  // A daemon service may still finish its last write here.
+  registerCleanup(async () => { env.restore(); reloadConfiguration();
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   env.patch({ HAPPIER_HOME_DIR: directory,
     ...(options.serverId ? { HAPPIER_ACTIVE_SERVER_ID: options.serverId } : {}),
     ...(options.serverUrl ? { HAPPIER_SERVER_URL: options.serverUrl } : {}) });
@@ -138,9 +140,10 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
       return { status: 200, data: { accessKey: { sessionId: options.boundSessionId, machineId: 'machine',
         data: 'session-machine-control:fixture' } } };
     }
-    if (url.endsWith('/v1/machines/machine/access')) return { status: current ? 200 : 403, data: current
+    if (new URL(url).pathname === '/v1/machines/machine/access') return { status: current ? 200 : 403, data: current
       ? MachineAccessGrantsListResponseV1Schema.parse({ machineId: 'machine', custodian: { accountId: machineAccess.custodianAccountId, displayName: 'Requester' },
-        access: { custodian: { accountId: machineAccess.custodianAccountId, displayName: 'Requester' }, role: machineAccess.role, resourceMode: 'plain', accessState: 'ready' },
+        access: { custodian: { accountId: machineAccess.custodianAccountId, displayName: 'Requester' }, role: machineAccess.role, resourceMode: 'plain', accessState: 'ready',
+          ...(new URL(url).searchParams.has('includeAccessClass') ? { effectiveAccessClass: 'full' as const } : {}) },
         canManage: machineAccess.role === 'manage', grants: [], ownDirectGrant: false, ownAccessSources: [] })
       : { kind: 'refused', code: 'access_denied' } };
     if (url.endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {

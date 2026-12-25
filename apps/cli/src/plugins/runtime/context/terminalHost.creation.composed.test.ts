@@ -1,4 +1,5 @@
 import { readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -305,6 +306,11 @@ describe('plugin terminal-host creation rollback', () => {
                         nativeAgentRuntimeIdentity: { pluginId: agent.pluginId, pluginVersion: '1.0.0', agentId: agent.id,
                             localAgentId: agent.id, occurrenceId: executionRunId, isCurrent: () => true,
                             runtimeAuthority: { runtimeCapabilities: ['terminalHost', 'sessionHooks'] } },
+                        // Every Run start asks the exec service to prepare the Agent's project.
+                        createNativeAgentInvocationServices: async ({ signal }) => ({ ...createUnavailablePluginServices(),
+                            exec: createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+                                resolveExecutable: async () => { throw new Error('The terminal host launches the Agent itself'); },
+                                resolvePath: async () => happyHomeDir }) }),
                         nativeAgentRuntime: { sessions: { async open(request, context) {
                             expect(request.sessionId).toBe(sessionId);
                             const initialModelId = request.providerBinding?.model.id ?? request.configuration?.model.value ?? null;
@@ -439,7 +445,8 @@ describe('plugin terminal-host creation rollback', () => {
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
                 if (path === `/v2/sessions/${sessionId}`) {
                     if (format === 'snapshot-unavailable') {
-                        setImmediate(() => userSocket.trigger('disconnect', 'transport close'));
+                        // The start waits 30 seconds for the Session's saved facts before it gives up.
+                        setImmediate(() => vi.advanceTimersByTime(30_000));
                         throw new Error('Snapshot transport unavailable');
                     }
                     return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: row }) };
@@ -474,7 +481,9 @@ describe('plugin terminal-host creation rollback', () => {
                         ...(format === 'ordinary' ? {} : { retainedTerminalRecovery: 'adopt' as const }),
                     };
                     if (missingAssociation || format === 'mismatched' || format === 'unreadable' || format === 'absent' || format === 'snapshot-unavailable') {
-                        const outcome = await initializeBackendRunSession(initialize).then(() => 'completed', (error: unknown) => error);
+                        if (format === 'snapshot-unavailable') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                        const outcome = await initializeBackendRunSession(initialize).then(() => 'completed', (error: unknown) => error)
+                            .finally(() => vi.useRealTimers());
                         if (missingAssociation) {
                             expect(await readFile(retainedRecordPath, 'utf8')).toBe(retainedRecord);
                             expect(row.metadata).toBe(originalMetadata);

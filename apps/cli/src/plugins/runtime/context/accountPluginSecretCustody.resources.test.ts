@@ -10,13 +10,9 @@ import { resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import tweetnacl from 'tweetnacl';
 import { SavedSecretResourceMaterialsResponseV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -39,6 +35,9 @@ import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSh
 import type { StoredCredentials } from '@/persistence';
 import { createAccountPluginSecretCustodyRouter } from './accountPluginSecretCustody';
 import { createStableDeclaredPluginSecretsHost } from './secrets';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 
 // Only HTTP and credential persistence are substituted; custody, CAS, crypto,
@@ -57,10 +56,14 @@ const KvMutateRequestSchema = z.strictObject({ mutations: z.array(z.strictObject
 describe('plugin resource custody through real Account and resource wiring', () => {
     it.each(['plain', 'e2ee'] as const)('sets, opens, replaces and unbinds after source migration: %s', async mode => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-owner' })).toString('base64url')}.signature`;
-        const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
+        const homeId = 'srv_fixture_home';
+        const owner = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'plugin-owner' }) : null;
+        const member = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'team-data-member' }) : null;
+        const credentials: StoredCredentials = { token, encryption: owner?.encryption ?? null };
         persistence.read.mockResolvedValue(credentials);
         const material = resolveCliAccountScopedCryptoMaterial(credentials);
         if (material?.type === 'contentRoot') throw new Error('Expected predecessor encryption material');
+        const { data: currentness } = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;
@@ -71,8 +74,6 @@ describe('plugin resource custody through real Account and resource wiring', () 
             CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1]);
         let creates = 0;
         let currentnessUnavailable = false;
-        const recipientSeed = new Uint8Array(32).fill(17);
-        const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSeed).publicKey;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
         const resourcesWithTeamGrant = new Set<string>();
         const kvRows = new Map<string, { key: string; value: string; version: number }>();
@@ -85,18 +86,13 @@ describe('plugin resource custody through real Account and resource wiring', () 
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
             // Resource delete re-reads the Account profile for its connected-credential reference census.
             if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'plugin-owner', connectedAccountsV4: [] }) };
-            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, updatedAt: 1, version: 1, settingsVersion: version,
-                signingKeyFingerprint: null, contentKeyFingerprint: material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null,
-                recipientEnvelopeReadiness: material ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { ...currentness, version: 1, updatedAt: 1, settingsVersion: version } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: stored(), version } };
             if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [...resources.values()] } };
             if (path === '/v1/account/saved-secrets/resources/envelope-census') {
                 const resourceId = new URL(String(url)).searchParams.get('resourceId')!;
                 return { status: 200, data: { resourceId, revision: 1, nextCursor: null,
-                recipients: resourcesWithTeamGrant.has(resourceId) ? [{ account: { kind: 'account', accountId: 'team-data-member', firstName: null, lastName: null, username: null, avatarUrl: null },
-                    readiness: { status: 'available', contentPublicKey: Buffer.from(recipientPublicKey).toString('base64'),
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) }, envelopeStatus: 'missing' }] : [],
+                recipients: member && resourcesWithTeamGrant.has(resourceId) ? [member.recipient] : [],
                 } };
             }
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
@@ -113,6 +109,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         });
         vi.mocked(axios.post).mockImplementation(async (url, body) => {
             const path = new URL(String(url)).pathname;
+            if (owner && String(url).endsWith(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH)) return owner.census(body);
             if (path === '/v2/account/settings') {
                 const input = AccountSettingsV2UpdateRequestSchema.parse(body);
                 expect(input.expectedVersion).toBe(version);
@@ -229,8 +226,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 const repaired = repairedEnvelopes[0]?.keyEnvelopes[0];
                 if (repaired) {
                     expect(repaired.recipientAccountId).toBe('team-data-member');
-                    const key = openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(Buffer.from(repaired.encryptedDataKey, 'base64')),
-                        recipientSecretKeyOrSeed: recipientSeed });
+                    const key = await member!.openDataKey(repaired.encryptedDataKey, 'saved-secret');
                     if (!key) throw new Error('Shared-save recipient cannot open its envelope');
                     const created = SharedSavedSecretCreateInputV1Schema.parse(sharedRequest?.[1]);
                     expect(openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId, mode: 'e2ee',

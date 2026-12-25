@@ -78,7 +78,9 @@ it('recovers a terminal pending direct Run after restart with its installed gues
       const selected = options?.headers?.Authorization === `Bearer ${guest.credentials.token}`;
       readAccounts.push(selected ? 'guest' : 'custodian');
       if (!selected) throw new Error('Guest Run read as custodian');
-      return { status: 200, data: { runs: [storage.run()] } };
+      // Asked for Runs that still need this computer, the Home leaves out a settled one.
+      const needed = !('activeOrPendingCustody' in body) || storage.run().workflowCustodyState === 'pending';
+      return { status: 200, data: { runs: needed ? [storage.run()] : [] } };
     }
     if (String(url).endsWith('/runs/claim')) return { status: 200, data: { run: null, automation: null, accountCurrentness: null } };
     if (!previousPost) throw new Error('Missing fixture Home POST');

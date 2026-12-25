@@ -355,14 +355,14 @@ it.each([
             if (scenario === 'cancel') {
                 controller.abort();
                 expect(await invoking).toMatchObject({ ok: false, errorCode: 'cancelled' });
-                // Detaching the original caller leaves history for an explicit
-                // public cancellation; it never grants replay of live operands.
-                expect(readApproval().status).toBe('open');
+                // A question closes when the call that asked it ends (e9e038e8447).
+                await vi.waitFor(() => expect(readApproval().status).toBe('canceled'));
             }
-            const decisionInput = { artifactId, decision: scenario === 'cancel' ? 'cancel' as const
-                : scenario === 'reject' ? 'reject' as const : 'approve' as const };
-            const decision = await deciding.execute('approval.request.decide', decisionInput, decisionContext);
-            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+            const decisionInput = { artifactId, decision: scenario === 'reject' ? 'reject' as const : 'approve' as const };
+            if (scenario !== 'cancel') {
+                const decision = await deciding.execute('approval.request.decide', decisionInput, decisionContext);
+                expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+            }
             expect(readApproval().executionOriginV1).toMatchObject({ actionId: 'action.invoke', serverIdentityId });
             const result = await invoking;
             if (scenario === 'approve') expect(approvedExecutionIntentReads).toBe(1);

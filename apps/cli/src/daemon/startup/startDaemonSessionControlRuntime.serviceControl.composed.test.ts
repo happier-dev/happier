@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +119,8 @@ it('accepts native Service Stop through the startup-published Machine RPC receiv
       } } },
     });
     expect((await readStoredCredentialsForServerId(serverId))?.token === token).toBe(true);
+    // Stopping reads the person's saved choice for this Action from the Home.
+    runWithServerHttpBaseUrl('https://service-control.invalid', () => publishAccountActionSettings(token, { v: 1 }));
     const controlled = await active.getPeerMediationMachineRpcHandlerManager().invokeLocal(
       RPC_METHODS.MACHINES_SERVICE_CONTROL, { serverId, machineId, serviceId: service.serviceId,
         expectedGeneration: service.instanceId, operation: 'stop' },

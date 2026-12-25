@@ -73,7 +73,8 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
       await act(async () => { await getComputerSessionProjection(scope, executor.execute).refresh(); });
       expect(hook.getCurrent().selection?.sourceId).toBeUndefined();
       expect(hook.getCurrent().stopFailed).toBe(false);
-      expect(hook.getCurrent().failure).toBe('computer_display_unavailable');
+      // Nothing is shared any more, so the person picks a window; that is no fault of the display.
+      expect(hook.getCurrent().failure).toBeNull();
     } finally { await hook.unmount(); await routes.dispose(); }
   });
 

@@ -49,6 +49,9 @@ const os = vi.hoisted(() => ({ actual: '', homes: new Map<string, number>(), wor
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n') : actual.readFile(...args),
     lstat: async (path: Parameters<typeof actual.lstat>[0]) => {
       const uid = os.homes.get(String(path));
       return uid === undefined ? actual.lstat(path)
@@ -227,10 +230,13 @@ describe.skipIf(process.platform !== 'linux')('member setup → selected materia
               const result = await failed;
               expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_NO_PID' });
               if (result.type !== 'error') throw new Error('The failed OS start must refuse launch');
+              // The daemon keeps the launch folder; the public result leaves it out.
+              expect(result.errorDetail).toMatchObject({ kind: 'spawn_failure', cwd: process.cwd() });
               const control = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(result));
               const terminal = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(control));
               expect(terminal).toMatchObject({ type: 'error', launchError: { code: 'SPAWN_NO_PID',
-                spawnFailure: { reason: 'other', errno: 'EACCES', nativeErrno: -13, cwd: process.cwd() } } });
+                spawnFailure: { reason: 'other', errno: 'EACCES', nativeErrno: -13 } } });
+              expect(terminal.type === 'error' && terminal.launchError?.spawnFailure).not.toHaveProperty('cwd');
             }
           } finally { envScope.restore(); }
         });

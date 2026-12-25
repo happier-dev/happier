@@ -120,7 +120,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             ...(lima ? { entrypoints: { daemon: 'daemon.mjs' } } : {}), contributes: { ...base.contributes,
             ...(lima ? { resources: [] } : {}),
             machineProvisioners: base.contributes.machineProvisioners.map(entry => ({ ...entry, id: launch.provider.localId,
-                ...(lima ? { preparation: { ...entry.preparation!, cliPayloadDelivery: 'guest-download' } } : {}),
+                ...(lima ? { preparation: { ...entry.preparation!, cliPayloadDelivery: 'guest-download', defaultOnFirstUse: 'background' as const } } : {}),
                 sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: true } })) } });
         const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
         const nativeReference = { contributionRef: launch.provider, schemaVersion: 1 };

@@ -27,7 +27,7 @@ import { createActionExecutorBoundaryFixture } from '../../../../../../packages/
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createDaemonControlApp } from '../../controlServer';
-import { ActionIdSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { accountSettingsParse, ActionIdSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DaemonBrowserViewListResponseV1Schema } from '@happier-dev/protocol/browser/control/v1';
 
@@ -338,6 +338,8 @@ describe('daemon browser runtime action executor', () => {
       ] } });
       const { createSessionDaemonAuthorityFixture } = await import('@/mcp/runtime/sessionDaemonAuthority.testkit');
       const daemon = await createSessionDaemonAuthorityFixture({ sessionId: browserAutomationView.browserSessionId,
+        // Which Agents this Session may start is read with every call of the general Action tool.
+        agentStartPolicy: accountSettingsParse({}),
         execute: operation => executor.execute(ActionIdSchema.parse(operation.actionId), operation.input, context) });
       try {
         const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
@@ -985,6 +987,9 @@ describe('daemon browser runtime action executor', () => {
       if (method === 'Runtime.getProperties') {
         return { result: [{ name: 'len', value: { type: 'number', value: 3 }, enumerable: true }] };
       }
+      // A picked element is described on the page itself (b3799944f39).
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'picked_node' } };
+      if (method === 'Runtime.callFunctionOn') return { result: { value: { selectorPath: 'button#submit' } } };
       return {};
     });
     const interaction = interactionMod.createBrowserDiagnosticsInteractionTransport({
@@ -1064,7 +1069,7 @@ describe('daemon browser runtime action executor', () => {
         diagnosticsInteractionEnabled: true,
       },
     }));
-    expect(pickerResult).toMatchObject({ status: 'selected', backendNodeRef: '7' });
+    expect(pickerResult).toMatchObject({ status: 'selected', backendNodeRef: '7', selectorPath: 'button#submit' });
   });
 
   it('DIAG-INTERACTION (H1): eval/getProperties/elementPicker fail closed when no interaction transport is bound', async () => {

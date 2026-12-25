@@ -170,7 +170,7 @@ it('wakes a requester guest activity wait only from its exact existing managed-r
         }
         if (String(url).endsWith('/v1/auth/ping')) return { status: 200, data: {} };
         if (String(url).endsWith('/v1/account/security')) return { status: 404, data: {} };
-        if (String(url).endsWith('/v1/account/saved-secrets/resources/materials')) return { status: 404, data: {} };
+        if (String(url).endsWith('/v1/account/saved-secrets/resources/materials')) return { status: 200, data: { resources: [] } };
         throw new Error(`No private guest read is allowed: ${url}`);
     });
     const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
