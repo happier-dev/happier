@@ -28,6 +28,7 @@ import { readPortableCatalogAccountSettingBindingV1, PORTABLE_SETTING_VALUE_UNAV
 
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { logger } from '@/ui/logger';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { readAccountSettingsV2Raw, updateAccountSettingsV2Once, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -142,8 +143,14 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   voiceBindingContext?: PortableVoiceSettingsBindingContextV1;
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
+  /** Saves the person's schedules on other computers again, whose sealed start holds their Action choices. */
+  renewKeptWorkflowStarts?: () => Promise<Readonly<{ keepsEarlierChoice: boolean }>>;
 }>): SettingsDeclarationActionOwner {
   const readMachineAgentProjection = params.readMachineAgentProjection;
+  /** The choice is saved. A schedule that can't be saved again now never takes that back. */
+  const renewAfterChoice = async () => (await params.renewKeptWorkflowStarts?.().catch((error: unknown) => {
+    logger.debug('[actions] Schedules could not be saved again after an Action choice changed', error);
+  }))?.keepsEarlierChoice ? { schedulesKeepEarlierChoice: true as const } : {};
   const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     return bootstrapAccountSettingsContext({
@@ -224,7 +231,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         });
         if (result.status === 'invalid' && result.reason === 'tooLarge') return refuse('settings_too_large');
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return refuse(`account_settings_${result.status}`);
-        return profileResult ?? applied ?? refuse('account_settings_content_unavailable');
+        const saved = profileResult ?? applied;
+        if (!saved) return refuse('account_settings_content_unavailable');
+        return 'actionId' in saved ? { ...saved, ...await renewAfterChoice() } : saved;
       } catch (error) {
         if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
         throw error;
@@ -474,6 +483,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           : await updateAccountSettingsV2Once({ credentials, expectedVersion: requested.expectedSettingsVersion,
             prepareMutation, signal: context.signal });
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return { ...refuse(`account_settings_${result.status}`), details: result };
+        if (storage.key === 'actionsSettingsV1') await renewAfterChoice();
         return { anchor: declaration.anchor, value: value.value,
           ...(requested.expectedSettingsVersion === undefined ? {} : { settingsVersion: result.version }) };
       } catch (error) {

@@ -1,4 +1,5 @@
 import type { ActionId } from '@happier-dev/protocol';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import type { WorkflowAuthoringActionId } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 
@@ -64,6 +65,11 @@ export type ActionCliPresentation = Readonly<{
    */
   describeSuccessWarning?: (payload: unknown) => string | null;
 }>;
+
+const ACTION_POLICY_PRESENTATION: ActionCliPresentation = {
+  describeSuccessWarning: payload => readRecord(payload).schedulesKeepEarlierChoice === true
+    ? 'Some of your schedules still use your earlier choice. Open the Happier app to update them.' : null,
+};
 
 async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentation> {
   const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
@@ -216,6 +222,8 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'execution.run.get': async () => (
     await import('@/cli/commands/session/run/executionRunPresentation')
   ).EXECUTION_RUN_GET_PRESENTATION,
+  'actions.policy.set': async () => ACTION_POLICY_PRESENTATION,
+  'actions.policy.reset': async () => ACTION_POLICY_PRESENTATION,
   'account.delete': async () => (await import('./accountErasureText')).ACCOUNT_DELETE_PRESENTATION,
   'home.accounts.delete': async () => (await import('./accountErasureText')).HOME_ACCOUNT_DELETE_PRESENTATION,
   'execution.run.start': async () => (

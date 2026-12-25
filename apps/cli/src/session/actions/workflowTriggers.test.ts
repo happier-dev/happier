@@ -14,6 +14,8 @@ import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerpri
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import tweetnacl from 'tweetnacl';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { randomBytes } from 'node:crypto';
@@ -412,7 +414,12 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v1/account/profile', async () => ({ id: 'requester' }));
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => network.currentness());
-    app.get('/v2/account/settings', async () => ({ content: null, version: 0 }));
+    let accountSettings: Readonly<{ content: unknown; version: number }> = { content: null, version: 0 };
+    app.get('/v2/account/settings', async () => accountSettings);
+    app.post('/v2/account/settings', async request => {
+      accountSettings = { content: AccountSettingsV2UpdateRequestSchema.parse(request.body).content, version: accountSettings.version + 1 };
+      return { success: true, version: accountSettings.version };
+    });
     // The person's default Claude account in their Home, sealed for them alone.
     const claude = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'my-claude' };
     const sealing = { material: { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) },
@@ -608,6 +615,43 @@ describe('CLI workflow trigger Account codec', () => {
       run: async (claim, credentials) => ({ start: claim.restrictedFirstStart, credentials }) });
     expect(started).toMatchObject({ start: { definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } }, signIns: { accounts: [{ account: claude }] } },
       credentials: { encryption: null, heldWorkflowRun: { runId } } });
+
+    // With every App closed they switch an Action off from the command line: a schedule there gets that choice at once.
+    network.preparedMachine.mockImplementation(async accept => ({ machineId: row.id, status: 'found', machine: { ...row, managedMachineRef: null,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      ...(accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? { installationXWingPublicKey: computerKey } : {}) } }));
+    const chosen = await signedInWith({ type: 'legacy', secret }).add({ target: { kind: 'inline', definition },
+      project: { machineId: row.id, directory: '/work' }, trigger }, { surface: 'cli', authority: 'present_user' });
+    stored = { ...stored, triggers: [{ id: AutomationTriggerIdSchema.parse(chosen.triggerId), kind: 'schedule', enabled: true, revision: 0, createdAt: 1, updatedAt: 1,
+      nextRunAt: 2, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
+    network.list.mockImplementation(schedules);
+    const { createCliActionDeps } = await import('./createCliActionDeps');
+    const { settingsDeclarationAction } = createCliActionDeps({ token, credentials: own.credentials, sessionId: '', ctx: null,
+      sessionEncryptionMode: 'plain', resolveServerFeaturesSnapshot: own.resolveServerFeaturesSnapshot, serverId: own.serverId,
+      serverIdentityId: own.serverIdentityId, serverHttpBaseUrl: origin });
+    const switchStart = async (enabled: boolean) => ActionPolicyOutputSchemas['actions.policy.set'].parse(await settingsDeclarationAction!({
+      actionId: 'actions.policy.set', input: { actionId: 'session.spawn_new', change: { kind: 'enabled', enabled } },
+      context: { surface: 'cli', authority: 'present_user' }, executeOwnerAction: async () => { throw new Error('no other owner'); } }));
+    const keptChoices = async () => {
+      const kept = await acquireWorkflowRequesterCredentials({ scopeId: chosen.triggerId!, happyHomeDir, serverId: 'owner-profile',
+        machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+      try {
+        return (await openRetainedArmedWorkflowV1({ sealedStart: kept!.armedWorkflow!.sealedStart, installationXWingSeed: computerSeed,
+          holder: { homeId: 'srv_home', accountId: 'requester', automationId: chosen.set.automationId, triggerId: chosen.triggerId!,
+            machineId: row.id, installationId: 'installation' } }))?.launchFacts.actionChoices?.actions['session.spawn_new']?.enabled;
+      } finally { await kept?.release(); }
+    };
+    network.machineRpc.mockClear();
+    expect(await switchStart(false)).not.toHaveProperty('schedulesKeepEarlierChoice');
+    expect(await keptChoices()).toBe(false);
+    expect(network.machineRpc).toHaveBeenCalledOnce();
+    // Only an App can sign a new start for one held by Happier, so the command says that it keeps the earlier choice.
+    stored = { ...stored, arming: { kind: 'hosted', scope: 'own' } };
+    expect(await switchStart(true)).toMatchObject({ schedulesKeepEarlierChoice: true });
+    // The choice counts, whatever happens to the schedules.
+    network.list.mockRejectedValue(new Error('offline'));
+    expect(await switchStart(false)).toEqual({ actionId: 'session.spawn_new', change: { kind: 'enabled', enabled: false } });
+    expect(network.machineRpc).toHaveBeenCalledOnce();
   }, 60_000);
   it('authors and opens a Workflow trigger on a root-only daemon', async () => {
     const contentRoot = new Uint8Array(32).fill(8);

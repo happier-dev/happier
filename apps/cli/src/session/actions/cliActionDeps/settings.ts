@@ -8,8 +8,9 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 export function createCliSettingsActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'serverHttpBaseUrl' | 'serverId' | 'savedSecretOperationContext'>,
-  { callMachineAction }: Readonly<{
+  { callMachineAction, renewKeptWorkflowStarts }: Readonly<{
     callMachineAction: CliMachineActionCall;
+    renewKeptWorkflowStarts?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['renewKeptWorkflowStarts'];
   }>,
 ): Pick<ActionExecutorDeps, 'settingsDeclarationAction' | 'settingsDeclarationWriteRefusal'> {
   const serverId = params.serverId ?? configuration.activeServerId;
@@ -21,6 +22,7 @@ export function createCliSettingsActionDeps(
           serverId,
           serverHttpBaseUrl: params.serverHttpBaseUrl, isCredentialCurrent: params.isCredentialCurrent,
           savedSecretOperationContext: params.savedSecretOperationContext,
+          renewKeptWorkflowStarts,
           readMachineAgentProjection: async (machineId, context) => {
             const readProjection = async () => {
               let raw: unknown;

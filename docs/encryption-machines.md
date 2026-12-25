@@ -1571,7 +1571,8 @@ Ask refuses it too, because nobody can answer there yet. The person's own contro
 the current choices into each start. For a start Home holds, a device renews the trigger
 when a choice for something the Workflow itself does changes (`selectWorkflowActionChoicesV1`:
 its Actions, and what its Agent and Code steps work through). A change made while no App is
-open applies after an App lists the trigger again. A changed choice for any other Action
+open applies once one opens; `actions.policy.set` and `reset` then answer with
+`schedulesKeepEarlierChoice`. A changed choice for any other Action
 reaches such a start only when the trigger is saved again. A trigger that can't be renewed
 by itself says that it has to be saved again (`armedWorkflowOutdated`). An Action that has to open
 encrypted Account content fails there, since the computer has no Account key. Limit: Home learns an Action when its step

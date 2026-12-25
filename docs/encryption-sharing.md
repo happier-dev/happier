@@ -1293,7 +1293,8 @@ sealed to, and the person's Off and Ask choices for what the Workflow does. When
 or one of these choices changed, or an account was disconnected, the
 person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Their own
 computer does the same after it replaced an account's token, and once when it starts
-(`renewKeptWorkflowAccounts`). It needs their saved sign-in with the Account key, so a
+(`renewKeptWorkflowAccounts`), and so does a command that changes one of these choices
+(`renewKeptWorkflowStarts`). It needs their saved sign-in with the Account key, so a
 Restricted or hosted computer, or one that only holds a guest's sign-in, never does. Without
 the person, that goes only to exactly the recorded Machine, installation and key, and
 only with Workflow versions they or their own Agent saved. Otherwise nothing is sent,

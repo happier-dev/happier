@@ -565,7 +565,8 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
   const savedBy = { kind: 'person', accountId: 'owner' } as const;
   f.saveSourceAs(savedBy, 100);
   const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>();
-  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
+  let choices = ActionsSettingsV1Schema.parse({ v: 1 });
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, readActionsSettings: async () => choices });
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const hosted = { homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset' };
   // The arm's own checks belong to its signer; here it answers for the exact trigger it was asked to seal.
@@ -586,10 +587,14 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
   f.saveSourceAs(savedBy, 200);
   const outdated = await read();
   expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
+  expect(outdated).not.toHaveProperty('armedActionChoicesOutdated');
   await actions.update({ automationId: set.automationId, expectedRevision: outdated.revision, patch: {}, armingCustody: 'hosted' }, caller);
   expect(prepareArm.mock.calls[1]![0]).toMatchObject({ workflowCopy: { children: { [workflow]: { revision: { bodyVersion: 3 } } } },
     replacedWorkflow: { bodyVersions: { [workflow]: 2 } } });
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+  // An Agent step starts a Session, so the person's earlier choice for that is what the sealed start would still use.
+  choices = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.spawn_new': { enabled: false } } });
+  expect(await read()).toMatchObject({ armedWorkflowOutdated: true, armedActionChoicesOutdated: true });
 });
 
 it('renews a sealed start by itself only for whoever held it when the person saved it', async () => {

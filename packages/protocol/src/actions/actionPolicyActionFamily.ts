@@ -29,11 +29,11 @@ const result = lazyZodSchema(() => z.strictObject({ ...target, scope: z.optional
 const sessionResult = lazyZodSchema(() => z.strictObject({ ...sessionTarget, mode: sessionMode }));
 const sessionRows = lazyZodSchema(() => z.strictObject({ session, rows: z.array(SessionApprovalConsentRowV1Schema) }));
 const sessionMoved = lazyZodSchema(() => z.strictObject({ sessionConsentsMove: sessionMoveTarget, moved: z.boolean() }));
-const changed = lazyZodSchema(() => z.union([
+const changes = <T extends z.core.$ZodShape>(more: T) => z.union([
   // Removal is the only intent accepting a retained, no-longer-installed Action id.
   z.strictObject({ actionId: z.string().check(z.minLength(1)), change: z.strictObject({
     kind: z.literal('scoped_approval_remove'), scope: ActionApprovalScopeV1Schema,
-  }) }),
+  }), ...more }),
   z.strictObject({ actionId, change: z.union([
     z.strictObject({ kind: z.literal('enabled'), enabled: z.boolean() }),
     z.strictObject({ kind: z.literal('audience_enabled'), audience: ActionPolicyAudienceV1Schema, enabled: z.boolean() }),
@@ -41,11 +41,16 @@ const changed = lazyZodSchema(() => z.union([
     z.strictObject({ kind: z.literal('placement_policy'), placement: z.literal('slash_command'), mode }),
     z.strictObject({ kind: z.literal('tool_exposure'), surface: ActionToolExposureSurfaceSchema,
       mode: z.union([ActionToolExposureModeSchema, z.literal('default')]) }),
-  ]) }),
+  ]), ...more }),
   z.strictObject({ actionId: z.literal('capture.view'), change: z.strictObject({
     kind: z.literal('plugin_host_capture'), pluginId: z.string().check(z.minLength(1)), approvalRequired: z.boolean(),
-  }) }),
-]));
+  }), ...more }),
+]);
+const changed = lazyZodSchema(() => changes({}));
+/** Workflow schedules whose sealed start still holds an earlier choice, because only the person's App can save them again. */
+const earlierChoice = { schedulesKeepEarlierChoice: z.optional(z.literal(true)) };
+const savedResult = lazyZodSchema(() => z.extend(result, earlierChoice));
+const savedChange = lazyZodSchema(() => changes(earlierChoice));
 const machineDefault = lazyZodSchema(() =>
   /** The person's profile for their own Sessions on one Machine; null follows Account settings. */
   z.strictObject({ kind: z.literal('machine_default'), machineId: z.string().check(z.trim(), z.minLength(1)),
@@ -63,9 +68,9 @@ export const ActionPolicyInputSchemas = {
 export const ActionPolicyOutputSchemas = {
   'actions.policy.get': lazyZodSchema(() => z.union([result, z.strictObject({ profiles: z.array(ReadableApprovalProfileV1Schema) }),
     sessionResult, sessionRows])),
-  'actions.policy.set': lazyZodSchema(() => z.union([result, sessionResult, sessionMoved, changed,
+  'actions.policy.set': lazyZodSchema(() => z.union([savedResult, sessionResult, sessionMoved, savedChange,
     z.strictObject({ profileChange: z.union([ApprovalProfileArtifactChangeResultV1Schema, machineDefault]) })])),
-  'actions.policy.reset': lazyZodSchema(() => z.union([result, sessionResult])),
+  'actions.policy.reset': lazyZodSchema(() => z.union([savedResult, sessionResult])),
 } as const;
 export type ActionAudiencePolicyResult = z.infer<typeof result>;
 export type ActionPolicySetInput = z.infer<typeof ActionPolicyInputSchemas['actions.policy.set']>;

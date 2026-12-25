@@ -81,7 +81,8 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
     const check = () => {
         if (stopped || running) return;
         const chosen = readOwnActionChoices(scope);
-        const chose = chosen !== null && choices !== null && chosen !== choices;
+        // The first ones count too: they may have changed from the command line while no App was open.
+        const chose = chosen !== null && chosen !== choices;
         choices = chosen ?? choices;
         if (!changedAccounts() && !chose) return;
         running = true;

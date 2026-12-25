@@ -1472,11 +1472,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const kept = row.arming || holder?.kind === 'computer'
         && row.assignments.some(({ enabled, machineId }) => enabled && machineId === holder.machineId);
       const choices = kept && armed?.actionChoices && prepared.definition ? await deps.readActionsSettings?.().catch(() => undefined) : undefined;
-      const newer = kept && armed && ([...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1))
-        || armed.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
-          selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []])));
+      const chosenSince = armed?.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
+        selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []]));
+      const newer = chosenSince || kept && armed && [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1));
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
         ...(newer ? { armedWorkflowOutdated: true as const } : {}),
+        ...(chosenSince ? { armedActionChoicesOutdated: true as const } : {}),
         ...(targetProject ? { project: targetProject } : {}),
         ...(reviewed && base.legacy ? { legacy: { ...base.legacy, lockedReason: 'review_required' as const } } : {}),
         placements: workspace ? row.assignments.filter(assignment => assignment.enabled).map(({ machineId }) => ({

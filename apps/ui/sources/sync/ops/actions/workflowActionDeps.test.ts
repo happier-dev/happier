@@ -3313,6 +3313,11 @@ describe('UI Workflow Action front door', () => {
             // The start holds every choice: an Agent in the Workflow can use an Action that no step names.
             choose({ [list]: { enabled: false }, 'projects.sources.read': { enabled: false } });
             await vi.waitFor(async () => expect(await kept()).toMatchObject({ [list]: { enabled: false }, 'projects.sources.read': { enabled: false } }));
+            // Changed from the command line while no App was open: the next one to open saves the schedule again.
+            stop();
+            choose({ [list]: { enabled: true } });
+            stop = observeAccountsKeptElsewhere(h.account.accountLifetime);
+            await vi.waitFor(async () => expect((await kept())?.[list]?.enabled).toBe(true));
         } finally { stop(); storage.setState({ settings, settingsScope }); h.account.dispose(); }
     });
 
