@@ -1,5 +1,5 @@
 import type { LocalServiceLaunchTarget, LocalServiceLauncherState } from './launch';
-import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
 
@@ -16,14 +16,25 @@ export function formatLocalServiceDiagnostic(diagnostic: NonNullable<LocalServic
         : diagnostic.message?.trim();
 }
 
+/** The cause the supervisor recorded on the failed service, readable by everybody who sees it and after any reload. */
+function readRecordedEstablishmentFailure(target: Pick<LocalServiceLaunchTarget, 'diagnostics'> | null): LocalServiceEstablishmentFailureV1 | null {
+    for (const { code } of target?.diagnostics ?? []) {
+        const failure = LocalServiceEstablishmentFailureV1Schema.safeParse({ cause: code });
+        if (failure.success) return failure.data;
+    }
+    return null;
+}
+
 /** The launcher feed owns sanitization and removes diagnostics on recovery. */
 export function resolveLocalServiceOutput(
     target: Pick<LocalServiceLaunchTarget, 'diagnostics'> | null,
     establishmentFailure?: LocalServiceEstablishmentFailureV1,
 ): LocalServiceOutputRecovery | null {
     // A diagnostic can carry a whole stderr chunk; the output reads one printed line per line, each once.
+    // A recorded cause is said in words by the failure itself, so bare codes add nothing beside it.
+    const recorded = readRecordedEstablishmentFailure(target) !== null;
     const lines = [...new Set([
-        ...(target?.diagnostics ?? []).map(diagnostic => formatLocalServiceDiagnostic(diagnostic) || diagnostic.code),
+        ...(target?.diagnostics ?? []).map(diagnostic => formatLocalServiceDiagnostic(diagnostic) || (recorded ? '' : diagnostic.code)),
         ...(establishmentFailure?.lastStderrLine ? [establishmentFailure.lastStderrLine] : []),
     ].flatMap(text => text.split(/\r?\n/)).map(line => line.trimEnd()).filter(line => line.trim().length > 0))];
     return lines.length > 0 ? { kind: 'reviewOutput', label: t('localServices.row.reviewOutput'), lines } : null;
@@ -75,11 +86,14 @@ export type LocalServiceStartFailure = Readonly<{
     reasonCode: 'plugin_managed_service_establishment_failed';
     serviceName: string;
     recovery: LocalServiceOutputRecovery | null;
+    /** Present only when the supervisor recorded why. */
+    establishmentFailure?: LocalServiceEstablishmentFailureV1;
 }>;
 
 export function resolveLocalServiceStartFailure(target: LocalServiceLaunchTarget): LocalServiceStartFailure | null {
     const fault = resolveLocalServiceOccurrenceFault(target);
-    return fault?.state === 'failed'
-        ? { reasonCode: 'plugin_managed_service_establishment_failed' as const, serviceName: fault.serviceName, recovery: fault.recovery }
-        : null;
+    if (fault?.state !== 'failed') return null;
+    const establishmentFailure = readRecordedEstablishmentFailure(target);
+    return { reasonCode: 'plugin_managed_service_establishment_failed', serviceName: fault.serviceName, recovery: fault.recovery,
+        ...(establishmentFailure ? { establishmentFailure } : {}) };
 }

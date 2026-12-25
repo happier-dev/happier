@@ -1070,6 +1070,21 @@ describe('ServiceRowView', () => {
         expect(quiet.findByTestId('row-output-toggle')).toBeNull();
     });
 
+    it('says on the failed service itself that its command left the program behind, and starts it again from there', async () => {
+        // A Start that fails moves its row to another group: the new row has only the service's own record.
+        const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'],
+            diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error' }, { code: 'program_left_in_background', severity: 'error' }] }));
+        const { t } = await import('@/text');
+        const start = vi.fn(async () => ({ status: 'succeeded' }));
+        const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={start} testID="row" />);
+        expect(screen.findByTestId('row-failure')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('localServices.actions.failure.programLeftInBackground'));
+        // The cause is said in words, so its codes are not offered as something the program printed.
+        expect(screen.findByTestId('row-output-toggle')).toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('row-failure.action'), 'row-failure.action');
+        expect(start).toHaveBeenCalledOnce();
+    });
+
     it('does not offer the previous attempt\'s output while a retry is starting', async () => {
         const diagnostics = [{ code: 'native_service_output', severity: 'info', message: 'EADDRINUSE: address already in use :::3005' }] as const;
         const retrying = projectRow(projectTarget({ state: 'starting', actions: ['manage'], diagnostics: [...diagnostics] }));

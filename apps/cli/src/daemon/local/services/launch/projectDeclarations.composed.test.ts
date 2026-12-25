@@ -509,22 +509,31 @@ describe('accepted Project Service declaration starter', () => {
             terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
     });
 
-    it.skipIf(process.platform === 'win32')('ends a program its command left in the background, and says so', async () => {
+    it.skipIf(process.platform === 'win32').each([
+        { name: 'ends at once', waits: '' },
+        { name: 'ends after its program runs', waits: 'while [ ! -s "$PWD/pid" ]; do sleep 0.05; done' },
+    ])('ends a program its command left in the background, and keeps saying so, when the command $name', async ({ waits }) => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         const pidPath = join(h.root, 'pid');
         const server = join(h.root, 'server.cjs');
         await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(45_552, '127.0.0.1');
 require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_552,
-            source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & while [ ! -s ${JSON.stringify(pidPath)} ]; do sleep 0.05; done` } } } }));
+            source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & ${waits}` } } } }));
         const review = await h.selectStart();
         const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
-        const pid = Number(await readFile(pidPath, 'utf8'));
+        // A program ended before it wrote its number leaves nothing to look for.
+        const pid = waits ? Number(await readFile(pidPath, 'utf8')) : null;
         try {
-            expect(() => process.kill(pid, 0)).toThrow();
+            if (pid !== null) expect(() => process.kill(pid, 0)).toThrow();
             expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
                 establishmentFailure: { cause: 'program_left_in_background', exitCode: 0 } });
-        } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* already ended */ } }
+            // Whoever opens the services later, on any device, still reads the cause on the service itself.
+            const feed = createLocalServiceLauncherFeed({ machineId: h.workspace.machineId, projectManagedServices: h.owner,
+                inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
+            expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed',
+                diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'program_left_in_background' })]) })]);
+        } finally { if (pid !== null) try { process.kill(pid, 'SIGKILL'); } catch { /* already ended */ } }
     });
 
     it('starts with required Project Saved Secret bindings', async () => {

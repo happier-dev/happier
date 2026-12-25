@@ -1352,12 +1352,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     ? readManagedServiceProcessCredentialRedactionValues(spec.mode.credential) : [])],
             }) || undefined;
         }
+        let programLeftInBackground = false;
         function retainProjectEstablishmentFailure(): void {
             if (scope.kind !== 'project' || !process || entry.lifecycle.signal.aborted || !isGenerationUsable()) return;
             const message = processTerminal?.kind === 'result' ? processFailureMessage(processTerminal.result) : undefined;
             setUnhealthy(spec.mode.kind === 'native' ? 'native_service_start_failed' : 'plugin_managed_server_process_failed', {
                 ...(message ? { message } : {}),
             });
+            // Nothing the program printed says this, so the service's own record names the cause.
+            if (programLeftInBackground) setUnhealthy('program_left_in_background' satisfies LocalServiceEstablishmentFailureV1['cause']);
         }
         const assertProcessRunning = async (): Promise<void> => {
             if (!processTerminal || spec.mode.kind === 'native') return;
@@ -1446,6 +1449,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             const rootPid = process ? readSupervisedPluginProcessIdForHost(process) : null;
             const leftInBackground = observed?.kind === 'exit' && observed.exitCode === 0 && hostPlatform !== 'win32'
                 && rootPid !== null && probeProcessGroupLiveness(rootPid) === 'alive';
+            if (leftInBackground) programLeftInBackground = true;
             return { cause: port !== undefined && (collision || !result) ? 'port_in_use'
                 : leftInBackground ? 'program_left_in_background' : 'process_exited',
                 ...(observed?.kind === 'exit' ? { exitCode: observed.exitCode } : {}),

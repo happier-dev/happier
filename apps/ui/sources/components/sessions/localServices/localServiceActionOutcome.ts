@@ -224,13 +224,14 @@ type LocalServiceActionRunInput = Readonly<{
 
 /** Current failed-start facts use the same presenter as an Open action's retained outcome. */
 export type LocalServiceStartFailurePresentation = ReturnType<typeof describeLocalServiceActionFailure>
-    & Readonly<{ reasonCode: 'plugin_managed_service_establishment_failed' }>;
+    & Readonly<{ reasonCode: 'plugin_managed_service_establishment_failed'; establishmentFailure?: LocalServiceEstablishmentFailureV1 }>;
 
 export function describeLocalServiceStartFailure(target: LocalServiceLaunchTarget): LocalServiceStartFailurePresentation | null {
     const failure = resolveLocalServiceStartFailure(target);
     if (!failure) return null;
-    return { reasonCode: failure.reasonCode, ...describeLocalServiceActionFailure({
-        reasonCode: failure.reasonCode, serviceName: failure.serviceName, serviceTarget: target,
+    const { establishmentFailure } = failure;
+    return { reasonCode: failure.reasonCode, ...(establishmentFailure ? { establishmentFailure } : {}), ...describeLocalServiceActionFailure({
+        reasonCode: failure.reasonCode, serviceName: failure.serviceName, serviceTarget: target, establishmentFailure,
     }) };
 }
 

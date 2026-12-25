@@ -35,7 +35,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
-import { describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
+import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
 import type { LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 import {
     copyLocalServiceAddress,
@@ -643,8 +643,14 @@ export function ServiceRowView(props: Readonly<{
         return presented ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
             retry: canStart ? () => { relocation.clear(); handleStart(); } : null } : null;
     }, [canStart, handleStart, relocation.clear, retainedStart, row.title]);
+    // The service's own record of why it failed: the row that was pressed is gone once the service moves to another group.
+    const recordedFailure = React.useMemo((): LocalServiceActionFailure | null => {
+        const presented = operationActive ? null : describeLocalServiceStartFailure(row.target);
+        return presented?.establishmentFailure ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
+            retry: canStart ? () => { void handleStart(); } : null } : null;
+    }, [canStart, handleStart, operationActive, row.target, row.title]);
     // A start that collided with this project's own running instance points at it instead of repeating itself.
-    const failure = runner.failure ?? retainedFailure;
+    const failure = runner.failure ?? retainedFailure ?? recordedFailure;
     const collision = failure?.establishmentFailure;
     const runningTarget = collision?.cause === 'port_in_use' && collision.sameProject && collision.port !== undefined
         ? props.findRunningOpenTarget?.(collision.port, row.target) ?? null : null;
@@ -662,7 +668,7 @@ export function ServiceRowView(props: Readonly<{
                     });
                 },
             } : null}
-            onDismiss={runner.failure ? runner.dismissFailure : relocation.clear}
+            onDismiss={runner.failure ? runner.dismissFailure : retainedFailure ? relocation.clear : undefined}
         />
     ) : null;
 

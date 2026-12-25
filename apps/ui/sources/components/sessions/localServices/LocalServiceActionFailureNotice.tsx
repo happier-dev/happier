@@ -20,7 +20,8 @@ export function LocalServiceActionFailureNotice(
     failure: LocalServiceActionFailure;
     /** A better way forward than repeating the action; replaces Retry. */
     nextAction?: Readonly<{ label: string; onPress: () => void }> | null;
-    onDismiss: () => void;
+    /** Absent for a fact of the service itself: it stays until the service changes. */
+    onDismiss?: () => void;
     testID: string;
   }>,
 ): React.ReactElement {
