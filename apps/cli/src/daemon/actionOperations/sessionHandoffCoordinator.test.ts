@@ -4,6 +4,7 @@ import { coordinateTrackedSessionHandoff } from './sessionHandoffCoordinator';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { admitSessionHandoffExistingState, createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
+import type { SessionHandoffStatus } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const allFilesPolicyInput = {
@@ -17,7 +18,7 @@ const allFilesContentPolicy = {
   policyDigest: computeWorkspaceSyncPolicyDigest(allFilesPolicyInput),
 };
 
-const status = (phase: 'preparing' | 'staging_target' | 'finalizing', state: 'in_progress' | 'ready_for_cutover' | 'completed' = 'in_progress') => ({
+const status = (phase: 'preparing' | 'staging_target' | 'finalizing', state: 'in_progress' | 'ready_for_cutover' | 'completed' = 'in_progress'): SessionHandoffStatus => ({
   handoffId: 'handoff-1',
   status: state,
   phase,
@@ -472,7 +473,7 @@ describe('tracked session handoff coordinator', () => {
         handoffId: 'handoff-1',
         status: status('staging_target'),
       })),
-      observePreparedTarget: async (_request, _signal, onStatus) => {
+      observePreparedTarget: async (_request: unknown, _signal: AbortSignal, onStatus: (status: SessionHandoffStatus) => void) => {
         onStatus({
           ...status('staging_target'),
           jobId: 'prepare_handoff-1',

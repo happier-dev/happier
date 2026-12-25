@@ -143,6 +143,7 @@ describe('sessionHandoffPreflightMachineRpc (W4-LOCAL-2)', () => {
         serverId: 'srv-1',
         serverHttpBaseUrl: 'http://127.0.0.1:1',
         happyHomeDir: '/tmp',
+        getObservedServerIdentityId: () => 'home',
       },
     });
     const handler = registeredHandlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3);

@@ -150,7 +150,7 @@ import { createXaiConnectedAccountRuntime } from '../../../../../../../packages/
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
 type TestFetchBoundary = (
-    input: RequestInfo | URL,
+    input: Parameters<typeof globalThis.fetch>[0],
     init?: RequestInit,
 ) => Promise<Response>;
 
@@ -1163,7 +1163,7 @@ describe('managed-services SVC09 owner', () => {
             expect(owner.machineServiceRows.read(handle!)).toMatchObject({ serviceId: declaration.identity.serviceId, identity: declaration.identity,
                 authority: 'infrastructure', lifecyclePurpose: 'infrastructure', native: { phase: 'running' }, capabilities: { start: false, stop: false, restart: false } });
             // An observed system service (a VPN, a proxy) isn't Happier's work: it must not keep a cloud computer awake.
-            expect(owner.activity.read().items).toEqual([]);
+            expect((await owner.activity.read()).items).toEqual([]);
             await owner.reconcileInfrastructureServices(target, [{ ...declaration }]);
             expect(owner.listInfrastructureServices()).toEqual([handle]);
             expect(changes).toEqual(['running']);
@@ -1189,7 +1189,7 @@ describe('managed-services SVC09 owner', () => {
         const member = target.members[0];
         if (joining) {
             member.state = 'joining';
-            target.activeDeploymentId = ownership === 'first rollout' ? null : 'previous-good';
+            target.activeDeploymentId = ownership === 'first rollout' ? undefined : 'previous-good';
             if (ownership === 'later joining member') {
                 target.machines.push('machine-b');
                 target.members.push({ machineId: 'machine-b', installationId: 'installation-b', state: 'active' });

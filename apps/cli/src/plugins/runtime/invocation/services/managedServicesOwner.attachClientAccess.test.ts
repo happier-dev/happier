@@ -19,7 +19,7 @@ import {
 const exec = Object.freeze({}) as ExecService;
 
 type TestFetchBoundary = (
-    input: RequestInfo | URL,
+    input: Parameters<typeof globalThis.fetch>[0],
     init?: RequestInit,
 ) => Promise<Response>;
 

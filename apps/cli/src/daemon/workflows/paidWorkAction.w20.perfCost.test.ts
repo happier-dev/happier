@@ -57,6 +57,8 @@ describe('Wave-20 createWorkflowPaidWorkSettlement concurrency & single-flight c
     await settle(
       {
         kind: 'action',
+        localInputId: 'input-1',
+        actionRequestId: 'request-1',
         actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
         input: { boardArtifactId: 'board-1' },
         output: { paidWorkSourceUsage: observations },
@@ -147,6 +149,8 @@ describe('Wave-20 createWorkflowPaidWorkSettlement concurrency & single-flight c
     await settle(
       {
         kind: 'action',
+        localInputId: 'input-2',
+        actionRequestId: 'request-2',
         actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
         input: { boardArtifactId: 'board-2' },
         output: { paidWorkSourceUsage: pendingEntries },
@@ -181,6 +185,8 @@ describe('Wave-20 createWorkflowPaidWorkSettlement concurrency & single-flight c
       settle(
         {
           kind: 'action',
+          localInputId: 'input-3',
+          actionRequestId: 'request-3',
           actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
           input: { boardArtifactId: 'board-3' },
           output: {

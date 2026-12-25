@@ -323,7 +323,7 @@ describe('standalone MCP machine placement', () => {
           if (actionId === 'localServices.actions.stopManaged') {
             expect(approvalRequests[0]?.executionOriginV1?.machineId).toBeUndefined();
           }
-          expect(requests).toHaveLength(actionId === 'localServices.launcher.start' ? 1 : 0);
+          expect(requests).toEqual([]);
           if (actionId === 'localServices.actions.stopManaged') expect(actionRequests).toHaveLength(1);
           if (actionId === 'computer.targets.list') expect(daemonPost).toHaveBeenCalledTimes(1);
         } finally {

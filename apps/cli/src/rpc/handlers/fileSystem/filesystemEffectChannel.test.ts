@@ -428,8 +428,10 @@ describe('native filesystem mounted byte corridor', () => {
       const nativeImport = createFilesystemEffectImportAdapter(channel);
       const manager = createDirectTransferImportSessionManager({ accessPolicy: { kind: 'osUser' } });
       const admission = { ...nativeTransferAdmission, accountId: 'member-a' };
+      const envelope = bindTransferEnvelope(admission);
+      if (envelope.format === 'unavailable') throw new Error('Native transfer envelope unavailable');
       const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager,
-        readTransferEnvelope: () => bindTransferEnvelope(admission) });
+        readTransferEnvelope: () => envelope });
       const scope = { rootPath: member, requesterAccountId: admission.accountId, nativeImport };
       try {
         const bytes = Buffer.from([0, 255, 128, 10]);
@@ -475,6 +477,7 @@ describe('native filesystem mounted byte corridor', () => {
         const published = await lifecycle.publishTransferWhenReady({ transferId: 'native-member-download', payloadSource: source });
         const destinationPath = join(root, 'received.dat');
         const envelope = bindTransferEnvelope(nativeTransferAdmission);
+        if (envelope.format === 'unavailable') throw new Error('Native transfer envelope unavailable');
         const admittedCarrier = await startAdmittedTransferTcpProxy(() =>
           lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, { homeId, accountId }));
         carrier = admittedCarrier;
