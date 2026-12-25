@@ -1,6 +1,7 @@
 import { Modal } from '@/modal';
 import type { BaseModalConfig } from '@/modal/types';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
+import type { SessionDisplayIdentity } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import type { ActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import type { ExecuteSessionHandoffActionResult } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -22,6 +23,7 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
     serverId: string | null;
     accountId: string;
     targetMachineId?: string;
+    movedFrom?: SessionDisplayIdentity;
     workspaceSyncEnabled?: boolean;
     machineCreation?: SessionHandoffMachineCreationProgress;
     store?: ActionOperationStore;
@@ -45,6 +47,7 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
             serverId: params.serverId,
             sourceSessionId: params.sessionId,
             ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+            ...(params.movedFrom ? { movedFrom: params.movedFrom } : {}),
             ...(params.workspaceSyncEnabled ? { workspaceSyncEnabled: true } : {}),
             ...(params.machineCreation ? { machineCreation: params.machineCreation } : {}),
             ...(params.onOpenConflicts ? { onOpenConflicts: params.onOpenConflicts } : {}),

@@ -7,6 +7,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { reloadConfiguration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
 
 import { accountSettingsParse, createScmCapabilities } from '@happier-dev/protocol';
@@ -90,6 +92,25 @@ it('keeps an ambiguous exact-checkout association pending', async () => {
   await expect(resolveSessionProjectKey({ ...input, metadata: {} })).resolves.toEqual({
     kind: 'pending', reason: 'project_association_unavailable',
   });
+});
+it('reads the Project of the folder a moved Session starts in while Home still names the one it left', async () => {
+  const moved = mergeSessionMetadataForStartup({ mode: 'attach', nowMs: 2, attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+    current: createTestMetadata({ path: '/repo', machineId: 'machine', workspaceId: 'checkout', projectId: 'project' }),
+    next: createTestMetadata({ path: '/moved', machineId: 'machine-2' }) });
+  const start = { ...input, machineId: 'machine-2', directory: '/moved', metadata: moved, admittedProjectKey: 'project' };
+  const target = { ...workspaceRef, id: 'moved-checkout', machineId: 'machine-2', rootPath: '/moved', projectKey: 'other-project' };
+  readRows([workspaceRef, target]);
+  await expect(resolveSessionProjectKey(start)).resolves.toMatchObject({
+    kind: 'resolved', projectKey: 'other-project', workspaceRef: target,
+  });
+  withdrawActiveProjectAccountRowsSnapshot();
+  readRows();
+  await expect(resolveSessionProjectKey(start)).resolves.toEqual({ kind: 'none' });
+});
+it('keeps an accepted checkout pending when Home names another Project for it', async () => {
+  readRows();
+  await expect(resolveSessionProjectKey({ ...input, admittedProjectKey: 'other-project' }))
+    .resolves.toEqual({ kind: 'pending', reason: 'project_association_unavailable' });
 });
 it.each([{ workspaceId: 'checkout', projectId: 'other' },
   { workspaceId: 'missing', projectId: 'project' }])('keeps incomplete or mismatched association pending: %j', async metadata => {

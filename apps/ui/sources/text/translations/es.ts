@@ -1337,6 +1337,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "Elegir otra máquina",
       chooseSandboxPreset: "Elegir una configuración de entorno aislado",
       couldntCreate: ({ machine }: { machine: string }) => `No se pudo crear ${machine}`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `Se movió a ${machine}, aún sin iniciar`,
+      movedNotStarted: 'La sesión se movió, pero todavía no pudo iniciarse allí. Iníciala para continuar.',
       partialLinked: 'Se sincronizaron algunos archivos, pero el siguiente espacio de trabajo vinculado necesita atención. La sesión no se reanudó en el destino. Abre los detalles para ver el vínculo bloqueado.',
     },
     cancelled: {

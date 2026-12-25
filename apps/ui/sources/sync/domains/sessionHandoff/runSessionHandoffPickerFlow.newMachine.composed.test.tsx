@@ -10,6 +10,7 @@ import { installSessionHandoffCommonModuleMocks } from '@/components/sessions/ha
 type ShownModal = Readonly<{
   component: React.ComponentType<Record<string, unknown>>;
   props: Record<string, unknown>;
+  onRequestClose?: () => void;
 }>;
 type ProgressProps = React.ComponentProps<typeof SessionHandoffProgressModal>;
 
@@ -17,6 +18,7 @@ type ProgressProps = React.ComponentProps<typeof SessionHandoffProgressModal>;
 const modal = vi.hoisted(() => ({
   shown: [] as Array<{ id: string; config: ShownModal }>,
   updates: [] as Array<{ id: string; props: Record<string, unknown> }>,
+  hidden: [] as string[],
 }));
 installSessionHandoffCommonModuleMocks({
   storage: (importOriginal) => importOriginal(),
@@ -32,7 +34,7 @@ installSessionHandoffCommonModuleMocks({
         update: (id: string, props: unknown) => {
           modal.updates.push({ id, props: props as Record<string, unknown> });
         },
-        hide: () => {},
+        hide: (id: string) => { modal.hidden.push(id); },
       },
     }).module;
   },
@@ -63,9 +65,50 @@ afterEach(() => {
   standardCleanup();
   modal.shown.length = 0;
   modal.updates.length = 0;
+  modal.hidden.length = 0;
   vi.restoreAllMocks();
 });
 afterAll(() => network.dispose());
+
+describe('handoff whose start fails after the Session moved', () => {
+  it.each([
+    ['to another computer', { machineId: 'office', path: '/work' }],
+    ['to another folder of the same computer', { machineId: 'laptop', path: '/work/app' }],
+  ])('tells the dialog where the Session was, so it can say it moved %s', async (_name, target) => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit');
+    storage.getState().activateProfileScope({ serverId: 'server', accountId: 'account' });
+    const livesIn = (place: Readonly<{ machineId: string; path: string }>) => storage.getState().applySessions([createSessionFixture({
+      id: 'sess_1', serverId: 'server', metadata: { ...createSessionFixture().metadata!, ...place },
+    })]);
+    livesIn({ machineId: 'laptop', path: '/work' });
+    const flow = runSessionHandoffPickerFlow({
+      // The Machines carry the move: its start wrote the new place before it failed.
+      execute: async () => {
+        livesIn(target);
+        return { ok: false, errorCode: 'SPAWN_FAILED', error: 'SPAWN_FAILED' };
+      },
+      sessionId: 'sess_1', sourceMachineId: 'laptop', serverId: 'server', placement: 'session_info',
+    });
+    await vi.waitFor(() => expect(modal.shown[0]?.config.component).toBe(SessionHandoffPickerModal));
+    (modal.shown[0]!.config.props as { onResolve: (value: unknown) => void }).onResolve({
+      targetMachineId: target.machineId, targetPath: target.path, targetMachineLabel: 'Office Linux',
+      sessionLabel: 'Fix checkout total clipping', sourceMachineLabel: 'leeroy-mbp', workspaceAction: { kind: 'none' },
+    });
+    expect(await flow).toMatchObject({ ok: false, errorCode: 'SPAWN_FAILED' });
+    const shown = modal.shown.find(entry => entry.config.component === ProgressModal);
+    if (!shown) throw new Error('The handoff never showed its progress dialog');
+    const props = Object.assign({}, shown.config.props,
+      ...modal.updates.filter(update => update.id === shown.id).map(update => update.props)) as ProgressProps;
+    const setChrome = vi.fn();
+    await renderScreen(<ProgressModal {...props} onClose={() => {}} setChrome={setChrome} />);
+    expect(setChrome.mock.calls.at(-1)?.[0].title).toBe('sessionHandoff.failure.movedNotStartedTitle');
+    // The choice behind the dialog is done with: another try would move the Session a second time.
+    expect(modal.hidden).not.toContain(modal.shown[0]!.id);
+    shown.config.onRequestClose?.();
+    expect(modal.hidden).toContain(modal.shown[0]!.id);
+  });
+});
 
 describe('handoff to a new machine that could not be created', () => {
   it.each([false, true])('shows why the new destination failed and retries a bound Machine (bound=%s)', async (bound) => {

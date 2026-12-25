@@ -13,6 +13,7 @@ import { openObservedSessionHandoffProgressModal } from '@/components/sessions/h
 import { openWorkspaceSyncConflictDetails } from '@/components/workspaces/sync/openWorkspaceSyncRelationshipDetails';
 import { sync } from '@/sync/sync';
 import { randomUUID } from '@/platform/randomUUID';
+import { hasSessionChangedPlace, resolveDisplayIdentityForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { ManagedMachineCreationProgress, ManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readManagedMachineSelectionName, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -80,6 +81,10 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     // Picking a new destination is a new submission. Reopening an already
     // admitted operation belongs to its existing Action Operation entry.
     const requestId = randomUUID();
+    const readPlace = () => resolveDisplayIdentityForSessionFromState({
+        state: getStorage().getState(), sessionId: args.sessionId, serverId: args.serverId,
+    });
+    const movedFrom = readPlace();
     const workspaceSyncEnabled = selection.workspaceAction !== undefined
         && selection.workspaceAction.kind !== 'none';
     let result: ExecuteSessionHandoffActionResult | null = null;
@@ -99,10 +104,15 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         serverId: args.serverId,
         accountId,
         workspaceSyncEnabled,
+        movedFrom,
         ...(selection.targetMachineId ? { targetMachineId: selection.targetMachineId } : {}),
         ...(route ? { route } : {}),
         ...(creationProgress ? { machineCreation: { name: machineName, progress: creationProgress } } : {}),
-        onDismiss: () => { progressDismissed = true; if (result?.ok) closePicker(); },
+        onDismiss: () => {
+            progressDismissed = true;
+            // A Session that moved leaves nothing to choose here, even when its start there failed.
+            if (result?.ok || result && hasSessionChangedPlace(movedFrom, readPlace())) closePicker();
+        },
         // Creation failed before the handoff began: the same selection retries with its retained acquisition.
         ...(selection.managedTarget ? { onRetry: () => {
             currentProgress()?.close();

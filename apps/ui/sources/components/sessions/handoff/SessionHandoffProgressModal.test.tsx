@@ -1303,6 +1303,48 @@ describe('SessionHandoffProgressModal', () => {
         expect(textContent).not.toContain('relationship-1');
     });
 
+    it('says that a Session whose start failed on the new computer has moved there, and starts it there', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        storage.getState().activateProfileScope({ serverId: home.id, accountId: home.accountId });
+        const livesOn = (machineId: string, path = '/work') => storage.getState().applySessions([createSessionFixture({
+            id: 'moved-session', serverId: home.id, metadata: { ...createSessionFixture().metadata!, machineId, path },
+        })]);
+        livesOn('source-machine');
+        const start = vi.fn(async () => true);
+        const close = vi.fn();
+        function SessionView() { useSessionResumeRequestListener('moved-session', start, home.id); return null; }
+        const setChrome = vi.fn();
+        const modal = (errorCode: string) => <><SessionView /><SessionHandoffProgressModal onClose={close} setChrome={setChrome}
+            serverId={home.id} sourceSessionId="moved-session" targetMachineId="target-machine" movedFrom={{ machineId: 'source-machine', basePath: '/work' }}
+            route={{ session: 'Fix login', source: 'My laptop', machine: 'Office Linux', newMachine: false }}
+            requestFailure={{ ok: false, error: errorCode, errorCode }} /></>;
+        const screen = await renderScreen(modal('SPAWN_FAILED'));
+        const said = () => String(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel);
+        const title = () => setChrome.mock.calls.at(-1)?.[0].title;
+        // Refused before anything moved: the Session is where it was.
+        expect(title()).toBe('sessionHandoff.failure.title');
+        expect(screen.findByTestId('session-handoff-progress-resume')).toBeNull();
+
+        await act(async () => { livesOn('target-machine'); });
+        expect(title()).toContain('sessionHandoff.failure.movedNotStartedTitle');
+        expect(said()).toContain('sessionHandoff.failure.movedNotStarted');
+        expect(said()).not.toContain('sessionHandoff.failure.message');
+        await screen.pressByTestIdAsync('session-handoff-progress-resume');
+        expect(start).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
+
+        // Into another folder of the same computer.
+        await act(async () => { livesOn('source-machine', '/work/app'); });
+        expect(title()).toContain('sessionHandoff.failure.movedNotStartedTitle');
+
+        // Nobody knows yet how the move ends: it isn't called finished.
+        await screen.update(modal('outcome_unknown'));
+        expect(title()).not.toContain('movedNotStartedTitle');
+    });
+
     it('distinguishes a reused relationship from a committed one-shot copy', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const reused = await renderScreen(

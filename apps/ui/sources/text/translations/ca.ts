@@ -1335,6 +1335,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "Tria una altra màquina",
       chooseSandboxPreset: "Tria una configuració d’entorn aïllat",
       couldntCreate: ({ machine }: { machine: string }) => `No s’ha pogut crear ${machine}`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `S’ha mogut a ${machine}, encara no s’ha iniciat`,
+      movedNotStarted: 'La sessió s’ha mogut, però encara no s’hi ha pogut iniciar. Inicia-la per continuar.',
       partialLinked: 'S’han sincronitzat alguns fitxers, però el següent espai de treball enllaçat necessita atenció. La sessió no s’ha reprès a la destinació. Obre els detalls per veure l’enllaç bloquejat.',
       title: 'No s ha pogut transferir la sessio',
       message: 'No s ha pogut completar la transferencia. Pots tornar-ho a provar.',

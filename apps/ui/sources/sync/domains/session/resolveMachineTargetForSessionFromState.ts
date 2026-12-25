@@ -501,6 +501,11 @@ export type SessionDisplayIdentity = Readonly<{
     basePath: string;
 }>;
 
+/** Whether a Session is on another computer, or in another folder, than it was. */
+export function hasSessionChangedPlace(before: SessionDisplayIdentity, now: SessionDisplayIdentity): boolean {
+    return Boolean(now.machineId) && (now.machineId !== before.machineId || now.basePath !== before.basePath);
+}
+
 export function resolveDisplayIdentityForSessionFromState(input: Readonly<{
     state: SessionMachineTargetState;
     serverId?: string | null;

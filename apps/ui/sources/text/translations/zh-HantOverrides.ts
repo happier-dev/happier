@@ -1335,6 +1335,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "選擇其他機器",
       chooseSandboxPreset: "選擇沙盒預設",
       couldntCreate: ({ machine }: { machine: string }) => `無法建立 ${machine}`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `已移至 ${machine}，尚未啟動`,
+      movedNotStarted: '工作階段已移動，但尚未能在該處啟動。啟動工作階段即可繼續。',
     },
     cancelled: {
       title: '工作階段移交已取消',

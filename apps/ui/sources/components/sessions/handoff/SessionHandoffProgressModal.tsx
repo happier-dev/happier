@@ -14,6 +14,9 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
 import type { CustomModalInjectedProps } from '@/modal';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { hasSessionChangedPlace, type SessionDisplayIdentity } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { emitSessionResumeRequest, useSessionResumeRequestAvailable } from '@/components/sessions/model/sessionResumeRequests';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -62,6 +65,8 @@ type Props = CustomModalInjectedProps & Readonly<{
     serverId?: string | null;
     sourceSessionId?: string;
     targetMachineId?: string;
+    /** Where the Session was when this move began. */
+    movedFrom?: SessionDisplayIdentity;
     onResume?: () => Promise<void> | void;
     workspaceSyncEnabled?: boolean;
     requestFailure?: Extract<ExecuteSessionHandoffActionResult, { ok: false }>;
@@ -472,7 +477,7 @@ function translateCheckpoint(checkpoint: SessionHandoffProgressCheckpoint): stri
     }
 }
 
-export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, serverId, sourceSessionId, targetMachineId, onResume, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
+export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, serverId, sourceSessionId, targetMachineId, movedFrom, onResume, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const status = requestResult?.status ?? observedStatus;
@@ -600,8 +605,16 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         : canonicalTimelineForCheckpoint;
     const currentCheckpointIndex = currentCheckpoint ? timeline.indexOf(currentCheckpoint) : -1;
     const hasStoppedSource = operationFailed && operation?.error?.handoffRecovery?.kind === 'session_handoff_source_stopped';
-    const isAwaitingRecovery = effectiveStatus?.status === 'awaiting_recovery' || hasStoppedSource;
-    const canOpenSource = Boolean(hasStoppedSource && sourceSessionId && serverId);
+    const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
+    // The Session itself says where it is now. Once that changed, what failed is only its start there.
+    const place = useSessionMachineDisplayIdentity(sourceSessionId ?? '', serverId);
+    const sessionMachineName = useSessionMachineName(sourceSessionId ?? '', serverId);
+    const movedTo = isFailureState && movedFrom && hasSessionChangedPlace(movedFrom, place)
+        && !isActionOutcomeUnknownErrorCodeV1(operationFailureCode)
+        ? route ? keepMachineNameTogether(route.machine) : sessionMachineName
+        : null;
+    const isAwaitingRecovery = !movedTo && (effectiveStatus?.status === 'awaiting_recovery' || hasStoppedSource);
+    const canOpenSource = Boolean((movedTo || hasStoppedSource) && sourceSessionId && serverId);
     const sourceResumeAvailable = useSessionResumeRequestAvailable(sourceSessionId ?? '', canOpenSource ? serverId : null);
     const router = useRouter();
     const isAwaitingUserResume = effectiveStatus?.status === 'awaiting_user_resume';
@@ -614,6 +627,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         title
         ?? (creationFailed
             ? t('sessionHandoff.failure.couldntCreate', { machine: machineCreation?.name ?? t('managedMachines.picker.newMachine') })
+            : movedTo
+            ? t('sessionHandoff.failure.movedNotStartedTitle', { machine: movedTo })
             : isAwaitingRecovery
             ? t('sessionHandoff.recovery.title')
             : isFailureState
@@ -621,7 +636,6 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                 : operationCancelled
                     ? t('sessionHandoff.cancelled.title')
                     : t('sessionHandoff.progress.title'));
-    const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
     const carriedFailure = requestFailure ?? (operationFailed ? operation?.error : undefined);
     const cause = carriedFailure?.failureCause;
     const startupFailureMessage = operationFailureCode
@@ -651,6 +665,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         ?? (creationFailed ? t('sessionHandoff.failure.nothingMoved') : creationPending ? t('sessionHandoff.progress.message') : null)
         ?? ((isCompleted || outcomeLabel) && !isFailureState
             ? t('sessionHandoff.progress.completedMessage')
+            : movedTo
+            ? [resumeFailureMessage, t('sessionHandoff.failure.movedNotStarted')].filter(Boolean).join(' ')
             : isAwaitingRecovery
             ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume
@@ -672,7 +688,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const operationProgressLabel = operationProgress?.label ?? null;
     // A committed workspace outcome only exists after the daemon finished the
     // handoff, so it is the strongest available "Ready" evidence.
-    const primaryProgressStep = outcomeLabel && !isFailureState
+    const primaryProgressStep = movedTo || outcomeLabel && !isFailureState
         ? 'ready'
         : resolvePrimaryProgressStep(operation, effectiveStatus, currentCheckpoint);
     const primaryProgressStepIndex = creationPending ? -1 : PRIMARY_PROGRESS_STEPS.indexOf(primaryProgressStep);
@@ -792,7 +808,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                     <RoundButton
                         testID="session-handoff-progress-resume"
                         title={canOpenSource && !sourceResumeAvailable
-                            ? t('sessionPages.info.openToResume') : t('externalSessions.operationActionResume')}
+                            ? t('sessionPages.info.openToResume') : movedTo ? t('common.start') : t('externalSessions.operationActionResume')}
                         onPress={handleResume}
                         disabled={resumeInFlight}
                     />
@@ -820,7 +836,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                 ) : null}
                     {PRIMARY_PROGRESS_STEPS.map((step, index) => {
                         const isCurrent = index === primaryProgressStepIndex;
-                        const isDone = index < primaryProgressStepIndex || (primaryProgressStep === 'ready' && isCurrent);
+                        const isDone = index < primaryProgressStepIndex || (primaryProgressStep === 'ready' && isCurrent && !movedTo);
                         return (
                             <View
                                 key={step}

@@ -78,8 +78,9 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
   }
   const resolved = resolveSessionProjectKeyV1(metadata, homeId, snapshot.workspaceRefs);
   if (resolved.kind === 'none') return resolved;
-  if (resolved.kind !== 'resolved' || !resolved.ref
-    || (admittedProjectKey !== undefined && resolved.projectKey.projectKey !== admittedProjectKey)) return pending;
+  // Home stamps the checkout together with its key, and a start in another folder drops that stamp. A key without
+  // one still names the folder the Session left, so the folder it starts in decides.
+  if (resolved.kind !== 'resolved' || !resolved.ref) return pending;
   const project = resolved.projectKey;
   return { kind: 'resolved', projectKey: project.projectKey, workspaceRef: resolved.ref };
 }

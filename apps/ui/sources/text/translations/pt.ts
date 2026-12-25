@@ -1370,6 +1370,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "Escolher outra máquina",
       chooseSandboxPreset: "Escolher uma configuração de ambiente isolado",
       couldntCreate: ({ machine }: { machine: string }) => `Não foi possível criar ${machine}`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `Movida para ${machine}, ainda não iniciada`,
+      movedNotStarted: 'A sessão foi movida, mas ainda não conseguiu iniciar lá. Inicie-a para continuar.',
       partialLinked: 'Alguns arquivos foram sincronizados, mas o próximo workspace vinculado precisa de atenção. A sessão não foi retomada no destino. Abra os detalhes para ver o vínculo bloqueado.',
       title: 'Falha ao transferir a sessao',
       message: 'Nao foi possivel concluir a transferencia. Voce pode tentar novamente.',

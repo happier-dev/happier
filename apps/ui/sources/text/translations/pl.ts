@@ -1336,6 +1336,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "Wybierz inną maszynę",
       chooseSandboxPreset: "Wybierz ustawienie wstępne piaskownicy",
       couldntCreate: ({ machine }: { machine: string }) => `Nie udało się utworzyć ${machine}`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `Przeniesiono na ${machine}, jeszcze nie uruchomiono`,
+      movedNotStarted: 'Sesja została przeniesiona, ale nie udało się jej tam jeszcze uruchomić. Uruchom ją, aby kontynuować.',
       partialLinked: 'Niektóre pliki zsynchronizowano, ale kolejny połączony obszar roboczy wymaga uwagi. Sesja nie została wznowiona w miejscu docelowym. Otwórz szczegóły, aby sprawdzić zablokowane połączenie.',
       message: 'Nie udało się ukończyć przekazania. Możesz spróbować ponownie.',
     },

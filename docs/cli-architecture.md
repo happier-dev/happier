@@ -8302,7 +8302,9 @@ unique exact checkout on its Machine and canonical Home identity; it does not
 infer a Project by containing-folder prefixes. An explicit workspace id must
 still agree with that checkout and any explicit Project id. A fresh Session's
 directory intent is sufficient: association is derived from those Account rows,
-not a second persisted birth marker. In 0.3 development, Save as decision uses
+not a second persisted birth marker. The same holds right after a move: the start drops the old checkout's stamp,
+so the folder it starts in decides, although Home's Project key is still that of the folder it left until the new
+checkout is registered. In 0.3 development, Save as decision uses
 that same Project context before falling back to Account Memory.
 Reach asks for this association only when a
 receivable item has a Project rule. An unavailable association remains

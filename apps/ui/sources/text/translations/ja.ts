@@ -1342,6 +1342,8 @@ const sessionHandoffTranslationExtensions = {
       chooseAnotherMachine: "別のマシンを選ぶ",
       chooseSandboxPreset: "サンドボックスのプリセットを選ぶ",
       couldntCreate: ({ machine }: { machine: string }) => `${machine} を作成できませんでした`,
+      movedNotStartedTitle: ({ machine }: { machine: string }) => `${machine} に移動しました（未起動）`,
+      movedNotStarted: 'セッションは移動しましたが、移動先でまだ起動できていません。続けるには起動してください。',
       partialLinked: '一部のファイルは同期されましたが、次のリンク先ワークスペースに対応が必要です。移行先でセッションは再開されていません。詳細を開いて、停止しているリンクを確認してください。',
       title: 'セッションの引き継ぎに失敗しました',
       message: '引き継ぎを完了できませんでした。もう一度転送を試せます。',
