@@ -211,6 +211,8 @@ export type SessionMachineChoiceParams = Readonly<{
   currentUiContextCommandScope?: string;
   /** A Machine away right now stays choosable (work that waits for it); absent: away Machines are not offered, as for a Session. */
   awayMachinesChoosable?: boolean;
+  /** The host's own decision for a Machine (a workflow's); `undefined` leaves it to the list. */
+  resolveMachineAvailability?: MachineSelectionContentProps['resolveMachineAvailability'];
   /** The host's choice that is no particular Machine, listed first ("Your usual Machine"). */
   defaultChoice?: Omit<MachineSelectionDefaultOption, 'onSelect'> & Readonly<{ onChoose: () => void }>;
   leadingOptions?: MachineSelectionContentProps['leadingOptions'];
@@ -256,6 +258,7 @@ type MachinePopoverRenderParams = Readonly<{
   testIdPrefix: string;
   currentUiContextCommandScope: SessionMachineChoiceParams['currentUiContextCommandScope'];
   awayMachinesChoosable: boolean;
+  resolveMachineAvailability: SessionMachineChoiceParams['resolveMachineAvailability'];
   defaultChoice: SessionMachineChoiceParams['defaultChoice'];
   leadingOptions: SessionMachineChoiceParams['leadingOptions'];
   configuredSandboxChoice: SessionMachineChoiceParams['configuredSandboxChoice'];
@@ -430,7 +433,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       presentation={inline ? 'inline' : undefined}
       {...(renderParams.awayMachinesChoosable
         ? { disableOfflineMachines: false, resolveMachineAvailability: AWAY_MACHINE_CHOOSABLE }
-        : {})}
+        : { resolveMachineAvailability: renderParams.resolveMachineAvailability })}
       leadingOptions={leadingOptions && {
         selectedId: leadingOptions.selectedId,
         options: leadingOptions.options.map(option => ({
@@ -550,6 +553,7 @@ export function useSessionMachineChoicePopover(
     testIdPrefix: params.testIdPrefix ?? 'new-session-machine',
     currentUiContextCommandScope: params.currentUiContextCommandScope,
     awayMachinesChoosable: params.awayMachinesChoosable === true,
+    resolveMachineAvailability: params.resolveMachineAvailability,
     defaultChoice: params.defaultChoice,
     leadingOptions: params.leadingOptions,
     configuredSandboxChoice: params.configuredSandboxChoice,

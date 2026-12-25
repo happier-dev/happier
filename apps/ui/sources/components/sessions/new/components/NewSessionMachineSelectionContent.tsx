@@ -57,7 +57,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     onSelectMachine: (machine: TMachine) => void;
     onSelectScopedMachine: (machine: ScopedSelectionMachine<TMachine>) => void;
     onRequestClose?: () => void;
-    resolveMachineAvailability?: (machine: TMachine, serverId: string) => MachineSelectionAvailability;
+    /** The host's own decision for a Machine; `undefined` leaves it to the list. */
+    resolveMachineAvailability?: (machine: TMachine, serverId: string) => MachineSelectionAvailability | undefined;
     resolveMachinePresentation?: (machine: TMachine) => MachineSelectionPresentation;
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     temporaryComputers?: readonly TemporaryComputerSelection[];

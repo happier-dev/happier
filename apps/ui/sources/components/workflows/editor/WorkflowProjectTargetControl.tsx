@@ -587,7 +587,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         machineHomeDir,
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
-        ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
+        ...(canChooseMachine ? { ...(machines ? { machines } : {}), resolveMachineAvailability: workflowMachineAvailability, onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
             managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project,
             ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
@@ -763,6 +763,9 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
 }
 
 const EMPTY_RECENT_PATHS: readonly string[] = [];
+/** A Workflow brings its person's sign-in, which a Restricted Machine never takes (`requireMachineRequesterCustodyAccessV1`). */
+const workflowMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = machine => machine.accessClass === 'restricted'
+    ? { selectable: false, detail: t('errors.restrictedMachineOperationUnsupported') } : undefined;
 const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];
 
 /** The canonical checkout picker for the selected project folder, when it is a Git repository. */

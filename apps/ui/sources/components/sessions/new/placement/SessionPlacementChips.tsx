@@ -117,6 +117,8 @@ export type SessionPlacementChoiceProps = Readonly<{
     /** The Project the work belongs to: its Team's cloud computer stands first. */
     project?: SessionMachineChoiceParams['project'];
     configuredSandboxChoice?: SessionMachineChoiceParams['configuredSandboxChoice'];
+    /** The host's own decision for a Machine; `undefined` leaves it to the list. */
+    resolveMachineAvailability?: SessionMachineChoiceParams['resolveMachineAvailability'];
 }>;
 
 /**
@@ -188,6 +190,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     ...(props.machinePoolChoice ? { machinePoolGroups: props.machinePoolChoice.groups, selectedMachinePool: props.machinePoolChoice.selected,
       onChooseMachinePool: props.machinePoolChoice.onChoose } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
+    resolveMachineAvailability: props.resolveMachineAvailability,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),
   });

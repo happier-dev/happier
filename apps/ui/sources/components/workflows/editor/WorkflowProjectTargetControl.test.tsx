@@ -755,6 +755,20 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
+    it('shows a Restricted Machine with its reason and never takes it', async () => {
+        const onChange = vi.fn();
+        const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
+        const screen = await renderControl({ purpose: 'trigger', machines: [MACHINES[0]!, restricted],
+            target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        const row = screen.findHostByTestId('workflow-editor-machine-option:machine-2');
+        expect(row?.props.accessibilityState?.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('errors.restrictedMachineOperationUnsupported'));
+        expect(screen.findHostByTestId('workflow-editor-machine-option:machine-1')?.props.accessibilityState?.disabled).not.toBe(true);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
     it('returns a Workflow Project from the mounted Machine and folder picker without starting a Run', async () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createPluginActionInputSelectionHostApiHandler } = await import(
