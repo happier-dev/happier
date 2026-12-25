@@ -1150,7 +1150,6 @@ export const en = {
         acknowledgeEffects: 'I understand previous changes may already have happened',
         waitingForStop: 'Waiting for stop or confirmation',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Start or connect ${machine}: it has to confirm the stop before you can delete this run.`,
-        deleteNeedsMachine: ({ machine }: { machine: string }) => `Start or connect ${machine}: it has to confirm the stop before you can delete this run.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "step has" : "steps have"} not started`,
         startReviewedRun: 'Start a reviewed new run',
         editContinuation: 'Inspect or edit continuation',
