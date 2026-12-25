@@ -259,6 +259,7 @@ describe('SCM Action execution at the Git backend', () => {
     let ready!: (value: Parameters<typeof approvalCoordinator.resolveBlockingDecision>[0]) => void;
     const waiting = new Promise<Parameters<typeof approvalCoordinator.resolveBlockingDecision>[0]>(resolve => { ready = resolve; });
     const unused = async (): Promise<never> => { throw new Error('Unrelated Action dependency was invoked'); };
+    const operation = new AbortController();
     const executor = createActionExecutor({
       executionRunStart: unused, executionRunList: unused, executionRunGet: unused,
       detachedExecutionRunSend: unused, executionRunStop: unused, executionRunAction: unused, executionRunWait: unused,
@@ -271,6 +272,8 @@ describe('SCM Action execution at the Git backend', () => {
       sessionModeSet: unused, sessionModesList: unused,
       daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
       isApprovalExecutionOriginCurrent,
+      // The daemon keeps its own running operation alive while the person decides; an Agent's Session request returns at once.
+      hostActionApprovalLifetime: { operationId: 'scm-operation', signal: operation.signal },
       // These are durable-artifact and human-decision transport boundaries.
       // The Action admission and live blocking coordinator remain real.
       approvalsCreate: async ({ request }) => {
@@ -296,7 +299,8 @@ describe('SCM Action execution at the Git backend', () => {
       actionRequestId: 'scm-include-action-test',
       defaultSessionId: sessionId, defaultSessionMachineId: machineId };
     const bridge = createActionToolExecutorBridge({ surface, executor: {
-      execute: (id, input, toolContext) => executor.execute(id, input, { ...context, ...toolContext }),
+      execute: (id, input, toolContext) => executor.execute(id, input, { ...context, ...toolContext, signal: operation.signal,
+        actionCaller: { kind: 'host' }, operationAcceptance: { operationId: 'scm-operation', actionId: id, accept() {} } }),
     } });
     const server = new McpServer({ name: 'happier', version: '1' });
     registerHappierMcpBuiltInTools(server, { sessionId, sessionMachineId: machineId, workingDirectory: fixture.rootPath, surface,
