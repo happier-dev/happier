@@ -73,7 +73,7 @@ describe('declared Action secret CLI input', () => {
       await handleActionsCommand(['invoke', 'machines.managed.bootstrap.respond', '--input-json', JSON.stringify({
         serverId: 'home-profile', homeId: 'home', managedId: 'managed', operationId: 'operation', taskId: 'task', purpose: 'establish',
       }), '--json'], { readCredentialsFn: async () => { credentialReads += 1; return null; } });
-      expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_parameters' } });
       expect(credentialReads).toBe(0);
       expect(terminal.promptInput).not.toHaveBeenCalled();
     } finally { output.restore(); }
@@ -136,7 +136,7 @@ describe('declared Action secret CLI input', () => {
   it('validates the acquired secret and never executes an invalid value', async () => {
     const h = await harness();
     const result = await h.run(['--target', 'ordinary'], 'x\n');
-    expect(result.envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    expect(result.envelope).toMatchObject({ ok: false, error: { code: 'plugin_action_input_schema_invalid' } });
     expect(h.readInputs()).toEqual([]);
   });
 

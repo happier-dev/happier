@@ -43,7 +43,7 @@ async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixt
 }
 
 describe('compiled secret input custody', () => {
-  it('settles a passkey create when its ordinary terminal approval is rejected', async () => {
+  it('settles a passkey create when the person chose Ask for typed commands and says no', async () => {
     const fixture = await createSavedSecretsCliHttpFixture();
     cleanups.push(fixture.close);
     const privateKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
@@ -54,7 +54,7 @@ describe('compiled secret input custody', () => {
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
     const command = findCompiledActionCliCommand(['secrets', 'create'], listCompiledActionCliCommands())!;
     let request: ApprovalRequest | null = null;
-    const approvalSettings = accountSettingsParse({});
+    const approvalSettings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: { 'secrets.create': { approvalRequiredSurfaces: ['cli'] } } } });
     // The Home relay is the boundary; registration and approval coordination stay real.
     socketIo.io.mockImplementation(() => createApiSessionSocketStub({
       emit: (event, args, socket) => {

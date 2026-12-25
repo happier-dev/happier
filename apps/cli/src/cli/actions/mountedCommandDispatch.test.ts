@@ -238,14 +238,11 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
       }));
       const result = output.json();
       expect(result, JSON.stringify({ result, ingressDiagnostics })).toMatchObject({ ok: true, data: { sessionId, localId: 'fx16-idle-input' } });
-      if (mode === 'e2ee') {
-        expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'machine-a', localId: 'fx16-idle-input' })]);
-        expect(httpAdmitted).toEqual([]);
-      } else {
-        expect(httpAdmitted).toEqual([expect.objectContaining({ targetMachineId: 'machine-a', localId: 'fx16-idle-input' })]);
-        expect(admitted).toEqual([]);
-        expect(daemonPost).not.toHaveBeenCalled();
-      }
+      // This terminal has no daemon of its own running, so it hands the message to the Home itself in both modes.
+      expect(httpAdmitted).toEqual([expect.objectContaining({ targetMachineId: 'machine-a', localId: 'fx16-idle-input' })]);
+      expect(JSON.stringify(httpAdmitted).includes('Reply only FX16')).toBe(mode === 'plain');
+      expect(admitted).toEqual([]);
+      expect(daemonPost).not.toHaveBeenCalled();
     } finally { output.restore(); restore(); await app.close(); }
   });
   it.each([true, false])('preserves the answering daemon result with mounted owner=%s', async (mounted) => {
@@ -266,10 +263,15 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
         deps: {
           readCredentialsFn: async () => credentials,
           createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+            initialLiveDaemonTargetProbe: {
+              serverId: configuration.activeServerId,
+              target: { pid: 37, httpPort: 31256, accountId: 'account-a', machineId: 'machine-a' },
+            },
             actionsSettingsProvider: createActionSettingsProvider(),
           }),
         },
       });
+      expect(daemonPost).toHaveBeenCalledOnce();
       expect(output.json()).toMatchObject(mounted
         ? { ok: true, data: listed }
         : { ok: false, error: { code: 'unavailable' } });

@@ -120,9 +120,8 @@ it('requires re-login for an obsolete credential even when the same saved Home i
     const serverUrl = 'https://relogin-home.example.test';
     const profile = await addServerProfile({ name: 'relogin', serverUrl, webappUrl: serverUrl, use: true });
     reloadConfiguration();
-    const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
-      v: 1, kind: 'account', authority: 'present_user',
-    } })).toString('base64url');
+    // A token from before sign-ins said what they are for.
+    const payload = Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url');
     await writeCredentialsTokenOnlyForServerId(profile.id, { token: `hdr.${payload}.sig` });
     const fetchBoundary = vi.fn<typeof fetch>(async () => Response.json({}));
     vi.stubGlobal('fetch', fetchBoundary);

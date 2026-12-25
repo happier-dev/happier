@@ -52,9 +52,12 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
-      if (path !== '/v1/machines') throw new Error(`Unexpected Account HTTP read: ${path}`);
-      return { data: [machine('linux', 'linux', 'x64'), ...(freshMachine ? [machine('fresh', 'linux', 'x64')] : []),
-        machine('offline', 'linux', 'x64', now - 60_001), machine('unknown', 'linux', null), machine('windows-arm', 'win32', 'arm64')] };
+      const rows = [machine('linux', 'linux', 'x64'), ...(freshMachine ? [machine('fresh', 'linux', 'x64')] : []),
+        machine('offline', 'linux', 'x64', now - 60_001), machine('unknown', 'linux', null), machine('windows-arm', 'win32', 'arm64')];
+      if (path === '/v1/machines') return { data: rows };
+      const row = rows.find(({ id }) => path === `/v1/machines/${id}`);
+      if (!row) throw new Error(`Unexpected Account HTTP read: ${path}`);
+      return { status: 200, data: { machine: { ...row, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 } } };
     });
     const machineDeps = new Map([...homes].map(([id, home]) => {
       const service = createCapabilitiesService({ capabilities: [createAcpAgentInventoryCapability({ accountId: 'alice',
@@ -62,7 +65,8 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
         arch: id === 'windows-arm' ? 'arm64' : 'x64' })], checklists: {
           [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [],
         }, buildContext: async () => ({ cliSnapshot: null }) });
-      return [id, createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      // Only a signed-out terminal asks a computer directly; with a sign-in the request goes through Home.
+      return [id, createCliActionDeps({ token, credentials: null, sessionId: '', mode: 'plain', ctx: null,
         machineActionDirectTargetTransport: { machineId: id, invoke: async (method, request) => {
           if (method !== 'capabilities.detect') throw new Error('Unexpected machine transport');
           // The untyped wire request is validated by the real registered capability.
@@ -92,7 +96,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
         const projected = projectAcpCatalogForMachineInventory({ status: 'ready', revision: 1, record: { v: 1, definitions: catalog.backends } });
         return producer({ ...request, draftDefinitions: projected.definitions }, context);
       },
-      machinesList: machineDeps.get('linux')!.machinesList,
+      machinesList: createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null }).machinesList,
       machineAgentInstallStart: async request => { installs.push(request); return { ok: true, jobId: `job-${request.machineId}` }; },
       machineAgentInstallRead: async request => {
         installReads.push(request);
@@ -129,7 +133,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
       { machineId: 'linux', jobId: 'job-linux' }, { machineId: 'windows-arm', jobId: 'job-windows-arm' },
     ] : []);
     expect(owner.installs).toEqual(timing === 'now' ? ['linux', 'windows-arm'].map(machineId =>
-      expect.objectContaining({ machineId, agentId: 'custom-acp', definitionId: outcome.definition.id })) : []);
+      expect.objectContaining({ machineId, agentId: 'happier.agent.custom-acp/custom-acp', definitionId: outcome.definition.id })) : []);
   });
 
   it('reuses one admitted executor through an Agent install and its observations', async () => {

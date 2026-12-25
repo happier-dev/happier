@@ -623,7 +623,7 @@ describe('compiled Action CLI command dispatch', () => {
 
   it('keeps an explicitly authored canonical Session when cwd is supplied as a friendly overlay', async () => {
     const canonicalInput = {
-      sessionId: 'session_1', intent: 'delegate',
+      sessionId: 'session_1', intent: 'delegate', instructions: 'Review the change',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       permissionMode: 'workspace_write', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     };
