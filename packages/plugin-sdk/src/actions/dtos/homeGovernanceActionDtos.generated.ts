@@ -151,6 +151,7 @@ export type HomeGovernanceActionInputById = {
         reason?: string | undefined;
         timing?: 'now' | 'period_end' | undefined;
         refundLastOrder?: boolean | undefined;
+        retryRefundForSubscriptionId?: string | undefined;
     };
     readonly "home.billing.credits.adjust": {
         accountId: string;
@@ -404,6 +405,7 @@ export type HomeGovernanceActionResultById = {
             now: null | string;
             periodEnd?: null | string | undefined;
         };
+        polarRefundRetrySubscriptionId?: string | undefined;
     };
     readonly "home.economics.overview.read": {
         revenue: ActionDtoShape_c33d625251202152[];

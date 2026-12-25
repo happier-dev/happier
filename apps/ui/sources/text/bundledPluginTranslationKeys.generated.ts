@@ -6128,7 +6128,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.mutations.refused.state_changed'
     | 'plugins.github.ui.mutations.rejected.description'
     | 'plugins.github.ui.mutations.reopen'
-    | 'plugins.github.ui.mutations.reopenIssue'
     | 'plugins.github.ui.mutations.review.includeWalkthrough'
     | 'plugins.github.ui.mutations.review.proposal'
     | 'plugins.github.ui.mutations.review.submit'
@@ -17827,7 +17826,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.mutations.refused.state_changed",
   "plugins.github.ui.mutations.rejected.description",
   "plugins.github.ui.mutations.reopen",
-  "plugins.github.ui.mutations.reopenIssue",
   "plugins.github.ui.mutations.review.includeWalkthrough",
   "plugins.github.ui.mutations.review.proposal",
   "plugins.github.ui.mutations.review.submit",
