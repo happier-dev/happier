@@ -7,6 +7,7 @@ import {
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 
 import { createDeferred } from '@/testkit/async/deferred';
 import { createWorkflowRunRecoveryReader } from './recovery';
@@ -84,7 +85,7 @@ function buildFixture(params: Readonly<{
     origin: {
       kind: 'automation',
       automationId: 'auto-paid-order',
-      cause: { kind: 'conversation', occurrenceKey: 'A'.repeat(43), occurredAt: 1_700_000_000_000 },
+      cause: { kind: 'conversation', occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)), occurredAt: 1_700_000_000_000 },
     },
     acceptedEnvelope,
   });

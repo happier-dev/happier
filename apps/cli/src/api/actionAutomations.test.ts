@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import axios from '@/api/client/credentialAxios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createActionAutomationPrivateMatchingV1 } from '@happier-dev/protocol/actions/executor/actionAutomationPrivateMatching';
@@ -215,7 +216,7 @@ it('settles an admitted after check with its originating caller credential after
     triggers: [{ id: row.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
       kind: 'action', phase: 'after', actionIds: row.actionIds,
       triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, automationId: row.automationId, triggerId: row.triggerId, triggerRevision: 1, triggerKind: 'action' },
+        binding: { v: 1, automationId: row.automationId, triggerId: AutomationTriggerIdSchema.parse(row.triggerId), triggerRevision: 1, triggerKind: 'action' },
         definition: { kind: 'action', phase: 'after', actionIds: row.actionIds } })) }] });
   const sent: string[] = [];
   vi.spyOn(axios, 'request').mockImplementation(async config => {

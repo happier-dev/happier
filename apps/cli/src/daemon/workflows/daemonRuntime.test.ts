@@ -1,5 +1,6 @@
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PrivateLabelReadV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2684,7 +2685,7 @@ describe('production daemon scheduled service command operation', () => {
       actionId: 'machines.services.exec', input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])) }] };
     const spec = getActionSpec('machines.services.exec');
     const occurredAt = Date.parse('2026-11-12T15:54:00.000Z');
-    const triggerId = 'every-two-minutes';
+    const triggerId = AutomationTriggerIdSchema.parse('every-two-minutes');
     const cause = {
       kind: 'trigger' as const, triggerId, triggerRevision: 1, triggerKind: 'schedule' as const,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: occurredAt } }),

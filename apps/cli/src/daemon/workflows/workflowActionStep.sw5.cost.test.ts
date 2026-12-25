@@ -8,6 +8,7 @@ import {
   type WorkflowRunStorageOperation,
 } from '@happier-dev/protocol';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createActionExecutor, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -293,7 +294,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
     revokeAfterLeaf?: number;
   }>) {
     const automationId = `auto-${params.runId}`;
-    const triggerId = `trg-${params.runId}`;
+    const triggerId = AutomationTriggerIdSchema.parse(`trg-${params.runId}`);
     const targetPlugin = { pluginId: 'acme.ops', localId: 'ping-target' } as const;
     const qualifiedId = formatQualifiedPluginActionId(targetPlugin);
     const targetDef = ActionDefinitionV1Schema.parse({

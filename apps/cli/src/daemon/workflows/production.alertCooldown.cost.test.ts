@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import {
   openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
@@ -205,9 +207,9 @@ function makeCoordinatorForScan(params: Readonly<{
     automationCause: {
       kind: 'trigger',
       triggerKind: 'schedule',
-      triggerId: 'trigger-1',
+      triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
       triggerRevision: 1,
-      occurrenceKey: 'A'.repeat(43),
+      occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)),
       occurredAt: 2_000_000,
       evidence: { scheduledFor: 2_000_000 },
     },

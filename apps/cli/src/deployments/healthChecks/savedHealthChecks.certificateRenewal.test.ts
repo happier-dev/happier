@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -25,11 +27,11 @@ async function createAdoptedFixture(sourceConfig: HealthCheckSourceConfigV1, obs
     const binding = {
         v: 1 as const,
         automationId: 'automation',
-        triggerId: 'trigger',
+        triggerId: AutomationTriggerIdSchema.parse('trigger'),
         triggerRevision: 1,
         triggerKind: 'pluginEvent' as const,
         eventRef,
-        sourceSelectorId: '11111111-1111-4111-8111-111111111111',
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111'),
     };
     const stored: AutomationEventStoredDefinitionProjectionV1 = {
         automationId: binding.automationId,

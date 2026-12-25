@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import {
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
@@ -107,8 +109,8 @@ it.each([
       isAcceptedAuthorizationCurrent: async () => true,
     });
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1',
-      automationCause: { kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1', triggerRevision: 1,
-        occurrenceKey: 'A'.repeat(43), occurredAt: 2_000_000, evidence: { scheduledFor: 2_000_000 } },
+      automationCause: { kind: 'trigger', triggerKind: 'schedule', triggerId: AutomationTriggerIdSchema.parse('trigger-1'), triggerRevision: 1,
+        occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)), occurredAt: 2_000_000, evidence: { scheduledFor: 2_000_000 } },
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope,
     })).rejects.toBe(stopAfterInitialize);
     expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed', 'cancelled'] }), expect.anything());

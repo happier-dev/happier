@@ -17,6 +17,7 @@ import {
   WorkflowInvocationFactResultV1Schema,
 } from '@happier-dev/protocol';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -754,7 +755,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
           kind: 'automation' as const,
           automationId: 'auto-1',
           cause: {
-            kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: 'trig-1',
+            kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: AutomationTriggerIdSchema.parse('trig-1'),
             triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({
               triggerId: 'trig-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
             }), occurredAt: 1, evidence: { scheduledFor: 1 },
@@ -929,6 +930,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
     // Case 2 (W3B-02b): saved trigger approval + nested loop ancestor -> 1x each + 0 action.spec.get, and revocation still enforced!
     const approvedRunId = '00000000-0000-4000-8000-000000000302';
     const approved = await buildWorkflowFixture(true, approvedRunId);
+    const approvedOrigin = approved.storage.run().origin;
     const approvedResult = await approved.coordinator.run({
       runId: approvedRunId,
       definition: approved.accepted.definition,
@@ -940,7 +942,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       frozenChildren: approved.accepted.frozenChildren,
       workDepth: approved.accepted.workDepth,
       source: approved.accepted.source,
-      origin: { kind: 'automation', automationId: 'auto-1', cause: approved.storage.run().origin.kind === 'automation' ? approved.storage.run().origin.cause! : undefined },
+      origin: { kind: 'automation', automationId: 'auto-1', cause: approvedOrigin.kind === 'automation' ? approvedOrigin.cause : undefined },
       hasApprovedOperation: true,
     });
     expect(approvedResult).toMatchObject({ state: 'succeeded' });
@@ -1025,7 +1027,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       kind: 'automation' as const,
       automationId: 'auto-1',
       cause: {
-        kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: 'trig-1',
+        kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: AutomationTriggerIdSchema.parse('trig-1'),
         triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({
           triggerId: 'trig-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
         }), occurredAt: 1, evidence: { scheduledFor: 1 },

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -398,7 +399,7 @@ it.each(['trigger', 'manual'] as const)('keeps custody for an admitted %s Run in
   const kit = createWorkflowRunStorageTestkit({ runId: 'queued', machineId: 'machine', state: kind === 'manual' ? 'succeeded' : 'queued', origin: {
     kind: 'automation', automationId,
     cause: kind === 'manual' ? { kind, invokedAt: 1 } : { kind, triggerId, triggerRevision: 0, triggerKind: 'schedule',
-      occurrenceKey: Buffer.alloc(32, 7).toString('base64url'), occurredAt: 1, evidence: { scheduledFor: 1 } },
+      occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(Buffer.alloc(32, 7).toString('base64url')), occurredAt: 1, evidence: { scheduledFor: 1 } },
   } });
   let pending = true;
   let retirementReads = 0;

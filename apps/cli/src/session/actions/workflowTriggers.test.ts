@@ -340,6 +340,7 @@ describe('CLI workflow trigger Account codec', () => {
       machineId: 'shared-machine', installationId: 'installation', serverHttpBaseUrl: origin });
     try {
       const armed = await add();
+      if (!armed.triggerId) throw new Error('The shared-Machine trigger was not armed');
       const custody = await retained(armed.triggerId);
       expect(custody?.attribution).toMatchObject({ accountId: 'requester', machineId: 'shared-machine', installationId: 'installation' });
       await custody?.release();

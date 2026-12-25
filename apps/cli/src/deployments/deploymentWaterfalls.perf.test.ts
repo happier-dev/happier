@@ -10,6 +10,8 @@ import {
 import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -1080,9 +1082,9 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         };
         const enrollment = {
             automationId: 'automation-1',
-            triggerId: 'pr-preview',
+            triggerId: AutomationTriggerIdSchema.parse('pr-preview'),
             triggerRevision: 7,
-            sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
         };
         const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({
             serverId: createdEnv.environment.serverId,
