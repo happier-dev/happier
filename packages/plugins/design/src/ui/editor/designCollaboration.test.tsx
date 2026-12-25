@@ -272,10 +272,17 @@ describe('Design collaboration', () => {
         expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'accept');
         await editor.unmount();
 
-        const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: { headerVersion: 2, bodyVersion: 14 } }], canEdit: true, onDecideProposal, onComment: vi.fn(), initialSelection: null,
+        // Only the design's title changed since: the drawing the change was made for is the one on screen.
+        const renamed = await mount({ work, proposals: [{ ...proposal, currentRevision: { headerVersion: 2, bodyVersion: 14 } }], canEdit: true, onDecideProposal, initialSelection: null });
+        await act(async () => renamed.button('proposed a change')!.click());
+        expect(renamed.container.querySelectorAll('.dce-propfig')).toHaveLength(2);
+        expect(renamed.button('Accept')).toBeDefined();
+        await renamed.unmount();
+
+        const stale = await mount({ work, proposals: [{ ...proposal, currentRevision: { headerVersion: 1, bodyVersion: 15 } }], canEdit: true, onDecideProposal, onComment: vi.fn(), initialSelection: null,
             comments: [{ id: 'thread', frameId: 'pricing-page', nodeId: cta, where: 'Pricing', resolved: false, messages: [], parent: null }] });
         await act(async () => stale.button('proposed a change')!.click());
-        expect(stale.container.querySelector('.dce-propfoot .warn')?.textContent).toContain('the design is now at 14');
+        expect(stale.container.querySelector('.dce-propfoot .warn')?.textContent).toContain('the design is now at 15');
         expect(stale.container.querySelectorAll('.dce-propfig')).toHaveLength(0);
         expect(stale.button('Accept')).toBeUndefined();
         expect(stale.button("Ask Ari's agent to update it")).toBeDefined();

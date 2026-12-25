@@ -1,5 +1,4 @@
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { sameDesignRevision } from '../designDisplayedRevision.js';
 /**
  * Working on a Design together (Lab 3): who is here, comments pinned to layers, and agent edit proposals.
  *
@@ -796,7 +795,8 @@ export function DesignProposalReview(props: DesignPanelPreview & {
 }) {
     const { proposal, onAskForAnotherChange, onUnlock } = props;
     const phone = props.placement === 'phone';
-    const stale = !sameDesignRevision(proposal.baseRevision, proposal.currentRevision);
+    // A new title leaves the drawing the change was made for.
+    const stale = proposal.baseRevision.bodyVersion !== proposal.currentRevision.bodyVersion;
     const { after, refusal } = useMemo(() => {
         if (stale) return { after: null, refusal: undefined };
         try {

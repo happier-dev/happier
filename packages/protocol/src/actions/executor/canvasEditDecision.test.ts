@@ -33,6 +33,14 @@ describe('Canvas review on a keyholding host', () => {
       .toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
     expect(readDiscussion).toHaveBeenCalledTimes(1);
     expect(decline.mock.calls).toEqual([[{ proposalRef }]]);
+    // A new title leaves the drawing the edit was made for; a new drawing does not.
+    const renamed = { ...revision, headerVersion: 2 };
+    expect(await executeCanvasEditDecisionV1({ decision: 'accept', proposalRef, expectedRevision: renamed }, context, ports))
+      .toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+    expect(accept).toHaveBeenLastCalledWith({ proposalRef, expectedRevision: renamed }, proposal);
+    expect(await executeCanvasEditDecisionV1({ decision: 'accept', proposalRef, expectedRevision: { ...revision, bodyVersion: 4 } }, context, ports))
+      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+    expect(accept).toHaveBeenCalledTimes(2);
     expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef }, { ...context, authority: 'account_automation' }, ports))
       .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
     expect(decline).toHaveBeenCalledTimes(1);

@@ -43,8 +43,8 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
       if (!('kind' in message.content) || message.content.kind !== 'canvas_edit_proposal') return refuse('doc_edit_proposal_invalid');
       const { proposal } = message.content;
       if (!sameHome(proposal.target.ref.serverId, proposalRef.discussion.serverId)) return refuse('server_target_mismatch');
-      const { baseRevision } = proposal.target;
-      if (baseRevision.headerVersion !== input.expectedRevision.headerVersion || baseRevision.bodyVersion !== input.expectedRevision.bodyVersion) {
+      // The edit was made for a drawing, which a new title leaves alone; the save itself still checks both versions.
+      if (proposal.target.baseRevision.bodyVersion !== input.expectedRevision.bodyVersion) {
         return refuse('version_mismatch');
       }
       result = await ports.accept(request, proposal);
