@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatProviderReasoningEffortLevelLabel, PROVIDER_REASONING_EFFORT_OPTION_ID, ProviderReasoningEffortLevelV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
     isLlmTaskRunnerAutoV1,
     type LlmTaskPermissionMode,
@@ -34,7 +35,7 @@ import { useLlmTaskRunnerAutoResolution, type LlmTaskRunnerAutoResolutionState }
 export const LLM_TASK_RUNNER_AUTO_OPTION_ID = 'llm-task-runner:auto';
 
 /** "Same as this session": the Session's own Agent and model answer (side questions); no model input is stored. */
-export type LlmTaskRunnerSessionChoiceV1 = Readonly<{ v: 1; mode: 'session'; permissionMode?: LlmTaskPermissionMode }>;
+export type LlmTaskRunnerSessionChoiceV1 = Readonly<Extract<AccountSettings['sideQuestionRunnerV1'], { mode: 'session' }>>;
 
 /**
  * The choice the picker leads with. `auto` (default): Auto picks among what is ready. `session`: the task
@@ -157,8 +158,10 @@ function readSettled(state: LlmTaskRunnerAutoResolutionState): LlmTaskRunnerReso
 /** Facts-injected body of {@link LlmTaskRunnerPicker}. */
 export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly<{ facts: SessionAuthoringControlFacts; engineOpen?: boolean; engineOpenDemand?: React.ReactNode }>): React.ReactElement {
     const { task, facts } = props;
-    // One write path for both leading kinds: the props union keeps each caller's own value type.
-    const onChange = props.onChange as (next: LlmTaskRunnerChoiceV1 | LlmTaskRunnerSessionChoiceV1) => void;
+    // One write path for both leading kinds: the props union keeps each caller's own value type, and the task's
+    // declaration limits the permission to what its setting stores.
+    const onChange = props.onChange as (next: LlmTaskRunnerConfigV1
+        | Readonly<{ v: 1; mode: 'auto' | 'session'; permissionMode?: LlmTaskPermissionMode }>) => void;
     const leadingSession = props.leading === 'session';
     const choice: LlmTaskRunnerChoiceV1 | null | undefined = props.value && 'mode' in props.value && props.value.mode === 'session'
         ? null : props.value as LlmTaskRunnerChoiceV1 | null | undefined;

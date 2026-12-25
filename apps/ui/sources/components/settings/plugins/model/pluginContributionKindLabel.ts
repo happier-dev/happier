@@ -122,6 +122,10 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
     case 'deploymentTargets':
     case 'healthCheckKinds':
     case 'storeKinds':
+    case 'sounds':
+    case 'subjectKinds':
+    case 'systemTools':
+    case 'themes':
       return null;
   }
   kind satisfies never;

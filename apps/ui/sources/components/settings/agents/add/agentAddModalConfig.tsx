@@ -591,7 +591,10 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
         const draft = currentDraft(row);
         const payload = draft?.item?.payload;
         if (payload?.kind === 'plugin') {
-          const { listing } = payload;
+          // A plugin from a Git catalogue has no npm listing: its catalogue item names it.
+          const plugin = 'listing' in payload
+            ? { pluginId: payload.listing.pluginId, version: payload.listing.distribution.version }
+            : { pluginId: row.summary.itemId, version: row.summary.version };
           return {
             provenance: (
               <View style={styles.note}>
@@ -607,7 +610,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
               onPress: async () => {
                 if (row.summary.problem || currentDraft(row) !== draft) return null;
                 openPluginReview(buildPluginListingRoute('settings', { sourceId: row.summary.sourceId,
-                  itemId: row.summary.itemId, pluginId: listing.pluginId, version: listing.distribution.version }));
+                  itemId: row.summary.itemId, ...plugin }));
                 return null;
               },
             },

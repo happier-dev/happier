@@ -260,7 +260,7 @@ const GIT_PREVIEW_KEY = 'git-preview';
 const gitPreviewKey = () => GIT_PREVIEW_KEY;
 const GIT_PREVIEW_ANATOMY = buildCapabilityCollectionAnatomy<GitPreview>({
     title: preview => preview.summary.title,
-    description: preview => preview.summary.description ?? undefined,
+    description: preview => preview.summary.description ?? null,
     mark: preview => <PluginMark title={preview.summary.title} pluginId={preview.summary.itemId || preview.summary.title} size="row" />,
     facts: preview => ({ source: { kind: 'registry', label: pluginGitRepositoryLabel(preview.source.locator) },
         extra: [t('settingsPlugins.gitInstall.commit', { commit: preview.resolvedCommit.slice(0, 7) })] }),

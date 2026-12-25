@@ -386,15 +386,25 @@ export function builtInSettingsPageSections(anchorPrefix: string): Record<string
     return sections;
 }
 
+/** The Protocol's preparation answers with a status; this App's owners answer with the write, or nothing. */
+function portableAccountStorageBinding(declaration: PortableSettingDeclarationV1): SettingStorageBinding | undefined {
+    const owned = readPortableAccountSettingBindingV1(declaration);
+    if (!owned || !('prepare' in owned)) return owned ?? undefined;
+    return { ...owned, prepare: async (settings, value, _services, context) => {
+        const prepared = await owned.prepare(settings, value, {}, context);
+        return prepared.status === 'prepared' ? prepared.mutate : null;
+    } };
+}
+
 function portableStorageBinding(declaration: PortableSettingDeclarationV1): SettingStorageBinding | undefined {
     if (declaration.anchor === COLLECTION_DISPLAY_SETTING_ANCHOR) return collectionDisplayStorageBinding;
     if (declaration.anchor === ARTIFACT_VIEW_SETTING_ANCHOR) return artifactCollectionDisplayStorageBinding;
-    if (declaration.anchor === 'appearance.collectionColumns') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
+    if (declaration.anchor === 'appearance.collectionColumns') return portableAccountStorageBinding(declaration);
     const binding = declaration.storage;
     if (!binding) return undefined;
     if (binding.scope === 'account' && binding.owner) {
         // The Protocol binding owner resolves every Account owner it knows; the others fall through to their host binding below.
-        const owned = readPortableAccountSettingBindingV1(declaration);
+        const owned = portableAccountStorageBinding(declaration);
         if (owned) return owned;
     }
     if (declaration.anchor === COLLECTION_RAIL_WIDTH_SETTING_ANCHOR && binding.owner === COLLECTION_RAIL_WIDTH_SETTING_OWNER) {

@@ -94,7 +94,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     // The page owns its picker and hands it to the chip the bar mounts, outside the page's providers.
     const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId ?? '');
     const executionChip = React.useMemo(() => needsMachineExecution ? <PluginMachineExecutionOriginSelectorView
-        pluginId={props.pluginId} pagePicker={pagePicker} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
+        pluginId={props.pluginId ?? undefined} pagePicker={pagePicker} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
         groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null,
     [needsMachineExecution, pagePicker, pageExecution.selection, phoneTitleChrome, props.pluginId]);
     // The page's name before its destination resolves is still its plugin's, never another page's.

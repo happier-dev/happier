@@ -5,14 +5,17 @@ import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import type { NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
-export type SessionAuthoringPresentation = Pick<Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0], 'navigateToNewSession' | 'createDraftId'> & Readonly<{
+type SeedAndOpenNewSessionInput = Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0];
+export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId'> & Readonly<{
+    /** How the surface opens the seeded draft; without it the ordinary New Session page opens. */
+    navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
     isCurrent?: () => boolean;
     /** Waiting messages of the source Session the caller puts into the draft. */
     carriedPendingMessages?: import('@/utils/sessions/tempDataStore').NewSessionData['carriedPendingMessages'];
 }>;
 
-type NewSessionSeedNavigationInput = Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0];
+type NewSessionSeedNavigationInput = Parameters<SeedAndOpenNewSessionInput['navigateToNewSession']>[0];
 
 export function buildNewSessionSeedRoute(input: NewSessionSeedNavigationInput, scope: ServerAccountScope, afterSend?: 'open') {
     const { dataId, draftId, worktree, spawnServerId, machineId, directory } = input;

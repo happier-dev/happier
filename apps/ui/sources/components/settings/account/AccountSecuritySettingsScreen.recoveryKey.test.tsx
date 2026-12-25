@@ -324,6 +324,7 @@ it.each([
     { reply: 'confirmed' },
     { reply: 'lost' },
     { reply: 'stale' },
+    { reply: 'handoff' },
 ])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ reply }) => {
     await prepare({ email: null, localSecret: true });
     const path = '/v1/account/encryption/recovery/rotation';
@@ -350,6 +351,7 @@ it.each([
             case 'commit':
                 if (reply === 'lost') return { dispatchThenFail: true };
                 if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
+                if (reply === 'handoff') return { status: 409, body: { error: 'artifact_key_handoff_required' } };
                 return { body: { status: 'rotated' } };
         }
     } });
@@ -369,10 +371,11 @@ it.each([
     await act(async () => await backup.props.onSaved());
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge', 'commit']);
-    if (reply === 'stale') {
+    if (reply === 'stale' || reply === 'handoff') {
         await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith(
             'common.error',
-            'settingsAccount.rotateRecoveryKeyBackupStale',
+            // Only this person can open an encrypted Team item: the message says how to pass its key on first.
+            reply === 'stale' ? 'settingsAccount.rotateRecoveryKeyBackupStale' : 'teams.members.keyHandoffRequired(count=1,names=null)',
         ));
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else if (reply === 'lost') {

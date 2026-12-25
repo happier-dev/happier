@@ -470,7 +470,7 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
     };
-    const period = 'period' in widgetQuery ? widgetQuery.period : undefined;
+    const { period } = queryInput;
     const query = normalizeUsageQuery({
       ...widgetQuery,
       // The Timeline draws one day: the chosen one, else today. A longer period would judge that day by other days' usage

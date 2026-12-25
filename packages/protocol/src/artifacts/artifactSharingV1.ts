@@ -482,7 +482,8 @@ export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
 }
 
 /** Unknown and untyped ordinary documents retain generic document behavior. */
-export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | 'signed_in' = 'anonymous'): ArtifactKindPolicyV1 {
+export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | 'signed_in' = 'anonymous'): ArtifactKindPolicyV1
+  & Readonly<{ signedInLinkAllowed: boolean }> {
   const base = typeof kind === 'string' && deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
     ? ACCOUNT_NOTICE_ARTIFACT_KIND_V1 : kind;
   const policy = kindPolicies.find(policy => policy.kind === base) ?? documentPolicy;

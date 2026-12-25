@@ -12,6 +12,7 @@ import { buildHomeRelayInspectInput, inspectMachineHomeRelay } from '@/component
 import { useMachineNetworkReview } from '@/components/machines/security/network/useMachineNetworkReview';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
 import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { relayAccessProviderUiCatalog } from '@/components/settings/server/relayAccess/relayAccessUiCatalog';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Item } from '@/components/ui/lists/Item';
@@ -74,8 +75,11 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         return [
         ...filterRelayAccessProviderDescriptors({ allowTailscale, allowCloudflareTunnel })
             .filter(entry => entry.definition.targets.includes('homeRelay'))
-            .map(entry => ({ id: entry.id, provider: entry.provider, definition: entry.definition,
-                title: entry.homeUi ? t(entry.homeUi.titleKey) : entry.title })),
+            .map(entry => {
+                const presentation = relayAccessProviderUiCatalog[entry.id];
+                return { id: entry.id, provider: entry.provider, definition: entry.definition,
+                    title: presentation ? t(presentation.titleKey) : entry.title };
+            }),
         ...Object.values(inputs?.pluginProjectionV2?.familiesById.accessProviders?.entriesById ?? {})
             .filter(entry => entry.definition.targets.includes('homeRelay') && entry.definition.actions.configure)
             .map(entry => ({ id: entry.id, provider: { pluginId: entry.pluginId, localId: entry.definition.id },

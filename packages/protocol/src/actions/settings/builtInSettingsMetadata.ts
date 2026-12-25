@@ -36,19 +36,19 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
     ['project.script.runLast', 'settingsKeyboard.runLastScript', 'Run last script again'],
   ] as const).map(([id, titleKey, title]) => ({
     anchor: `keyboard.${id}`, pageId: 'keyboard', sectionId: 'keyboard.commands.general', titleKey, title,
-    sectionTitleKey: 'settingsKeyboard.groupApp',
+    sectionTitleKey: 'settingsKeyboard.groupApp' as const,
     storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [id] },
     targetKinds: [], sensitive: false,
   })),
   ...RIGHT_SIDEBAR_DESTINATION_METADATA.map(tab => ({
     anchor: `keyboard.session.panel.${tab.id}.open`, pageId: 'keyboard', sectionId: 'keyboard.commands.sessions',
-    titleKey: tab.titleKey, title: tab.title, sectionTitleKey: 'settingsKeyboard.groupSessions',
+    titleKey: tab.titleKey, title: tab.title, sectionTitleKey: 'settingsKeyboard.groupSessions' as const,
     storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [`session.panel.${tab.id}.open`] },
     targetKinds: [], sensitive: false,
   })),
   ...PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, titleKey, title }) => ({
     anchor: `keyboard.${id}`, pageId: 'keyboard', sectionId: 'keyboard.commands.panes', titleKey, title,
-    sectionTitleKey: 'settingsKeyboard.paneGroups.panes',
+    sectionTitleKey: 'settingsKeyboard.paneGroups.panes' as const,
     storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [id] },
     targetKinds: [], sensitive: false,
   })),

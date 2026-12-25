@@ -41,6 +41,8 @@ import {
     ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT,
     openAccountSecurityForHome,
 } from './openAccountSecurityForHome';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AccountRecoveryRotationError } from './prepareAccountRecoveryKeyRotation';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -54,7 +56,7 @@ const rotationErrorMessages = {
     not_found: 'settingsAccount.rotateRecoveryKeyUnavailable',
     present_user_required: 'settingsApiTokens.errors.presentUserRequired',
     rotation_password_required: 'settingsAccount.nativePassword.currentPasswordRequired',
-} as const satisfies Record<AccountRecoveryRotationError['code'], TranslationKeyNoParams>;
+} as const satisfies Record<Exclude<AccountRecoveryRotationError['code'], typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1>, TranslationKeyNoParams>;
 
 export const AccountSecuritySettingsScreen = React.memo(function AccountSecuritySettingsScreen() {
     const auth = useAuth();
@@ -175,10 +177,11 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             if (!lifetime.isCurrent()) return;
             const code = error instanceof HappyError ? error.code : undefined;
             if (code && (isActionApprovalDeclinedErrorCode(code) || code === 'action_in_progress')) return;
-            const message = code && Object.hasOwn(rotationErrorMessages, code)
-                ? rotationErrorMessages[code as AccountRecoveryRotationError['code']]
-                : 'settingsAccount.rotateRecoveryKeyFailed';
-            Modal.alert(t('common.error'), t(message));
+            const message = describeKeyHandoffRefusal(code, error instanceof HappyError ? error.details : undefined)
+                ?? t(code && Object.hasOwn(rotationErrorMessages, code)
+                    ? rotationErrorMessages[code as keyof typeof rotationErrorMessages]
+                    : 'settingsAccount.rotateRecoveryKeyFailed');
+            Modal.alert(t('common.error'), message);
         });
     };
     const [connectRequest, setConnectRequest] = React.useState<Readonly<{ accountId: string; serverId: string; count: number }> | null>(null);

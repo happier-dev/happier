@@ -17,6 +17,7 @@ import { layout } from '@/components/ui/layout/layout';
 import { Modal } from '@/modal';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { listServerProfiles, resolveServerProfileScopeIdForIdentifier, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -511,7 +512,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
         <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
           {machineGroups.map((serverId, groupIndex) => {
-            const inventory = resolveServerScopedMachineInventory({ serverId,
+            const inventory = resolveServerScopedMachineInventory<Machine>({ serverId,
               activeServerId: '', activeMachines: [], machineListByServerId, machineListStatusByServerId });
             const rawList = inventory.machines;
             const list = Array.isArray(rawList) ? rawList.filter(isMachineVisibleForLaunchSelection) : rawList;

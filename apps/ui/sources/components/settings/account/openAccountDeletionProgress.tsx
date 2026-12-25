@@ -11,7 +11,7 @@ function AccountDeletionProgress({ setChrome, ...presentation }: CustomModalInje
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'none', title: presentation.title, phonePresentation: 'sheet' });
     }, [presentation.title, setChrome]);
-    return <SurfaceStateCard {...presentation} size="card" accessibilitySemantics="status" testID="account-deletion-feedback" />;
+    return <SurfaceStateCard {...presentation} accessibilitySemantics="status" testID="account-deletion-feedback" />;
 }
 
 /** Auth owns the mutation; one modal projects its pending and terminal outcomes. */

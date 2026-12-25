@@ -18,7 +18,7 @@ import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalCallerProps, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -292,11 +292,9 @@ export function HomeBillingSheetBody(
 }
 
 /** Opens an owner's billing sheet as a flow sheet (`md`, a bottom sheet on phones). */
-export function showHomeBillingSheet<Props extends HomeBillingSheetProps>(
-  component: (
-    props: Props & CustomModalInjectedProps,
-  ) => React.ReactElement,
-  props: Props,
+export function showHomeBillingSheet<Props extends HomeBillingSheetProps & CustomModalInjectedProps>(
+  component: (props: Props) => React.ReactElement,
+  props: CustomModalCallerProps<Props>,
 ): void {
   Modal.show({
     component,

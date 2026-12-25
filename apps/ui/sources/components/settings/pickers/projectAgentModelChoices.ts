@@ -1,5 +1,6 @@
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { buildScmDiffSummaryModelProfiles } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
 import { selectAgentModelProfilesForPurpose, type AgentModelChoicePurpose } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
@@ -38,7 +39,7 @@ export function projectAgentModelChoices(params: Readonly<{
     discoveryTargetKeys?: readonly string[];
     /** An Agent that could not start keeps its group: the person is told why instead of finding it gone. */
     probeFailureTargetKeys?: readonly string[];
-    selected?: ProviderBoundModelRef | null;
+    selected?: Pick<SessionModelRef, 'agentTargetKey' | 'modelId'> | null;
     defaultBackendTarget?: BackendTargetRefV2 | null;
     defaultModelTitle: string;
 }>) {

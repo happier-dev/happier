@@ -112,7 +112,7 @@ export function useInstalledPluginSetup(input: Readonly<{
         mcpDiagnostics,
         settings,
         machineId,
-        machineSetup,
+        machineSetup: machineSetup ?? null,
         skippedStepIds,
     }, declarations), [connections, declarations, pluginId, projection, mcpGrants, mcpDiagnostics, settings, machineId, machineSetup, skippedStepIds]);
     const skip = React.useCallback((row: InstalledPluginSetupRow) => {

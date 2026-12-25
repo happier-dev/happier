@@ -795,7 +795,7 @@ describe('mounted Session server-start recipe composer', () => {
         const starts: TriageStartEntrySessionInputV1[] = [];
         const opens: unknown[] = [];
         const selections: PluginUiJsonValueV1[] = [];
-        const navigations: Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0][] = [];
+        const navigations: Parameters<NonNullable<SessionAuthoringPresentation['navigateToNewSession']>>[0][] = [];
         const outcomes: Awaited<ReturnType<typeof openOrdinaryNewSessionSeed>>[] = [];
         const selector = createPluginActionInputSelectionHostApiHandler({
             host: { machineId: 'machine-1', serverId, targetPluginId: requestSurface.pluginId, accountLifetime: lifetime },

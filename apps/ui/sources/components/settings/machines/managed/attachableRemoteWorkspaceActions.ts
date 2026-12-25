@@ -15,6 +15,7 @@ import { readActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { awaitActionApprovalResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { submitActionOperationTaskAnswer } from '@/components/inbox/actionOperations/useActionOperationTaskQuestion';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -191,7 +192,7 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
                 selection: {
                     kind: 'one-off', homeId: request.homeId, controller: request.controller,
                     launch: {
-                        provider: request.contribution, name: selected.name, choices: projection.launch,
+                        provider: request.contribution, name: selected.name, choices: PluginJsonValueV2Schema.parse(projection.launch),
                         schemaVersion: request.descriptor.schemaVersion, ...(request.credentials ? { credentials: request.credentials } : {}),
                     },
                     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, attachWorkspace: true,

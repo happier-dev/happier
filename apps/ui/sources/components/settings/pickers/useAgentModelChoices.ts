@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { getAgentCore, getAgentStaticModels } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { PluginBackendExecutionRunCapabilitiesV1Schema } from '@happier-dev/protocol/plugins/backendDefinitionV1';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
@@ -99,7 +98,7 @@ export function useAgentModelChoices(params: Readonly<{
     const { selected, selectedModelSelection, canonicalSelectedId } = React.useMemo(() => {
         const selected = decodeScmDiffSummaryModelOverride(params.value);
         // The stored selector decoder already admitted this exact model reference.
-        const selectedModelSelection: ProviderBoundModelRef | null = selected?.modelSelection ?? null;
+        const selectedModelSelection = selected?.modelSelection ?? null;
         return { selected, selectedModelSelection,
             canonicalSelectedId: selected ? encodeScmDiffSummaryModelOverride({ backendTargetKey: selected.backendTargetKey,
                 modelId: selected.modelId, modelSelection: selected.modelSelection }) : params.value };

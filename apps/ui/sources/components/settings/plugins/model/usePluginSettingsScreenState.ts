@@ -631,12 +631,8 @@ export function usePluginSettingsScreenState(params: Readonly<{
                     Modal.alert(
                         t('common.error'),
                         reason
-                            ? params.method === 'install'
-                                ? t('settingsPlugins.marketplaceInstallRefused', { reason })
-                                : t('settingsPlugins.marketplaceChangeRefused', { action, reason })
-                            : params.method === 'install'
-                                ? t('settingsPlugins.marketplaceInstallDecisionFailed', { outcome })
-                                : t('settingsPlugins.marketplaceChangeDecisionFailed', { action, outcome }),
+                            ? t('settingsPlugins.marketplaceChangeRefused', { action, reason })
+                            : t('settingsPlugins.marketplaceChangeDecisionFailed', { action, outcome }),
                     );
                 };
                 const isMutationOutcomeUnknown = (code: string | undefined) => code === 'outcomeUnknown'
