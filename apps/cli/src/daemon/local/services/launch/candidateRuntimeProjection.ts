@@ -20,6 +20,9 @@ export type NativeComposeTelemetryProjectionFact = Readonly<{
 
 const samplerKeys = ['OTEL_TRACES_SAMPLER', 'OTEL_TRACES_SAMPLER_ARG'] as const;
 const isSamplerKey = (key: string): boolean => samplerKeys.some(samplerKey => samplerKey === key);
+/** `KEY: ${KEY}` passes a variable on exactly as a bare `KEY` does; a default the app wrote itself is its own value. */
+const passesOnVariable = (value: unknown, key: string): boolean => typeof value === 'string'
+    && (value === `$${key}` || value.startsWith(`\${${key}`) && /^(?::?-|:?\?[^}]*)?\}$/u.test(value.slice(key.length + 2)));
 const referencesOtherVariable = (value: string, key: string): boolean => {
     for (let index = 0; index < value.length;) {
         if (value[index] !== '$') { index++; continue; }
@@ -189,8 +192,10 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 const authoredEnvironment = service.environment;
                 const nativeEnvironmentNames = serviceEnvironmentNames.get(name);
                 const hasAuthoredValue = (key: string) => {
-                    if (record(authoredEnvironment) && Object.hasOwn(authoredEnvironment, key)) return authoredEnvironment[key] !== null;
-                    if (Array.isArray(authoredEnvironment) && authoredEnvironment.some(value => value === key)) return false;
+                    if (record(authoredEnvironment) && Object.hasOwn(authoredEnvironment, key)) return authoredEnvironment[key] !== null
+                        && !passesOnVariable(authoredEnvironment[key], key);
+                    if (Array.isArray(authoredEnvironment) && authoredEnvironment.some(value => value === key || typeof value === 'string'
+                        && value.startsWith(`${key}=`) && passesOnVariable(value.slice(key.length + 1), key))) return false;
                     return nativeEnvironmentNames?.has(key) === true;
                 };
                 const authoredTelemetry = new Set([...new Set([...runtime.telemetryEnvironmentNames,

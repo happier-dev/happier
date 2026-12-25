@@ -406,4 +406,52 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
             }
         },
     );
+
+    it.each(['record', 'array'] as const)(
+        'gives the managed telemetry values to an app that passes each variable on by its own name in %s form',
+        async form => {
+            const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-own-name-'));
+            const redaction = createProviderRedactionLease({ values: [] });
+            try {
+                const names = ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS'];
+                const files = { projectionFile: join(root, 'projection.json'), includeFile: join(root, 'include.json'),
+                    interpolationFile: join(root, 'interpolation.env'), emptyEnvironmentFile: join(root, 'empty.env') };
+                const facts: NativeComposeTelemetryProjectionFact[] = [];
+                let selectedNames: readonly string[] = [];
+                const projection = createNativeRuntimeProjectionForHost({
+                    kind: 'configuration',
+                    source: { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy', machineId: 'machine',
+                        installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest',
+                        async assertCurrent() {}, async commit() {}, async abort() {} },
+                    composeArguments: ['compose', '--project-name', 'test'],
+                    io: {
+                        resolveTool: async () => ({ executablePath: '/docker', version: '29.9.0' }),
+                        run: async request => ({ exitCode: 0, stdout: JSON.stringify(request.args.includes('--variables')
+                            ? Object.fromEntries(names.map(name => [name, {}]))
+                            : { services: { web: { image: 'example/app:1', environment: Object.fromEntries(names.map(name => [name, ''])) } } }) }),
+                    },
+                    assertCurrent: async () => {},
+                    onTelemetryProjection: next => { facts.push(...next); },
+                    model: { services: { web: { image: 'example/app:1', environment: form === 'record'
+                        ? Object.fromEntries(names.map(name => [name, `\${${name}}`])) : names.map(name => `${name}=\${${name}}`) } } },
+                    services: ['web'],
+                    bindRuntimeEnvironment: true,
+                });
+                await projection.prepare({
+                    host: { command: '/docker', args: [], prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                    environmentNames: names, telemetryEnvironmentNames: names, redaction,
+                    assertCurrent: async () => {}, retainBytes() {},
+                    emptyEnvironmentFile: async () => files.emptyEnvironmentFile, emptyValueAlias: async () => 'EMPTY_ALIAS',
+                    files: async selected => { selectedNames = [...selected]; return files; },
+                    admitNormalization: async request => ({ command: '/docker', args: request.args, cwd: root,
+                        env: request.env, stdin: request.stdin, async release() {} }),
+                });
+                expect(facts).toMatchObject([{ service: 'web', usesOwnCollector: false, requiresTelemetryEndpoint: true, receivesTelemetry: true }]);
+                expect(selectedNames).toEqual(names);
+            } finally {
+                redaction.close();
+                await rm(root, { recursive: true, force: true });
+            }
+        },
+    );
 });
