@@ -29,8 +29,8 @@ it('returns session control before retained Session recovery needs the requester
       directory,
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_retained', createdAt: 1 },
-      connectedServices: { v: 1, bindingsByServiceId: {
-        'openai-codex': { source: 'connected', selection: 'profile', profileId: 'primary' },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'primary' },
       } },
       environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
         { kind: 'profile', serviceId: 'openai-codex', profileId: 'primary', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' },
@@ -197,9 +197,9 @@ function createReattachedSessionFixture(input: Readonly<{
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       connectedServiceMaterializationIdentityV1: { v: 1, id: input.materializationId, createdAt: 1 },
       connectedServices: {
-        v: 1,
+        v: 2,
         bindingsByServiceId: {
-          'openai-codex': { source: 'connected', selection: 'profile', profileId: input.profileId },
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: input.profileId },
         },
       },
       ...(input.includeSelectionsEnv === false
@@ -234,7 +234,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
       { pid: 8102, sessionId: 'session-2', accountId: 'acct-beta', token: 'tok-beta', profileId: 'profile-beta', delayMs: 70 },
       { pid: 8103, sessionId: 'session-3', accountId: 'acct-gamma', token: 'tok-gamma', profileId: 'profile-gamma', delayMs: 30 },
     ] as const;
-    const specByToken = new Map(sessionSpecs.map((spec) => [spec.token, spec]));
+    const specByToken = new Map<string, (typeof sessionSpecs)[number]>(sessionSpecs.map((spec) => [spec.token, spec]));
 
     let httpInFlight = 0;
     let peakHttpInFlight = 0;
@@ -285,7 +285,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
         return [tracked.trackingKey, tracked] as const;
       }),
     );
-    const contextBySessionId = new Map(
+    const contextBySessionId = new Map<string, RequesterSessionRuntimeContext>(
       sessionSpecs.map((spec) => [
         spec.sessionId,
         createMinimalRequesterContext({
@@ -375,7 +375,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
       { pid: 8202, sessionId: 'owned-2', delayMs: 45 },
       { pid: 8203, sessionId: 'owned-3', delayMs: 20 },
     ] as const;
-    const delayBySessionId = new Map(sessionSpecs.map((spec) => [spec.sessionId, spec.delayMs]));
+    const delayBySessionId = new Map<string, number>(sessionSpecs.map((spec) => [spec.sessionId, spec.delayMs]));
 
     let custodianProfileReads = 0;
     const server = await startProfileLoopbackServer((req, res) => {
@@ -472,8 +472,8 @@ describe('reattached session startup parallel recovery cost contract', () => {
       { pid: 8303, sessionId: 'fail-http', accountId: 'acct-fail-h', token: 'tok-fail-h', profileId: 'prof-h', httpStatus: 500, delayMs: 25, failResolve: false },
       { pid: 8304, sessionId: 'ok-3', accountId: 'acct-ok-3', token: 'tok-ok-3', profileId: 'prof-3', httpStatus: 200, delayMs: 30, failResolve: false },
     ] as const;
-    const specByToken = new Map(specs.map((spec) => [spec.token, spec]));
-    const specBySessionId = new Map(specs.map((spec) => [spec.sessionId, spec]));
+    const specByToken = new Map<string, (typeof specs)[number]>(specs.map((spec) => [spec.token, spec]));
+    const specBySessionId = new Map<string, (typeof specs)[number]>(specs.map((spec) => [spec.sessionId, spec]));
 
     let httpInFlight = 0;
     let peakHttpInFlight = 0;
@@ -520,7 +520,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
         return [tracked.trackingKey, tracked] as const;
       }),
     );
-    const contextBySessionId = new Map(
+    const contextBySessionId = new Map<string, RequesterSessionRuntimeContext>(
       specs.map((spec) => [
         spec.sessionId,
         createMinimalRequesterContext({
@@ -577,7 +577,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
       { pid: 8402, sessionId: 'auth-2', delayMs: 55, failResolve: true },
       { pid: 8403, sessionId: 'auth-3', delayMs: 20, failResolve: false },
     ] as const;
-    const specBySessionId = new Map(specs.map((spec) => [spec.sessionId, spec]));
+    const specBySessionId = new Map<string, (typeof specs)[number]>(specs.map((spec) => [spec.sessionId, spec]));
 
     const trackedSessions: TrackedSessionMap = new Map(
       specs.map((spec) => {
@@ -668,7 +668,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
       { pid: 8502, sessionId: 'cancel-2', accountId: 'acct-c2', token: 'tok-c2', profileId: 'prof-c2' },
       { pid: 8503, sessionId: 'cancel-3', accountId: 'acct-c3', token: 'tok-c3', profileId: 'prof-c3' },
     ] as const;
-    const specByToken = new Map(specs.map((spec) => [spec.token, spec]));
+    const specByToken = new Map<string, (typeof specs)[number]>(specs.map((spec) => [spec.token, spec]));
 
     // Case A: Pre-shutdown daemon skips all reattached recovery work.
     {
@@ -809,7 +809,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
           return [tracked.trackingKey, tracked] as const;
         }),
       );
-      const contextBySessionId = new Map(
+      const contextBySessionId = new Map<string, RequesterSessionRuntimeContext>(
         specs.map((spec) => [
           spec.sessionId,
           createMinimalRequesterContext({
