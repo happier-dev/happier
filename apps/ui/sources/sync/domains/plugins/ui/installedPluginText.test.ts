@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
-import { resolveInstalledPluginText } from './installedPluginText';
+import { readablePluginVersion, resolveInstalledPluginText } from './installedPluginText';
 
 describe('resolveInstalledPluginText', () => {
     afterEach(() => setPreferredLanguageFromSettings('en'));
@@ -20,5 +20,11 @@ describe('resolveInstalledPluginText', () => {
         expect(resolveInstalledPluginText('happier.scm.forge.github', 'displayName', 'My GitHub build')).toBe('My GitHub build');
         expect(resolveInstalledPluginText('acme.tools', 'displayName', 'Acme tools')).toBe('Acme tools');
         expect(resolveInstalledPluginText('acme.tools', 'description', undefined)).toBeUndefined();
+    });
+});
+
+describe('readablePluginVersion', () => {
+    it.each([['1.4.2', '1.4.2'], ['0.0.0', null], [' ', null]] as const)('reads %j as %j', (version, shown) => {
+        expect(readablePluginVersion(version)).toBe(shown);
     });
 });

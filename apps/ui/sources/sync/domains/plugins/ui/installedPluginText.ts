@@ -14,3 +14,9 @@ export function resolveInstalledPluginText<T extends string | null | undefined>(
     return text && bundled !== undefined && resolvePluginLocalizedStringV2Text(bundled) === text
         ? resolvePluginLocalizedText({ projection: null, pluginId, value: bundled }) : text;
 }
+
+/** A plugin's version when it says something: "0.0.0" is a raw placeholder, never a version. */
+export function readablePluginVersion(version: string): string | null {
+    const text = version.trim();
+    return text.length > 0 && text !== '0.0.0' ? text : null;
+}

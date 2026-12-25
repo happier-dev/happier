@@ -39,7 +39,7 @@ import {
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import type { PluginAccountInstalledPluginsAdmission, PluginAccountInstalledPluginInstallation } from '@/sync/domains/plugins/availability/reader';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
-import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { readablePluginVersion, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
 
 export const MARKETPLACE_CAPABILITY_ID = 'tool.plugins' as CapabilityId;
@@ -941,12 +941,10 @@ export function projectInstalledPluginPresentation(
 
 /**
  * The version a reader is shown for an installed plugin, or none: a plugin that ships with Happier
- * has no version of its own to speak of, and "0.0.0" is a raw placeholder, never a version.
+ * has no version of its own to speak of.
  */
 export function installedPluginVersionLabel(entry: InstalledPluginEntry): string | null {
-    if (entry.source.kind === 'bundled') return null;
-    const version = entry.version.trim();
-    return version.length > 0 && version !== '0.0.0' ? version : null;
+    return entry.source.kind === 'bundled' ? null : readablePluginVersion(entry.version);
 }
 
 /** The plugins the user added (the Installed collection) and the ones that ship with Happier. */

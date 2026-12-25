@@ -33,6 +33,7 @@ import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionCon
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { readablePluginVersion } from '@/sync/domains/plugins/ui/installedPluginText';
 import { AccountTriggersReadContent } from '../triggers/AccountTriggersSection';
 import { formatTriggerSetSentence } from '../triggers/formatTriggerSummary';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
@@ -239,7 +240,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             onDuplicate={duplicate} onExportJson={() => { void exportSource(); }}
             menuActions={[{ id: 'export', title: t('workflows.exportJson'), onSelect: () => { void exportSource(); } }]}
             description={plugin.description}
-            headerMeta={[{ key: 'catalog', text: builtin === null ? `${plugin.pluginId} · ${plugin.version}` : t('workflows.page.blocks.builtin') }]}
+            headerMeta={[{ key: 'catalog', text: builtin === null ? [plugin.pluginId, readablePluginVersion(plugin.version)].filter(Boolean).join(' · ') : t('workflows.page.blocks.builtin') }]}
             authoringFacts={host.authoringFacts} composerScope={host.composerScope}
             triggersSummary={formatTriggerSetSentence(triggerRead.sets.flatMap(set => set.triggers))}
             triggersSection={<AccountTriggersReadContent first read={triggerRead} accountLifetime={accountLifetime} />}
