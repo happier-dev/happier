@@ -9,6 +9,7 @@ import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessio
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -75,13 +76,22 @@ describe('managed checkout hint publication', () => {
       });
       vi.spyOn(axios, 'post').mockImplementation(async url => {
         if (url.endsWith('/list')) {
-          if (switchBeforeCas) current = { ...current, path: '/sandbox/checkouts/second' };
+          // A runner that starts in another folder writes its placement through this owner.
+          if (switchBeforeCas) {
+            current = mergeSessionMetadataForStartup({ current, mode: 'attach', nowMs: 2,
+              next: { ...current, path: '/sandbox/checkouts/second' },
+              attachMetadataIdentityPolicy: 'replace_with_runtime_identity' });
+            version += 1;
+          }
           return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [row] } };
         }
         throw new Error(`Unexpected Account row request: ${url}`);
       });
       vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
         const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+        // A Home stores nothing for a write based on an older version.
+        if (patch.sharedMetadata.expectedVersion !== version) return { status: 409, data: { code: 'session_metadata_version_conflict',
+          metadataLayoutVersion: 1, sharedMetadata: { version }, agentState: { version } } };
         patches.push(patch);
         if (rejectWorkspaceIdPatch && patch.workspaceId !== undefined) return { status: 400, data: { error: 'Invalid parameters' } };
         if (patch.projectKey !== undefined) { projectKey = patch.projectKey; projectKeyNone = patch.projectKey === null; }

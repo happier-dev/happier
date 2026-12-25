@@ -49,8 +49,8 @@ async function close(server: Server) {
 it('refuses a shared editor asserting fresh creation with a different stored Session tag before directory binding', async () => {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-  const editorToken = await auth.createToken(editor.id, undefined, { kind: 'account', authority: 'present_user' });
+  const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+  const editorToken = await auth.createToken(editor.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
   const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
     installationId: randomUUID(), active: true, installationPublicKey: tweetnacl.sign.keyPair().publicKey,
     metadata: encodePlainMachineStoredContent({ host: 'binding-target', platform: 'linux', happyCliVersion: 'test',
@@ -129,8 +129,8 @@ it.each(process.platform === 'win32' ? ['ordinary', 'unbound'] as const : ['ordi
   'resumes a grantee no-folder Session after guest daemon restart (%s)', async placement => {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const grantee = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const daemonToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-  const granteeToken = await auth.createToken(grantee.id, undefined, { kind: 'account', authority: 'present_user' });
+  const daemonToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+  const granteeToken = await auth.createToken(grantee.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
   const createMachine = (host: string) => db.machine.create({ data: {
     id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
     installationPublicKey: tweetnacl.sign.keyPair().publicKey,

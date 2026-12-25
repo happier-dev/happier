@@ -487,21 +487,20 @@ describe('accepted Session workspace registration', () => {
       expect(unknown.repositoryIdentity).toBeUndefined();
       await execFileAsync('git', ['remote', 'add', 'origin', 'https://github.com/owner/repository.git'], { cwd: unknownRoot });
       await registerElsewhere(createTestMetadata({ path: unknownRoot }), 'accepted-session');
-      expect(refAt(unknownRoot)).toMatchObject({ projectKey: unknown.id, repositoryIdentity: accepted[0]?.repositoryIdentity });
-      const ambiguousRoot = await checkout('ambiguous', 'https://github.com/owner/repository.git');
-      const beforeAmbiguous = requests.length;
-      await registerElsewhere(createTestMetadata({ path: ambiguousRoot }), 'accepted-session');
-      const independent = refAt(ambiguousRoot)!;
-      expect(independent).toMatchObject({ machineId: 'machine-b', rootPath: ambiguousRoot,
-        projectKey: independent.id, repositoryIdentity: accepted[0]?.repositoryIdentity });
-      expect(independent.projectKey).not.toBe(project.projectKey);
-      expect(independent.projectKey).not.toBe(unknown.projectKey);
+      // A checkout that first learns its repository joins that repository's Project (owner ruling of 8 November).
+      expect(refAt(unknownRoot)).toMatchObject({ id: unknown.id, projectKey: project.projectKey,
+        repositoryIdentity: accepted[0]?.repositoryIdentity });
+      const thirdRoot = await checkout('third', 'https://github.com/owner/repository.git');
+      const beforeThird = requests.length;
+      await registerElsewhere(createTestMetadata({ path: thirdRoot }), 'accepted-session');
+      expect(refAt(thirdRoot)).toMatchObject({ machineId: 'machine-b', rootPath: thirdRoot,
+        projectKey: project.projectKey, repositoryIdentity: accepted[0]?.repositoryIdentity });
       expect(refAt(secondRoot)?.projectKey).toBe(project.projectKey);
-      expect(refAt(unknownRoot)?.projectKey).toBe(unknown.projectKey);
+      expect(refAt(unknownRoot)?.projectKey).toBe(project.projectKey);
       expect(rows.find(row => row.key.kind === 'project-organization'
         && row.key.serverId === project.serverId && row.key.projectKey === project.projectKey)).toEqual(acceptedOrganization);
       expect(rows.find(row => row.key.kind === 'project-organization' && row.key.projectKey === 'hidden-project')).toEqual(organization);
-      expect(requests).toHaveLength(beforeAmbiguous + 1);
+      expect(requests).toHaveLength(beforeThird + 1);
 
       // A linked checkout observed first has the main checkout's one local anchor.
       const mainRoot = await checkout('z-local-main');
