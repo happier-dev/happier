@@ -23,6 +23,8 @@ import { formatNextScheduledRun, readNextScheduledRunRefreshAtMs } from '@/compo
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionReader } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { Modal } from '@/modal';
+import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { dispatchBoardTaskTransition, readBoardTaskTransitionAction } from '../model/boardTaskActions';
@@ -268,9 +270,12 @@ function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: (car
         try {
             const outcome = await dispatchBoardTaskTransition({ card: props.card, transitionId,
                 readCurrentView, signal: lifetime.signal });
-            if (outcome.ok && !lifetime.signal.aborted) refreshTaskItems?.();
-            if (!outcome.ok && outcome.reason !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE && !lifetime.signal.aborted) {
-                Modal.alert(t('common.error'), t('pluginRuntime.actionFailed'));
+            if (lifetime.signal.aborted) return;
+            if (outcome.ok) {
+                presentActionExecutionResult(outcome);
+                refreshTaskItems?.();
+            } else if (outcome.reason !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+                alertPluginActionFailure(outcome, undefined, selected.action?.pluginId);
             }
         } catch {
             if (!lifetime.signal.aborted) Modal.alert(t('common.error'), t('pluginRuntime.actionFailed'));

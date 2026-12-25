@@ -3703,6 +3703,7 @@ describe('Board task controls through the contributed Action front door', () => 
         const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
         const machineId = getPluginMachineExecutionOriginRef(executionOrigin).machineId;
         const requests: ReturnType<typeof ActionInvokeInputSchema.parse>[] = [];
+        let answer: Readonly<{ kind: string; artifactId: string; actionId: string }> | null = null;
         const boundary = await createExternalActionAccountHttpBoundary({
             serverUrl: home.serverUrl, serverIdentityId: 'srv_client_action', accountId: home.accountId, machineId,
             actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'optional',
@@ -3712,7 +3713,7 @@ describe('Board task controls through the contributed Action front door', () => 
                 expect(context.envelope).not.toHaveProperty('pluginInvocation');
                 const request = ActionInvokeInputSchema.parse(value);
                 requests.push(request);
-                return producer.invokeAction(request.action.localId, request.input, { surface: 'ui' });
+                return answer ?? producer.invokeAction(request.action.localId, request.input, { surface: 'ui' });
             },
         });
         network.setHttpResponder(async (url, init) => {
@@ -3720,6 +3721,8 @@ describe('Board task controls through the contributed Action front door', () => 
             return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
         });
         const previous = getStorage().getState();
+        const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+        const said = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         try {
             const screen = await renderScreen(render());
             const transitionId = `board-card:${key}:transition:start`;
@@ -3745,16 +3748,24 @@ describe('Board task controls through the contributed Action front door', () => 
             expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false);
             getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
                 actions: { [`${pluginId}/actions/transition`]: { enabled: false } } }) } }));
+            said.mockClear();
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             expect(requests).toHaveLength(1);
+            // The refusal keeps its own reason; a change that still waits for approval says that, not nothing.
+            await vi.waitFor(() => expect(said).toHaveBeenCalledOnce());
+            expect(said.mock.calls[0]).not.toContain(t('pluginRuntime.actionFailed'));
+            said.mockClear();
             getStorage().setState(state => ({ settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));
+            answer = { kind: 'approval_request_created', artifactId: 'board-review', actionId: 'action.invoke' };
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             await vi.waitFor(() => expect(requests).toHaveLength(2));
+            await vi.waitFor(() => expect(said).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description')));
             lifetime.retire();
             await act(async () => screen.findHostByTestId(transitionId)?.props.onPress());
             expect(requests).toHaveLength(2);
         } finally {
+            said.mockRestore();
             await standardCleanup(); await composition.unload(); await producer.dispose();
             getStorage().setState(previous);
         }

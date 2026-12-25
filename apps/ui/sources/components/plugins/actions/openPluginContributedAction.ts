@@ -20,6 +20,11 @@ export function alertPluginActionFailure(
     fallback = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: failure.reason }).body,
     pluginId?: string,
 ): void {
+    // Over the front door an Action that now waits for a person settles with this code: it is not a failure.
+    if (failure.code === 'approval_request_created') {
+        Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+        return;
+    }
     const details = typeof failure.details === 'object' && failure.details !== null
         ? failure.details as Readonly<Record<string, unknown>> : null;
     const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, fallback,
