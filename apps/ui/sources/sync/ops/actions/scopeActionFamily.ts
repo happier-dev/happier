@@ -1,6 +1,7 @@
 import { getSessionListFilterUnsupportedFieldsV1, normalizeSessionListFilterHomeIds, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type SessionsLibraryTab, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import type { SessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { FileChangesScope } from '@happier-dev/protocol/scm';
@@ -30,8 +31,8 @@ export type SessionListScopeActionController = SessionListActionFilters
       tab: SessionsLibraryTab;
       selectTab(tab: SessionsLibraryTab): void;
       filtersForTab(tab: SessionsLibraryTab): SessionListViewFilterEditTarget;
-      continue?: () => Promise<void>;
-      retry?: () => Promise<void>;
+      continue?: () => Promise<SessionListFailure | undefined>;
+      retry?: () => Promise<SessionListFailure | undefined>;
     }>;
   }>;
 
@@ -430,8 +431,10 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   if (update.operation !== undefined) {
     const operation = library?.[update.operation];
     if (!operation || update.tab !== undefined || update.filters !== undefined || update.spaceId !== undefined) return unavailable('client_control_unavailable');
-    await operation();
-    return { ok: true };
+    const failure = await operation();
+    if (!failure) return { ok: true };
+    const errorCode = failure.code ?? failure.reason;
+    return { ok: false, errorCode, error: errorCode };
   }
   if (update.spaceId !== undefined) {
     if (update.tab !== undefined || update.filters !== undefined || !controller.selectSpace?.(update.spaceId)) {

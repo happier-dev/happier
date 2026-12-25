@@ -143,9 +143,9 @@ describe('historical shares withheld by the Home', () => {
                     byServerId: { 'home-a': [] },
                     source: [],
                     coverageComplete,
-                    loadNext: () => controller.loadNext(),
-                    refresh: () => controller.refresh(),
-                    retry: () => controller.retry(),
+                    loadNext: async () => { await controller.loadNext(); return undefined; },
+                    refresh: async () => { await controller.refresh(); return undefined; },
+                    retry: async () => { await controller.retry(); return undefined; },
                 },
             },
         });

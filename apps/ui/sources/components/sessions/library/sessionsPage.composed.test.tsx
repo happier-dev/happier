@@ -500,7 +500,10 @@ it('operates the real Sessions destination independently of My work, with qualif
             await expect.poll(() => renderedRow(alpha.id, 'retained-alpha')).not.toBeNull();
             expect(reads()).toEqual(initialReads);
             await act(async () => { expect(await set({ tab: 'active' })).toMatchObject({ ok: true }); });
-            await act(async () => { expect(await set({ operation: 'continue' })).toMatchObject({ ok: true }); });
+            await act(async () => {
+                // A page that failed to load is not a success.
+                expect(await set({ operation: 'continue' })).toMatchObject({ ok: false });
+            });
             await waitForHomeGovernance(async () => {
                 expect(pages().slice(2)).toEqual([['beta', 'active', cursor]]);
                 expect(await get()).toMatchObject({ ok: true, result: { operations: expect.arrayContaining(['retry']) } });

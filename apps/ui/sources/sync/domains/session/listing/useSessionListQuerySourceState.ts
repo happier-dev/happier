@@ -5,6 +5,7 @@ import { useSessionListAgentTargetDemand } from './useSessionListAgentTargetDema
 import { featureRequiresServerSnapshot, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { supportsSessionListMembershipSelectionV1, supportsSessionListProjectSelectionV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
+import type { SessionListFailure } from './sessionListFailure';
 import {
     useMachineDisplaysByServerId,
     useMachineListStatusByServerId,
@@ -110,9 +111,10 @@ export type SessionListQueryHomeStatesState = Readonly<{
      */
     membershipByServerId: Readonly<Record<string, readonly SessionAddress[] | null>>;
     coverageComplete: boolean;
-    loadNext(): Promise<void>;
-    refresh(): Promise<void>;
-    retry(): Promise<void>;
+    /** Each settles with the failure of a Home it read, or nothing when all of them answered. */
+    loadNext(): Promise<SessionListFailure | undefined>;
+    refresh(): Promise<SessionListFailure | undefined>;
+    retry(): Promise<SessionListFailure | undefined>;
 }>;
 
 export type SessionListQuerySourceState = Readonly<{
@@ -121,9 +123,10 @@ export type SessionListQuerySourceState = Readonly<{
     source: ReadonlyArray<SessionListIndexItem> | null;
     coverageComplete: boolean;
     hasContinuation: boolean;
-    loadNext(): Promise<void>;
-    refresh(): Promise<void>;
-    retry(): Promise<void>;
+    /** Each settles with the failure of a Home it read, or nothing when all of them answered. */
+    loadNext(): Promise<SessionListFailure | undefined>;
+    refresh(): Promise<SessionListFailure | undefined>;
+    retry(): Promise<SessionListFailure | undefined>;
 }>;
 
 /**
@@ -687,14 +690,22 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         && state.appliedQueryKey === home.queryKey
         && resolveOrdinarySessionListContinuation(state) !== null
     ), [input.enabled]);
+    const readFailure = React.useCallback((read: readonly NormalizedQueryHome[]): SessionListFailure | undefined => {
+        for (const home of read) {
+            const state = readHomeState(home);
+            if (state?.phase === 'error' || state?.phase === 'offline') {
+                return { reason: state.failureReason ?? 'network', code: state.failureCode };
+            }
+        }
+        return undefined;
+    }, [readHomeState]);
     const loadNext = React.useCallback(async () => {
-        await Promise.all(readableHomes.flatMap(home => {
-            if (!canContinueHome(home, readHomeState(home))) return [];
-            return [managedOrdinaryHomes.has(home.serverId)
-                ? loadNextOrdinarySessionListPage(home.serverId)
-                : controllersRef.current.get(home.serverId)?.loadNext()];
-        }));
-    }, [canContinueHome, managedOrdinaryHomes, readableHomes, readHomeState]);
+        const continued = readableHomes.filter(home => canContinueHome(home, readHomeState(home)));
+        await Promise.all(continued.map(home => managedOrdinaryHomes.has(home.serverId)
+            ? loadNextOrdinarySessionListPage(home.serverId)
+            : controllersRef.current.get(home.serverId)?.loadNext()));
+        return readFailure(continued);
+    }, [canContinueHome, managedOrdinaryHomes, readableHomes, readFailure, readHomeState]);
     const recover = React.useCallback(async (retryFailedOperation: boolean) => {
         const attempts = readableHomes.flatMap(home => {
             const state = readHomeState(home);
@@ -719,7 +730,8 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     ? controllersRef.current.get(home.serverId)?.retry()
                     : controllersRef.current.get(home.serverId)?.refresh();
         }));
-    }, [readableHomes, readHomeState, managedOrdinaryHomes]);
+        return readFailure(attempts.map(({ home }) => home));
+    }, [readableHomes, readFailure, readHomeState, managedOrdinaryHomes]);
     const refresh = React.useCallback(() => recover(false), [recover]);
     const retry = React.useCallback(() => recover(true), [recover]);
 

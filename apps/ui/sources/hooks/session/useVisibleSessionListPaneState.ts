@@ -80,16 +80,18 @@ export function useSessionListPaneCommands(
     const canContinueRuns = runs?.hasMore === true && !runs.loadingMore && !runs.loadMoreFailed;
     const loadNext = React.useCallback(async () => {
         if (canContinueRuns) runs.loadMore();
-        if (!sessionsEnabled) return;
-        if (query?.active) await query.loadNext();
-        else await sync.fetchMoreSessions();
+        if (!sessionsEnabled) return undefined;
+        if (query?.active) return await query.loadNext();
+        await sync.fetchMoreSessions();
+        return undefined;
     }, [canContinueRuns, query, runs, sessionsEnabled]);
     const refresh = React.useCallback(async (failedOnly: boolean) => {
         if (runs?.loadMoreFailed) runs.loadMore();
         else if (runs && (!sessionsEnabled || runs.status === 'failed')) runs.retry();
-        if (!sessionsEnabled) return;
-        if (query?.active) await (failedOnly ? query.retry() : query.refresh());
-        else await sync.refreshSessions();
+        if (!sessionsEnabled) return undefined;
+        if (query?.active) return await (failedOnly ? query.retry() : query.refresh());
+        await sync.refreshSessions();
+        return undefined;
     }, [query, runs, sessionsEnabled]);
     return { loadNext, refresh, canContinue: canContinueRuns || (sessionsEnabled && query?.hasContinuation === true) };
 }
