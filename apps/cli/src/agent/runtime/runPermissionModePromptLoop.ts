@@ -424,6 +424,7 @@ async function observePreTurnFailureSettlement(params: Readonly<{
   session: ApiSessionClient;
   message: PermissionModeQueuedPrompt;
   error: PreTurnFailure;
+  releaseRejectedBeforeProviderPromptIdentity?: (session: ApiSessionClient, message: PermissionModeQueuedPrompt) => void;
 }>): Promise<void> {
   if (params.message.hostContextOnly) return;
   const identity = readQueuedPromptDeliveryIdentity(params.message);
@@ -432,9 +433,9 @@ async function observePreTurnFailureSettlement(params: Readonly<{
     ?? (params.error.retryable
       ? 'provider_unavailable_before_acceptance' as const
       : 'provider_rejected_before_acceptance' as const);
-  await Promise.all(identity.localIds.map(async (localId) => {
+  const settled = await Promise.all(identity.localIds.map(async (localId) => {
     try {
-      await params.session.observeProviderInputSettlement({
+      const retired = await params.session.observeProviderInputSettlement({
         kind: 'rejected_before_effect',
         localId,
         userMessageSeq: identity.localIds.length === 1 ? identity.userMessageSeq : null,
@@ -447,11 +448,22 @@ async function observePreTurnFailureSettlement(params: Readonly<{
         retryable: params.error.retryable,
         retireLocalCustodyAfterDurableBlock: true,
       });
+      return retired === true ? [localId] : [];
     } catch {
       // Settlement is best effort. The already-durable Message remains pending if the block
       // write itself is unavailable, and normal queue recovery owns the retry.
+      return [];
     }
   }));
+  const localIds = settled.flat();
+  if (localIds.length === 0) return;
+  // The message waits in Pending again. Forget it here, or Send now would be dropped as a repeat.
+  params.releaseRejectedBeforeProviderPromptIdentity?.(params.session, {
+    text: '',
+    localIds,
+    ...(localIds.length === identity.localIds.length
+      ? { userMessageSeq: identity.userMessageSeq, userMessageSeqs: identity.userMessageSeqs } : {}),
+  });
 }
 
 function isLocalSpecialCommandPrompt(
@@ -1222,7 +1234,8 @@ export async function runPermissionModePromptLoop(opts: {
     // Reject before permission mutation/reset, then recheck under provider dispatch custody.
     const callerInputFailure = readCallerInputFailure();
     if (callerInputFailure) {
-      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: callerInputFailure });
+      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: callerInputFailure,
+        releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity });
       await publishPromptLoopAgentMessage(opts, { type: 'message', message: callerInputFailure.message });
       await opts.sendReady();
       continue;
@@ -1360,6 +1373,7 @@ export async function runPermissionModePromptLoop(opts: {
         message: stopped.message,
         error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
           reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
+        releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity,
       });
     };
     let currentCheckpointMessageId: string | null = null;
@@ -2185,6 +2199,7 @@ export async function runPermissionModePromptLoop(opts: {
           session: opts.session,
           message: message.message,
           error: settlement,
+          releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity,
         });
       }
       if (isAbortLikeError(error)) await settleInputStoppedBeforeTurn(message);

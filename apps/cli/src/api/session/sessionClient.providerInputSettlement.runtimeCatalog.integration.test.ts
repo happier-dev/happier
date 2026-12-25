@@ -2074,9 +2074,18 @@ describe('ApiSessionClient provider-input settlement', () => {
     markMaterializedProviderInput(client, localId);
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
       mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
-    queue.push({ text: 'retained input', localId,
+    let deliver: ((message: UserMessage) => unknown) | undefined;
+    const queueSession = { sessionId: 's1', updateMetadata: () => undefined,
+      onUserMessage: (handler: (message: UserMessage) => unknown) => { deliver = handler; } };
+    const push = (prompt: PermissionModeQueuedPrompt) => { queue.pushIsolate({ ...prompt,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
-    }, { permissionMode: 'default' });
+    }, { permissionMode: 'default' }); };
+    const binding = registerPermissionModeMessageQueueBinding({
+      session: queueSession, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      queue: { getContextOnlyMessages: () => [], push, pushIsolate: push, pushIsolateAndClear: push },
+    });
+    const message = { role: 'user' as const, content: { type: 'text' as const, text: 'retained input' }, localId, meta: {} } as UserMessage;
+    deliver?.(message);
     const runtime = {
       beginTurnLifecycle: vi.fn(), sendTurnPrompt: vi.fn(async () => undefined),
       steerInFlightTurn: vi.fn(async () => undefined), waitForTurnCompletion: vi.fn(async () => undefined),
@@ -2095,6 +2104,8 @@ describe('ApiSessionClient provider-input settlement', () => {
       sendReady: () => { ready = true; }, currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
       formatPromptErrorMessage: error => String(error), registerProviderAcceptedEffect() {},
+      releaseRejectedBeforeProviderPromptIdentity: (_session, refused) =>
+        binding.releaseRejectedBeforeProviderPromptIdentity(queueSession, refused),
     });
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(blockDeliveryMock).toHaveBeenCalledWith(expect.objectContaining({ localId }));
@@ -2105,6 +2116,10 @@ describe('ApiSessionClient provider-input settlement', () => {
     await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization()).resolves.toBe(true);
     markMaterializedProviderInput(client, localId);
     expect(client.hasPendingProviderInput(localId)).toBe(true);
+    // The same message is work again, not a repeat of the refused one.
+    expect(queue.size()).toBe(0);
+    deliver?.(message);
+    expect(queue.size()).toBe(1);
   });
 
   it.each([
