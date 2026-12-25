@@ -229,7 +229,14 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          # v0.3 receives sources before their generated files. A deploy to next refreshes them in
+          # this checkout; preview and production still refuse a stale candidate.
+          HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ inputs.environment == 'next' && '1' || '0' }}
         uses: ./.github/actions/install-pnpm-dependencies
+
+      - name: Refresh the generated reference pages
+        if: inputs.environment == 'next'
+        run: pnpm --filter docs run generate:reference
 
       # The build is unconditional now: deploy_cloudflare publishes exactly these
       # bytes, so skipping it would leave nothing to publish. `run_build` is

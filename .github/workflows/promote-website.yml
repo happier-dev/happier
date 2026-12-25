@@ -324,6 +324,9 @@ jobs:
       - name: Install candidate dependencies
         env:
           npm_config_production: "false"
+          # v0.3 receives sources before their generated files. A deploy to next refreshes them in
+          # this checkout; preview and production still refuse a stale candidate.
+          HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ inputs.environment == 'next' && '1' || '0' }}
         uses: ./.github/actions/install-pnpm-dependencies
       - name: Load the static Store and changelog exports
         env:

@@ -28,3 +28,19 @@ test('promote-docs records the deploy branch and publishes the validated artifac
   assert.equal(download.with.name, upload.with.name);
   assert.equal(download.with.path, upload.with.path);
 });
+
+// v0.3 receives sources before their generated files, so a deploy to next refreshes them in its own
+// checkout. Preview and production keep refusing a candidate whose generated files are stale.
+test('only a deploy to next refreshes generated files instead of refusing stale ones', async () => {
+  const refreshOnNext = "${{ inputs.environment == 'next' && '1' || '0' }}";
+  for (const [name, install] of [['promote-docs.yml', 'Install dependencies'], ['promote-website.yml', 'Install candidate dependencies']]) {
+    const { steps } = parse(await loadWorkflow(name)).jobs.validate_candidate;
+    assert.equal(steps.find((step) => step.name === install).env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, refreshOnNext, name);
+  }
+  const { steps } = parse(await loadWorkflow('promote-docs.yml')).jobs.validate_candidate;
+  const refresh = steps.findIndex((step) => step.name === 'Refresh the generated reference pages');
+  assert.equal(steps[refresh]?.if, "inputs.environment == 'next'");
+  assert.equal(steps[refresh].run, 'pnpm --filter docs run generate:reference');
+  assert.ok(refresh > steps.findIndex((step) => step.name === 'Install dependencies'));
+  assert.ok(refresh < steps.findIndex((step) => step.name === 'Build docs'), 'the content check in the build still judges the refreshed pages');
+});
