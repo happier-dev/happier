@@ -38,7 +38,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
       | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
       | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'describeProviderForRequester' | 'resolveServerFeaturesSnapshot'
-      | 'getConnectedServiceRefreshCoordinator' | 'getConnectedServiceQuotasCoordinator'
+      | 'getConnectedServiceRefreshCoordinator' | 'getConnectedServiceQuotasCoordinator' | 'activateSessionPurposeBindings'
       | 'readLiveWorkInventory' | 'managedProviderOperationAuthority' | 'resolveExternalSessionHostAction'>>;
 }>) {
   const previousConfiguration = {

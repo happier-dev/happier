@@ -3947,17 +3947,62 @@ export async function startDaemonSessionControlRuntime(
                 agentId,
                 bindings: parsedBindings.data,
                 contributions,
+                sessionSource: tracked.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
               });
-            if (!purposeSnapshot?.requestAuthUses?.length) {
+            if (!purposeSnapshot?.purposes.length) {
               await retainedPurposeContributions.release();
               return;
             }
-            const requestAuthPurposeBindings =
+            const activateSessionSelection = async () => {
+              await assertSessionProcessCurrent(
+                sessionId,
+                accountContext,
+                undefined,
+                signal,
+              );
+              if (!isBorrowedAccountCurrent()) {
+                throw new Error('reattached_agent_lifecycle_changed');
+              }
+              return activateSessionPurposeBindings({
+                sessionId,
+                purposes: purposeSnapshot.purposes,
+                bindings: purposeSnapshot.bindings,
+                ...(purposeSnapshot.directMaterialOrigins
+                  ? {
+                      directMaterialOrigins:
+                        purposeSnapshot.directMaterialOrigins,
+                    }
+                  : {}),
+              });
+            };
+            const requestAuthUses = purposeSnapshot.requestAuthUses;
+            if (
+              !requestAuthUses?.length ||
               resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(
                 purposeSnapshot,
-              );
-            if (requestAuthPurposeBindings.length === 0) {
+              ).length === 0
+            ) {
+              // No request-auth file to renew, but the Session still keeps the accounts it
+              // started with; without them its Agent would be given the saved defaults.
               await retainedPurposeContributions.release();
+              try {
+                const lease = await activateSessionSelection();
+                const previousCleanup =
+                  params.sessionAttachCleanupByKey.get(tracked.trackingKey);
+                params.sessionAttachCleanupByKey.set(
+                  tracked.trackingKey,
+                  async () => {
+                    lease.dispose();
+                    await previousCleanup?.();
+                    await releaseSessionAccountContext(accountContext);
+                  },
+                );
+                accountContextRetained = true;
+              } catch {
+                if (!signal.aborted) {
+                  unavailable('session_purpose_binding_activation_failed');
+                }
+              }
               return;
             }
 
@@ -4047,26 +4092,7 @@ export async function startDaemonSessionControlRuntime(
               typeof activateSessionPurposeBindings
             >;
             try {
-              await assertSessionProcessCurrent(
-                sessionId,
-                accountContext,
-                undefined,
-                signal,
-              );
-              if (!isBorrowedAccountCurrent()) {
-                throw new Error('reattached_agent_lifecycle_changed');
-              }
-              sessionPurposeBindingLease = activateSessionPurposeBindings({
-                sessionId,
-                purposes: purposeSnapshot.purposes,
-                bindings: purposeSnapshot.bindings,
-                ...(purposeSnapshot.directMaterialOrigins
-                  ? {
-                      directMaterialOrigins:
-                        purposeSnapshot.directMaterialOrigins,
-                    }
-                  : {}),
-              });
+              sessionPurposeBindingLease = await activateSessionSelection();
             } catch {
               await retainedPurposeContributions.release();
               if (!signal.aborted) {
@@ -4081,7 +4107,7 @@ export async function startDaemonSessionControlRuntime(
               subjectId: sessionPurposeBindingLease.subjectId,
               parentSessionId: sessionId,
               modelSourceSessionId: sessionId,
-              uses: purposeSnapshot.requestAuthUses,
+              uses: requestAuthUses,
               ...(isLegacyServiceKeyedCompatibilityCatalogAgent(
                 contributions.catalogEntriesById[agentId],
               )

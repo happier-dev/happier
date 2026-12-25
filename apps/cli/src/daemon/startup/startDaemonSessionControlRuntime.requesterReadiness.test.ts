@@ -4,9 +4,16 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '@happier-dev/plugins-droid/manifest';
 
 import { resetAccountProfileHttpCacheForTests } from '@/api/accountProfile';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { configuration } from '@/configuration';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '../agentRuntime/sessionBridgeAuthorization';
+import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -653,6 +660,70 @@ describe('reattached session startup parallel recovery cost contract', () => {
       expect(callsBySessionId.get('auth-1')).toBe(1);
       expect(callsBySessionId.get('auth-2')).toBe(1);
       expect(callsBySessionId.get('auth-3')).toBe(1);
+    } finally {
+      await fixture.dispose();
+      await pluginRuntimeController.shutdown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a cloud Session on the pool chosen for it after the daemon restarts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-cloud-pool-'));
+    const happyHomeDir = join(directory, 'home');
+    const service = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
+    const purpose = { consumer: { pluginId: 'happier.agent.droid', localId: 'droid' }, purpose: 'factory-cloud' };
+    // The person's saved choice for the cloud differs from what this Session started with.
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'saved-default' } } }] }),
+        update: async () => { throw new Error('unexpected default change'); }, subscribe: () => ({ dispose: () => undefined }) },
+      selectTarget: async () => { throw new Error('unexpected question'); },
+      resolveTarget: async target => target.kind === 'account' ? { displayName: target.account.accountId, account: target.account }
+        : { displayName: target.groupId, account: { service: target.service, accountId: 'current-member' } },
+      materializeAccount: async () => { throw new Error('unexpected credential read'); },
+      projectTargetAccounts: async () => { throw new Error('unexpected account listing'); },
+      assertTargetAccountMaterializable: async () => { throw new Error('unexpected listed account'); },
+    });
+    const readBinding = () => owner.getBinding({ purpose, serviceRefs: [service], sessionId: 'cloud-session', signal: new AbortController().signal });
+    const tracked = createReattachedSessionFixture({ pid: 8501, sessionId: 'cloud-session', directory, profileId: 'unused',
+      materializationId: 'csm_cloud_session', includeSelectionsEnv: false, withRunnerIdentity: true });
+    tracked.spawnOptions = { ...tracked.spawnOptions!, backendTarget: { kind: 'backend', backendId: 'droid', sourceKind: 'built_in' },
+      runtimeDescriptorV1: { v: 1, agentId: 'droid', agent: { source: 'cloud' } },
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.droid/factory-cloud': { source: 'connected', selection: 'group', groupId: 'chosen-pool' } } } };
+    const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'happier.agent.droid', pluginVersion: '1.0.0', agentId: 'droid',
+      localAgentId: 'droid', sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-droid', installSource: 'localPath' },
+      locator: { module: './agent/runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+      normalizedModulePath: '/immutable/droid/runtime.mjs', loadMode: 'immutable-js' });
+    const contributes = createResolvedContributionRegistry({ agents: [projectManifestAgentContribution({
+      definition: PluginAgentContributionV2Schema.parse(DROID_PLUGIN_MANIFEST.contributes.agents?.[0]),
+      provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.droid' })] });
+    const pluginRuntimeController = createPluginReloadController({ happyHomeDir, resolveRuntimeRegistry: async () => {
+      const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, pluginIds: [] });
+      // The running child's retained plugin source is the installed-file boundary.
+      return { ...registry, acquireRetainedRunnerAgentPurposeContributions: async () => ({ contributes, isCurrent: () => true, release: async () => {} }) };
+    } });
+    await (await pluginRuntimeController.acquireRuntimeRegistry()).release();
+    await expect(readBinding()).resolves.toMatchObject({ target: { displayName: 'saved-default' } });
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir, activeServerDir: join(happyHomeDir, 'servers', 'home'), serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1:9',
+      machineId: 'machine-cloud-pool', custodianAccountId: 'person', credentials: { token: 'tok-person', encryption: null },
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'), registry: new ConnectedServiceRuntimeRegistry(),
+      trackedSessions: new Map([[tracked.trackingKey, tracked]]), getRequester: () => null,
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      startup: { pluginRuntimeController, activateSessionPurposeBindings: owner.activateSessionPurposeBindings },
+      beforeStartup: async () => {
+        const home = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+        const authority = await publishAgentRuntimeDaemonServiceAuthority({ ...home, path: await createAgentRuntimeDaemonServiceAuthorityPath(home),
+          sessionId: 'cloud-session', runner: { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!,
+            processCommandHash: tracked.processCommandHash!, snapshotIdentity: 'snapshot:cloud-session' },
+          retainedAgent, httpPort: 43210, expectedPluginHardRevocationRevision: 0, readPluginHardRevocationRevision: async () => 0 });
+        tracked.agentRuntimeDaemonServiceAuthorityFilePath = authority.path;
+        tracked.agentRuntimeDaemonServiceCapabilityHash = authority.capabilityDigest;
+        tracked.runnerAgentSourceCustodyV1 = retainedAgent.sourceCustody;
+      },
+    });
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      await expect(readBinding()).resolves.toMatchObject({ account: { accountId: 'current-member' }, target: { displayName: 'chosen-pool' } });
     } finally {
       await fixture.dispose();
       await pluginRuntimeController.shutdown();
