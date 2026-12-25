@@ -72,10 +72,10 @@ describe('workflow leaf seam', () => {
     expect(check(withoutReviewers).issues).toEqual(expect.arrayContaining([expect.objectContaining({
       code: 'invalid_input', blockId: 'child', path: '/blocks/0/input/reviewers',
     })]));
+    // The start fills an unset origin Session for a child as it does for the workflow itself.
     const { reviewSession: _reviewSession, ...withoutReviewSession } = input;
-    expect(check(withoutReviewSession).issues).toEqual(expect.arrayContaining([expect.objectContaining({
-      code: 'invalid_input', blockId: 'child', path: '/blocks/0/input/reviewSession',
-    })]));
+    expect(check(withoutReviewSession)).toMatchObject({ valid: true, issues: [] });
+    expect(check({ ...input, reviewSession: { kind: 'literal', value: '' } }).valid).toBe(false);
     const literalInput = { ...input, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] } };
     expect(check(literalInput).valid).toBe(true);
     expect(check({ ...literalInput, focus: { kind: 'literal', value: 3 } }).issues)

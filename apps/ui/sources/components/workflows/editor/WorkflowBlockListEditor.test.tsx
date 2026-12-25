@@ -2366,9 +2366,9 @@ describe('document anatomy (DESIGN-4)', () => {
         await selected.unmount();
         // An empty value well says what goes in it, never a blank grey box (DESIGN-7 N5).
         const nested = buildDraft(harness, [{ kind: 'workflow', id: 'review', name: 'Review', workflowRef: 'builtin:review-and-converge',
-            input: { reviewers: { kind: 'literal', value: '' } } }] as never);
+            input: { reviewers: { kind: 'literal', value: '' }, focus: { kind: 'literal', value: '' } } }] as never);
         const editing = await renderList(harness, { draft: nested, selectedBlockId: 'review' });
-        expect(editing.findHostByTestId('workflow-editor-workflow-review-input-reviewers-input-0-literal')?.props.placeholder)
+        expect(editing.findHostByTestId('workflow-editor-workflow-review-input-focus-input-0-literal')?.props.placeholder)
             .toBe('workflows.condition.literalPlaceholder');
         await editing.unmount();
         // At rest a blank required value reads as unset and keeps its "Required" marker (DESIGN-7 N24).

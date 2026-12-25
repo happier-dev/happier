@@ -350,6 +350,39 @@ describe('Workflow inputs through real Action option resolution', () => {
         expect(changed).toHaveBeenLastCalledWith('reviewers', [preset, tuned, { kind: 'engine', engineId: 'claude' }]);
         await pick(saved, 'Codex');
         expect(changed).toHaveBeenLastCalledWith('reviewers', [preset, { kind: 'engine', engineId: 'claude' }]);
+        await saved.unmount();
+
+        // The same workflow as a step of another one: its inputs are chosen from the same lists, never typed as stored values.
+        const { WorkflowNestedWorkflowBlockEditor } = await import('../editor/WorkflowNestedWorkflowBlockEditor');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        type Block = React.ComponentProps<typeof WorkflowNestedWorkflowBlockEditor>['block'];
+        const initialBlock: Block = { kind: 'workflow', id: 'review', workflowRef: 'builtin:review-and-converge', input: {} };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'parent', name: 'Parent',
+            definition: createWorkflowDefinitionFixture({ blocks: [initialBlock] }) });
+        let block = initialBlock;
+        function Step({ selected }: { selected: boolean }) {
+            const [current, setCurrent] = React.useState(block);
+            block = current;
+            return <WorkflowNestedWorkflowBlockEditor block={current} draft={draft} selected={selected} ordinal={1} total={1} actions={[]}
+                composerScope={{ kind: 'machine', machineId: 'input-relay', serverId }} onSelect={() => undefined} onChangeBlock={setCurrent} testIDPrefix="editor" />;
+        }
+        const field = (name: string) => `editor-workflow-review-input-${name}`;
+        const step = await renderScreen(<Step selected />);
+        // The start names the Session, and what only a host stores is no field here.
+        expect(step.getTextContent()).toContain('workflows.page.inspector.originSession');
+        expect(step.findHostByTestId(field('steps'))).toBeNull();
+        await pressTestInstanceAsync(step.findByTestId(`${field('reviewers')}-set`));
+        expect(block.input).toEqual({ reviewers: { kind: 'literal', value: [] } });
+        await waitForHomeGovernance(() => expect(reviewerField(step)?.props.disabled).toBe(false));
+        await pressTestInstanceAsync(reviewerField(step));
+        await pick(step, 'Claude');
+        expect(block.input).toEqual({ reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'claude' }] } });
+        await step.unmount();
+
+        const resting = await renderScreen(<Step selected={false} />);
+        expect(resting.getTextContent()).not.toContain('engineId');
+        expect(resting.findHostByTestId(`${field('reviewers')}-value`)).not.toBeNull();
     });
 
     it('shows a refused source instead of empty ready choices and offers retry', async () => {

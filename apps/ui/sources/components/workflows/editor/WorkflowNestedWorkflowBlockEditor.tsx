@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowNestedLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { workflowInputToFieldHint, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -19,7 +20,13 @@ import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { resolveWorkflowInputCopy } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
+import { isWorkflowChoiceInput, isWorkflowPersonInput, resolveWorkflowInputCopy } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
+import { useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { isReviewerChoiceInput, useReviewerInputOptions } from '@/components/workflows/run/reviewerInputOptions';
+import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
+import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
+import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
@@ -68,6 +75,42 @@ function formatChildInputDefault(
     return formatWorkflowBindingLiteral(draft, { kind: 'literal', value: input.default });
 }
 
+type NestedChoiceFieldProps = Readonly<{
+    hint: EffectiveActionInputField;
+    value: unknown;
+    onChange: (next: unknown) => void;
+    resolveOptions: ResolveSessionActionFieldOptions;
+    editable: boolean;
+    testID: string;
+}>;
+
+/** A child input with declared choices, drawn by the fields an Action step uses. */
+function NestedChoiceField(props: NestedChoiceFieldProps): React.ReactElement {
+    const { hint } = props;
+    return <ActionInputFields fields={[hint]} input={{ [hint.path]: props.value }} editable={props.editable} frame="none"
+        resolveFieldOptions={props.resolveOptions} onPatch={(patch) => props.onChange(patch[hint.path])}
+        resolveFieldTestID={() => props.testID} />;
+}
+
+/** Reviewers are whole selections: each engine stands for the Reviewer already saved for it. */
+function NestedReviewersField(props: NestedChoiceFieldProps & Readonly<{ serverId: string | null }>): React.ReactElement {
+    const { resolveOptions } = props;
+    const options = useReviewerInputOptions(props.value, resolveOptions(props.hint), props.serverId);
+    const resolveReviewers = React.useMemo<ResolveSessionActionFieldOptions>(
+        () => Object.assign(() => options, resolveOptions), [options, resolveOptions]);
+    return <NestedChoiceField {...props} resolveOptions={resolveReviewers} />;
+}
+
+/** Saved Reviewers by name, at rest. */
+function NestedReviewersValue(props: Readonly<{ value: unknown; serverId: string | null }>): React.ReactNode {
+    return useReviewerInputOptions(props.value, [], props.serverId).map((option) => option.label).join(', ');
+}
+
+/** A participant is chosen in the Run form's own picker, which this card has no room for; its value stays as entered. */
+function isNestedChoiceInput(input: WorkflowInputDefinition): boolean {
+    return isWorkflowChoiceInput(input) && !(input.inputType !== undefined && 'hostType' in input.inputType && input.inputType.hostType === 'agentParticipant');
+}
+
 /**
  * A Run a workflow step (U4, 04 §4.3; lab `editor-S6` "Review the release"):
  * the same card an Action step uses — the child's mark, name and origin with
@@ -89,6 +132,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     actions: readonly WorkflowBlockAction[];
     onSelect: () => void;
     onChangeBlock: (next: WorkflowNestedLeafV1) => void;
+    /** Where the child's declared choices are read from. */
+    composerScope?: AuthoringComposerScope;
     editable?: boolean;
     /** Registers the block's heading as its focus target (blocks without a prompt). */
     focusRegistration?: (focus: (() => void) | null) => void;
@@ -116,10 +161,24 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     const declared = React.useMemo(() => definition === null ? null
         : projectWorkflowRunInputFields({ inputs: definition.inputs, values: {} }).map((field) => field.definition), [definition]);
     const inputNames = React.useMemo(() => {
-        const names = (declared ?? []).map((input) => input.name);
+        // An input no person is asked for is no field here either, unless this step already fills it.
+        const names = (declared ?? []).filter((input) => isWorkflowPersonInput(input) || block.input[input.name] !== undefined).map((input) => input.name);
         for (const name of Object.keys(block.input)) if (!names.includes(name)) names.push(name);
         return names;
     }, [block.input, declared]);
+    const choices = React.useMemo(() => new Map((declared ?? []).filter(isNestedChoiceInput).map((input) => {
+        const hint = workflowInputToFieldHint(input, resolveWorkflowInputCopy);
+        return [input.name, { ...hint, visible: true, required: input.required, disabled: false } satisfies EffectiveActionInputField] as const;
+    })), [declared]);
+    const requests = React.useMemo(() => {
+        const draftInput = Object.fromEntries(Object.entries(block.input).flatMap(([name, binding]) => binding.kind === 'literal' ? [[name, binding.value]] : []));
+        return [...choices.values()].map((field) => ({ field, draftInput, consumer: { kind: 'workflow' as const, workflow: block.workflowRef } }));
+    }, [block.input, block.workflowRef, choices]);
+    // At rest only a chosen value needs its list, to read by its name.
+    const readsChoices = editable && [...choices.keys()].some((name) => props.selected === true || block.input[name]?.kind === 'literal');
+    const catalogScope = useWorkflowActionCatalogScope(props.composerScope, { enabled: readsChoices });
+    const { resolveOptions } = useInputFieldOptions({ requests, machineId: catalogScope.machineId, sessionId: catalogScope.sessionId,
+        serverId: catalogScope.serverId, enabled: readsChoices });
     const rowPrefix = `${testIDPrefix}-workflow-${block.id}`;
     // Unnamed, the heading carries the card's identity (mark, title, Built-in, Open ›); the card shows its rows.
     const headingCarriesCard = props.heading !== false && resolveWorkflowUnnamedHeading(block) === 'card';
@@ -186,13 +245,29 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                         && Object.hasOwn(declaration.presentation.optionLabels, value)
                         ? hint?.options?.find(option => option.value === value)?.label : undefined;
                     const fieldId = `${rowPrefix}-input-${name}`;
-                    const defaultLabel = formatChildInputDefault(props.draft, declaration, optionLabel);
+                    const fromOrigin = declaration?.defaultFrom === 'origin_session';
+                    const defaultLabel = formatChildInputDefault(props.draft, declaration, optionLabel)
+                        // The start names this Session, so an unset one already has its value.
+                        ?? (fromOrigin ? t('workflows.page.inspector.originSession') : undefined);
+                    const choice = choices.get(name);
+                    const reviewers = declaration !== undefined && isReviewerChoiceInput(declaration);
+                    const serverId = catalogScope.serverId ?? null;
+                    const required = declaration?.required === true && !fromOrigin;
+                    // An emptied choice is the child's own default again.
+                    const bindLiteral = (next: unknown) => setBinding(name, defaultLabel !== undefined
+                        && (next === undefined || next === '' || (Array.isArray(next) && next.length === 0)) ? undefined
+                        : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
+                    const choiceField = (hint: EffectiveActionInputField) => (value: unknown, onChange: (next: unknown) => void) => {
+                        const field = { hint, value, onChange, resolveOptions, editable, testID: `${fieldId}-literal` };
+                        return reviewers ? <NestedReviewersField {...field} serverId={serverId} /> : <NestedChoiceField {...field} />;
+                    };
+                    const initialLiteral = choice?.widget === 'multiselect' ? [] : '';
                     return (
                         <WorkflowBindingRow
                             key={name}
                             testID={fieldId}
                             label={declaration?.presentation?.title === undefined ? formatWorkflowFieldLabel(name) : hint!.title}
-                            required={declaration?.required === true}
+                            required={required}
                             binding={binding}
                             {...(defaultLabel === undefined ? {} : { defaultLabel })}
                             draft={props.draft}
@@ -200,17 +275,36 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                             editing={props.selected === true}
                             onEdit={props.onSelect}
                             {...(props.fieldIssues?.[name] === undefined ? {} : { issue: props.fieldIssues[name] })}
-                            {...(declaration?.presentation?.optionLabels === undefined ? {} : { formatLiteral: (value: unknown) =>
-                                typeof value === 'string' ? optionLabel(value) ?? null : null })}
-                            onSet={() => { setBinding(name, { kind: 'literal', value: declaration?.default ?? '' }); props.onSelect(); }}
-                            renderEditor={() => binding === undefined ? null : (
+                            {...(choice === undefined ? {} : { formatLiteral: (value: unknown) => reviewers
+                                ? Array.isArray(value) && value.length > 0 ? <NestedReviewersValue value={value} serverId={serverId} /> : null
+                                : (typeof value === 'string' ? optionLabel(value) : undefined)
+                                    ?? (readsChoices ? formatActionInputFieldChoice(choice, value, resolveOptions) : null) })}
+                            onSet={() => {
+                                // The origin Session has no value to bind here: pressing it opens its list.
+                                const value = declaration?.default ?? (fromOrigin ? undefined : initialLiteral);
+                                if (value !== undefined) setBinding(name, { kind: 'literal', value });
+                                props.onSelect();
+                            }}
+                            renderEditor={() => binding === undefined ? choice === undefined || defaultLabel === undefined ? null : (
+                                // Unset, the choice reads its default as its value; choosing one binds it.
+                                <WorkflowValueReferenceEditor
+                                    reference={{ kind: 'literal', value: initialLiteral }}
+                                    index={0}
+                                    draft={props.draft}
+                                    stepId={block.id}
+                                    onChange={(next) => next.kind === 'literal' ? bindLiteral(next.value) : setBinding(name, next)}
+                                    renderLiteral={choiceField({ ...choice, placeholder: defaultLabel })}
+                                    testIDPrefix={fieldId}
+                                />
+                            ) : (
                                 <WorkflowValueReferenceEditor
                                     reference={binding}
                                     index={0}
                                     draft={props.draft}
                                     stepId={block.id}
-                                    onChange={(next) => setBinding(name, next)}
-                                    {...(declaration?.required === true ? {} : { onRemove: () => setBinding(name, undefined) })}
+                                    {...(choice === undefined ? {} : { initialLiteral, renderLiteral: choiceField(choice) })}
+                                    onChange={(next) => next.kind === 'literal' && choice !== undefined ? bindLiteral(next.value) : setBinding(name, next)}
+                                    {...(required ? {} : { onRemove: () => setBinding(name, undefined) })}
                                     testIDPrefix={fieldId}
                                 />
                             )}

@@ -68,7 +68,7 @@ export function WorkflowStepIoBlockTab(props: Readonly<{
             fieldIssues={collectWorkflowFieldIssueTexts(issues, draft)}
             {...(props.resolveActionFieldOptions === undefined ? {} : { resolveFieldOptions: props.resolveActionFieldOptions })} />
     ) : block.kind === 'workflow' ? (
-        <WorkflowNestedWorkflowBlockEditor {...page} block={block} draft={draft} onChangeBlock={write}
+        <WorkflowNestedWorkflowBlockEditor {...page} block={block} draft={draft} onChangeBlock={write} composerScope={props.composerScope}
             fieldIssues={collectWorkflowFieldIssueTexts(issues, draft)} />
     ) : block.kind === 'wait' ? (
         <View style={styles.prompt}>

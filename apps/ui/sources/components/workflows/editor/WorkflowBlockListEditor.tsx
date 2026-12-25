@@ -1576,6 +1576,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
 
           {block.kind === 'workflow' && !drawsStepCard ? (
             <WorkflowNestedWorkflowBlockEditor
+              composerScope={composerScope}
               nameEditor={nameEditorFor(block)}
               {...(focusRegistration === undefined
                 ? {}

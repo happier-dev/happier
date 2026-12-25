@@ -206,7 +206,7 @@ export function WorkflowBindingRow(props: Readonly<{
     /** This field's revealed issue, in the editor's words; marks the row (DESIGN-6 P3). */
     issue?: string | null;
     /** A bound literal in the field's own option words ("Acme reviewer"), when it has options. */
-    formatLiteral?: (value: JsonValue) => string | null;
+    formatLiteral?: (value: JsonValue) => React.ReactNode;
     testID: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
