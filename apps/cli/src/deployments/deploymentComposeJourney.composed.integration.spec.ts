@@ -1,3 +1,4 @@
+import { prepareSourceCliPluginUiArtifacts } from '../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DeploymentEnvironmentCreateActionResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -173,6 +174,14 @@ function sourceRequesterForHome(home: DeploymentSocketHomeFixture): import('./re
 }
 
 describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_DBW_TELEMETRY_F14 === '1')('Railway database removal', () => {
+    // Source trees don't build the plugin's Account runtime, which its preview and Delete run in.
+    // It has to be there before any locator read remembers that it is missing.
+    beforeAll(async () => {
+        const built = await prepareSourceCliPluginUiArtifacts({ repoRoot: join(import.meta.dirname, '../../../..'),
+            workspaceNames: ['plugins-deployment-railway'] });
+        expect(built?.pluginFailures).toEqual([]);
+    });
+
     it.each(['browser', 'signed'] as const)('reviews and settles Railway volume removal through a required-E2EE Action (%s)', async surface => {
         const homeEnv = createEnvKeyScope(['HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_HOME_DIR',
             'HAPPIER_FEATURE_TEAMS__ENABLED', 'HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED']);

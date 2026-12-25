@@ -10,7 +10,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionResponseV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -117,8 +117,16 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     }>) => {
         const binding = { serverIdentityId: home.serverId, accountId: home.accountId, actionId, requestId, target,
             authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+        const context = { surface: 'ui' as const, actionCaller: { kind: 'host' as const }, authority: 'present_user' as const,
+            runtimeAccountId: home.accountId, serverId: home.serverId, serverIdentityId: home.serverId,
+            actionRequestId: requestId, externalActionTarget: target };
+        const confirmation = bindPresentUserActionConfirmationV1(actionId, input, context,
+            confirmed?.digest, confirmed?.reviewedInput).presentUserConfirmation;
+        // The reviewed input is content, so it is sealed with the Action's input under the Account key.
+        const { invocation, content } = splitExternalActionInvocationContentV1({ surface: 'ui', caller: context.actionCaller,
+            authority: context.authority, ...(confirmation ? { presentUserConfirmation: confirmation } : {}) });
         const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-            binding, input, material, randomBytes: nacl.randomBytes });
+            binding, input, material, ...(content ? { invocationContent: content } : {}), randomBytes: nacl.randomBytes });
         const minted = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), {
             v: 1, machineId: home.machineId, envelope,
             ...(confirmed ? { deploymentReview: { candidate: confirmed.candidate, originalAuthorizationToken: confirmed.originalAuthorizationToken } } : {}),
@@ -129,17 +137,11 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         }
         expect(minted.status, JSON.stringify(minted.ok ? null : mintPayload)).toBe(200);
         const root = ExternalActionExecutionAuthorizationV1Schema.parse(mintPayload);
-        const context = { surface: 'ui' as const, actionCaller: { kind: 'host' as const }, authority: 'present_user' as const,
-            runtimeAccountId: home.accountId, serverId: home.serverId, serverIdentityId: home.serverId,
-            actionRequestId: requestId, externalActionTarget: target };
-        const confirmation = bindPresentUserActionConfirmationV1(actionId, input, context,
-            confirmed?.digest, confirmed?.reviewedInput).presentUserConfirmation;
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             purpose: { kind: 'external_action' }, installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
             credentials: await encodeRequesterCredentials({ token: home.token, encryption: material }),
             accountProofKeys: resolveAccountProofKeys({ token: home.token, encryption: material }),
-            invocation: { surface: 'ui', caller: context.actionCaller, authority: context.authority,
-                ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
+            invocation,
         });
         const response = await post(`/v1/actions/${actionId}`, { v: 1, machineId: home.machineId, envelope,
             executionAuthorization: authorization });
@@ -310,11 +312,13 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
                 providerEnvironment: { kind: 'native', selection: { projectId, environmentId, serviceId } },
                 credentialPrincipal,
             });
-            const linked = DeploymentTargetLinkResultV1Schema.parse(await resultOf('deployments.targets.link', {
+            // A person's Link never claims that Happier made the database, so this one is stored as the host's own Create does.
+            const linkResponse = await post(`/v1/deployments/environments/${created.environmentId}/targets`, {
                 ...address, expectedRevision: created.revision, requestKey: randomUUID(), targetId: 'postgresql',
                 role: 'data', targetKind: 'railway-postgresql', source: { kind: 'plugin', contribution }, machines: [],
                 ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, linkContent, created.environmentId),
-            }));
+            });
+            const linked = DeploymentTargetLinkResultV1Schema.parse(await linkResponse.json());
             if (!linked.ok || !('targetLinkId' in linked)) throw new Error(`Railway fixture target link refused: ${JSON.stringify(linked)}`);
             const removal = { ...address, targetLinkId: linked.targetLinkId, requestKey: randomUUID(), reason: 'manual', providerRemoval: 'delete' };
             if ('browser' in scenario) {
