@@ -47,7 +47,10 @@ it.each(['teams.invitations.create', 'teams.invitations.reissue', 'connectedServ
       persisted.push(stored);
       return { ok: true };
     },
-    approvalsWaitForDecision: args => coordinator.waitForDecision(args),
+    approvalsWaitForDecision: async args => {
+      const decision = await coordinator.waitForDecision(args);
+      return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
+    },
     approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
     isApprovalExecutionOriginCurrent: async () => true,
   });

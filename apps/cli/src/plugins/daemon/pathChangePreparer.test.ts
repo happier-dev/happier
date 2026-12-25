@@ -40,8 +40,6 @@ import { bindProcessLogger, Logger } from '@/ui/logger';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createSpawnHappyCliEnvScope, withTempHappyCliEntrypoint } from '@/testkit/process/spawnHappyCliHarness';
 import { materializeSourceCliBundledPrepublicationPackages, runManagedPluginPnpm, runPluginUiArtifactBuild } from '@/plugins/authoring/toolchain';
-import { syncSharedDepsForSourceDev } from '../../../scripts/buildSharedDeps.mjs';
-import { ensureWorkspacePackagesBuiltByName } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
 import { loadInstalledPlugins, loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { projectPluginCatalogEntrySnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
@@ -57,6 +55,14 @@ import { evaluatePortableCommonJs } from '../../../../../packages/plugin-sdk/src
 const BUNDLED_PLUGIN_MANIFEST_PATH = resolve(import.meta.dirname, '../../../assets/bundled-plugin-manifests/copilot.json');
 
 const roots: string[] = [];
+
+/** One function of a repository JavaScript tool, an untyped boundary for this test. */
+async function loadRepositoryTool(relativePath: string, name: string): Promise<(...args: unknown[]) => Promise<unknown>> {
+  const module: Readonly<Record<string, unknown>> = await import(new URL(relativePath, import.meta.url).href);
+  const tool = module[name];
+  if (typeof tool !== 'function') throw new Error(`The repository tool ${name} is unavailable`);
+  return async (...args) => await tool(...args);
+}
 
 // Replace only managed command selection and the OS subprocess boundary;
 // retain the toolchain, SDK CLI, discovery and artifact publisher beneath it.
@@ -487,6 +493,9 @@ describe('createDaemonPathPluginChangePreparer', () => {
     await writeFile(join(sdkDir, 'src/index.ts'), sdkSource);
     await writeFile(join(sdkDir, 'tsconfig.json'), '{}');
     let compiles = 0;
+    const syncSharedDepsForSourceDev = await loadRepositoryTool('../../../scripts/buildSharedDeps.mjs', 'syncSharedDepsForSourceDev');
+    const ensureWorkspacePackagesBuiltByName = await loadRepositoryTool(
+      '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', 'ensureWorkspacePackagesBuiltByName');
     const publication = await syncSharedDepsForSourceDev({
       repoRoot, workspaceNames: ['plugin-sdk'], includeRuntimeDependencies: false,
       prepareBundledPluginCompilerInputs: false, publishBundledPluginArtifacts: false,

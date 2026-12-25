@@ -675,7 +675,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   ])('decides a background Run started directly with an API token for $name', async ({ home, started, code, reason, mode, limited, custodian, ...starter }) => {
     const grant = limited ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['execution.run.start' as const] }, approve: false }
       : API_TOKEN_FULL_GRANT_V1;
-    const person = 'person' in starter ? starter.person : custodian ? 'guest' : 'owner';
+    const person = starter.person ?? (custodian ? 'guest' : 'owner');
     const token = { accountId: person, principalId: person, credentialId: 'token-1', grant };
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-root', binding: { serverIdentityId: 'home-1', ...token,
       custodianAccountId: custodian ?? 'owner', machineId: 'machine-1', installationId: 'installation-1', actionId: 'execution.run.start',
@@ -696,7 +696,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target };
     // A start from a Workflow's Action block also names the Run, whose identity holds the same signed request.
     const actionCaller = { kind: 'workflowRun' as const, runId: 'workflow-1', stepKey: 'start', starterDepth: 0, actionPolicy: { surface: 'api' as const, authority: 'account_automation' as const },
-      authorization: { principal: { kind: 'api' as const, accountId: person, principalId: person, credentialId: 'token-1' }, externalActionExecutionAuthorization: root } };
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'api' as const, accountId: person, principalId: person, credentialId: 'token-1' }, externalActionExecutionAuthorization: root } };
     const result = await deps.executionRunStart(null, { instructions: 'Inspect' }, { ...admitted, actionCaller, exactMachineId: 'machine-1', runtimeAccountContext: { ...admitted, actionCaller } });
     if (started) expect(result).toMatchObject({ runId: 'run-1' });
     else expect(result).toMatchObject({ ok: false, code, details: { reason, executionRunStart: { runCreation: 'noRunCreated' } } });
