@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Questa destinazione non supporta la modifica richiesta. Controlla la destinazione collegata e scegli un’operazione supportata.",
   unsupported: "La destinazione scelta non supporta questa opzione. Scegli una destinazione o un’opzione compatibile.",
   deployment_unavailable: "Questo ambiente o deploy non è più disponibile. Apri la cronologia per scegliere un deploy disponibile.",
-  deployment_content_unavailable: "Non è stato possibile aprire la definizione salvata. Ricollega la sua sorgente e controlla di nuovo la definizione.",
+  deployment_content_unavailable: "Non è stato possibile aprire la definizione salvata. Se qualcuno ha condiviso questo progetto con te, chiedigli di aprire le impostazioni del progetto e salvare una volta chi ha accesso. Altrimenti ricollega la sua sorgente e controlla di nuovo la definizione.",
   deployment_invalid: "Le impostazioni di deploy non sono state accettate. Controlla quelle evidenziate prima di inviarle di nuovo.",
   deployment_teardown_required: "Questo ambiente ha ancora risorse in esecuzione. Controlla «Ferma e rimuovi» prima di eliminarlo.",
   deployment_in_progress: "C’è già un deploy in corso per questo ambiente. Aspetta che finisca, o fermalo dalla cronologia prima di riprovare.",

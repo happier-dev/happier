@@ -56,8 +56,9 @@ import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, type SharedArtifactFolderActionId
 import { admitArtifactReadersV1, admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1,
   type OpenedArtifactForSealingV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1, type ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
-import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, setItemShareAudiencesV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1, shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { keepArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { editItemShares, readItemShareAdmissions, readItemShares } from '@/api/client/readShareRecord';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
@@ -946,6 +947,7 @@ export function createAccountArtifactStore(params: Readonly<{
     request.signal?.throwIfAborted();
     return response.data;
   };
+  const ownRecord = { accountId: contentAccountId ?? undefined };
   type ReadShareAdmissions = Parameters<typeof admitArtifactRecipientsV1>[1]['readRecorded'];
   const namedBy = (shares: ItemSharesV1): ReadShareAdmissions => async () => census => admitItemRecipientsV1(shares, census.artifactId);
   /** This Account's own record of the Artifacts it shared, read once for a whole pass and only when somebody waits for a key. */
@@ -959,7 +961,7 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
-    readRecorded: ReadShareAdmissions = readRecordedShares(signal)) => {
+    readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal)) => {
     if (codec.mode === 'plain' || codec.historical) return;
     const provenanceCodec = stored.provenanceDataEncryptionKey
       ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode, 'artifact-provenance') : null;
@@ -973,7 +975,8 @@ export function createAccountArtifactStore(params: Readonly<{
       homeId: await resolveHomeId(signal) ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
       openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, actor: sealActor, ...(signal ? { signal } : {}),
-      readAdmission: census => admitArtifactRecipientsV1(census, { readRecorded, readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) }),
+      readAdmission: census => admitArtifactRecipientsV1(census, { ...ownRecord, readRecorded,
+        ...(publication?.attaching && publication.projectSourceId ? { publishedTo: publication.projectSourceId } : {}), readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) }),
       readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
         await axios.get(accessUrl(stored.id, recipientsLeaf), await authorizedAccessConfig(stored.id, recipientsLeaf, 'GET', signal, authorizationHeaders)))),
       commit: async (input) => {
@@ -1142,7 +1145,7 @@ export function createAccountArtifactStore(params: Readonly<{
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
         // This device just made the private key for this item, so only the item's own key needs its name.
-        const { admits } = await admitArtifactRecipientsV1(current, { readRecorded: readRecordedShares(input.signal),
+        const { admits } = await admitArtifactRecipientsV1(current, { ...ownRecord, readRecorded: readRecordedShares(input.signal),
           readOpenedItem: async () => openForSealing(contentCodec, null, { id: stored.id, header: savedHeader }) });
         const recipientKeyEnvelopes = [...ownEnvelopes, ...await sealArtifactRecipientKeyEnvelopesV1({ actor: sealActor, admits, homeId, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: current.recipients.filter(({ recipientAccountId: id }) => id !== current.ownerAccountId && id !== contentAccountId), randomBytes: getRandomBytes })];
@@ -1265,6 +1268,7 @@ export function createAccountArtifactStore(params: Readonly<{
   const projectStoredArtifact = async (stored: StoredArtifact, options?: Readonly<{
     projectSourceId?: string;
     projectSourcePatch?: ProjectSourceArtifactReadOptionsV1['projectSourcePatch'];
+    attaching?: ProjectSourceArtifactReadOptionsV1['attaching'];
     signal?: AbortSignal;
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
     /** Decision preparation observes content without repairing recipient key delivery. */
@@ -1701,7 +1705,7 @@ export function createAccountArtifactStore(params: Readonly<{
       current: currentHeader.data, authored: input.header,
     }) : { ok: true as const, header: input.header };
     if (!prepared.ok) return prepared;
-    const authoredHeader = prepared.header;
+    const authoredHeader = keepArtifactProjectSourceV1(currentHeader.data, prepared.header);
     const requestedContent = input.binary === undefined
       ? input.body === undefined ? undefined : { body: input.body }
       : { binary: input.binary };
@@ -2158,7 +2162,7 @@ export function createAccountArtifactStore(params: Readonly<{
             return { dataKey: codec.dataKey, ...(provenance.mode === 'e2ee' ? { provenanceDataKey: provenance.dataKey } : {}) };
           },
           readAdmission: census => admitArtifactRecipientsV1(census, {
-            readRecorded: async () => admitFolderPressRecipientsV1(options.shares, { actionId, input, gained: readGainedAccessV1(committed) }, contentAccountId ?? undefined),
+            ...ownRecord, readRecorded: async () => admitFolderPressRecipientsV1(options.shares, { actionId, input, gained: readGainedAccessV1(committed) }, contentAccountId ?? undefined),
             readOpenedItem: async () => {
               const [item] = await fetchStoredHeaders([census.artifactId], { signal, authorizationHeaders });
               const stored = item ? readStoredHeaderItem(item) : null;
@@ -2191,11 +2195,18 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     /** Keyholder delivery after a committed audience change: census + key-envelope commit per Artifact.
      * Rejects when any Artifact could not be prepared; the others still commit. */
-    prepareRecipients: async (artifactIds: readonly string[], signal?: AbortSignal) => {
-      const readRecorded = readRecordedShares(signal);
+    prepareRecipients: async (artifactIds: readonly string[], signal?: AbortSignal, shares?: ItemSharesV1) => {
+      const readRecorded = shares ? namedBy(shares) : readRecordedShares(signal);
       const settled = await Promise.allSettled(artifactIds.map(artifactId => prepareCurrent(artifactId, signal, undefined, readRecorded)));
       const refused = settled.find(result => result.status === 'rejected');
       if (refused) throw refused.reason;
+    },
+    /** A new Artifact takes the place of an earlier one, and the people of the earlier one keep their access. Best effort: without it they wait for a share. */
+    copyShares: async (fromArtifactId: string, toArtifactId: string, signal?: AbortSignal) => {
+      if (params.credentials) await editItemShares({ credentials: params.credentials, serverBaseUrl: resolveServerHttpBaseUrl(), signal }, 'artifact', document => {
+        const from = document.items.find(item => item.id === fromArtifactId);
+        return from ? setItemShareAudiencesV1(document, [{ id: toArtifactId, audience: from.audience }]) : document;
+      }).catch(() => undefined);
     },
     /** Prepare with this Account's existing codec; the domain transaction owns the only write. */
     prepareJsonUpdate,

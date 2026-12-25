@@ -809,13 +809,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             // A restricted Action transport never lends to a neutral signed-in list.
             return transport?.sharedReadKey ? JSON.stringify([transport.key, accountId, artifactId]) : undefined;
         };
+        /** A delivery inside a share follows the record as that share leaves it; every other read follows the saved one. */
+        const readSharesOf = ({ shares }: Readonly<{ shares?: ItemSharesV1 }> = {}): Readonly<{ readShareAdmissions?: ReadArtifactShareAdmissions }> =>
+            shares ? { readShareAdmissions: async () => census => admitItemRecipientsV1(shares, census.artifactId) } : {};
         const readArtifactDetail = async (artifactId: string, options?: ArtifactReadOptions): Promise<OpenedArtifactDetail | null> => {
             return withArtifactReadSignal(options?.signal, async borrowerSignal => {
                 const params = { ...await artifactParams(), artifactId, signal: borrowerSignal,
                     projectSourceId: options?.projectSourceId,
-                    projectSourcePatch: options?.projectSourcePatch,
+                    projectSourcePatch: options?.projectSourcePatch, attaching: options?.attaching,
                     prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly,
-                    readShareAdmissions: options?.readShareAdmissions };
+                    readShareAdmissions: options?.readShareAdmissions, ...readSharesOf(options) };
                 const reading = fetchArtifactDetailFromApi(params);
                 const key = !options?.fresh && !options?.revision && !options?.ownerOnly
                     && !options?.projectSourceId && !options?.projectSourcePatch ? artifactTitleReadKey(artifactId) : undefined;
@@ -971,7 +974,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const prepareArtifact = async (artifactId: string, onKeyRefusal: 'fail' | 'keep_receipt', operationSignal?: AbortSignal, shares?: ItemSharesV1) => {
             // A held pre-operation census cannot witness the resulting audience.
             const read = () => fetchArtifact(artifactId, { signal: operationSignal, fresh: true,
-                ...(shares ? { readShareAdmissions: async () => census => admitItemRecipientsV1(shares, census.artifactId) } : {}) });
+                ...(shares ? { shares } : {}) });
             let artifact = await read();
             // An item without its name was sealed for nobody. A share gives it the name and delivers then.
             if (artifact && onKeyRefusal === 'fail' && await saveArtifactName(artifact, operationSignal)) artifact = await read();
@@ -1224,7 +1227,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const readArtifactContents = async (artifactIds: readonly string[], options?: ArtifactContentReadOptions) => {
             assertCurrent(); throwIfAborted(options?.signal);
             const results = await withArtifactReadSignal(options?.signal, async borrowerSignal =>
-                fetchArtifactDetailsFromApi({ ...await artifactParams(), artifactIds, fresh: options?.fresh, signal: borrowerSignal }));
+                fetchArtifactDetailsFromApi({ ...await artifactParams(), artifactIds, fresh: options?.fresh, signal: borrowerSignal, ...readSharesOf(options) }));
             assertCurrent(); throwIfAborted(options?.signal);
             return Promise.allSettled(results.map(async result => {
                 if (result.status === 'rejected') throw result.reason;

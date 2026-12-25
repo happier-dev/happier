@@ -8,6 +8,7 @@ import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1S
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentCreateAdmissionInputV1, DeploymentHostedEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
     type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -582,7 +583,15 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     await lockPostgresRepeatKeyInTx(tx, projectRequestKey);
     const now = await readTransactionDatabaseTime(tx);
     const projectExisted = (await fetchRepeatKey(tx, projectRequestKey, now)) !== null;
-    const created = await createProjectSourceInTx(tx, actorAccountId, { ...newProject, serverId: input.serverId }, authentication);
+    // Content sealed before this request already names the Project.
+    const preparedEnvironmentId = 'preparedEnvironmentId' in input ? input.preparedEnvironmentId : undefined;
+    const created = await createProjectSourceInTx(tx, actorAccountId, { ...newProject, serverId: input.serverId }, authentication,
+        preparedEnvironmentId && newProjectSourceIdV1(preparedEnvironmentId)).catch((error: unknown) => {
+        if (preparedEnvironmentId && isPrismaUniqueConstraintError(error)) {
+            throw new DeploymentEnvironmentCreationError(deploymentFailure('deployment_conflict'));
+        }
+        throw error;
+    });
     if (!created.ok) return deploymentFailure(created.error === 'source_conflict' ? 'deployment_conflict' : 'deployment_access_denied');
     const result = await createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
         { ...rest, projectSourceId: created.source.id }, authentication, digest);

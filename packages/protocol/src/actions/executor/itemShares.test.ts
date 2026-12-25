@@ -4,6 +4,7 @@ import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './itemShares.js';
+import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, createItemShareStoreV1, type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 
 const audience = (accountIds: string[] = [], teamIds: string[] = []): ItemShareAudienceV1 => ({ accountIds, teamIds, groupIds: [] });
@@ -364,5 +365,57 @@ describe('for whom a folder press delivers keys', () => {
     expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) }, 'me')).toEqual(['zoe']);
     expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) })).toEqual(['zoe']);
     expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_SELF_TAG) }, 'them')).toEqual(['zoe']);
+  });
+});
+
+describe('recording whom a Project is shared with', () => {
+  const people = (accountIds: string[], teamIds: string[] = []) => [...accountIds.map(accountId => ({ kind: 'account' as const, accountId })),
+    ...teamIds.map(teamId => ({ kind: 'team' as const, teamId }))].map(principal => ({ principal, level: 'view' as const }));
+  const entry = (...accountIds: string[]) => ({ id: projectSourceShareIdV1('project'), audience: audience(accountIds) });
+  function projects(items: ItemSharesV1['items'] = [], home: () => unknown = () => ({ ok: true, source: { id: 'project' }, canManage: true })) {
+    let value: unknown = { v: 1, kind: 'item_shares', itemKind: 'artifact', items };
+    const events: string[] = [];
+    const store = createItemShareStoreV1('artifact', { read: async () => ({ value: structuredClone(value), version: 0 }),
+      compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
+    let delivered: ItemSharesV1 | undefined;
+    const press = (actionId: 'projects.sources.create' | 'projects.sources.update', input: object) => executeItemShareActionV1({ actionId, input: { serverId: 'home', ...input },
+      openRecord: async itemKind => { expect(itemKind).toBe('artifact'); return { mode: 'e2ee', store }; },
+      callHome: async shares => { events.push('home'); delivered = shares; return home(); } });
+    return { events, delivered: () => delivered, items: () => (value as ItemSharesV1).items,
+      create: (input: object) => press('projects.sources.create', { name: 'Shop', requestKey: 'key', ...input }),
+      update: (patch: object) => press('projects.sources.update', { sourceId: 'project', expectedRevision: 1, patch }) };
+  }
+
+  it('replaces the audience, takes a person out before the Home is asked, and hands the delivery the new one', async () => {
+    const w = projects([entry('ada', 'bob')]);
+    await w.update({ audience: people(['ada', 'zoe']) });
+    expect(w.events).toEqual(['record', 'home', 'record']);
+    expect(w.items()).toEqual([entry('ada', 'zoe')]);
+    expect(admitItemRecipientsV1(w.delivered()!, projectSourceShareIdV1('project'))('zoe')).toBe(true);
+  });
+
+  it('puts the audience back when the Home refuses the change', async () => {
+    const w = projects([entry('ada', 'bob')], () => ({ ok: false, error: 'source_access_denied' }));
+    await w.update({ audience: people(['zoe']) });
+    expect(w.items()).toEqual([entry('ada', 'bob')]);
+  });
+
+  it('keeps the Team a Project was given to while its audience changes later', async () => {
+    const w = projects([entry('ada')]);
+    await w.update({ owner: { kind: 'team', teamId: 'studio' } });
+    await w.update({ audience: people(['zoe']) });
+    expect(w.items()).toHaveLength(2);
+    expect(w.items()).toEqual(expect.arrayContaining([entry('zoe'), { id: projectSourceOwnerShareIdV1('project'), audience: audience([], ['studio']) }]));
+  });
+
+  it('records a new Project under the id it got, and nothing for a change that shares nothing', async () => {
+    const w = projects();
+    await w.create({ audience: people(['ada']) });
+    expect(w.items()).toEqual([entry('ada')]);
+    const quiet = projects([entry('ada')]);
+    await quiet.create({});
+    await quiet.update({ name: 'Store' });
+    expect(quiet.events).toEqual(['home', 'home']);
+    expect(quiet.items()).toEqual([entry('ada')]);
   });
 });

@@ -43,7 +43,7 @@ type Host = OwnServerDeploymentTargetHostInput & Readonly<{
         context: ActionExecutorContext): Promise<DeploymentReceiptDetailV1 | null>;
     sendChild?(job: DeploymentChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
     createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1,
-        context: ActionExecutorContext): Promise<Reference>;
+        context: ActionExecutorContext, targetLinkArtifactId: string): Promise<Reference>;
     captureNativeSetup?: Parameters<typeof withdrawFirewallPermitForHost>[0]['captureNativeSetup'];
 }>;
 const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -527,7 +527,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         resources, proofs: [] } });
                 const reference = prior ? { contentArtifactId: prior.deployment.contentArtifactId,
                     contentHeaderVersion: prior.deployment.contentHeaderVersion, contentBodyVersion: prior.deployment.contentBodyVersion }
-                    : await host.createCandidate(environment, content, context);
+                    : await host.createCandidate(environment, content, context, link.contentArtifactId);
                 const servingFacts = serving?.content.ownServer;
                 const basis = servingFacts?.approvedInputBasis;
                 const placements = members.map(({ machineId, installationId }) => {

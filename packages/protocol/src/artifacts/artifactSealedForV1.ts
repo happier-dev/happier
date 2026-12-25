@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 
 /**
  * Which item an encrypted Artifact header was sealed for, the Account that owns it, and the Team somebody created it
@@ -19,12 +20,17 @@ export const sealArtifactHeaderForV1 = (header: ArtifactHeaderRecordV1, sealedFo
 
 /**
  * Splits a decrypted header into the document's own header and what it was sealed for; null when it belongs to
- * another item. A header without the field comes from an earlier version and opens as before.
+ * another item. A header without the field comes from an earlier version and opens as before. Content of a Project that
+ * names no owner of that Project belongs to the item's own owner, so readers always find one.
  */
 export function openArtifactSealedHeaderV1(raw: unknown, artifactId: string): Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 | null }> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (!Object.hasOwn(raw, 'sealedFor')) return { header: raw as ArtifactHeaderRecordV1, sealedFor: null };
   const { sealedFor, ...header } = raw as Record<string, unknown>;
   const parsed = ArtifactSealedForV1Schema.safeParse(sealedFor);
-  return parsed.success && parsed.data.artifactId === artifactId ? { header, sealedFor: parsed.data } : null;
+  if (!parsed.success || parsed.data.artifactId !== artifactId) return null;
+  const project = readArtifactProjectSourceV1(header);
+  const { ownerAccountId } = parsed.data;
+  return { header: project && !project.owner && ownerAccountId
+    ? { ...header, projectSource: { ...project, owner: { kind: 'account', accountId: ownerAccountId } } } : header, sealedFor: parsed.data };
 }

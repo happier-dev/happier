@@ -129,7 +129,9 @@ function carryDraft(draft: ProjectSourceDraft, basis: ProjectSourceDraft, source
 /** One demanded catalog/editor, captured under one authenticated Home/Account. */
 export function createProjectSourcesController(scope: ServerAccountScope, execute: Execute,
     readAddressMachines: () => ProjectSourceAddressMachines = () => ({ machines: [], inventoryStatus: 'loading' }),
-    readCatalog?: ReadProjectSourcesCatalog, sharedWithTeamId?: string, limit?: number) {
+    readCatalog?: ReadProjectSourcesCatalog, sharedWithTeamId?: string, limit?: number,
+    /** Whether this Account's own record of whom it shares with knows the Project. Without a reader nothing is offered. */
+    readAudienceRecorded?: (sourceId: string) => Promise<boolean>) {
     let state: ProjectSourcesState = { rows: [], hasLoaded: false, query: '', audience: undefined, catalogQuery: '', catalogAudience: undefined, coverage: { complete: false, nextCursor: null }, status: 'initial',
         selectedId: null, current: null, canManage: false, setupLink: null, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
         mutation: 'idle', issue: null, uncertainCreate: false, addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null };
@@ -257,11 +259,28 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         if (state.selectedId === source.id) publish({ current: source, canManage, detailStatus: 'ready', conflict: null, issue: null });
     }
     function applyRead(source: ProjectSourceV1, canManage: boolean, cached: ProjectSourceV1 | undefined, updateCatalog = true) {
-        if (state.draft && cached && cached.revision !== source.revision) {
+        const basis = draftBases.get(source.id);
+        const untouched = state.draft !== null && basis !== undefined && !Object.keys(editedFields(state.draft, basis)).length;
+        if (untouched) startDraft(source);
+        if (state.draft && !untouched && cached && cached.revision !== source.revision) {
             conflicts.set(source.id, source);
             publish({ detailStatus: 'ready', canManage, conflict: source, issue: 'source_conflict' });
             uncertainSources.delete(source.id);
         } else acknowledge(source, canManage, false, updateCatalog);
+    }
+    function startDraft(source: ProjectSourceV1) {
+        const draft = draftOf(source);
+        draftBases.set(source.id, draft); drafts.set(source.id, draft);
+        if (state.selectedId === source.id) publish({ draft });
+    }
+    const ownsSharedSource = (source: ProjectSourceV1) => source.audience.length > 0
+        && source.owner.kind === 'account' && source.owner.accountId === scope.accountId;
+    /** Until the owner has saved who has access once, new content waits for everybody else. */
+    const audienceUnrecorded = async (source: ProjectSourceV1) =>
+        readAudienceRecorded !== undefined && ownsSharedSource(source) && !await readAudienceRecorded(source.id);
+    async function offerAudienceSave(source: ProjectSourceV1) {
+        if (state.draft || !await audienceUnrecorded(source)) return;
+        if (!disposed && state.selectedId === source.id && state.current && !state.draft && state.mutation === 'idle') startDraft(state.current);
     }
     function mutationFailure(error: unknown, sourceId: string | null, draft?: ProjectSourceDraft) {
         const code = errorCode(error);
@@ -448,6 +467,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     }
                     publish({ setupLink: result.setupLink ?? null });
                     applyRead(result.source, result.canManage, cached?.source);
+                    void offerAudienceSave(result.source);
                 } else domainFailure(result, sourceId, true);
             } catch (error) {
                 if (!disposed && detailRequest === request && !request.signal.aborted) {
@@ -526,9 +546,11 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 }) };
                 const submittedDraft = current ? draft : createIntent!.draft;
                 const basis = current ? draftBases.get(current.id) ?? draftOf(current) : submittedDraft;
+                // Only a first Save repeats who has access. Later the list goes along only when the owner changes it.
+                const repeatsAudience = current !== null && await audienceUnrecorded(current);
                 const result = current
                     ? ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', { serverId: scope.serverId, sourceId: current.id, expectedRevision: current.revision,
-                        patch: editedFields(draft, basis) }))
+                        patch: { ...(repeatsAudience ? { audience: current.audience } : {}), ...editedFields(draft, basis) } }))
                     : ProjectSourcesCreateActionOutputV1Schema.parse(await invoke('projects.sources.create', createIntent!.input, undefined, createIntent!.input.requestKey));
                 if (disposed) return;
                 if (result.ok) {

@@ -3,6 +3,7 @@ import type { PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRe
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
   type ProjectSourcesUpdateInputV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1 } from './projectSourceV1.js';
+import type { ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { CREW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
@@ -12,6 +13,10 @@ export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   signal?: AbortSignal;
   projectSourceId?: string;
   projectSourcePatch?: ProjectSourcePublicationPatchV1;
+  /** The person attaches this very Artifact to the Project now, so the Project's people may read it. */
+  attaching?: true;
+  /** Whom the change in progress names; without it the saved record decides. */
+  shares?: ItemSharesV1;
   bodyVersion?: number;
 }>;
 export type SourceArtifactRefV1 = (PromptArtifactRefV1 | Exclude<SourceAttachmentV1, { purpose: 'context' }>['ref']) & Readonly<{ serverId: string }>;
@@ -67,11 +72,12 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
 /** Select publication inputs once; the existing Artifact reader owns recipient-key preparation. */
 export async function prepareProjectSourceUpdateV1(input: Readonly<{
   input: ProjectSourcesUpdateInputV1;
+  shares?: ItemSharesV1;
   signal?: AbortSignal;
   openedSource?: ProjectSourceV1;
   readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
   readArtifact: Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
-  prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1): Promise<DeploymentArtifactContentReferenceV1 | null | undefined>;
+  prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, shares?: ItemSharesV1): Promise<DeploymentArtifactContentReferenceV1 | null | undefined>;
 }>): Promise<Readonly<{ ok: true; telemetryCollectorGrant?: DeploymentArtifactContentReferenceV1 | null }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
   const { patch, serverId, sourceId } = input.input;
   const intent = patch.attachment;
@@ -80,9 +86,10 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
     ...(patch.audience === undefined ? {} : { audience: patch.audience }),
   };
   const publicationRead: typeof input.readArtifact = (ref, options) => input.readArtifact(ref, { ...options,
-    projectSourceId: sourceId, ...(changesProjectSourceAudienceV1(input.input) ? { projectSourcePatch: publicationPatch } : {}) });
+    projectSourceId: sourceId, ...(input.shares ? { shares: input.shares } : {}), ...(changesProjectSourceAudienceV1(input.input) ? { projectSourcePatch: publicationPatch } : {}) });
+  const attached = intent?.kind === 'attach' && intent.attachment.purpose === 'setup' ? intent.attachment : undefined;
   let setup: Extract<SourceAttachmentV1, { purpose: 'setup' }> | undefined;
-  if (intent?.kind === 'attach' && intent.attachment.purpose === 'setup') setup = intent.attachment;
+  if (attached) setup = attached;
   else if (changesProjectSourceAudienceV1(input.input)) {
     input.signal?.throwIfAborted();
     let source = input.openedSource;
@@ -99,7 +106,7 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   }
   if (setup) {
     const admission = await admitProjectSourceAttachmentV1({ attachment: setup, sourceServerId: serverId,
-      signal: input.signal, readArtifact: publicationRead });
+      signal: input.signal, readArtifact: (ref, options) => publicationRead(ref, setup === attached ? { ...options, attaching: true } : options) });
     if (!admission.ok) return admission;
   }
   if (intent?.kind === 'attach' && intent.attachment.purpose !== 'setup') {
@@ -109,7 +116,7 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   }
   if (changesProjectSourceAudienceV1(input.input) && input.prepareTelemetryCollectorGrant) {
     try {
-      const grant = await input.prepareTelemetryCollectorGrant(input.input);
+      const grant = await input.prepareTelemetryCollectorGrant(input.input, input.shares);
       if (grant !== undefined) return { ok: true, telemetryCollectorGrant: grant };
     } catch (error) {
       input.signal?.throwIfAborted();

@@ -1,3 +1,4 @@
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { injectJson } from "@/testkit/injectJson";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
@@ -1147,7 +1148,8 @@ describe('current Source deployment authority', () => {
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: content.artifact.id } });
         }
-        const input = { serverId, requestKey: crypto.randomUUID(), newProject: { name: `APP-ENTRY ${owner.id}`,
+        const preparedEnvironmentId: string = crypto.randomUUID();
+        const input = { serverId, preparedEnvironmentId, requestKey: crypto.randomUUID(), newProject: { name: `APP-ENTRY ${owner.id}`,
             owner: team ? { kind: 'team' as const, teamId: team.id } : { kind: 'account' as const, accountId: owner.id }, requestKey: crypto.randomUUID() },
             protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'managers' as const,
             controllerMachineId: machine.id, contentArtifactId: content.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -1186,14 +1188,18 @@ describe('current Source deployment authority', () => {
         if (!created.ok) throw new Error(created.error);
         const loaded = await inTx(tx => loadDeploymentEnvironmentInTx(tx, owner.id, serverId, created.environmentId));
         if (!loaded.ok) throw new Error(loaded.error);
-        expect(loaded.admission.source).toMatchObject({ name: input.newProject.name, owner: input.newProject.owner });
+        // The content sealed before the request names the Project by this id.
+        expect(loaded.admission.source).toMatchObject({ id: newProjectSourceIdV1(preparedEnvironmentId), name: input.newProject.name, owner: input.newProject.owner });
         expect(created).toMatchObject({ projectSourceId: loaded.admission.source.id });
         expect(loaded.admission.source.repository).toBeUndefined();
         expect(await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, parsed)))
             .toEqual({ ...created, replayed: true });
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: loaded.admission.source.id } })).toBe(1);
         expect(await db.projectSource.count({ where: { createdByAccountId: owner.id } })).toBe(1);
-        const refused = DeploymentEnvironmentCreateInputV1Schema.parse({ ...input, requestKey: crypto.randomUUID(),
+        const newRequest = () => ({ ...input, requestKey: crypto.randomUUID(), newProject: { ...input.newProject, requestKey: crypto.randomUUID() } });
+        await expect(inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, DeploymentEnvironmentCreateInputV1Schema.parse(newRequest()))))
+            .rejects.toMatchObject({ failure: { ok: false, error: 'deployment_conflict' } });
+        const refused = DeploymentEnvironmentCreateInputV1Schema.parse({ ...input, preparedEnvironmentId: crypto.randomUUID(), requestKey: crypto.randomUUID(),
             newProject: { ...input.newProject, requestKey: crypto.randomUUID(), name: 'Refused project' }, controllerMachineId: 'unavailable' });
         await expect(inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, refused))).rejects.toMatchObject({
             failure: { ok: false, error: 'machine_unavailable' },

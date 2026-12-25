@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "このデプロイ先は、この変更に対応していません。リンク済みのデプロイ先を確認し、対応している操作を選んでください。",
   unsupported: "選んだデプロイ先はこのオプションに対応していません。対応するデプロイ先またはオプションを選んでください。",
   deployment_unavailable: "この環境またはデプロイはもう利用できません。履歴を開いて、利用できるデプロイを選んでください。",
-  deployment_content_unavailable: "保存済みのデプロイ定義を開けませんでした。ソースに接続し直して、定義をもう一度確認してください。",
+  deployment_content_unavailable: "保存済みのデプロイ定義を開けませんでした。このプロジェクトをほかの人から共有されている場合は、その人にプロジェクトの設定を開いて、アクセスできる人を一度保存してもらってください。それ以外の場合は、ソースに接続し直して、定義をもう一度確認してください。",
   deployment_invalid: "デプロイ設定を受け付けられませんでした。強調表示された設定を確認してから、もう一度送信してください。",
   deployment_teardown_required: "この環境ではまだリソースが動いています。環境を削除する前に「停止して削除」を確認してください。",
   deployment_in_progress: "この環境ではすでにデプロイが進行中です。終わるまで待つか、履歴から停止してから、もう一度お試しください。",

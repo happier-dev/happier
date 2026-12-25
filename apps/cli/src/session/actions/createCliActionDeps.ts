@@ -140,6 +140,7 @@ import axios from '@/api/client/credentialAxios';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentEnvironmentExecutionPlacementV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -954,13 +955,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
   });
   const deploymentStorage = deploymentStorageDeps.deploymentAction!;
   // This host is a keyholder only for its own credentials; signed requester work delivers at its root caller.
-  const deploymentContentRecipientPorts = (context: ActionExecutorContext): DeploymentContentRecipientPortsV1 | null => {
+  const deploymentContentRecipientPorts = (context: ActionExecutorContext, shares?: ItemSharesV1): DeploymentContentRecipientPortsV1 | null => {
     if (!roleArtifactStore || !params.credentials?.encryption || context.externalActionExecutionAuthorization || context.externalActionCredential) return null;
     return { deploymentAction: deploymentStorage,
       readDefaults: (sourceId, readContext) => readProjectDeploymentDefaultsForHost({ homeId: actionHomeId,
         serverHttpBaseUrl: todoHomeBaseUrl, headers: resolveAccountStorageHeaders }, sourceId, readContext, 'projects.sources.update'),
       prepareArtifactRecipients: (artifactIds, prepareContext) =>
-        withProjectHome(() => roleArtifactStore.prepareRecipients(artifactIds, prepareContext.signal)) };
+        withProjectHome(() => roleArtifactStore.prepareRecipients(artifactIds, prepareContext.signal, shares)) };
   };
   const transcriptDeps = createCliTranscriptActionDeps(params, { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome });
   const filesystemDeps = createCliFilesystemActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, readRecord });
@@ -2150,26 +2151,27 @@ export function createCliActionDeps(params: CliActionDepsParams,
       serverHttpBaseUrl: todoHomeBaseUrl,
       admitAccount: admitAccountStorage,
       resolveRequestHeaders: resolveAccountStorageHeaders,
-      prepareDeploymentRecipients: async (input, context) => {
-        const ports = deploymentContentRecipientPorts(context);
+      prepareDeploymentRecipients: async ({ shares, ...input }, context) => {
+        const ports = deploymentContentRecipientPorts(context, shares);
         if (!ports) return null;
         const { prepareProjectSourceDeploymentRecipientsV1 } = await import('@happier-dev/deployments');
         return prepareProjectSourceDeploymentRecipientsV1(ports, input, context);
       },
-      prepareTelemetryCollectorGrant: async (input, context) => {
-        if (!homeCredentials || !roleArtifactStore || context.externalActionCredential || context.externalActionExecutionAuthorization) return undefined;
+      prepareTelemetryCollectorGrant: async (input, context, shares) => {
+        if (!homeCredentials || !homeAccountId || !roleArtifactStore || context.externalActionCredential || context.externalActionExecutionAuthorization) return undefined;
         return withProjectHome(async () => {
           const mode = params.admittedAccountEncryptionMode ?? await createConnectedServiceCredentialApi(homeCredentials)
             .getAccountEncryptionMode({ usage: 'identity', signal: context.signal, throwOnTransportError: true });
           if (mode !== 'e2ee') return undefined;
           const { prepareSourceTelemetryCollectorGrantV1 } = await import('@happier-dev/deployments/telemetry');
           return prepareSourceTelemetryCollectorGrantV1(input, context, {
+            accountId: homeAccountId,
             deploymentAction: deploymentStorage,
             readArtifacts: async ids => (await roleArtifactStore.readArtifactContents(ids, { signal: context.signal }))
               .map(result => result.status === 'fulfilled' ? result.value : null),
             createArtifact: request => roleArtifactStore.create({ ...request, prepareRecipients: false }),
             prepareRecipients: async (artifactId, patch) => !!await roleArtifactStore.read(artifactId,
-              { projectSourceId: input.sourceId, projectSourcePatch: patch, signal: context.signal }),
+              { projectSourceId: input.sourceId, projectSourcePatch: patch, ...(shares ? { shares } : {}), signal: context.signal }),
           });
         });
       },

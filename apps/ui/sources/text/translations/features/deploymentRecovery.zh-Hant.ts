@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "此目標不支援所請求的變更。請檢查關聯的目標，並選擇受支援的操作。",
   unsupported: "所選目標不支援此部署選項。請選擇相容的目標或選項。",
   deployment_unavailable: "此環境或部署已無法使用。請開啟歷史記錄，選擇可用的部署。",
-  deployment_content_unavailable: "無法開啟已儲存的部署定義。請重新連接其來源，然後重新檢查定義。",
+  deployment_content_unavailable: "無法開啟已儲存的部署定義。如果此專案是他人與你共享的，請對方開啟專案設定，並儲存一次誰有存取權限。否則，請重新連接其來源，然後重新檢查定義。",
   deployment_invalid: "部署設定未被接受。請檢查突出顯示的設定，然後重新提交。",
   deployment_teardown_required: "此環境仍有執行中的資源。刪除前請查看「停止並移除」。",
   deployment_in_progress: "此環境已有部署正在進行。請等待其完成，或在歷史記錄中將其停止，然後重試。",

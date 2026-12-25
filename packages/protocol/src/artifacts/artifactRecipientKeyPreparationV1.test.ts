@@ -10,6 +10,9 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/ac
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
 import { admitArtifactRecipientsV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
+import { openArtifactSealedHeaderV1 } from './artifactSealedForV1.js';
+import { admitItemRecipientsV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
+import { nameArtifactProjectSourceV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
 const everybody = { admits: () => true, privateDetails: true };
 const actor = { accountId: 'owner' };
@@ -215,5 +218,58 @@ describe('Artifact key-holder preparation', () => {
     await expect(runArtifactRecipientKeyPreparationV1({ ...params, provenanceDataKey: randomBytes(32),
       openedProvenanceDataEncryptionKey: 'stale-private-envelope' })).rejects.toMatchObject({ code: 'artifact_data_key_changed' });
     expect(committed).toBe(false);
+  });
+});
+
+describe('who gets the key of content that belongs to a Project', () => {
+  const people = ['owner', 'member', 'project-reader', 'link-guest', 'stranger'];
+  const record = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [
+    { id: projectSourceShareIdV1('project'), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['project-reader', 'member'] } },
+    { id: 'link-content', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['link-guest'] } },
+    // The Home picks a Project's id, so an ordinary item that happens to have the same one shares nothing with it.
+    { id: 'other-project', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['stranger'] } },
+  ]);
+  const admitted = async (accountId: string, header: object, sealedFor: object, publishedTo?: string, own = accountId === 'owner' ? record : null) => {
+    const opened = openArtifactSealedHeaderV1({ ...header, sealedFor: { artifactId: 'content', ...sealedFor } }, 'content')!;
+    const { admits } = await admitArtifactRecipientsV1({ artifactId: 'content', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
+      callerDataEncryptionKey: 'key', recipients: people.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null, contentPublicKeyFingerprint: 'print',
+        recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+      accountId, publishedTo, readOpenedItem: async () => ({ ...opened, privateDetails: null }),
+      readRecorded: async () => item => admitItemRecipientsV1(own, item.artifactId) });
+    return people.filter(admits);
+  };
+  const own = { ownerAccountId: 'owner' };
+
+  it("follows the owner's own choice for that Project, whatever kind of content it is", async () => {
+    for (const kind of ['deployment-environment.v1', 'deployment-domain.v1', 'markdown'])
+      expect(await admitted('owner', { kind, projectSource: { id: 'project' } }, own)).toEqual(['member', 'project-reader']);
+    expect(await admitted('owner', { kind: 'deployment-environment.v1', projectSource: { id: 'other-project' } }, own)).toEqual([]);
+    // Content that names no Project waits until its owner saves it again.
+    expect(await admitted('owner', { kind: 'deployment-environment.v1' }, own)).toEqual([]);
+  });
+
+  it('delivers Project content while the owner attaches it, before it could name the Project', async () => {
+    expect(await admitted('owner', { kind: 'project-setup.v1' }, own, 'project')).toEqual(['member', 'project-reader']);
+  });
+
+  it("gives a member's deployment to the owner the Environment named, whose device passes it on with the target's guests", async () => {
+    const receipt = { kind: 'deployment-receipt.v1', targetLinkArtifactId: 'link-content', projectSource: { id: 'project', owner: { kind: 'account', accountId: 'owner' } } };
+    expect(await admitted('member', receipt, { ownerAccountId: 'member' })).toEqual(['owner']);
+    expect(await admitted('owner', receipt, { ownerAccountId: 'member' })).toEqual(['member', 'project-reader', 'link-guest']);
+  });
+
+  it("reaches the owner and the manager's own choice when a manager adds content to somebody else's Project", async () => {
+    const manager = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [
+      { id: projectSourceShareIdV1('project'), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['project-reader'] } }]);
+    const setup = nameArtifactProjectSourceV1({ kind: 'project-setup.v1' }, 'project', { kind: 'account', accountId: 'owner' }, 'member');
+    expect(await admitted('member', setup, { ownerAccountId: 'member' }, undefined, manager)).toEqual(['owner', 'project-reader']);
+    // The owner's device passes it on by the owner's own record.
+    expect(await admitted('owner', setup, { ownerAccountId: 'member' })).toEqual(['member', 'project-reader']);
+    // Whoever writes into their own Project names nobody, whatever the Home calls its owner elsewhere.
+    expect(nameArtifactProjectSourceV1({}, 'project', { kind: 'account', accountId: 'owner' }, 'owner')).toEqual({ projectSource: { id: 'project' } });
+  });
+
+  it('leaves a Team Project to its Team', async () => {
+    expect(await admitted('member', { projectSource: { id: 'project', owner: { kind: 'team', teamId: 'team' } } }, { ownerAccountId: 'member' })).toEqual(people);
   });
 });

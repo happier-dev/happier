@@ -704,6 +704,18 @@ describe('Source catalog real SQLite owner', () => {
         const [readers] = await inTx(tx => resolveProjectSourceAudiencesInTx(tx, [row]));
         expect(new Set(readers)).toEqual(new Set([owner.id, member.id, guest.id]));
     });
+    it('accepts the audience as it is from somebody who may manage only one of its Teams', async () => {
+        const [owner, manager] = await Promise.all([account(), account()]);
+        const [managed, other] = await Promise.all(['Managed', 'Other'].map(name => db.team.create({ data: { name } })));
+        await db.teamMembership.createMany({ data: [
+            ...[managed, other].map(team => ({ teamId: team!.id, accountId: owner.id, role: 'owner' as const })),
+            { teamId: managed!.id, accountId: manager.id, role: 'admin' }] });
+        const audience = [managed, other].map(team => ({ principal: { kind: 'team', teamId: team!.id }, level: 'view' }));
+        const shared = await source(owner.id, audience);
+        const save = (patch: object) => inTx(tx => updateProjectSourceInTx(tx, manager.id, { serverId, sourceId: shared.id, expectedRevision: shared.revision, patch }));
+        expect(await save({ audience: [...audience].reverse() })).toMatchObject({ ok: false });
+        expect(await save({ name: 'Renamed', audience })).toMatchObject({ ok: true, source: { name: 'Renamed', audience } });
+    });
     it('lets only the Source owner side write project Session defaults; an audience Team admin reads them', async () => {
         const [ownerAdmin, audienceAdmin] = await Promise.all([account(), account()]);
         const [ownerTeam, audienceTeam] = await Promise.all([db.team.create({ data: { name: 'Defaults owner' } }),

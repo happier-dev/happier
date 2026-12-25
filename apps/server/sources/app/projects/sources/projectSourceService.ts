@@ -640,7 +640,8 @@ export async function canManageProjectSourceOwnersInTx(tx: Tx, actorAccountId: s
 }
 
 /** Create metadata once per actor's intent; replay reads current admitted state, never duplicates an unavailable row. */
-export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<ProjectSourcesReadOutputV1> {
+export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {},
+    preparedId?: string): Promise<ProjectSourcesReadOutputV1> {
     const parsed = ProjectSourcesCreateInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const audience = parsed.data.audience ?? [];
@@ -664,7 +665,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
     }
     const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, audience, authentication, [owner]);
     if (!admission.canManageOwner(owner) || !await validateAudienceInTx(tx, actorAccountId, audience, admission)) return denied();
-    const row = await tx.projectSource.create({ data: { createdByAccountId: actorAccountId,
+    const row = await tx.projectSource.create({ data: { ...(preparedId === undefined ? {} : { id: preparedId }), createdByAccountId: actorAccountId,
         name: parsed.data.name, repository: parsed.data.repository === undefined ? prismaRuntime.DbNull : json(parsed.data.repository),
         owner: json(owner), defaultRef: parsed.data.defaultRef,
         subdir: parsed.data.subdir, audience: json(audience), attachments: [] } });
@@ -723,7 +724,9 @@ export async function prepareProjectSourcePublicationInTx(tx: Tx, actorAccountId
         [], undefined, loaded[sourceAdmissionBasis]);
     const canManageOwner = admission.canManageOwner(owner);
     if (ownerChanged && !canManageOwner) return denied();
-    if (patch.audience && !await validateAudienceInTx(tx, actorAccountId, patch.audience, admission, source.audience)) return denied();
+    // Repeating the audience as it is gives nobody anything new.
+    if (patch.audience && !isDeepStrictEqual(patch.audience, source.audience)
+        && !await validateAudienceInTx(tx, actorAccountId, patch.audience, admission, source.audience)) return denied();
     return { ok: true, source: projectSourceWithAudienceTeams({ ...source, owner, audience }, admission), owner,
         canManage: admission.canManage(owner, audience), canManageOwner };
 }

@@ -5823,7 +5823,7 @@ describe('installed deployment storage and target composition', () => {
                 return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
             });
             if (teamReceiptHistory) await runWithServerHttpBaseUrl('https://home.test', () => createDeploymentArtifactForHost({
-                artifacts: createCredentialedAccountArtifactStore(credentials), owner: environment.environment.owner,
+                artifacts: createCredentialedAccountArtifactStore(credentials), owner: environment.environment.owner, projectSourceId: environment.environment.projectSourceId,
                 assertCurrent: async () => {},
                 content: { prepareRecipients: true, artifactId: historical.deployment.contentArtifactId, header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Historical deployment' },
                     body: JSON.stringify(historical.content) },

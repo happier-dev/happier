@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Ten cel nie obsługuje żądanej zmiany. Sprawdź połączony cel i wybierz obsługiwaną operację.",
   unsupported: "Wybrany cel nie obsługuje tej opcji. Wybierz zgodny cel lub opcję.",
   deployment_unavailable: "To środowisko lub wdrożenie nie jest już dostępne. Otwórz historię i wybierz dostępne wdrożenie.",
-  deployment_content_unavailable: "Nie udało się otworzyć zapisanej definicji. Połącz ponownie jej źródło i sprawdź definicję jeszcze raz.",
+  deployment_content_unavailable: "Nie udało się otworzyć zapisanej definicji. Jeśli ktoś udostępnił ci ten projekt, poproś tę osobę, żeby otworzyła ustawienia projektu i raz zapisała, kto ma dostęp. W przeciwnym razie połącz ponownie jej źródło i sprawdź definicję jeszcze raz.",
   deployment_invalid: "Ustawienia wdrożenia nie zostały przyjęte. Sprawdź wyróżnione ustawienia, zanim wyślesz je ponownie.",
   deployment_teardown_required: "To środowisko nadal ma działające zasoby. Sprawdź „Zatrzymaj i usuń”, zanim je skasujesz.",
   deployment_in_progress: "W tym środowisku trwa już wdrożenie. Poczekaj na jego koniec albo zatrzymaj je w historii, zanim spróbujesz ponownie.",

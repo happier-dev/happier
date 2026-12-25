@@ -5,6 +5,10 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
 import { artifactClassificationFromRelations, artifactVisibleWhere } from './artifactClassification';
 import { readArtifactSharesInTx } from './artifactSharedFolderService';
+import { readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
+import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
+import { projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { emptyItemSharesV1, itemShareAudienceOfV1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountEncryptionMigrationRowsInTx,
     type ArtifactAccountEncryptionMigrationRow } from './artifactWriteService';
 import { isReleasedEncryptedAccountJsonKv } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
@@ -32,6 +36,15 @@ export async function hasReleasedEncryptedContentInTx(tx: Tx, accountId: string)
         ] }, select: { id: true } }) !== null;
 }
 
+/** Whom the owner of a Plain Account shares each Project with, beside what they share directly: that audience reads its setup and deployments. */
+async function withProjectSharesInTx(tx: Tx, accountId: string, shares: ItemSharesV1 | null): Promise<ItemSharesV1 | null> {
+    const owned = await readAccountOwnedProjectSourceIdsInTx(tx, accountId);
+    const projects = owned.length ? await readProjectSourcesCustodyInTx(tx, owned.map(project => project.id)) : undefined;
+    const record = setItemShareAudiencesV1(shares ?? emptyItemSharesV1('artifact'), [...projects?.values() ?? []].map(({ source }) =>
+        ({ id: projectSourceShareIdV1(source.id), audience: itemShareAudienceOfV1(source.audience.map(grant => grant.principal)) })));
+    return record.items.length || record.folders?.length ? record : null;
+}
+
 /** The transition census also owns pagination; ordinary Artifact readers remain unchanged. */
 export async function readArtifactAccountEncryptionMigrationInventoryInTx(params: Readonly<{
     tx: Tx; accountId: string; afterId?: string; limit: number;
@@ -52,7 +65,8 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
         if (item) items.push(item);
         else if (!params.released) return null;
     }
-    const shares = contentMode === 'plain' && !params.afterId ? await readArtifactSharesInTx(params.tx, params.accountId) : null;
+    const shares = contentMode === 'plain' && !params.afterId
+        ? await withProjectSharesInTx(params.tx, params.accountId, await readArtifactSharesInTx(params.tx, params.accountId)) : null;
     return { ownerAccountId: params.accountId, encryptionMode: contentMode, ...(shares ? { shares } : {}), items,
         nextCursor: census.length > params.limit ? page.at(-1)!.id : null };
 }

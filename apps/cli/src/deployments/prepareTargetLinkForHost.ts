@@ -138,13 +138,17 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
         }
         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-            artifacts: host.artifacts, owner: current.environment.owner, environmentId: input.environmentId, assertCurrent: () => host.assertCurrent(context), publication: 'create',
+            artifacts: host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, assertCurrent: () => host.assertCurrent(context), publication: 'create',
             content: { ...(binding?.actionId === 'deployments.targets.link' && admission
                     ? { artifactId: createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission }) } : {}),
         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },
                 body: JSON.stringify(content), signal: context.signal,
                 beforeWrite: () => host.assertCurrent(context), authorizationHeaders: host.artifactAuthorization(context) },
         }));
+        // The Home moves the guests of the target this one replaces, so the owner's record names them here too.
+        const { runtimeTargetLinkId, owner } = current.environment;
+        const replaced = input.role === 'runtime' && owner.kind === 'account' ? current.targetLinks.find(link => link.id === runtimeTargetLinkId) : undefined;
+        if (replaced) await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.copyShares(replaced.contentArtifactId, created.artifactId, context.signal));
         step = 'prepared_input';
         return buildDeploymentTargetLinkInputV1(input, created);
     } catch (cause) {

@@ -239,6 +239,7 @@ export async function prepareSharedFolderArtifactKeys(
         return keys;
       },
       readAdmission: census => admitArtifactRecipientsV1(census, {
+        accountId: scope.accountId,
         readRecorded: async () => admitRecorded,
         readOpenedItem: async () => {
           const [read] = await fetchArtifactReadBatch(transport.credentials, [census.artifactId],

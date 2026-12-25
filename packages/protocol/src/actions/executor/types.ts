@@ -2756,7 +2756,8 @@ export type ActionExecutorDeps = Readonly<{
     checkout: NonNullable<ProjectSourcesCreateActionInputV1['checkout']>;
     source: Pick<ProjectSourceV1, 'id' | 'revision'>;
   }>, context: ActionExecutorContext) => Promise<ProjectSourceCheckoutLinkV1>;
-  projectSourcesUpdate?: (input: ProjectSourcesUpdateInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesUpdateOutputV1 | ActionExecuteFailure>;
+  /** `shares`: whom this change names, for the keys it delivers. */
+  projectSourcesUpdate?: (input: ProjectSourcesUpdateInputV1, context: ActionExecutorContext, shares?: import('../../teams/itemShareRecordV1.js').ItemSharesV1) => Promise<ProjectSourcesUpdateOutputV1 | ActionExecuteFailure>;
   projectSourcesDelete?: (input: ProjectSourcesDeleteInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesDeleteOutputV1 | ActionExecuteFailure>;
   projectSourcesMoveToTeam?: (input: ProjectSourcesMoveToTeamInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesMoveToTeamOutputV1 | ActionExecuteFailure>;
   deploymentAction?: (actionId: DeploymentTransportActionIdV1, input: DeploymentActionInputV1,

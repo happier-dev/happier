@@ -557,7 +557,7 @@ export function createOwnServerDomainActions(host: Readonly<{
     readTelemetryCollectorPlacement?: OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement'];
     open(id: string, context: ActionExecutorContext, effectActionId?: string): Promise<DeploymentArtifactDocumentV1 | null>;
     createContent(content: DeploymentDomainContentV1,
-        owner: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>['environment']['owner'],
+        environment: Pick<Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>['environment'], 'owner' | 'projectSourceId'>,
         context: ActionExecutorContext): Promise<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>;
     persistPreparedContent: ReturnType<typeof createOwnServerDomainContentWriter>;
     settleProviderDomain?: ReturnType<typeof createDeploymentProviderDomainSettlementForHost>;
@@ -645,7 +645,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             const member = link.members.find(item => item.state === 'active' && item.machineId === selected.temporary?.machineId);
                             if (!member) return failure('temporary_domain_origin_unavailable');
                             const { content, ...metadata } = original;
-                            const reference = await host.createContent(content, environment.environment.owner, context);
+                            const reference = await host.createContent(content, environment.environment, context);
                             const accepted = await host.storage(actionId, { ...metadata, ...reference, provider: true, placements: [],
                                 temporaryOrigin: { machineId: member.machineId, installationId: member.installationId } }, context);
                             if ('errorCode' in accepted || !('ok' in accepted) || !accepted.ok) return accepted;
@@ -665,11 +665,11 @@ export function createOwnServerDomainActions(host: Readonly<{
                         if (opened.content.target.kind === 'provider' || opened.content.target.kind === 'telemetry')
                             return failure('unsupported_action');
                         content = { ...opened.content, maintenancePage };
-                        preparedInput = { ...metadata, ...await host.createContent(content, environment.environment.owner, context) };
+                        preparedInput = { ...metadata, ...await host.createContent(content, environment.environment, context) };
                     } else if ('content' in original) {
                         content = withDeploymentDomainHealthCheckDefaultV1(original.content);
                         const { content: _authored, ...metadata } = original;
-                        preparedInput = { ...metadata, ...await host.createContent(content, environment.environment.owner, context) };
+                        preparedInput = { ...metadata, ...await host.createContent(content, environment.environment, context) };
                     } else if (admitted?.content) {
                         content = admitted.content;
                         preparedInput = original;

@@ -52,8 +52,9 @@ async function admitContentInTx(tx: Tx, actorAccountId: string, projectSourceId:
         return failure('project_defaults_conflict');
     }
     if (audience) {
-        const artifactAudience = new Set(await resolveArtifactAudienceInTx(tx, content.contentArtifactId));
-        if (artifactAudience.size !== audience.length || audience.some(accountId => !artifactAudience.has(accountId))) {
+        // The Project's people read these defaults once it refers to them; nobody else may read them already.
+        const projectReaders = new Set(audience);
+        if ((await resolveArtifactAudienceInTx(tx, content.contentArtifactId)).some(accountId => !projectReaders.has(accountId))) {
             return failure('project_defaults_content_unavailable');
         }
     }

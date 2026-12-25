@@ -5,6 +5,7 @@ import tweetnacl from 'tweetnacl';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  computeContentPublicKeyFingerprint,
   DeploymentReceiptGetResultV1Schema,
   DeploymentTargetLinkResultV1Schema,
   encodePlainArtifactStoredContent,
@@ -15,7 +16,7 @@ import {
 } from '@happier-dev/protocol';
 import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
-import { admitItemRecipientsV1, UNRECORDED_ITEM_RECIPIENTS_V1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -70,7 +71,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     return { id: accountId, currentRecipient };
   }
   type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
-  /** The wake as the app runs it, counting each HTTP request it makes. */
+  /** The wake as the app runs it, counting each HTTP request it makes. Without a record, the owner chose everybody here. */
   function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>, recorded?: ItemSharesV1) {
     const requests: string[] = [];
     const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
@@ -83,12 +84,13 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
       actor: { accountId: requester.id },
-      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
+      readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : () => true, privateDetails: true }),
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
         assert(requester.secretKey, 'A member wake must not receive the owner’s key census');
-        const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
-          envelope: privacyKit.decodeBase64(census.dataEncryptionKey), recipientSecretKeyOrSeed: requester.secretKey }) : null;
+        const envelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
+        const dataKey = envelope ? openEncryptedDataKeyEnvelopeV1({
+          envelope: privacyKit.decodeBase64(envelope), recipientSecretKeyOrSeed: requester.secretKey }) : null;
         return dataKey ? { dataKey, provenanceDataKey: null } : null;
       },
       commit: input => request('POST', `/v1/artifacts/${input.artifactId}/access/key-envelopes`, input),
@@ -445,6 +447,51 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       expect((await read(afterRevocation.content.id, member.id)).statusCode).toBe(200);
       expect((await read(afterRevocation.content.id, guest.id)).statusCode).toBe(404);
       expect(await db.artifactKeyEnvelope.count({ where: { artifactId: afterRevocation.content.id, recipientAccountId: guest.id } })).toBe(0);
+    });
+  });
+
+  it("lists a deployment somebody else made for the Project's owner, whose computer then passes it on", async () => {
+    const [owner, deployer] = [await e2eeAccount(), await e2eeAccount()];
+    const reader = await currentRecipientAccount();
+    const source = await db.projectSource.create({ data: { createdByAccountId: owner.id, name: 'Deployed by others',
+      owner: { kind: 'account', accountId: owner.id }, attachments: [],
+      audience: [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }] } });
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), metadata: '{}' } });
+    const reference = (contentArtifactId: string) => ({ contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 });
+    const content = async (account: typeof owner, kind: string) => {
+      const artifact = await e2eeArtifact(account);
+      await db.artifact.update({ where: { id: artifact.id }, data: { kind } });
+      return artifact;
+    };
+    const definition = await content(owner, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+    const linkContent = await content(owner, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+    const receipt = await content(deployer, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+    const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.id, createdByAccountId: owner.id,
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id, ...reference(definition.id) } });
+    const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: owner.id,
+      role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...reference(linkContent.id) } });
+    await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+      requestKey: crypto.randomUUID(), requestedByAccountId: deployer.id, actionOperationId: crypto.randomUUID(), ...reference(receipt.id) } });
+    await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: receipt.id, accountId: owner.id, accessLevel: 'admin', createdByAccountId: deployer.id } });
+    await db.artifactKeyEnvelope.create({ data: { artifactId: receipt.id, recipientAccountId: owner.id,
+      encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: receipt.dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
+      recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } });
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      const receiptKey = `POST /v1/artifacts/${receipt.id}/access/key-envelopes`;
+      const readerWake = createWake(app, reader);
+      await readerWake.run();
+      expect(readerWake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+      const wake = createWake(app, owner);
+      await wake.run();
+      expect(wake.requests).toContain(receiptKey);
+      const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${receipt.id}`, headers: { 'x-test-user-id': reader.id, ...protocolHeaders } });
+      expect(response.statusCode, response.body).toBe(200);
+      const opened = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(response.json().dataEncryptionKey),
+        recipient: reader.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
+      expect(opened).toEqual(receipt.dataKey);
+      const idle = createWake(app, owner);
+      await idle.run();
+      expect(idle.requests).not.toContain(receiptKey);
     });
   });
 

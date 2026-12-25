@@ -8,6 +8,7 @@ import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDeri
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { deriveDiscussionIdV1 } from "@happier-dev/protocol/discussions/sealedIdentityV1";
+import { projectSourceShareIdV1 } from "@happier-dev/protocol/artifacts/artifactProjectSourceV1";
 import { buildItemSharesKvKeyV1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
 
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from "./artifactAccountEncryptionMigrationInventory";
@@ -321,18 +322,25 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
         await item(stranger.id, folder.id);
         await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: "account", accountId: reader.id, accessLevel: "view", createdByAccountId: owner.id } });
         await db.artifactGrant.create({ data: { artifactId: granted, principalKind: "team", teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+        // Projects count too, but only the person's own.
+        const project = async (ownerId: string) => (await db.projectSource.create({ data: { name: "App", owner: { kind: "account", accountId: ownerId }, attachments: [],
+            audience: [{ principal: { kind: "account", accountId: reader.id }, level: "view" }] } })).id;
+        const own = await project(owner.id);
+        await project(stranger.id);
         const read = (afterId?: string) => inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10, afterId }));
 
         const none = { accountIds: [], teamIds: [], groupIds: [] };
         const shares = (await read())?.shares;
         expect(shares?.items.toSorted((left, right) => left.id < right.id ? -1 : 1)).toEqual([
-            { id: placed, folderId: child.id, audience: none }, { id: granted, audience: { ...none, teamIds: [team.id] } }].sort((left, right) => left.id < right.id ? -1 : 1));
+            { id: placed, folderId: child.id, audience: none }, { id: granted, audience: { ...none, teamIds: [team.id] } },
+            { id: projectSourceShareIdV1(own), audience: { ...none, accountIds: [reader.id] } }].sort((left, right) => left.id < right.id ? -1 : 1));
         expect(shares?.folders?.toSorted((left, right) => left.id < right.id ? -1 : 1)).toEqual([
             { id: folder.id, audience: { ...none, accountIds: [reader.id] } }, { id: child.id, parentId: folder.id, audience: none }].sort((left, right) => left.id < right.id ? -1 : 1));
         // Only the first page carries it, and an encrypted Account has a record of its own.
         expect(await read("0")).not.toHaveProperty("shares");
         await db.artifactSharedFolder.deleteMany({ where: { accountId: owner.id } });
         await db.artifactGrant.deleteMany({ where: { artifactId: granted } });
+        await db.projectSource.deleteMany({ where: { id: own } });
         expect(await read()).not.toHaveProperty("shares");
     });
 });

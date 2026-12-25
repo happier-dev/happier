@@ -66,7 +66,7 @@ it('copies through the installed data declaration and reviewed children without 
         source.content.definition = await normalizeStoredComposeDefinitionInput({ from: 'compose', document: 'services: {}', profiles: [], services: [] });
         source.content = DeploymentEnvironmentContentV1Schema.parse(source.content);
         const sourceArtifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-            artifacts: createCredentialedAccountArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' },
+            artifacts: createCredentialedAccountArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' }, projectSourceId: 'source',
             async assertCurrent() {}, content: { header: { kind: 'deployment-environment.v1', title: 'Source' }, body: JSON.stringify(source.content) },
         }));
         Object.assign(source.environment, { id: 'source-env', projectSourceId: 'source', owner: { kind: 'account', accountId: 'owner' },

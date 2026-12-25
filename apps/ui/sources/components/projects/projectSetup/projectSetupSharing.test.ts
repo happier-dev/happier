@@ -43,19 +43,20 @@ describe('Project setup share and selected review', () => {
         return { ok: true, source: { id: 'source', name: 'Shared', revision: 3, owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' }, canManage: true };
       },
     }) });
+    const audience = [{ principal: { kind: 'team' as const, teamId: 'team-a' }, level: 'view' as const }];
     expect(calls).toEqual([]);
     await owner.load();
     owner.select(selection);
     expect(owner.export()).toEqual({ kind: 'warningRequired' });
-    expect(await owner.publish({ sourceId: 'source', expectedRevision: 1, title: 'Reviewed setup' })).toEqual({ kind: 'warningRequired' });
+    expect(await owner.publish({ sourceId: 'source', expectedRevision: 1, title: 'Reviewed setup', owner: { kind: 'account', accountId: 'alice' }, audience })).toEqual({ kind: 'warningRequired' });
     owner.acknowledgeWarning(true);
     expect(owner.export()).toMatchObject({ kind: 'ready', bytes: expect.stringContaining('literal-secret') });
-    const first = await owner.publish({ sourceId: 'source', expectedRevision: 1, title: 'Reviewed setup' });
+    const first = await owner.publish({ sourceId: 'source', expectedRevision: 1, title: 'Reviewed setup', owner: { kind: 'account', accountId: 'alice' }, audience });
     expect(first).toMatchObject({ kind: 'savedNotAttached', publication, code: 'source_conflict' });
-    const retry = await owner.publish({ sourceId: 'source', expectedRevision: 2, title: 'Reviewed setup' });
+    const retry = await owner.publish({ sourceId: 'source', expectedRevision: 2, title: 'Reviewed setup', owner: { kind: 'account', accountId: 'alice' }, audience });
     expect(retry).toMatchObject({ kind: 'attached', publication, source: { revision: 3 } });
     expect(calls.filter(call => call.kind === 'artifact.create')).toEqual([{ kind: 'artifact.create', input: {
-      header: { kind: 'project_setup.v1', title: 'Reviewed setup' },
+      header: { kind: 'project_setup.v1', title: 'Reviewed setup', projectSource: { id: 'source' } },
       body: JSON.stringify({ kind: 'project_setup.v1', manifest: selectProjectSetupExportV1(manifest, selection) }),
     } }]);
     expect(calls.filter(call => call.kind === 'attach').map(call => call.input)).toEqual([1, 2].map(expectedRevision => ({
@@ -66,6 +67,22 @@ describe('Project setup share and selected review', () => {
     owner.select([['scripts', 'test']]);
     expect(owner.export()).toEqual({ kind: 'warningRequired' });
     expect(owner.getSnapshot().publication).toBeNull();
+  });
+
+  it("names the owner and sends the audience along when a manager shares setup through somebody else's Project", async () => {
+    const calls: unknown[] = [];
+    const shared = createProjectSetupSharing({ client: client({
+      projectDefinitionAction: async () => inspect,
+      artifactAction: async ({ input }) => { calls.push(input); return publication; },
+      projectSourcesUpdate: async input => { calls.push(input.patch); return { ok: false, error: 'source_conflict' }; },
+    }) });
+    await shared.load();
+    shared.acknowledgeWarning(true);
+    const owner = { kind: 'account' as const, accountId: 'bob' };
+    const audience = [{ principal: { kind: 'team' as const, teamId: 'team-a' }, level: 'view' as const }];
+    await shared.publish({ sourceId: 'source', expectedRevision: 1, title: 'Setup', owner, audience });
+    expect(calls).toEqual([expect.objectContaining({ header: { kind: 'project_setup.v1', title: 'Setup', projectSource: { id: 'source', owner } } }),
+      { audience, attachment: expect.objectContaining({ kind: 'attach' }) }]);
   });
 
   it('shares the shared copy and personal changes by default and leaves repository entries for the person to add (plan A §2)', async () => {

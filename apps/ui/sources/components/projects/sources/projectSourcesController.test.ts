@@ -17,7 +17,7 @@ const repository = { provider: { id: 'github', kind: 'github', displayName: 'Git
 const source = (revision = 1) => ({ id: 'source-a', revision, name: 'Repository', repository,
     owner: { kind: 'account' as const, accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId });
 function harness(request: ServerFetch, observeContext?: (context: Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]) => void,
-    sharedWithTeamId?: string) {
+    sharedWithTeamId?: string, readAudienceRecorded?: (sourceId: string) => Promise<boolean>) {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', request,
             assertCurrent() {}, workflowArtifacts: { read: async () => null } }),
@@ -27,7 +27,7 @@ function harness(request: ServerFetch, observeContext?: (context: Parameters<Ret
     return createProjectSourcesController(scope, (id, input, context) => {
         observeContext?.(context);
         return executor.execute(id, input, { ...context, authority: 'present_user', bypassApprovals: true });
-    }, undefined, undefined, sharedWithTeamId);
+    }, undefined, undefined, sharedWithTeamId, undefined, readAudienceRecorded);
 }
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(
     body && typeof body === 'object' && 'source' in body ? { ...body, canManage: true } : body,
@@ -596,8 +596,52 @@ describe('Project Sources controller through Source Actions', () => {
         await controller.updateSource({ audience: [{ principal: { kind: 'team', teamId: 'team-a' }, level: 'view' }] });
         await controller.save();
         expect(bodies[1]).toMatchObject({ expectedRevision: 2, patch: { name: 'New name' } });
-        expect(bodies[1].patch).not.toHaveProperty('audience');
+        expect(bodies[1].patch).toEqual({ name: 'New name' });
         expect(controller.getSnapshot().current?.audience).toEqual(audience);
+    });
+
+    it('offers the owner a Save that repeats the audience while their record does not know a shared Project', async () => {
+        const audience = [{ principal: { kind: 'team', teamId: 'team-a' }, level: 'view' }];
+        const open = async (shared: object, recorded: boolean) => {
+            const patches: unknown[] = [];
+            const controller = harness(async (_path, init) => {
+                if (init?.method === 'PATCH') { patches.push(JSON.parse(String(init.body)).patch); recorded = true; }
+                return answer({ ok: true, source: { ...source(), ...shared } });
+            }, undefined, undefined, async () => recorded);
+            await controller.select('source-a');
+            await vi.waitFor(() => expect(controller.getSnapshot().detailStatus).toBe('ready'));
+            await Promise.resolve();
+            return { controller, patches };
+        };
+        const { controller, patches } = await open({ audience }, false);
+        await vi.waitFor(() => expect(controller.getSnapshot().draft).not.toBeNull());
+        await controller.save();
+        expect(patches).toEqual([{ audience }]);
+        expect(controller.getSnapshot().draft).toBeNull();
+        await controller.select('source-a');
+        expect(controller.getSnapshot().draft).toBeNull();
+        for (const [shared, recorded] of [[{ audience }, true], [{}, false],
+            [{ audience, owner: { kind: 'account', accountId: 'somebody-else' } }, false], [{ audience, owner: { kind: 'team', teamId: 'team-a' } }, false]] as const) {
+            expect((await open(shared, recorded)).controller.getSnapshot().draft).toBeNull();
+        }
+    });
+
+    it('renames a shared Project without sending who has access once the owner has recorded it', async () => {
+        const chosen = { principal: { kind: 'account' as const, accountId: 'cem' }, level: 'view' as const };
+        const listedByHome = [chosen, { principal: { kind: 'account' as const, accountId: 'somebody' }, level: 'view' as const }];
+        const patches: unknown[] = [];
+        const controller = harness(async (_path, init) => {
+            if (init?.method === 'PATCH') patches.push(JSON.parse(String(init.body)).patch);
+            return answer({ ok: true, source: { ...source(patches.length + 1), audience: listedByHome } });
+        }, undefined, undefined, async () => true);
+        await controller.select('source-a');
+        controller.edit({ name: 'Corrected name' });
+        await controller.save();
+        expect(patches).toEqual([{ name: 'Corrected name' }]);
+        // Only a change of who has access sends the list, and so reaches the owner's record.
+        controller.edit({ audience: [chosen] });
+        await controller.save();
+        expect(patches[1]).toEqual({ audience: [chosen] });
     });
 
     it('does not turn carried newer metadata typing into an audience revocation', async () => {
@@ -621,8 +665,8 @@ describe('Project Sources controller through Source Actions', () => {
         resolve(answer({ ok: true, source: { ...source(3), name: 'First title', audience } }));
         await save;
         await controller.save();
-        expect(writes[2]).toMatchObject({ expectedRevision: 3, patch: { name: 'Newer title' } });
-        expect(writes[2].patch).not.toHaveProperty('audience');
+        expect(writes[2]).toMatchObject({ expectedRevision: 3 });
+        expect(writes[2].patch).toEqual({ name: 'Newer title' });
     });
 
     it('retains a creation draft when a malformed catalog query is refused', async () => {

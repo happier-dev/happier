@@ -1,6 +1,7 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsPayloadV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -55,18 +56,16 @@ export async function writeProjectDeploymentDefaults(input: Readonly<{
     let content: ProjectDeploymentDefaultsRead['metadata']['content'] = null;
     if (Object.keys(preferences).length) {
         const created = ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute('artifact.create', {
-            header: { kind: 'project-deployment-defaults.v1', title: current.source.name },
+            header: nameArtifactProjectSourceV1({ kind: 'project-deployment-defaults.v1', title: current.source.name }, current.source.id, current.owner, input.accountId),
             body: JSON.stringify({ projectSourceId: current.source.id, deploymentDefaults: preferences }),
         }));
         const owner = current.owner;
         if (owner.kind === 'team' || owner.accountId !== input.accountId) {
             await execute('artifact.access.grants.set', { artifactId: created.artifactId, principal: owner, accessLevel: 'edit' });
         }
-        for (const grant of current.source.audience) {
-            const principal = grant.principal;
-            if (principal.kind === 'account' && (principal.accountId === input.accountId
-                || (owner.kind === 'account' && principal.accountId === owner.accountId))) continue;
-            if (principal.kind === 'team' && owner.kind === 'team' && principal.teamId === owner.teamId) continue;
+        // Somebody who manages another person's Project has no record of its audience, so they share with it themselves.
+        if (owner.kind === 'account' && owner.accountId !== input.accountId) for (const { principal } of current.source.audience) {
+            if (principal.kind === 'account' && (principal.accountId === input.accountId || principal.accountId === owner.accountId)) continue;
             await execute('artifact.access.grants.set', { artifactId: created.artifactId, principal, accessLevel: 'view' });
         }
         content = { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
@@ -77,5 +76,7 @@ export async function writeProjectDeploymentDefaults(input: Readonly<{
         expectedRevision: current.metadata.revision, content,
     }));
     if (!metadata.ok) return refuse(metadata.error);
+    // The Project's people may read it from now on. Opening it once hands them the key; if that fails, the next opening does.
+    if (content) await execute('artifact.get', { artifactId: content.contentArtifactId }).catch(() => undefined);
     return { ...current, metadata, preferences };
 }

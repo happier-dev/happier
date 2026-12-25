@@ -20,6 +20,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import type { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { createDeploymentArtifactForHost, prepareDeploymentEnvironmentId } from './createArtifactForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
@@ -267,6 +268,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
                             artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
                             publication: 'create', assertCurrent: () => host.assertCurrent(context), content: {
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,

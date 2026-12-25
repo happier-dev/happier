@@ -144,7 +144,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                             requestKey: input.requestKey ?? randomUUID(), ...(input.removeEnvironment ? { removeEnvironment: true } : {}),
                             ...(prior ? { contentArtifactId: prior.deployment.contentArtifactId,
                                 contentHeaderVersion: prior.deployment.contentHeaderVersion, contentBodyVersion: prior.deployment.contentBodyVersion }
-                                : await host.createCandidate(environment, content, context)) });
+                                : await host.createCandidate(environment, content, context, row.targetLink.contentArtifactId)) });
                     const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
                     const platform = readDeploymentTargetDisplayNameV1(target);
                     return { input: prepared, preview: normalizeStrictJsonValue({

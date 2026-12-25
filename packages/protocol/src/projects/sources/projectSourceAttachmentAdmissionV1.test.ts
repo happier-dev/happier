@@ -32,7 +32,7 @@ describe('Source attachment Artifact admission', () => {
     });
     expect(result).toEqual({ ok: true });
     expect(reads).toEqual([{ ref: { kind: 'doc', artifactId: 'setup', serverId: 'home' },
-      options: { projectSourceId: 'source', projectSourcePatch: patch } }]);
+      options: { projectSourceId: 'source', projectSourcePatch: patch, attaching: true } }]);
   });
 
   it('prepares retained setup on an audience move while excluding setup detached in the same edit', async () => {

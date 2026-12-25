@@ -78,8 +78,6 @@ export const admitSharedFolderRecipientsV1 = (document: ItemSharesV1 | null, fol
 
 /** The Home could read this content until now, so its own list decides: labels it writes itself, and an item its owner turns from Plain to encrypted. */
 export const HOME_READABLE_ITEM_RECIPIENTS_V1: ItemRecipientAdmissionV1 = () => true;
-/** This kind of item has no share record yet, so the Home's list still decides. */
-export const UNRECORDED_ITEM_RECIPIENTS_V1: ItemRecipientAdmissionV1 = () => true;
 
 export const isEmptyItemShareAudienceV1 = (audience: ItemShareAudienceV1) =>
   !audience.accountIds.length && !audience.teamIds.length && !audience.groupIds.length;

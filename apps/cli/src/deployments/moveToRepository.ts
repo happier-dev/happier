@@ -47,7 +47,7 @@ type Host = Readonly<{
   scmRegistry?: ScmBackendRegistry;
   repositoryFiles(cwd: string, context: ActionExecutorContext): RepositoryFilesPullRequestHost;
   createContent(content: unknown, kind: string, context: ActionExecutorContext,
-    owner: DeploymentEnvironmentDetailV1['environment']['owner'], environmentId: string): Promise<DeploymentArtifactContentReferenceV1>;
+    environment: DeploymentEnvironmentDetailV1['environment']): Promise<DeploymentArtifactContentReferenceV1>;
 }>;
 const fail = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 const pinOf = (definition: Extract<NonNullable<DeploymentEnvironmentDetailV1['content']>['definition'], { kind: 'stored' }>) => ({
@@ -262,8 +262,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
     const content = DeploymentEnvironmentContentV1Schema.parse({ ...capturedCurrent.content, definition: {
       kind: 'repository', ref: pr.mergeCommitSha, compose: { path: input.path, ...selectors },
     } });
-    const created = await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, capturedCurrent.environment.owner,
-      capturedCurrent.environment.id);
+    const created = await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, capturedCurrent.environment);
     const updated = await executeCanonicalAction('deployments.environments.update', { serverId: input.serverId,
       environmentId: input.environmentId, expectedRevision: capturedCurrent.environment.revision, ...created });
     if (!updated.ok) return updated;

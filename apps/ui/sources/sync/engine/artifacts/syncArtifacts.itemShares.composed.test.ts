@@ -4,6 +4,7 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
+import { nameArtifactProjectSourceV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -35,7 +36,7 @@ async function fixture() {
         return result.value;
     };
     return { ...shared, shared, rows, grants, paths, record, read,
-        create: (title: string, team = false) => createArtifactWithHeaderViaApi({ ...shared, header: { ...header, title }, body: title, savedBy,
+        create: (title: string, team = false, named: object = {}) => createArtifactWithHeaderViaApi({ ...shared, header: { ...header, title, ...named }, body: title, savedBy,
             ...(team ? { owner: { kind: 'team' as const, teamId: 'team-1' } } : {}), addArtifact: () => {} }),
         save: async (current: DecryptedArtifact, title: string) => updateArtifactWithHeaderViaApi({ ...shared, artifactId: current.id, savedBy,
             header: { ...current.rawHeader!, title }, body: title, expectedRevision: { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion! },
@@ -121,6 +122,20 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         await f.save(await f.read(id), 'Next');
         await prepareOwedArtifactRecipientKeys(f.shared);
         expect(f.holders(id)).toEqual(['carol']);
+    });
+
+    it('gives content of a Project to the people that Project is shared with, and content of a Team\'s Project to the whole Team', async () => {
+        const f = await fixture();
+        const [own, team, other] = [await f.create('Setup', false, nameArtifactProjectSourceV1({}, 'project-1', { kind: 'account', accountId: 'owner' })),
+            await f.create('Defaults', false, nameArtifactProjectSourceV1({}, 'project-2', { kind: 'team', teamId: 'team-1' })),
+            await f.create('Other', false, nameArtifactProjectSourceV1({}, 'project-3', { kind: 'account', accountId: 'owner' }))];
+        await f.choose(projectSourceShareIdV1('project-1'), ['carol']);
+        f.grants.add('carol'); f.grants.add('dave');
+        await prepareOwedArtifactRecipientKeys(f.shared);
+        expect([own, team, other].map(f.holders)).toEqual([['carol'], ['carol', 'dave'], []]);
+        await f.choose(projectSourceShareIdV1('project-1'), ['carol', 'dave']);
+        await f.read(own);
+        expect(f.holders(own)).toEqual(['carol', 'dave']);
     });
 
     it('delivers on opening an item only to people in the record', async () => {

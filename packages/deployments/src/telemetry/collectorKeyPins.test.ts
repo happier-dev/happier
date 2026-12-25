@@ -4,7 +4,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1 } from './export.js';
+import { prepareSourceTelemetryCollectorGrantV1, readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1 } from './export.js';
 
 // The Home header read and the Account Artifact opener are the reader's genuine boundaries.
 function environment(
@@ -61,6 +61,23 @@ describe('Environment collector key pins', () => {
       .resolves.toBeUndefined();
     await expect(readSavedHealthWatcherKeyPinV1({ environmentId: 'pinned', machineId: pin.machineId, installationId: 'current' }, ports))
       .resolves.toBeUndefined();
+  });
+
+  it("names the Project's owner in the pins that a manager of somebody else's Project shares", async () => {
+    const row = environment('pinned', pin);
+    const header = { ...row.header, telemetryMachineId: pin.machineId };
+    const headers: unknown[] = [];
+    const share = (accountId: string) => prepareSourceTelemetryCollectorGrantV1(
+      { serverId: 'home', sourceId: header.projectSourceId, expectedRevision: 1, patch: { audience: [] } }, { surface: 'ui' }, {
+        accountId, deploymentAction: async () => ({ ok: true, items: [header], coverage: 'complete', nextCursor: null }), readArtifacts: async () => [row.artifact],
+        createArtifact: async request => { headers.push(request.header.projectSource); return { artifactId: 'pins', revision: { headerVersion: 1, bodyVersion: 1 } }; },
+        prepareRecipients: async () => true,
+      });
+    const { owner } = header;
+    if (owner.kind !== 'account') throw new Error('Expected a personal Project');
+    await share('manager');
+    await share(owner.accountId);
+    expect(headers).toEqual([{ id: header.projectSourceId, owner }, { id: header.projectSourceId }]);
   });
 
   it('opens the Source grant for a different Account without opening the Environment', async () => {

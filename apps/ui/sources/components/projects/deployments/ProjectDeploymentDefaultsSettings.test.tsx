@@ -156,10 +156,13 @@ describe('Project deployment defaults', () => {
             await act(async () => retention().props.onCommit('4'));
             await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeTruthy());
             if (!metadata.ok || !metadata.content) throw new Error('Expected published defaults');
-            expect(account.artifacts.readGrants(metadata.content.contentArtifactId)).toEqual(expect.arrayContaining([
+            // Only the owner's own record knows the Project's audience, so an administrator's defaults name the owner and everybody else.
+            expect(account.artifacts.readGrants(metadata.content.contentArtifactId)).toEqual([
                 expect.objectContaining({ principal: { kind: 'account', accountId: 'source-owner' }, accessLevel: 'edit' }),
                 expect.objectContaining({ principal: { kind: 'team', teamId: 'team-a' }, accessLevel: 'view' }),
-            ]));
+            ]);
+            expect((await context.readArtifactContent(metadata.content.contentArtifactId))?.header.projectSource)
+                .toEqual({ id: 'shared-source', owner: { kind: 'account', accountId: 'source-owner' } });
         } finally { standardCleanup(); context.dispose(); await account.dispose(); }
     });
 

@@ -51,6 +51,12 @@ export async function readItemShareAdmissions(scope: ServerAccountScope, itemKin
     return id => admitItemRecipientsV1(document, id);
 }
 
+/** Whether the person's record names this item. True also where no record is kept or this device can't read it: then there is nothing to add here. */
+export async function isItemShareRecorded(scope: ServerAccountScope, itemKind: ItemShareKindV1, id: string): Promise<boolean> {
+    return await withItemShareRecord(scope, itemKind, undefined, async host =>
+        host.mode !== 'e2ee' || (await host.store.read()).items.some(item => item.id === id)).catch(() => true);
+}
+
 /** Records an audience the person saw and confirmed, or says that the record can't be read or saved. */
 export async function recordItemShare(scope: ServerAccountScope, itemKind: ItemShareKindV1, change: ItemShareChangeV1, signal?: AbortSignal): Promise<void> {
     await withItemShareRecord(scope, itemKind, signal, async host => { if (host.mode === 'e2ee') await host.store.set([change]); })

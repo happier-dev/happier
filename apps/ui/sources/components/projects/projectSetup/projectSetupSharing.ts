@@ -12,7 +12,7 @@ export type ProjectSetupShareSelection = readonly ProjectSetupExportPathV1[];
 export type ProjectSetupSharePreview = Readonly<{ manifest: ProjectManifestV1; bytes: string }>;
 type Publication = ArtifactActionResultV1<'artifact.create'>;
 export type ProjectSetupShareTarget = Readonly<{
-    sourceId: string; expectedRevision: number; title: string; patch?: ProjectSourcePublicationPatchV1;
+    sourceId: string; owner: ProjectSourceV1['owner']; audience: ProjectSourceV1['audience']; expectedRevision: number; title: string; patch?: ProjectSourcePublicationPatchV1;
 }>;
 export type ProjectSetupShareResult =
     | Readonly<{ kind: 'warningRequired' }>
@@ -93,7 +93,7 @@ export function createProjectSetupSharing(input: Readonly<{ client: ProjectManif
             publishing = (async (): Promise<ProjectSetupShareResult> => {
                 let publication = state.publication;
                 try {
-                    publication ??= await input.client.createSharedSetup(reviewed.manifest, target.title);
+                    publication ??= await input.client.createSharedSetup(reviewed.manifest, target.title, { id: target.sourceId, owner: target.owner });
                     publish({ ...state, publication });
                     const attached = await input.client.attachSharedSetup({ ...target, publication });
                     if (!attached.ok) {

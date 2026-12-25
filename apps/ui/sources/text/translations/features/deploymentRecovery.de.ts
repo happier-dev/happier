@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Dieses Ziel unterstützt die gewünschte Änderung nicht. Prüfe das verknüpfte Ziel und wähle einen unterstützten Vorgang.",
   unsupported: "Das gewählte Ziel unterstützt diese Deployment-Option nicht. Wähle ein passendes Ziel oder eine andere Option.",
   deployment_unavailable: "Diese Umgebung oder dieses Deployment ist nicht mehr verfügbar. Öffne den Verlauf und wähle ein verfügbares Deployment.",
-  deployment_content_unavailable: "Die gespeicherte Deployment-Definition konnte nicht geöffnet werden. Verbinde ihre Quelle neu und prüfe die Definition erneut.",
+  deployment_content_unavailable: "Die gespeicherte Deployment-Definition konnte nicht geöffnet werden. Wenn jemand dieses Projekt mit dir geteilt hat, bitte die Person, die Einstellungen des Projekts zu öffnen und einmal zu speichern, wer Zugriff hat. Verbinde sonst ihre Quelle neu und prüfe die Definition erneut.",
   deployment_invalid: "Die Deployment-Einstellungen konnten nicht übernommen werden. Prüfe die markierten Einstellungen, bevor du sie erneut sendest.",
   deployment_teardown_required: "In dieser Umgebung laufen noch Ressourcen. Prüfe „Stoppen und entfernen“, bevor du sie löschst.",
   deployment_in_progress: "Für diese Umgebung läuft bereits ein Deployment. Warte, bis es fertig ist, oder stoppe es im Verlauf, bevor du es erneut versuchst.",

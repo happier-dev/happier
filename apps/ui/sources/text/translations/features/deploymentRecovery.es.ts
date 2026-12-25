@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Este destino no admite el cambio solicitado. Revisa el destino vinculado y elige una operación compatible.",
   unsupported: "El destino elegido no admite esta opción. Elige un destino o una opción compatible.",
   deployment_unavailable: "Este entorno o despliegue ya no está disponible. Abre su historial para elegir un despliegue disponible.",
-  deployment_content_unavailable: "No se pudo abrir la definición guardada. Vuelve a conectar su fuente y revisa de nuevo la definición.",
+  deployment_content_unavailable: "No se pudo abrir la definición guardada. Si alguien compartió este proyecto contigo, pídele que abra los ajustes del proyecto y guarde una vez quién tiene acceso. Si no, vuelve a conectar su fuente y revisa de nuevo la definición.",
   deployment_invalid: "No se aceptaron los ajustes de despliegue. Revisa los ajustes resaltados antes de enviarlos de nuevo.",
   deployment_teardown_required: "Este entorno todavía tiene recursos en marcha. Revisa «Detener y quitar» antes de eliminarlo.",
   deployment_in_progress: "Ya hay un despliegue en marcha en este entorno. Espera a que termine o detenlo desde su historial antes de volver a intentarlo.",

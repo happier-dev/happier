@@ -5424,7 +5424,10 @@ function readShareRecordKvKey(actionId: string): string | null {
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.removeGrant:
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement:
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setPlacement:
-        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.reparent: return buildItemSharesKvKeyV1("artifact");
+        case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.reparent:
+        // A Project's audience reads its setup and deployments, which are Artifacts.
+        case "projects.sources.create":
+        case "projects.sources.update": return buildItemSharesKvKeyV1("artifact");
         case "discussion.create":
         case "discussion.invite":
         case "discussion.participant.remove":

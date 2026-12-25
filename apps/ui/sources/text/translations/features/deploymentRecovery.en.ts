@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "This target does not support the requested change. Review the linked target and choose a supported operation.",
   unsupported: "This deployment option is not supported by the selected target. Choose a compatible target or option.",
   deployment_unavailable: "This Environment or deployment is no longer available. Open its history to choose an available deployment.",
-  deployment_content_unavailable: "The saved deployment definition could not be opened. Reconnect its source and review the definition again.",
+  deployment_content_unavailable: "The saved deployment definition could not be opened. If somebody shared this Project with you, ask them to open its settings and save who has access once. Otherwise, reconnect its source and review the definition again.",
   deployment_invalid: "The deployment settings could not be accepted. Review the highlighted settings before submitting again.",
   deployment_teardown_required: "This Environment still has running resources. Review Stop and remove before deleting it.",
   deployment_in_progress: "A deployment is already running for this Environment. Wait for it to finish, or open its history and use Stop before trying again.",

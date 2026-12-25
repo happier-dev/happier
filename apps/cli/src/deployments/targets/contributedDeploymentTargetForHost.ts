@@ -97,7 +97,7 @@ type Host = Readonly<{
         Promise<Readonly<{ ok: true; content: DeploymentContentV1 }> | ActionExecuteFailure>;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
     createCandidate(request: Readonly<{ environment: DeploymentEnvironmentDetailV1; content: ContributedReceiptContent;
-        context: ActionExecutorContext; assertCurrent(): Promise<void> }>): Promise<ContentReference>;
+        context: ActionExecutorContext; targetLinkArtifactId: string; assertCurrent(): Promise<void> }>): Promise<ContentReference>;
     writeTransition(request: Omit<OwnServerDeploymentTransition, 'content'> & Readonly<{ content: ContributedReceiptContent }>):
         ReturnType<OwnServerDeploymentTargetHostInput['writeTransition']>;
 }>;
@@ -281,9 +281,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
     async function prepareCandidate(request: DaemonDeploymentCandidateRequest & { targetLinkId: string },
         environment: DeploymentEnvironmentDetailV1): Promise<DaemonDeploymentCandidateResult> {
         if (request.onFailure !== undefined) return failure('unsupported_action');
-        const sourceMethod = resolveDeploymentSourceMethodV1({ explicit: request.sourceMethod,
-            recorded: environment.targetLinks.find(row => row.targetLink.id === request.targetLinkId)?.content?.sourceMethod });
+        const link = environment.targetLinks.find(row => row.targetLink.id === request.targetLinkId);
+        const sourceMethod = resolveDeploymentSourceMethodV1({ explicit: request.sourceMethod, recorded: link?.content?.sourceMethod });
         return withRole(request, environment, deployRole(sourceMethod), async scope => {
+            if (!link) return failure('target_mismatch');
             await scope.admit(scope.common, 'preparation');
             const assertCurrent = scope.assertCurrent;
             const source = await readSource({ environment, context: request.context, sourceIntent: request.sourceIntent,
@@ -298,7 +299,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     observation: { v: 1, state: 'queued', observedAtMs: Date.now() },
                 } });
             await source.assertSourceCurrent();
-            const reference = await host.createCandidate({ environment, content, context: request.context, assertCurrent });
+            const reference = await host.createCandidate({ environment, content, context: request.context, targetLinkArtifactId: link.targetLink.contentArtifactId, assertCurrent });
             return { ok: true, content, input: DeploymentDeployInputV1Schema.parse({ serverId: host.serverId,
                 environmentId: request.environmentId, targetLinkId: request.targetLinkId,
                 expectedRevision: environment.environment.revision, expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision,
@@ -422,7 +423,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                             ...(scope.common.repositoryAccess ? { repositoryAccess: scope.common.repositoryAccess } : {}),
                             ...(scope.common.preparedNative ? { preparedNative: scope.common.preparedNative } : {}),
                             observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } });
-                    const reference = await host.createCandidate({ environment, content, context: request.context,
+                    const reference = await host.createCandidate({ environment, content, context: request.context, targetLinkArtifactId: link.contentArtifactId,
                         assertCurrent: scope.assertCurrent });
                     const { providerRemoval: _providerRemoval, mode: _mode, context: _context, ...intent } = request;
                     return { input: buildDeploymentTeardownInputV1(intent, { requestKey: request.requestKey ?? randomUUID(),

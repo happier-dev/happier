@@ -165,7 +165,7 @@ const recoveries = {
     unsupported_action: recovery('This target does not support the requested change. Review the linked target and choose a supported operation.', 'settings', 'Review target'),
     unsupported: recovery('This deployment option is not supported by the selected target. Choose a compatible target or option.', 'settings', 'Change deployment option'),
     deployment_unavailable: recovery('This Environment or deployment is no longer available. Open its history to choose an available deployment.', 'history', 'Find deployment'),
-    deployment_content_unavailable: recovery('The saved deployment definition could not be opened. Reconnect its source and review the definition again.', 'source', 'Open deployment source'),
+    deployment_content_unavailable: recovery('The saved deployment definition could not be opened. If somebody shared this Project with you, ask them to open its settings and save who has access once. Otherwise, reconnect its source and review the definition again.', 'source', 'Open deployment source'),
     deployment_invalid: recovery('The deployment settings could not be accepted. Review the highlighted settings before submitting again.', 'review', 'Review deployment settings'),
     deployment_teardown_required: recovery('This Environment still has running resources. Review Stop and remove before deleting it.', 'settings', 'Review Stop and remove'),
     deployment_in_progress: recovery('A deployment is already running for this Environment. Wait for it to finish, or open its history and use Stop before trying again.', 'history', 'Open running deployment'),

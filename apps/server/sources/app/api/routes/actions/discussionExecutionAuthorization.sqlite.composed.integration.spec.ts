@@ -914,6 +914,20 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
+    it('lets a change of who can see a Project keep the record of that choice, and nothing else', async () => {
+        const f = await fixture('projects.sources.update');
+        const path = (kind: ItemShareKindV1) => `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1(kind))}`;
+        const write = (kind: ItemShareKindV1) => ({ method: 'POST', path: '/v1/kv', body: { mutations: [{ key: buildItemSharesKvKeyV1(kind), value: 'sealed', version: -1 }] } });
+        try {
+            const authorization = await f.mint('projects.sources.update', { serverId: await getOrCreateServerIdentityId(), sourceId: 'project-1', expectedRevision: 1,
+                patch: { audience: [{ principal: { kind: 'account', accountId: 'chosen-person' }, level: 'view' }] } }, true);
+            expect(await f.verify(authorization, { method: 'GET', path: path('artifact') })).not.toBeNull();
+            expect(await f.verify(authorization, write('artifact'))).not.toBeNull();
+            expect(await f.verify(authorization, { method: 'GET', path: path('task') })).toBeNull();
+            expect(await f.verify(authorization, write('task'))).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,

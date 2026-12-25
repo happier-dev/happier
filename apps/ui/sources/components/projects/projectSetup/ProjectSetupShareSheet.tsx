@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -46,7 +47,7 @@ export type ProjectSetupShareInput = Readonly<{
   workspace: WorkspaceAddressV1;
   binding: ServerCredentialAccountScopeBinding;
   /** The Source this checkout was opened from: whoever opens it gets the setup. */
-  source: Readonly<{ id: string; name: string; revision: number }>;
+  source: Pick<ProjectSourceV1, 'id' | 'name' | 'revision' | 'owner' | 'audience'>;
   /** Who the Source reaches, in the Source page's own words ("Acme · everyone"). */
   audience: string;
   /** Opens the Source's own sharing; the setup follows it rather than having its own audience. */
@@ -102,7 +103,7 @@ export function useProjectSetupShareEntry(
   [teams.rows, workspace.serverId]);
   return React.useMemo(() => binding && source && manageable ? () => openProjectSetupShare({
     workspace, binding,
-    source: { id: source.id, name: source.name, revision: source.revision },
+    source: { id: source.id, name: source.name, revision: source.revision, owner: source.owner, audience: source.audience },
     audience: presentShareAudience({ owner: source.owner, grants: source.audience, teamName }),
     onOpenSourceSharing: () => onOpenSource(source.id),
   }) : null, [binding, source, manageable, workspace, teamName, onOpenSource]);
@@ -130,13 +131,15 @@ function ProjectSetupShareModal(
   const { onClose, source } = props;
   // The Source read follows pushes, so a retry after a conflict attaches at the revision it now has.
   const live = useProjectSource(props.binding, source.id).source?.source ?? null;
-  const revision = live?.revision ?? source.revision;
+  const { revision, audience } = live ?? source;
   const share = React.useCallback(async () => {
     if (!controller) return;
     // The warning sits above the button that shares; pressing it is the acknowledgement.
     controller.acknowledgeWarning(true);
     const next = await controller.publish({
       sourceId: source.id,
+      owner: source.owner,
+      audience,
       expectedRevision: revision,
       title: t('projects.scripts.share.artifactTitle', { source: source.name }),
     });
@@ -148,7 +151,7 @@ function ProjectSetupShareModal(
       severity: 'info',
       message: t('projects.scripts.share.shared', { source: source.name }),
     });
-  }, [controller, onClose, source, revision]);
+  }, [controller, onClose, source, revision, audience]);
   return (
     <ProjectSetupShareView
       snapshot={sharing.snapshot}

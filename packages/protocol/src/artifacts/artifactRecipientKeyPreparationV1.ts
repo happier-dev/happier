@@ -1,8 +1,7 @@
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
-import { UNRECORDED_ITEM_RECIPIENTS_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
-import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
-import { isDeploymentArtifactKindV1 } from './deploymentArtifactKindsV1.js';
+import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
+import { projectSourceOwnerShareIdV1, projectSourceShareIdV1, readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
 import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -129,21 +128,33 @@ export const artifactPrivateDetailsNameItemV1 = (opened: unknown, artifactId: st
 const TEAM_ARTIFACT_RECIPIENTS: ItemRecipientAdmissionV1 = () => true;
 
 /** Who may get this item's key without the owner's record: what the sealed header itself says. Null means the record decides. */
-function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 }>): ItemRecipientAdmissionV1 | null {
-  if (opened.sealedFor.teamId) return TEAM_ARTIFACT_RECIPIENTS;
-  // Project Setup and deployment content follow their Project Source, which has no record yet.
-  const { kind } = opened.header;
-  return typeof kind === 'string' && (kind === PROJECT_SETUP_ARTIFACT_KIND_V1 || isDeploymentArtifactKindV1(kind))
-    ? UNRECORDED_ITEM_RECIPIENTS_V1 : null;
+function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 }>, accountId: string | undefined): ItemRecipientAdmissionV1 | null {
+  const projectOwner = readArtifactProjectSourceV1(opened.header)?.owner;
+  if (opened.sealedFor.teamId || projectOwner?.kind === 'team') return TEAM_ARTIFACT_RECIPIENTS;
+  // Somebody else's Project: that person's own record knows its readers, and their device passes the content on.
+  return projectOwner && projectOwner.accountId !== accountId ? recipient => recipient === projectOwner.accountId : null;
+}
+
+/** Every entry of the owner's record that shares this item: its own, its deployment target's and its Project's. */
+function readArtifactShareIds(artifactId: string, header: ArtifactHeaderRecordV1, publishedTo: string | undefined): string[] {
+  const { targetLinkArtifactId } = header;
+  const project = readArtifactProjectSourceV1(header);
+  const projects = new Set([...project?.owner ? [project.id] : [], ...publishedTo ? [publishedTo] : []]);
+  return [artifactId, ...typeof targetLinkArtifactId === 'string' ? [targetLinkArtifactId] : [],
+    ...[...projects].flatMap(id => [projectSourceShareIdV1(id), projectSourceOwnerShareIdV1(id)])];
 }
 
 /**
  * The one decision before an Artifact's key is sealed for somebody else. A key envelope doesn't say which item it
  * belongs to, so the item is opened with that key first: its header has to name this item. Then the header's Team
- * decides, or else the owner's record. An item that can't be opened, belongs elsewhere or carries no name yet is
- * sealed for nobody.
+ * or Project decides, or else the owner's record. An item that can't be opened, belongs elsewhere or carries no name
+ * yet is sealed for nobody.
  */
 export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientCensusResponseV1, source: Readonly<{
+  /** Whose record `readRecorded` reads. */
+  accountId: string | undefined;
+  /** The Project this Account attaches the item to right now. */
+  publishedTo?: string;
   /** Null when the item can't be opened with this key or names another item. A failed read rejects. */
   readOpenedItem(): Promise<OpenedArtifactForSealingV1 | null>;
   readRecorded(): Promise<(census: ArtifactAccessRecipientCensusResponseV1, sealedFor: ArtifactSealedForV1) => ItemRecipientAdmissionV1>;
@@ -152,7 +163,14 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
   const opened = await source.readOpenedItem();
   if (!opened?.sealedFor) return NOBODY;
   const { header, sealedFor } = opened;
-  return { admits: admitSealedArtifactRecipientsV1({ header, sealedFor }) ?? (await source.readRecorded())(census, sealedFor),
+  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
+  const readAdmits = async (): Promise<ItemRecipientAdmissionV1> => {
+    const recorded = await source.readRecorded();
+    const admissions = readArtifactShareIds(census.artifactId, header, source.publishedTo).map(artifactId => recorded({ ...census, artifactId }, sealedFor));
+    // In somebody else's Project, whoever this Account chose itself comes on top of the Project's owner.
+    return accountId => !!sealed?.(accountId) || admissions.some(admits => admits(accountId));
+  };
+  return { admits: sealed === TEAM_ARTIFACT_RECIPIENTS ? sealed : await readAdmits(),
     privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
 }
 
@@ -171,7 +189,7 @@ export async function admitArtifactReadersV1(source: Readonly<{
   if (!opened?.sealedFor) return NOBODY.admits;
   const { header, sealedFor } = opened;
   const { ownerAccountId } = sealedFor;
-  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor });
+  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
   if (sealed || !ownerAccountId) return sealed ?? NOBODY.admits;
   const recorded = ownerAccountId === source.accountId ? await source.readRecorded() : NOBODY.admits;
   return accountId => accountId === ownerAccountId || recorded(accountId);

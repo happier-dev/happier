@@ -9,7 +9,7 @@ import { deploymentUnavailableError } from './deploymentFailure';
 export async function prepareRollbackForHost(request: Readonly<{
     input: DeploymentRollbackIntentInputV1; context: ActionExecutorContext;
 }>, host: Pick<Parameters<typeof readPromotionSelectionForHost>[1], 'readEnvironment' | 'readReceipt'> & Readonly<{
-    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1): Promise<DeploymentArtifactContentReferenceV1>;
+    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1, targetLinkArtifactId: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>): Promise<Readonly<{ environment: DeploymentEnvironmentDetailV1; input: DeploymentRollbackInputV1; retained: DeploymentReceiptDetailV1 }>> {
     const { input, context } = request;
     const [environmentOutcome, retainedOutcome] = await Promise.allSettled([
@@ -35,5 +35,5 @@ export async function prepareRollbackForHost(request: Readonly<{
     return { environment, retained, input: DeploymentRollbackInputV1Schema.parse({ ...input,
         requestKey: input.requestKey ?? randomUUID(), expectedRevision: environment.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-        ...await host.createCandidate(environment, content) }) };
+        ...await host.createCandidate(environment, content, link.contentArtifactId) }) };
 }

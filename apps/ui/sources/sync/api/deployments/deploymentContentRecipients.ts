@@ -1,3 +1,4 @@
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type {
   ActionExecutorContext,
   ActionExecutorDeps,
@@ -13,6 +14,7 @@ export function createUiDeploymentContentRecipientPorts(
 ) {
   return (
     context: ActionExecutorContext,
+    shares?: ItemSharesV1,
   ): DeploymentContentRecipientPortsV1 | null => {
     if (
       account.credentialAuthorityKind === 'api_token' ||
@@ -28,6 +30,7 @@ export function createUiDeploymentContentRecipientPorts(
       async prepareArtifactRecipients(artifactIds, prepareContext) {
         const opened = await account.readArtifactContents(artifactIds, {
           signal: prepareContext.signal,
+          ...(shares ? { shares } : {}),
         });
         const refused = opened.find(
           (result: PromiseSettledResult<unknown>) => result.status === 'rejected' || result.value === null,
@@ -46,19 +49,19 @@ export function createUiProjectSourceRecipientDelivery(account: LazyActionAccoun
     deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>) {
     const portsFor = createUiDeploymentContentRecipientPorts(account, deploymentAction);
     return {
-        async prepareDeploymentRecipients(input: Readonly<{ serverId: string; projectSourceId: string }>, context?: ActionExecutorContext) {
-            const ports = context ? portsFor(context) : null;
+        async prepareDeploymentRecipients({ shares, ...input }: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context?: ActionExecutorContext) {
+            const ports = context ? portsFor(context, shares) : null;
             return ports && context ? prepareProjectSourceDeploymentRecipientsV1(ports, input, context) : null;
         },
-        async prepareTelemetryCollectorGrant(input: Parameters<typeof prepareSourceTelemetryCollectorGrantV1>[0], context?: ActionExecutorContext) {
+        async prepareTelemetryCollectorGrant(input: Parameters<typeof prepareSourceTelemetryCollectorGrantV1>[0], context?: ActionExecutorContext, shares?: ItemSharesV1) {
             if (!context || !portsFor(context) || await account.resolveAccountMode(context.signal) !== 'e2ee') return undefined;
             return prepareSourceTelemetryCollectorGrantV1(input, context, {
-                deploymentAction,
+                accountId: account.accountId, deploymentAction,
                 readArtifacts: async ids => (await account.readArtifactContents(ids, { signal: context.signal }))
                     .map(result => result.status === 'fulfilled' ? result.value : null),
                 createArtifact: request => account.workflowArtifacts.create(request),
                 prepareRecipients: async (artifactId, patch) => !!await account.workflowArtifacts.read(artifactId,
-                    { projectSourceId: input.sourceId, projectSourcePatch: patch, signal: context.signal }),
+                    { projectSourceId: input.sourceId, projectSourcePatch: patch, ...(shares ? { shares } : {}), signal: context.signal }),
             });
         },
     };

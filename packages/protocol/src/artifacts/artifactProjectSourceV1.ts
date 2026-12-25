@@ -1,0 +1,34 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { ArtifactOwnerV1Schema, type ArtifactOwnerV1 } from './artifactOwnerV1.js';
+
+/**
+ * The Project whose people may read this content, written in the content's own header. `owner` is left out when the
+ * content belongs to the Project's owner anyway; a Team's Project names the Team, a member's deployment names the owner
+ * that the Environment it opened named, and what a manager adds to somebody else's Project names that person.
+ */
+export const ArtifactProjectSourceV1Schema = lazyZodSchema(() => z.object({
+  id: z.string().check(z.minLength(1)), owner: z.optional(ArtifactOwnerV1Schema),
+}));
+export type ArtifactProjectSourceV1 = z.infer<typeof ArtifactProjectSourceV1Schema>;
+
+export function readArtifactProjectSourceV1(header: unknown): ArtifactProjectSourceV1 | null {
+  if (!header || typeof header !== 'object') return null;
+  return ArtifactProjectSourceV1Schema.safeParse(Reflect.get(header, 'projectSource')).data ?? null;
+}
+
+/** A save that says nothing about the Project or the deployment target leaves the content where it belongs. */
+export function keepArtifactProjectSourceV1<H extends Readonly<Record<string, unknown>>>(previous: Readonly<Record<string, unknown>>, next: H): H {
+  const { projectSource, targetLinkArtifactId } = previous;
+  return { ...(projectSource === undefined ? {} : { projectSource }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next };
+}
+
+/** The entry for a Project's audience in its owner's record of shared Artifacts. The Home picks a Project's id, so the entry has a name no Artifact has. */
+export const projectSourceShareIdV1 = (projectSourceId: string) => `project-source:${projectSourceId}`;
+/** The entry for the Team a Project was given to. A later choice of the audience leaves it as it is. */
+export const projectSourceOwnerShareIdV1 = (projectSourceId: string) => `project-source-owner:${projectSourceId}`;
+
+/** The header for content of a Project. A person is written as its owner only over content that a manager, the author, adds to it. */
+export const nameArtifactProjectSourceV1 = <H extends Readonly<Record<string, unknown>>>(header: H, projectSourceId: string, owner: ArtifactOwnerV1, authorAccountId?: string) =>
+  ({ ...header, projectSource: { id: projectSourceId,
+    ...(owner.kind === 'team' || (authorAccountId && owner.accountId !== authorAccountId) ? { owner } : {}) } satisfies ArtifactProjectSourceV1 });

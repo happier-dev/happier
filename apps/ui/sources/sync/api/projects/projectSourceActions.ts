@@ -8,6 +8,7 @@ import {
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
     type ProjectSourceListItemV1, type ProjectSourcesFailureV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -84,8 +85,8 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
     /** Reuse Source metadata admitted by the catalog for this requirement-name read. */
     listedRequirements?: ListedProjectSourceRequirements;
     /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
-    prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string }>, context?: ActionExecutorContext): Promise<unknown>;
-    prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, context?: ActionExecutorContext):
+    prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context?: ActionExecutorContext): Promise<unknown>;
+    prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, context?: ActionExecutorContext, shares?: ItemSharesV1):
         ReturnType<NonNullable<Parameters<typeof prepareProjectSourceUpdateV1>[0]['prepareTelemetryCollectorGrant']>>;
 }> = {}) {
     const scopeFailure = (error: unknown): ActionExecuteFailure | null => error instanceof Error
@@ -194,7 +195,7 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             const input = ProjectSourcesCreateInputV1Schema.parse(raw);
             return inSourceHome(input.serverId, () => request('/v1/projects/sources', 'POST', input, ProjectSourcesCreateOutputV1Schema, context));
         },
-        projectSourcesUpdate: async (raw: Parameters<typeof ProjectSourcesUpdateInputV1Schema.parse>[0], context?: ActionExecutorContext) => {
+        projectSourcesUpdate: async (raw: Parameters<typeof ProjectSourcesUpdateInputV1Schema.parse>[0], context?: ActionExecutorContext, shares?: ItemSharesV1) => {
             let input = ProjectSourcesUpdateInputV1Schema.parse(raw);
             return inSourceHome(input.serverId, async () => {
                 if (input.patch.attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input)) {
@@ -204,9 +205,9 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                     const openedSource = opened?.accountId === account.accountId
                         && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId) ? opened.source : undefined;
                     const admission = await prepareProjectSourceUpdateV1({
-                        input, openedSource, signal: context?.signal,
+                        input, openedSource, signal: context?.signal, ...(shares ? { shares } : {}),
                         prepareTelemetryCollectorGrant: options.prepareTelemetryCollectorGrant
-                            ? request => options.prepareTelemetryCollectorGrant!(request, context) : undefined,
+                            ? request => options.prepareTelemetryCollectorGrant!(request, context, shares) : undefined,
                         readSource: () => request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
                             'GET', undefined, ProjectSourcesReadOutputV1Schema, context),
                         readArtifact: async (ref, options) => {
@@ -229,7 +230,7 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                 }
                 const updated = await request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}`, 'PATCH', input, ProjectSourcesUpdateOutputV1Schema, context);
                 if (changesProjectSourceAudienceV1(input) && 'ok' in updated && updated.ok === true) {
-                    await options.prepareDeploymentRecipients?.({ serverId: input.serverId, projectSourceId: input.sourceId }, context);
+                    await options.prepareDeploymentRecipients?.({ serverId: input.serverId, projectSourceId: input.sourceId, ...(shares ? { shares } : {}) }, context);
                 }
                 return updated;
             });

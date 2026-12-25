@@ -16,6 +16,9 @@ export const projectSourceCreateFieldsV1 = {
   requestKey: z.string().check(z.minLength(1)),
 };
 
+/** The id of a Project made together with its first Environment, known before either is saved because the content names it. */
+export const newProjectSourceIdV1 = (preparedEnvironmentId: string) => `project-${preparedEnvironmentId}`;
+
 /** Source identity without repository, attachments or executable resource contents. */
 export const ProjectSourceIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),

@@ -9,7 +9,7 @@ import { DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE } from './targets/ownServer/pr
 export async function preparePromotionForHost(request: Readonly<{
     input: DeploymentPromoteIntentInputV1; context: ActionExecutorContext;
 }>, host: Parameters<typeof readPromotionSelectionForHost>[1] & Readonly<{
-    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1): Promise<DeploymentArtifactContentReferenceV1>;
+    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1, targetLinkArtifactId: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>) {
     const selected = await readPromotionSelectionForHost(request, host);
     const { destination, link } = selected;
@@ -25,7 +25,7 @@ export async function preparePromotionForHost(request: Readonly<{
                 // A new promotion has no native effect to resume yet.
                 observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } });
     }
-    const candidate = await host.createCandidate(destination, content);
+    const candidate = await host.createCandidate(destination, content, link.contentArtifactId);
     return { promotion, environment: destination, sourceReceipt: selected.sourceReceipt, input: buildDeploymentPromoteInputV1(request.input, {
         requestKey: request.input.requestKey ?? randomUUID(), expectedRevision: environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision, candidate,

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { isItemShareRecorded } from '@/sync/ops/teams/shareRecordTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createProjectSourcesController, getProjectSourceSharingAudience, type ProjectSourcesState } from './projectSourcesController';
@@ -44,7 +46,8 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     const wantsCatalog = options.catalog !== false;
     const catalog = wantsCatalog && lifetime ? readProjectSourcesCatalog(lifetime, execute) : null;
     const controller = React.useMemo(() => createProjectSourcesController({ serverId: scope.serverId, accountId: scope.accountId }, execute,
-        () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId, options.limit),
+        () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId, options.limit,
+        sourceId => isItemShareRecorded({ serverId: scope.serverId, accountId: scope.accountId }, 'artifact', projectSourceShareIdV1(sourceId))),
         [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId, options.limit]);
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     const wantsRepositoryFacts = options.enabled !== false && options.repositoryFacts === true;

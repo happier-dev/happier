@@ -4,11 +4,15 @@ import type { ActionId } from '../actionIds.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '../specs/projectSourcesActionIdsV1.js';
+import { ProjectSourcesCreateInputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema,
+  type ProjectSourcePublicationPatchV1 } from '../../projects/sources/projectSourceV1.js';
+import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, type InternalTaskScope } from '../internalTaskActions.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '../../discussions/actions.js';
 import { recordDiscussionParticipantsV1 } from '../../discussions/sealedIdentityV1.js';
 import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
-import { isEmptyItemShareAudienceV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
+import { isEmptyItemShareAudienceV1, itemShareAudienceOfV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
   type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
@@ -75,6 +79,40 @@ function readDiscussionSharesOfAction(actionId: ActionId, input: unknown): ItemS
   }
 }
 
+/** Replaces the whole audience of each item: whoever is missing leaves before the Home is asked. */
+const replaceAudiences = (changes: readonly ItemShareChangeV1[]): ItemShareEditV1 => ({
+  adds: changes.some(change => !isEmptyItemShareAudienceV1(change.audience)),
+  narrow: document => setItemShareAudiencesV1(document, changes.map(({ id, audience }) => {
+    const before = document.items.find(item => item.id === id)?.audience;
+    return { id, audience: { accountIds: before?.accountIds.filter(account => audience.accountIds.includes(account)) ?? [],
+      teamIds: before?.teamIds.filter(team => audience.teamIds.includes(team)) ?? [],
+      groupIds: before?.groupIds.filter(group => audience.groupIds.includes(group)) ?? [] } };
+  })),
+  widen: document => setItemShareAudiencesV1(document, changes),
+});
+
+const projectSourceChanges = (projectSourceId: string, { owner, audience }: ProjectSourcePublicationPatchV1): ItemShareChangeV1[] => [
+  ...audience ? [{ id: projectSourceShareIdV1(projectSourceId), audience: itemShareAudienceOfV1(audience.map(grant => grant.principal)) }] : [],
+  ...owner ? [{ id: projectSourceOwnerShareIdV1(projectSourceId), audience: itemShareAudienceOfV1(owner.kind === 'team' ? [owner] : []) }] : [],
+];
+/** Whom a press on a Project names. Everything that belongs to the Project follows this one choice. */
+function readProjectSourceSharesOfAction(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
+  if (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1) {
+    const { sourceId, patch } = ProjectSourcesUpdateInputV1Schema.parse(input);
+    const changes = projectSourceChanges(sourceId, patch);
+    return changes.length ? replaceAudiences(changes) : null;
+  }
+  if (actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) return null;
+  const created = ProjectSourcesCreateInputV1Schema.parse(input);
+  return created.audience?.length || created.owner?.kind === 'team' ? { narrow: document => document, adds: true,
+    widen: (document, _gained, createdId) => createdId ? setItemShareAudiencesV1(document, projectSourceChanges(createdId, created)) : document } : null;
+}
+
+function readProjectSourceFailure(result: unknown): ActionExecuteFailure | null {
+  const refused = ProjectSourcesReadOutputV1Schema.safeParse(result).data;
+  return readActionFailureEnvelope(result) ?? (refused?.ok === false ? { ok: false, errorCode: refused.error, error: refused.error } : null);
+}
+
 const grantsOf = (input: Readonly<{ accountGrants?: string[]; teamGrants?: string[]; groupGrants?: string[] }>): ItemShareAudienceV1 =>
   ({ accountIds: input.accountGrants ?? [], teamIds: input.teamGrants ?? [], groupIds: input.groupGrants ?? [] });
 const created = (resources: readonly SharedSavedSecretCreateInputV1[]) => resources.flatMap(resource => {
@@ -90,6 +128,8 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
   if (task) return { itemKind: 'task', readFailure: readTaskFailure, ...task };
   const discussion = readDiscussionSharesOfAction(actionId, input);
   if (discussion) return { itemKind: 'discussion', ...discussion };
+  const project = readProjectSourceSharesOfAction(actionId, input);
+  if (project) return { itemKind: 'artifact', readFailure: readProjectSourceFailure, ...project };
   let changes: readonly ItemShareChangeV1[] = [];
   if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
@@ -100,20 +140,15 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
     // A scope-only write names nobody and keeps the audience.
     if (!grants.automationScope) changes = [{ id: grants.resourceId, audience: grantsOf(grants) }];
   }
-  return changes.length ? { itemKind: 'saved_secret', adds: changes.some(change => !isEmptyItemShareAudienceV1(change.audience)),
-    narrow: document => setItemShareAudiencesV1(document, changes.map(({ id, audience }) => {
-      const before = document.items.find(item => item.id === id)?.audience;
-      return { id, audience: { accountIds: before?.accountIds.filter(account => audience.accountIds.includes(account)) ?? [],
-        teamIds: before?.teamIds.filter(team => audience.teamIds.includes(team)) ?? [],
-        groupIds: before?.groupIds.filter(group => audience.groupIds.includes(group)) ?? [] } };
-    })),
-    widen: document => setItemShareAudiencesV1(document, changes) } : null;
+  return changes.length ? { itemKind: 'saved_secret', ...replaceAudiences(changes) } : null;
 }
 
 const CreatedDiscussionSchema = lazyZodSchema(() => z.object({ discussion: z.object({ id: z.string() }) }));
-/** The new folder or Discussion that this press made. */
+const CreatedProjectSourceSchema = lazyZodSchema(() => z.object({ ok: z.literal(true), source: z.object({ id: z.string() }) }));
+/** The new folder, Discussion or Project that this press made. */
 const readCreatedId = (result: unknown): string | undefined =>
-  ArtifactSharedFolderV1Schema.safeParse(result).data?.id ?? CreatedDiscussionSchema.safeParse(result).data?.discussion.id;
+  ArtifactSharedFolderV1Schema.safeParse(result).data?.id ?? CreatedDiscussionSchema.safeParse(result).data?.discussion.id
+    ?? CreatedProjectSourceSchema.safeParse(result).data?.source.id;
 
 /** An Action that shares an item keeps the sharer's own record through the press owner. Every other Action only runs. */
 export async function executeItemShareActionV1<Result>(input: Readonly<{

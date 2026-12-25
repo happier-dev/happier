@@ -8,6 +8,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { admitProjectSourceAttachmentV1, changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import {
   ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
@@ -37,8 +38,8 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
   readArtifact?(ref: Parameters<SourceArtifactReader>[0], options: Parameters<SourceArtifactReader>[1],
     context: ActionExecutorContext): ReturnType<SourceArtifactReader>;
   /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
-  prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string }>, context: ActionExecutorContext): Promise<unknown>;
-  prepareTelemetryCollectorGrant?(input: ReturnType<typeof ProjectSourcesUpdateInputV1Schema.parse>, context: ActionExecutorContext):
+  prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context: ActionExecutorContext): Promise<unknown>;
+  prepareTelemetryCollectorGrant?(input: ReturnType<typeof ProjectSourcesUpdateInputV1Schema.parse>, context: ActionExecutorContext, shares?: ItemSharesV1):
     ReturnType<NonNullable<Parameters<typeof prepareProjectSourceUpdateV1>[0]['prepareTelemetryCollectorGrant']>>;
 }>): SourceActionDeps {
   async function request<T>(actionId: SourceActionId, serverId: string, path: string, method: string, body: unknown,
@@ -137,22 +138,22 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       const input = ProjectSourcesCreateInputV1Schema.parse(raw);
       return request('projects.sources.create', input.serverId, '/v1/projects/sources', 'POST', input, ProjectSourcesCreateOutputV1Schema, context);
     },
-    projectSourcesUpdate: async (raw, context) => {
+    projectSourcesUpdate: async (raw, context, shares) => {
       const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
       const attachment = input.patch.attachment;
       const updated = await request('projects.sources.update', input.serverId, `/v1/projects/sources/${encodeURIComponent(input.sourceId)}`, 'PATCH', input,
         ProjectSourcesUpdateOutputV1Schema, context,
         attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input) ? () => prepareProjectSourceUpdateV1({
-          input, signal: context.signal,
+          input, signal: context.signal, ...(shares ? { shares } : {}),
           prepareTelemetryCollectorGrant: params.prepareTelemetryCollectorGrant
-            ? request => params.prepareTelemetryCollectorGrant!(request, context) : undefined,
+            ? request => params.prepareTelemetryCollectorGrant!(request, context, shares) : undefined,
           readSource: () => request('projects.sources.read', input.serverId,
             `/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
             'GET', undefined, ProjectSourcesReadOutputV1Schema, context),
           readArtifact: (ref, options) => params.readArtifact ? params.readArtifact(ref, options, context) : Promise.resolve(null),
         }) : undefined);
       if (changesProjectSourceAudienceV1(input) && 'ok' in updated && updated.ok === true) {
-        await params.prepareDeploymentRecipients?.({ serverId: input.serverId, projectSourceId: input.sourceId }, context);
+        await params.prepareDeploymentRecipients?.({ serverId: input.serverId, projectSourceId: input.sourceId, ...(shares ? { shares } : {}) }, context);
       }
       return updated;
     },

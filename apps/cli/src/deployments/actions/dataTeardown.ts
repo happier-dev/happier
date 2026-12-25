@@ -38,7 +38,7 @@ export type DataTeardownHost = Pick<OwnServerDeploymentTargetHostInput, 'serverI
     findReceipt(input: Pick<DeploymentTeardownInputV1, 'environmentId' | 'targetLinkId' | 'requestKey'>, context: ActionExecutorContext): Promise<DeploymentReceiptDetailV1 | null>;
     readContent(input: Reference, context: ActionExecutorContext): Promise<DeploymentContentV1>;
     createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentDataTeardownContentV1 | DeploymentProviderTeardownContentV1,
-        context: ActionExecutorContext): Promise<Reference>;
+        context: ActionExecutorContext, targetLinkArtifactId: string): Promise<Reference>;
 }>;
 
 function childInput(input: Pick<DeploymentTeardownInputV1, 'serverId' | 'environmentId' | 'expectedRevision' | 'targetLinkId' | 'expectedTargetLinkRevision'>, content: DeploymentDataTeardownContentV1) {
@@ -141,7 +141,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 const prepared = supplied ? await (async () => {
                     const { dataCreation: _reference, ...intent } = input;
                     return DeploymentTeardownInputV1Schema.parse({ ...intent, ...(prior ? { contentArtifactId: prior.deployment.contentArtifactId, contentHeaderVersion: prior.deployment.contentHeaderVersion,
-                        contentBodyVersion: prior.deployment.contentBodyVersion } : await host.createCandidate(environment, content, context)) });
+                        contentBodyVersion: prior.deployment.contentBodyVersion } : await host.createCandidate(environment, content, context, row.targetLink.contentArtifactId)) });
                 })() : DeploymentTeardownInputV1Schema.parse(input);
                 return { input: prepared, preview: normalizeStrictJsonValue({ dataCreation: reference,
                     providerIdentity: retained.result.providerIdentity, providerEnvironment: retained.result.providerEnvironment }),

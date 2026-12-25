@@ -54,6 +54,7 @@ import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabe
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
@@ -1600,11 +1601,17 @@ function teamArtifactRepairCandidates(accountId: string): Prisma.ArtifactWhereIn
     return { teamEncryptionMode: 'e2ee', keyEnvelopes: { some: { recipientAccountId: accountId } } };
 }
 
+/** Somebody else deployed this person's Project. Only the Project's owner knows whom else they let in. */
+function deploymentReceiptRepairCandidates(accountId: string): Prisma.ArtifactWhereInput {
+    return { kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, accountId: { not: accountId },
+        grants: { some: { principalKind: 'account', accountId, accessLevel: 'admin' } } };
+}
+
 export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
     return (await tx.artifact.findFirst({ select: { id: true }, where: {
         ...artifactVisibleWhere,
         OR: [{ accountId, account: { encryptionMode: { not: 'plain' } },
-            OR: [owedArtifactGrantFilter, owedArtifactSourceFilter] }, teamArtifactRepairCandidates(accountId)],
+            OR: [owedArtifactGrantFilter, owedArtifactSourceFilter] }, teamArtifactRepairCandidates(accountId), deploymentReceiptRepairCandidates(accountId)],
     } })) !== null;
 }
 
@@ -1621,7 +1628,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     const candidates = await tx.artifact.findMany({ ...page, where: {
         ...where, OR: [{ accountId: actorAccountId, ...owedArtifactSourceFilter },
             ...(granted.length ? [{ id: { in: granted.map(row => row.id) } }] : []),
-            teamArtifactRepairCandidates(actorAccountId)],
+            teamArtifactRepairCandidates(actorAccountId), deploymentReceiptRepairCandidates(actorAccountId)],
     } });
     const rows = await qualifyArtifactTeamOwnerRowsInTx(tx, await readArtifactAudienceRowsInTx(tx, candidates.map(candidate => candidate.id)), actorAccountId, authentication);
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));
@@ -1632,9 +1639,9 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     for (const row of rows) {
         const access = resolveArtifactAccessFromFacts(row, actorAccountId);
         if (!access || access.encryptionMode !== 'e2ee'
-            || (access.owner.kind === 'team' ? !access.canManageGrants : access.level !== 'owner')) continue;
+            || (access.owner.kind === 'team' ? !access.canManageGrants : access.level !== 'owner' && access.level !== 'admin')) continue;
         const recipients = [...new Set(audiences.get(row.id))].sort().flatMap(accountId => accounts.get(accountId) ?? []);
-        const actorEnvelopes = access.owner.kind === 'team'
+        const actorEnvelopes = access.level !== 'owner'
             ? projectArtifactCensusCallerEnvelopes(actorAccountId, access.owner, recipients, row.keyEnvelopes) : null;
         const census = projectArtifactRecipientCensus(row.id, access, row, recipients, row.keyEnvelopes, actorEnvelopes,
             access.owner.kind === 'team' ? resolveArtifactProvenanceRecipientAccountIdsFromFacts(row) : undefined);

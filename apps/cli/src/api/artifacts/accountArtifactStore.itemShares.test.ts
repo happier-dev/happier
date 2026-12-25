@@ -22,6 +22,7 @@ import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefin
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import { createDeploymentArtifactForHost } from '@/deployments/createArtifactForHost';
 import { createAccountArtifactStore } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, createEnrolledArtifactReader, createKeepingArtifactHome } from './accountArtifactStore.testkit';
 
@@ -125,6 +126,71 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     f.home.grant('dave');
     await f.store.accessGrants.set({ artifactId: id, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' });
     expect(f.holders(id)).toEqual(['carol']);
+  });
+
+  describe('content of a Project', () => {
+    const names = (id: string, accountId: string) => (document: Parameters<Parameters<typeof editItemShares>[2]>[0]) =>
+      shareArtifactWithV1(document, id, { kind: 'account', accountId });
+    const deploymentOf = (f: Awaited<ReturnType<typeof fixture>>, input: Partial<Parameters<typeof createDeploymentArtifactForHost>[0]> = {}) =>
+      createDeploymentArtifactForHost({ artifacts: f.store, owner: { kind: 'account', accountId: 'owner' }, projectSourceId: 'project-1',
+        content: { header: { kind: 'deployment-receipt.v1', title: 'Release' }, body: '{}' }, assertCurrent: async () => {}, ...input });
+
+    it('gives a deployment only to people the owner shared the Project or its deployment target with, also after a save that names neither', async () => {
+      const f = await fixture();
+      const { artifactId: id, revision } = await deploymentOf(f, { receiptOf: { targetLinkArtifactId: 'link-content' } });
+      f.home.grant('carol'); f.home.grant('dave');
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual([]);
+      expect(await f.store.update({ artifactId: id, expectedRevision: revision, header: { kind: 'deployment-receipt.v1', title: 'Release' }, body: '{"done":true}', savedBy })).toMatchObject({ ok: true });
+      await f.record(names('project-source:project-1', 'carol'));
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol']);
+      await f.record(names('link-content', 'dave'));
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol', 'dave']);
+    });
+
+    it('gives a deployment in somebody else\'s Project to that person, whose device passes it on', async () => {
+      const f = await fixture();
+      const { artifactId: id } = await deploymentOf(f, { receiptOf: { targetLinkArtifactId: 'link-content', projectOwner: carol } });
+      f.home.grant('carol'); f.home.grant('dave');
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol']);
+      // Whoever manages that Project as well also reaches the people they added to it.
+      await f.record(names('project-source:project-1', 'dave'));
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol', 'dave']);
+    });
+
+    it('reaches every member of the Team that owns the Project', async () => {
+      const f = await fixture();
+      const { artifactId: id } = await deploymentOf(f, { owner: { kind: 'team', teamId: 'team-1' },
+        content: { header: { kind: 'deployment-receipt.v1', title: 'Release' }, body: '{}', prepareRecipients: true } });
+      f.home.grant('carol');
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol']);
+    });
+
+    it('keeps the guests of a deployment target when new content takes its place', async () => {
+      const f = await fixture();
+      await f.record(names('link-content', 'dave'));
+      const { artifactId: id } = await deploymentOf(f, { content: { header: { kind: 'deployment-target-link.v1', title: '' }, body: '{}' } });
+      f.home.grant('carol'); f.home.grant('dave');
+      await f.store.copyShares('link-content', id);
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['dave']);
+    });
+
+    it('gives a Project Setup made without a Project to the Project\'s people once its owner attaches it', async () => {
+      const f = await fixture();
+      const id = await f.create('Setup');
+      f.home.grant('carol');
+      await f.record(names('project-source:project-1', 'carol'));
+      await f.store.read(id, { projectSourceId: 'project-1' });
+      expect(f.holders(id)).toEqual([]);
+      await f.store.read(id, { projectSourceId: 'project-1', attaching: true });
+      expect(f.holders(id)).toEqual(['carol']);
+    });
   });
 
   it('keeps the Team of an item across a save, so a later member gets a key without an entry', async () => {

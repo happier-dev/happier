@@ -136,8 +136,10 @@ type Host = Readonly<{
     readCreationDefaultInputs(request: DeploymentCreationDefaultRequestForHost): Promise<DeploymentCreationDefaultInputsForHost>;
     createContent(content: unknown, kind: string, context: ActionExecutorContext, authority: Readonly<{
         owner: DeploymentEnvironmentDetailV1['environment']['owner'];
+        /** Left out for a Project made together with this Environment. */
+        projectSourceId?: string;
         assertCurrent(): Promise<void>;
-    }>, slot: DeploymentPreparationContentSlotV1, environmentId?: string): Promise<DeploymentArtifactContentReferenceV1>;
+    }>, slot: DeploymentPreparationContentSlotV1, environmentId: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>;
 
 /** Semantic composition only. P40, P42 and the private template CAS retain every write. */
@@ -411,7 +413,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             files: repositoryReview.files.map(({ path, before, content }) => ({ path, before, content })) };
         // Source access and ownership belong to this admission. Later finite writes
         // consume these facts and stop only on the admitted invocation's cancellation.
-        const contentAuthority = { owner: projectOwner, async assertCurrent() { context.signal?.throwIfAborted(); } };
+        const contentAuthority = { owner: projectOwner, ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}), async assertCurrent() { context.signal?.throwIfAborted(); } };
         return { input, current, prepared, prepareInput, definition, review, name, defaults, content, contentAuthority, repositoryReview,
             source: source ? { id: source.source.id, revision: source.source.revision } : undefined };
     }
@@ -469,7 +471,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const reviewedChild = context.hostReviewedChild;
             if (!reviewedChild) return failure('credential_scope_denied');
             const { input } = plan;
-            const createContent = (content: unknown, kind: string, slot: DeploymentPreparationContentSlotV1, contentEnvironmentId?: string) =>
+            const createContent = (content: unknown, kind: string, slot: DeploymentPreparationContentSlotV1, contentEnvironmentId: string) =>
                 host.createContent(content, kind, context, plan.contentAuthority, slot, contentEnvironmentId);
             const bindings: EnvironmentVariableBindingInputV1[] = [...plan.prepared.bindings];
             const generatedSecretAudience = input.generatedSecretAudience

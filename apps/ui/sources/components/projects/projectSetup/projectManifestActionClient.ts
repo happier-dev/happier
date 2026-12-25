@@ -6,6 +6,8 @@ import {
   type ProjectDefinitionInspectRead,
 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { WorktreePortsResultV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import {
   readProjectSetupConsentFailureV1,
@@ -18,7 +20,7 @@ import {
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionResultV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ProjectSharedSetupV1Schema, PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
-import { ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, type ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, type ProjectSourcePublicationPatchV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema,
   type ProjectOrganizationUpdateInputV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
@@ -189,20 +191,23 @@ export function createProjectManifestActionClient(
         ProjectWorktreePortsReassignInputSchema.parse({ workspace: input.workspace }), WorktreePortsResultV1Schema);
     },
     /** The existing Artifact Action owns Account-mode encoding; Source update owns recipient preparation. */
-    createSharedSetup(manifest: ProjectManifestV1, title: string) {
+    createSharedSetup(manifest: ProjectManifestV1, title: string, source: Readonly<{ id: string; owner: ProjectSourceOwnerV1 }>) {
       return invoke('artifact.create', ArtifactActionInputSchemasV1['artifact.create'].parse({
-        header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title },
+        header: nameArtifactProjectSourceV1({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title }, source.id, source.owner, input.expectedAccountId),
         body: JSON.stringify(ProjectSharedSetupV1Schema.parse({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest })),
       }), ArtifactActionOutputSchemasV1['artifact.create']);
     },
     attachSharedSetup(request: Readonly<{
       sourceId: string; expectedRevision: number;
+      owner: ProjectSourceOwnerV1; audience: ProjectSourceV1['audience'];
       publication: ArtifactActionResultV1<'artifact.create'>;
       patch?: ProjectSourcePublicationPatchV1;
     }>) {
       return invoke('projects.sources.update', ProjectSourcesUpdateInputV1Schema.parse({
         serverId: input.workspace.serverId, sourceId: request.sourceId, expectedRevision: request.expectedRevision,
-        patch: { ...request.patch, attachment: { kind: 'attach', attachment: {
+        // The owner's record knows the audience. Somebody else who manages the Project repeats it, so their own device can deliver.
+        patch: { ...(request.owner.kind === 'account' && request.owner.accountId !== input.expectedAccountId ? { audience: request.audience } : {}),
+          ...request.patch, attachment: { kind: 'attach', attachment: {
           purpose: 'setup', ref: { kind: 'doc', serverId: input.workspace.serverId, artifactId: request.publication.artifactId },
           contentRevision: request.publication.revision,
         } } },

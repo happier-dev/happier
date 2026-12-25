@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Cette cible ne prend pas en charge le changement demandé. Vérifie la cible associée et choisis une opération possible.",
   unsupported: "La cible choisie ne prend pas en charge cette option. Choisis une cible ou une option compatible.",
   deployment_unavailable: "Cet environnement ou ce déploiement n’est plus disponible. Ouvre son historique pour choisir un déploiement disponible.",
-  deployment_content_unavailable: "La définition enregistrée n’a pas pu être ouverte. Reconnecte sa source et vérifie de nouveau la définition.",
+  deployment_content_unavailable: "La définition enregistrée n’a pas pu être ouverte. Si quelqu’un a partagé ce projet avec toi, demande-lui d’ouvrir les réglages du projet et d’enregistrer une fois qui y a accès. Sinon, reconnecte sa source et vérifie de nouveau la définition.",
   deployment_invalid: "Les réglages de déploiement n’ont pas été acceptés. Vérifie les réglages signalés avant de les renvoyer.",
   deployment_teardown_required: "Des ressources tournent encore dans cet environnement. Vois « Arrêter et supprimer » avant de l’effacer.",
   deployment_in_progress: "Un déploiement est déjà en cours pour cet environnement. Attends la fin, ou arrête-le depuis son historique avant de réessayer.",

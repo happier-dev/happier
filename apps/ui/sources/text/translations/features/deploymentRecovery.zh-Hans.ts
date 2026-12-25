@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "此目标不支持所请求的更改。请检查关联的目标，并选择受支持的操作。",
   unsupported: "所选目标不支持此部署选项。请选择兼容的目标或选项。",
   deployment_unavailable: "此环境或部署已不可用。请打开历史记录，选择可用的部署。",
-  deployment_content_unavailable: "无法打开已保存的部署定义。请重新连接其来源，然后重新检查定义。",
+  deployment_content_unavailable: "无法打开已保存的部署定义。如果此项目是他人与你共享的，请让对方打开项目设置，并保存一次谁有访问权限。否则，请重新连接其来源，然后重新检查定义。",
   deployment_invalid: "部署设置未被接受。请检查突出显示的设置，然后重新提交。",
   deployment_teardown_required: "此环境仍有正在运行的资源。删除前请查看“停止并移除”。",
   deployment_in_progress: "此环境已有部署正在进行。请等待其完成，或在历史记录中将其停止，然后重试。",

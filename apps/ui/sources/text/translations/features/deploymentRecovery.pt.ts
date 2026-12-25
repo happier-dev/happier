@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Este destino não suporta a alteração pedida. Reveja o destino ligado e escolha uma operação suportada.",
   unsupported: "O destino escolhido não suporta esta opção. Escolha um destino ou uma opção compatível.",
   deployment_unavailable: "Este ambiente ou implantação já não está disponível. Abra o histórico para escolher uma implantação disponível.",
-  deployment_content_unavailable: "Não foi possível abrir a definição guardada. Volte a ligar a fonte e reveja novamente a definição.",
+  deployment_content_unavailable: "Não foi possível abrir a definição guardada. Se alguém partilhou este projeto consigo, peça-lhe que abra as definições do projeto e guarde uma vez quem tem acesso. Caso contrário, volte a ligar a fonte e reveja novamente a definição.",
   deployment_invalid: "As definições de implantação não foram aceites. Reveja as definições destacadas antes de as enviar novamente.",
   deployment_teardown_required: "Este ambiente ainda tem recursos em execução. Reveja «Parar e remover» antes de o eliminar.",
   deployment_in_progress: "Já há uma implantação em curso neste ambiente. Aguarde que termine ou pare-a no histórico antes de tentar novamente.",

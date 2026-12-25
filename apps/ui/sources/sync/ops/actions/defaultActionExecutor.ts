@@ -4685,8 +4685,8 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext ? createProjectSourceActionDeps(accountContext, {
       listedRequirements: opts?.listedProjectSourceRequirements,
       prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.prepareDeploymentRecipients(input, context) ?? Promise.resolve(),
-      prepareTelemetryCollectorGrant: (input, context) =>
-        readProjectSourceRecipients()?.prepareTelemetryCollectorGrant(input, context) ?? Promise.resolve(undefined),
+      prepareTelemetryCollectorGrant: (input, context, shares) =>
+        readProjectSourceRecipients()?.prepareTelemetryCollectorGrant(input, context, shares) ?? Promise.resolve(undefined),
     }) : {}),
     ...(accountContext && homeDomainAction
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),

@@ -1,19 +1,16 @@
 import axios from 'axios';
-import { randomBytes } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ArtifactHttpReadV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
     type ArtifactAccessGrantRowV1, type ArtifactHttpReadV1, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { encodeBase64, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { createEnrolledArtifactReader } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('publishes an issued Link Artifact with create idempotency without replacing an existing head', async () => {
     const artifactId = '238a6c63-d34f-87f9-bb73-84d87f17edbd';
@@ -34,7 +31,7 @@ it('publishes an issued Link Artifact with create idempotency without replacing 
             success: true } };
     });
     const result = await runWithServerHttpBaseUrl('https://link.test', () => createDeploymentArtifactForHost({
-        artifacts, owner: { kind: 'account', accountId: 'owner' }, assertCurrent: async () => {}, publication: 'create',
+        artifacts, owner: { kind: 'account', accountId: 'owner' }, projectSourceId: 'project-1', assertCurrent: async () => {}, publication: 'create',
         content: { artifactId, header: { kind: 'deployment-target-link.v1', title: '' }, body: '{}' },
     }));
     expect(result).toEqual({ artifactId, revision: { headerVersion: 4, bodyVersion: 7 } });
@@ -75,7 +72,7 @@ it.each(['current head', 'withdrawn mode', 'before-write abort', 'shared head', 
             return { status: 200, data: { success: true, headerVersion: 5, bodyVersion: 8 } };
         });
         const result = runWithServerHttpBaseUrl('https://candidate.test', () => createDeploymentArtifactForHost({
-            artifacts, owner: { kind: 'account', accountId: 'owner' }, assertCurrent: async () => {},
+            artifacts, owner: { kind: 'account', accountId: 'owner' }, projectSourceId: 'project-1', assertCurrent: async () => {},
             content: { artifactId, header, body: '{"prepared":true}', signal: controller.signal, beforeWrite: () => {
                 beforeWrites++;
                 if (scenario === 'before-write abort') controller.abort();
@@ -98,21 +95,16 @@ it.each(['current head', 'withdrawn mode', 'before-write abort', 'shared head', 
         expect(headReads).toBe(1);
     });
 
-it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: false }, { creator: 'bob', retained: true }])('publishes an E2EE receipt for the server-admitted audience without reading the Environment grants ($creator, retained=$retained)', async ({ creator, retained }) => {
+it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: false }, { creator: 'bob', retained: true }])('publishes an E2EE receipt of a Team\'s Project for the server-admitted audience without reading the Environment grants ($creator, retained=$retained)', async ({ creator, retained }) => {
     const environmentId = '11111111-1111-4111-8111-111111111111';
     const receiptId = '22222222-2222-4222-8222-222222222222';
-    const token = (accountId: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-    const accounts = new Map(['alice', 'bob', 'carol', 'outsider'].map(accountId => {
-        const secret = new Uint8Array(randomBytes(32));
-        const publicKey = libsodiumPublicKeyFromSecretKey(secret);
-        const signingSeed = new Uint8Array(randomBytes(32));
-        const signingPublicKey = ed25519.getPublicKey(signingSeed);
-        return [accountId, { store: createAccountArtifactStore({ credentials: { token: token(accountId), encryption: {
-            type: 'dataKey', machineKey: secret, publicKey,
-        } }, getAccountEncryptionMode: async () => 'e2ee' }), publicKey, signingPublicKey,
-        signature: signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSeed, ...signingPublicKey]),
-            contentPublicKey: publicKey }) }] as const;
-    }));
+    const homeId = 'srv_deployment_receipt';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
+    const accounts = new Map(await Promise.all(['alice', 'bob', 'carol', 'outsider'].map(async (accountId, index) => {
+        const { row, credentials } = await createEnrolledArtifactReader(homeId, accountId, new Uint8Array(32).fill(41 + index));
+        return [accountId, { row, credentials, currentness: await createAccountSealCurrentnessFixture(credentials, homeId),
+            store: createAccountArtifactStore({ credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' }) }] as const;
+    })));
     const grant = (principal: ArtifactAccessGrantRowV1['principal'], accessLevel: ArtifactAccessGrantRowV1['accessLevel']): ArtifactAccessGrantRowV1 => ({
         principal, accessLevel, createdByAccountId: 'alice', createdAt: 1, display: { name: null },
     });
@@ -124,7 +116,7 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
     const accountFrom = (config?: { headers?: unknown }) => {
         const headers = config?.headers;
         const authorization = headers && typeof headers === 'object' ? Reflect.get(headers, 'Authorization') : undefined;
-        return [...accounts.keys()].find(accountId => authorization === `Bearer ${token(accountId)}`) ?? 'outsider';
+        return [...accounts.keys()].find(accountId => authorization === `Bearer ${accounts.get(accountId)!.credentials.token}`) ?? 'outsider';
     };
     const accessFor = (accountId: string) => accountId === creator ? 'owner' as const
         : receiptGrants.some(row => row.principal.kind === 'account' ? row.principal.accountId === accountId
@@ -138,6 +130,7 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
     vi.spyOn(axios, 'get').mockImplementation(async (rawUrl, config) => {
         const path = new URL(String(rawUrl)).pathname;
         const accountId = accountFrom(config);
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: accounts.get(accountId)!.currentness };
         if (path === `/v1/artifacts/${environmentId}/access/grants`) return { status: 401, data: { error: 'artifact_access_forbidden' } };
         if (!receipt || !accessFor(accountId)) return { status: 404, data: { error: 'artifact_not_found' } };
         if (path.endsWith('/grants')) return { status: 200, data: roster(receiptId, accountId) };
@@ -145,10 +138,7 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
         if (path.endsWith('/recipients')) return { status: 200, data: {
             artifactId: receiptId, ownerAccountId: creator, access: accessFor(accountId), encryptionMode: 'e2ee',
             dataEncryptionKey: receipt.dataEncryptionKey, callerDataEncryptionKey,
-            recipients: [...accounts].filter(([id]) => id !== creator && accessFor(id)).map(([id, account]) => ({
-                recipientAccountId: id, contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.publicKey),
-                contentKey: { status: 'available', accountSigningPublicKey: Buffer.from(account.signingPublicKey).toString('hex'),
-                    contentPublicKey: encodeBase64(account.publicKey), contentPublicKeySignature: encodeBase64(account.signature) },
+            recipients: [...accounts].filter(([id]) => id !== creator && accessFor(id)).map(([id, account]) => ({ ...account.row,
                 encryptedDataKey: envelopes.get(id)?.encryptedDataKey ?? null,
                 recipientContentPublicKeyFingerprint: envelopes.get(id)?.recipientContentPublicKeyFingerprint ?? null,
             })),
@@ -176,7 +166,8 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
             if (typeof raw !== 'object' || raw === null) throw new Error('Invalid Artifact write');
             // The server publication owner applies the admitted Environment audience at create.
             if (!retained) applyAudience();
-            receipt = ArtifactHttpReadV1Schema.parse({ ...raw, ownerAccountId: accountFrom(config), access: 'owner',
+            const { expectedOwnerContentPublicKeyFingerprint: _fingerprint, ...stored } = raw as Record<string, unknown>;
+            receipt = ArtifactHttpReadV1Schema.parse({ ...stored, ownerAccountId: accountFrom(config), access: 'owner',
                 publicAudience: 'none', encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
             return { status: 200, data: { id: receipt.id, headerVersion: 1, bodyVersion: 1 } };
         }
@@ -190,7 +181,7 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
         if (retained) await accounts.get(creator)!.store.create({ artifactId: receiptId,
             header: { kind: 'deployment-receipt.v1', title: 'Retained private candidate' }, body: '{}' });
         await createDeploymentArtifactForHost({ artifacts: accounts.get(creator)!.store,
-            owner: { kind: 'account', accountId: 'alice' }, assertCurrent: async () => {}, content: { prepareRecipients: true, artifactId: receiptId,
+            owner: { kind: 'team', teamId: 'team' }, projectSourceId: 'project-1', assertCurrent: async () => {}, content: { prepareRecipients: true, artifactId: receiptId,
                 header: { kind: 'deployment-receipt.v1', title: 'Deployment receipt' }, body: '{"status":"succeeded"}' } });
         for (const accountId of ['alice', 'bob', 'carol']) {
             await expect(accounts.get(accountId)!.store.read(receiptId, { prepareRecipients: false })).resolves.toMatchObject({

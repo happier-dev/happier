@@ -50,7 +50,6 @@ describe('shared Project deployment defaults real storage', () => {
                 body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(opened) })),
                 dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!artifact.ok) throw new Error(artifact.error);
-            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.artifact.id, accountId: member.id, accessLevel: 'view', createdByAccountId: owner.id } });
             const content = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID() } });
             const configured = await db.deploymentEnvironment.create({ data: { projectSourceId: source.id, createdByAccountId: owner.id,
@@ -76,6 +75,11 @@ describe('shared Project deployment defaults real storage', () => {
                 if (request.model === 'DeploymentEnvironment' && !['findMany', 'findUnique', 'findFirst', 'count'].includes(request.action)) environmentWrites.push(request);
             } });
             try {
+                // Somebody outside the Project who can already read the content is refused; the Project's own people need no share of their own.
+                const surplus = { principalKind: 'account' as const, artifactId: artifact.artifact.id, accountId: outsider.id };
+                await db.artifactGrant.create({ data: { ...surplus, accessLevel: 'view', createdByAccountId: owner.id } });
+                expect((await app.inject({ method: 'PUT', url, headers: headers(owner.id), payload })).json()).toEqual({ ok: false, error: 'project_defaults_content_unavailable' });
+                await db.artifactGrant.deleteMany({ where: surplus });
                 const saved = await app.inject({ method: 'PUT', url, headers: headers(owner.id), payload });
                 expect(saved.statusCode, saved.body).toBe(200);
                 expect(saved.json()).toMatchObject({ ok: true, projectSourceId: source.id, revision: 1, content });
@@ -86,7 +90,8 @@ describe('shared Project deployment defaults real storage', () => {
                 const memberRead = await app.inject({ method: 'GET', url: `${url}?serverId=${serverId}`, headers: headers(member.id) });
                 stopReads();
                 expect(memberRead.json()).toEqual(saved.json());
-                expect(reads.filter(read => read.model === 'ProjectDeploymentDefaults')).toHaveLength(1);
+                // The settings row, then the same row as the reason this member may read the content.
+                expect(reads.filter(read => read.model === 'ProjectDeploymentDefaults').map(read => read.action)).toEqual(['findUnique', 'findMany']);
                 expect(reads.filter(read => read.model === 'Artifact')).toMatchObject([{ action: 'findFirst', args: { where: { id: artifact.artifact.id }, select: { body: false } } }]);
                 expect((await app.inject({ method: 'GET', url: `${url}?serverId=${serverId}`, headers: headers(outsider.id) })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `${url}?serverId=srv_${'b'.repeat(32)}`, headers: headers(owner.id) })).statusCode).toBe(404);

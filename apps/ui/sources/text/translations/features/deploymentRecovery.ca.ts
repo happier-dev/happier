@@ -69,7 +69,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   unsupported_action: "Aquesta destinació no admet el canvi demanat. Revisa la destinació vinculada i tria una operació compatible.",
   unsupported: "La destinació triada no admet aquesta opció. Tria una destinació o una opció compatible.",
   deployment_unavailable: "Aquest entorn o desplegament ja no està disponible. Obre’n l’historial per triar un desplegament disponible.",
-  deployment_content_unavailable: "No s’ha pogut obrir la definició desada. Torna a connectar-ne la font i torna a revisar la definició.",
+  deployment_content_unavailable: "No s’ha pogut obrir la definició desada. Si algú ha compartit aquest projecte amb tu, demana-li que obri la configuració del projecte i desi una vegada qui hi té accés. Si no, torna a connectar-ne la font i torna a revisar la definició.",
   deployment_invalid: "No s’ha acceptat la configuració del desplegament. Revisa els paràmetres destacats abans de tornar-los a enviar.",
   deployment_teardown_required: "Aquest entorn encara té recursos en marxa. Revisa «Atura i treu» abans de suprimir-lo.",
   deployment_in_progress: "Ja hi ha un desplegament en marxa en aquest entorn. Espera que acabi o atura’l des de l’historial abans de tornar-ho a provar.",

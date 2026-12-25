@@ -12,6 +12,8 @@ import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ProjectSourcePublicationPatchV1, ProjectSourcesUpdateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { readDeploymentEnvironmentArtifactV1 } from '../artifacts/deploymentArtifacts.js';
 
 const SourceTelemetryCollectorPinsV1Schema = z.strictObject({
@@ -35,6 +37,8 @@ export async function prepareSourceTelemetryCollectorGrantV1(
   input: ProjectSourcesUpdateInputV1,
   context: ActionExecutorContext,
   ports: Readonly<{
+    /** Who shares the pins. */
+    accountId: string;
     deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
     readArtifacts(ids: readonly string[]): Promise<readonly (DeploymentArtifactDocumentV1 | null)[]>;
     createArtifact(input: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; signal?: AbortSignal }>): Promise<{
@@ -48,6 +52,7 @@ export async function prepareSourceTelemetryCollectorGrantV1(
   });
   const { serverId, sourceId, patch } = input;
   const pins: z.infer<typeof SourceTelemetryCollectorPinsV1Schema>['pins'] = [];
+  let owner: ProjectSourceOwnerV1 | undefined = patch.owner;
   let cursor: string | null = null;
   do {
     context.signal?.throwIfAborted();
@@ -64,15 +69,17 @@ export async function prepareSourceTelemetryCollectorGrantV1(
       for (const [index, environment] of collectors.entries()) {
         const opened = readDeploymentEnvironmentArtifactV1(environment, artifacts[index] ?? null);
         if (!opened.ok) throw unavailable();
+        // Every Environment has the owner of its Project.
+        owner ??= environment.owner;
         const collector = opened.content.telemetryCollector;
         if (collector) pins.push({ environmentId: environment.id, collector });
       }
     }
     cursor = page.data.nextCursor;
   } while (cursor);
-  if (!pins.length) return undefined;
+  if (!pins.length || !owner) return undefined;
   const artifact = await ports.createArtifact({
-    header: { kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, title: 'Telemetry collector pins' },
+    header: nameArtifactProjectSourceV1({ kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, title: 'Telemetry collector pins' }, sourceId, owner, ports.accountId),
     body: JSON.stringify({ projectSourceId: sourceId, pins }),
     ...(context.signal ? { signal: context.signal } : {}),
   });

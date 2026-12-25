@@ -24,6 +24,8 @@ import { type ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateO
 import type { ProjectSourcesUpdateInputV1Schema } from '../../../projects/sources/projectSourceV1.js';
 import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, AdmittedClientActionContext } from '../types.js';
+import { executeItemShareActionV1 } from '../itemShares.js';
+import type { ItemSharesV1 } from '../../../teams/itemShareRecordV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecutorDeps } from '../types.js';
 import { clientActionUnavailable } from '../../clientDispatchV1.js';
@@ -256,6 +258,11 @@ export async function readProjectOrganizationProfileChange(
   return { approvalProfileChange: row?.revision !== patch.expectedRevision || replacement !== row?.defaults?.approvalProfileId };
 }
 
+/** The person's own record of whom they share a Project with is kept with the change itself. */
+const executeProjectSourceShare = <Result>({ actionId, deps, data, ctx }: Pick<CoreInvocation, 'actionId' | 'deps' | 'data' | 'ctx'>,
+  callHome: (shares?: ItemSharesV1) => Promise<Result>) => executeItemShareActionV1({ actionId, input: data, callHome,
+  openRecord: async itemKind => await deps.itemShareRecord?.({ actionId, itemKind }, ctx) ?? { mode: 'needs_key' } });
+
 export async function dispatchProjectsDispatch3(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'data' | 'ctx'>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, data, ctx } = inv;
         if (actionId === 'projects.sources.moveToTeam') {
@@ -276,7 +283,8 @@ export async function dispatchProjectsDispatch3(inv: Pick<CoreInvocation, 'actio
           if (!deps.projectSourcesCreate) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const { checkout, ...sourceInput } = data as AdmittedActionInputById['projects.sources.create'];
           if (checkout && !deps.linkCreatedProjectSource) return clientActionUnavailable(actionId);
-          const result = await deps.projectSourcesCreate(sourceInput, ctx);
+          const { projectSourcesCreate } = deps;
+          const result = await executeProjectSourceShare({ actionId, deps, data: sourceInput, ctx }, () => projectSourcesCreate(sourceInput, ctx));
           if ('errorCode' in result) return result;
           if (!checkout || !result.ok || !deps.linkCreatedProjectSource) return { ok: true, result };
           const link = await deps.linkCreatedProjectSource({ checkout, source: result.source }, ctx);
@@ -284,7 +292,8 @@ export async function dispatchProjectsDispatch3(inv: Pick<CoreInvocation, 'actio
         }
         if (actionId === 'projects.sources.update') {
           if (!deps.projectSourcesUpdate) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const result = await deps.projectSourcesUpdate(data as z.infer<typeof ProjectSourcesUpdateInputV1Schema>, ctx);
+          const { projectSourcesUpdate } = deps;
+          const result = await executeProjectSourceShare(inv, shares => projectSourcesUpdate(data as z.infer<typeof ProjectSourcesUpdateInputV1Schema>, ctx, shares));
           return 'errorCode' in result ? result : { ok: true, result };
         }
         if (actionId === 'projects.sources.delete') {

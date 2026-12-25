@@ -322,8 +322,25 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   the Home names the same Team. The names behind shared usage go to the member and the Team's
   owners and admins; they name no Team, so nobody else gets their key later. The Home reports who
   is in the Team and who manages it.
-- **Project content and deployments** stored as Artifacts have no document yet; the Home's census
-  decides for them.
+- **Project content** (a Project's setup, deployment defaults, Environments, target links,
+  receipts and telemetry pins) is stored as Artifacts and uses the same document. One entry per
+  Project, `project-source:<id>`, holds its audience; `project-source-owner:<id>` holds the Team it
+  was given to. `projects.sources.create` and `projects.sources.update` change them in the same
+  press that changes the Project. The encrypted header names the Project (`projectSource`), so the
+  Home can't move content into another one. Three cases follow:
+  - The Project is the person's own: its audience gets the key, and so does anybody they shared the
+    item itself with. A receipt also names the content of its target link, whose guests read it.
+  - A Team owns it: everybody the Home lists for that Team's Project gets the key. That the Team
+    owns the Project is the Home's word when the content is created.
+  - Somebody else owns it, as for a receipt of a member's deploy: that owner gets the key, and
+    so does anybody the author's own record names for the item or the Project. The owner's devices
+    then deliver by the owner's record. A receipt takes the owner's name from the opened
+    Environment. Setup, defaults and telemetry pins that a manager adds to somebody else's
+    Project take it from the Home, and the manager's App shares them with the Project's current
+    audience in the same step.
+  A Project made together with its first Environment has the id `project-<Environment id>`, because
+  the content is sealed before either exists. Content without a Project name waits for its next
+  save, except a Project setup, which its owner names by attaching it.
 
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account

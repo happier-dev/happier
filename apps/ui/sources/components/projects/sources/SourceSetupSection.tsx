@@ -94,7 +94,7 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
     openProjectSetupShare({
       workspace: shareFrom,
       binding,
-      source: { id: source.id, name: source.name, revision: source.revision },
+      source: { id: source.id, name: source.name, revision: source.revision, owner: source.owner, audience: source.audience },
       audience,
       onOpenSourceSharing,
     });
@@ -104,6 +104,8 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
     source.id,
     source.name,
     source.revision,
+    source.owner,
+    source.audience,
     audience,
     onOpenSourceSharing,
   ]);
