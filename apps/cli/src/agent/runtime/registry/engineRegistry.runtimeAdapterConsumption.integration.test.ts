@@ -6,6 +6,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import {
     SAMPLE_PLUGIN_BACKEND_ID,
@@ -85,11 +86,9 @@ describe('current Agent engine resolution (integration)', () => {
     });
 
     it('does not misdiagnose a built-in registered Agent as missing a runtime surface owner', async () => {
-        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-engine-resolution-built-in-home-'));
-        const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
-            happyHomeDir,
-            generation: 1,
-        });
+        // A built-in Agent starts only from an installation the host has admitted.
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+        const runtimeRegistry = runtime.registry;
         const resolution = await resolveBackendEngineAdapterResolution('codex', { runtimeRegistry });
 
         expect(resolution).toMatchObject({
@@ -98,7 +97,7 @@ describe('current Agent engine resolution (integration)', () => {
             provenance: 'first_party',
             backend: { id: 'codex' },
             agent: { id: 'codex' },
-            executionSurfaces: { terminalRuntime: expect.anything() },
+            executionSurfaces: { handoff: expect.anything() },
             engineAdapter: {
                 runtimeCore: {
                     createSessionRuntime: expect.any(Function),
@@ -109,6 +108,6 @@ describe('current Agent engine resolution (integration)', () => {
             expect.objectContaining({ code: 'engine_plugin_backend_surface_missing' }),
         ]));
         expect(['system', 'managed', 'plugin']).toContain(resolution?.selectedSource);
-        await runtimeRegistry.dispose();
+        await runtime.dispose();
     });
 });

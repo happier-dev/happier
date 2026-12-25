@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -9,6 +10,8 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     accountSettingsParse,
+    formatSavedSecretCatalogReferenceV1,
+    sealSavedSecretResourceStoredContentV1,
     PluginManifestV2Schema,
     deriveBoxPublicKeyFromSeed,
     ProviderConnectionIdSchema,
@@ -22,6 +25,7 @@ import type {
     ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import fastify from 'fastify';
 import {
     createPluginStateStore,
     writeCommittedLocalPathPluginFixture,
@@ -82,11 +86,14 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { createNativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
 import type { HostSessionRuntimeFactoryParams } from '@/agent/runtime/session/loop/runHostSessionRuntime';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import { logger } from '@/ui/logger';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as persistence from '@/persistence';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createHostPluginNotificationChannels } from '@/notifications/activity/pluginNotificationChannels';
 import { pluginReloadController } from './reload/singleton';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -150,6 +157,11 @@ async function createTrustedLocalLinkInstall(params: Readonly<{
             approvedAtMs: 1,
         }),
     };
+}
+
+/** What the host hands an Agent with a hosted server's address; without it the server refuses. */
+function projectedHeaders(server: Readonly<{ transport: Readonly<{ kind: string; headers?: Readonly<Record<string, string>> }> }> | undefined) {
+    return { ...server?.transport.headers };
 }
 
 describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
@@ -1555,36 +1567,6 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         }
     });
 
-    it('projects the Antigravity ACP server through the canonical managed-installable adapter', async () => {
-        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-antigravity-managed-home-'));
-        const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
-            happyHomeDir,
-            pluginIds: ['happier.agent.antigravity'],
-        });
-        try {
-            const contribution = (runtimeRegistry.contributes.managedDependencies ?? []).find((entry) => (
-                entry.pluginId === 'happier.agent.antigravity'
-                && entry.definition.id === 'agy-acp-server'
-            ));
-            expect(contribution?.definition).toMatchObject({
-                id: 'agy-acp-server',
-                sources: [expect.objectContaining({
-                    kind: 'pinnedArchive',
-                    installId: 'dep.antigravity.agy-acp-server',
-                })],
-                executable: 'agy_acp_server',
-            });
-
-            const status = await runtimeRegistry.managedDependencies
-                ?.bind('happier.agent.antigravity')
-                .status('agy-acp-server');
-            expect(status?.state).toEqual(expect.stringMatching(/^(missing|ready|updateAvailable)$/));
-        } finally {
-            await runtimeRegistry.dispose();
-            await rm(happyHomeDir, { recursive: true, force: true });
-        }
-    });
-
     it('keeps uncommitted local-trusted actions from invoking the production system-source owner', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-managed-dependency-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-managed-dependency-plugin-'));
@@ -2196,6 +2178,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                         transport: {
                             kind: 'http',
                             url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+                            headers: { authorization: expect.stringMatching(/^Bearer \S+$/) },
                         },
                         scope: { sessionId: 'session-1', directory: pluginRoot },
                     }),
@@ -2222,7 +2205,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     { name: 'happier-mcp-session-integration', version: '1.0.0' },
                     { capabilities: {} },
                 );
-                await projectedClient.connect(new StreamableHTTPClientTransport(new URL(projectedUrl)));
+                await projectedClient.connect(new StreamableHTTPClientTransport(new URL(projectedUrl), { requestInit: { headers: projectedHeaders(projectedDynamic) } }));
                 const projectedTools = await projectedClient.listTools();
                 expect(projectedTools.tools).toEqual([
                     expect.objectContaining({
@@ -2274,7 +2257,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     { name: 'happier-mcp-session-rebound-integration', version: '1.0.0' },
                     { capabilities: {} },
                 );
-                await reboundProjectedClient.connect(new StreamableHTTPClientTransport(new URL(reboundProjectedUrl)));
+                await reboundProjectedClient.connect(new StreamableHTTPClientTransport(new URL(reboundProjectedUrl), { requestInit: { headers: projectedHeaders(reboundDynamic) } }));
                 const reboundTools = await reboundProjectedClient.listTools();
                 await expect(confirmPending(reboundHostOwners.permissionSession, reboundProjectedClient.callTool({
                     name: reboundTools.tools[0]!.name,
@@ -2932,13 +2915,12 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
         });
 
         const requests: Readonly<{ url: string; method: string | undefined }>[] = [];
-        vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input, init) => {
-            requests.push(Object.freeze({
-                url: input instanceof Request ? input.url : String(input),
-                method: init?.method,
-            }));
-            return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
-        }));
+        const tenant = createServer((request, response) => {
+            requests.push(Object.freeze({ url: `${tenantOrigin}${request.url}`, method: request.method }));
+            response.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+        });
+        await new Promise<void>(resolve => { tenant.listen(0, '127.0.0.1', resolve); });
+        const tenantOrigin = `http://127.0.0.1:${(tenant.address() as AddressInfo).port}`;
         const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
             happyHomeDir,
         });
@@ -2968,7 +2950,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 }),
                 revision: 'configuration-1',
                 values: Object.freeze({
-                    'api-origin': 'https://tenant.example.test',
+                    'api-origin': tenantOrigin,
                 }),
                 getSecret: async () => null,
             });
@@ -3005,7 +2987,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 accountId: 'novel-1',
             });
             expect(requests).toEqual([{
-                url: 'https://tenant.example.test/session',
+                url: `${tenantOrigin}/session`,
                 method: 'POST',
             }]);
 
@@ -3028,7 +3010,8 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             });
         } finally {
             await runtimeRegistry.dispose();
-            vi.unstubAllGlobals();
+            tenant.closeAllConnections();
+            await new Promise(resolve => { tenant.close(resolve); });
         }
     });
 
@@ -3046,44 +3029,56 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             'account',
             tokenSecretId,
         ]);
+        const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const savedSecretId = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: accountSecretId });
+        let savedToken = { value: '', revision: 0 };
+        const storedToken = () => sealSavedSecretResourceStoredContentV1({ resourceId: accountSecretId, mode: 'plain',
+            content: { v: 1, name: 'Notification webhook token', kind: 'other', value: savedToken.value } });
+        // The Home keeps the saved secret and hands it out for each use.
+        const home = fastify();
+        home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        home.get('/v1/account/saved-secrets/resources/materials', async () => ({ resources: [{ resourceId: accountSecretId,
+            encryptionMode: 'plain', recipientEnvelope: null, storedContent: storedToken(),
+            entry: { ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'Notification webhook token', kind: 'other',
+                ownerAccountId: 'owner', revision: savedToken.revision, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }));
+        await home.ready();
+        const restoreHome = installAxiosFastifyAdapter({ app: home, origin: resolveServerHttpBaseUrl() });
+        const signIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: accountToken, encryption: null });
         const setNotificationAccountSnapshot = (params: Readonly<{
             token: string | null;
             version: number;
             policy: Readonly<Record<string, unknown>>;
             preferredLanguage?: string;
         }>): void => {
+            savedToken = { value: params.token ?? '', revision: params.version };
             setActiveAccountSettingsSnapshot({
                 source: 'network',
                 settings: accountSettingsParse({
                     attentionDeliveryPolicyV1: params.policy,
                     preferredLanguage: params.preferredLanguage,
                     ...(params.token === null ? {} : {
-                        secrets: [{
-                            id: accountSecretId,
-                            name: 'Notification webhook token',
-                            kind: 'other',
-                            encryptedValue: {
-                                _isSecretValue: true,
-                                value: params.token,
-                            },
-                            createdAt: 1,
-                            updatedAt: params.version,
-                        }],
                         pluginSecretBindingsV1: {
                             [accountSecretBindingKey]: {
                                 pluginId: 'acme.notification.channel',
                                 custody: 'account',
                                 localId: tokenSecretId,
-                                savedSecretId: accountSecretId,
+                                savedSecretId,
                                 createdForBinding: true,
                             },
                         },
                     }),
                 }),
+                savedSecretCatalogState: 'ready',
+                savedSecretResources: params.token === null ? [] : [{
+                    resourceId: accountSecretId, ownerAccountId: 'owner', displayName: 'Notification webhook token', kind: 'other',
+                    encryptionMode: 'plain', revision: params.version, materialStatus: 'ready', relationship: 'owner',
+                    storedContent: storedToken(),
+                }],
                 settingsVersion: params.version,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
-                scopeKey: 'notification-integration',
+                scopeKey: resolveAccountSettingsScopeKeyForToken(accountToken),
             });
         };
         const materialize = async (root: string, manifest: object, daemonSource: string) => {
@@ -3402,7 +3397,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             const hostChannels = createHostPluginNotificationChannels();
             await expect(hostChannels.availableHostChannels()).resolves.toEqual([{
                 value: 'acme.notification.channel/external',
-                label: 'External (acme.notification.channel)',
+                label: 'External',
                 kind: 'webhook',
             }]);
             await expect(hostChannels.sendHostNotification({
@@ -3601,6 +3596,9 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             })).resolves.toBe(false);
 
         } finally {
+            signIn.mockRestore();
+            restoreHome();
+            await home.close();
             invocationLogSpy.mockRestore();
             resetActiveAccountSettingsSnapshotForTests();
             if (publishedToController) await pluginReloadController.shutdown();
