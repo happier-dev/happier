@@ -108,7 +108,7 @@ overrides:
   "@elevenlabs/client": 1.18.0
   "@expo/metro-config": 58.0.26
   "@legendapp/list": 3.3.3
-  "@pierre/diffs>shiki": 4.5.0
+  "@pierre/diffs>shiki": 4.6.1
   expo: 58.1.2
   expo-crypto: 58.0.9
   expo-notifications: 58.1.11
@@ -131,8 +131,8 @@ overrides:
 packageExtensions:
   "@pierre/theming@1.0.2":
     dependencies:
-      shiki: 4.5.0
-      "@shikijs/themes": 4.5.0
+      shiki: 4.6.1
+      "@shikijs/themes": 4.6.1
   # mermaid's published declarations import type-fest but list it only as a devDependency.
   # Hoisting otherwise resolves them to the root type-fest@0.13.1, whose
   # `/// <reference lib="esnext"/>` widens the UI program past its ES2022 lib.
