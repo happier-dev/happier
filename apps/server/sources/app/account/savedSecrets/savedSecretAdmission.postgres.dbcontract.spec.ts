@@ -9,9 +9,10 @@ import { observeLazyPrismaQuery, withAccountPublicationBeforeTransactionSql } fr
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { sealEncryptedDataKeyEnvelopeV1, sealQualifiedConnectedAccountContentEnvelope, sealSavedSecretResourceStoredContentV1, verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { sealQualifiedConnectedAccountContentEnvelope, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSavedSecretWriteRecipient } from '@/testkit/savedSecretWriteRecipient';
 import { readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createSavedSecretResourceInTx, promoteSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx } from './savedSecretResourceService';
 
@@ -261,10 +262,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         { mode: 'e2ee', teamSource: false },
         { mode: 'plain', teamSource: true },
     ] as const)('persists a $mode Connected Account and key with no Machines (Team source: $teamSource)', async ({ mode, teamSource }) => {
-        const keys = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keys.publicKey);
-        const owner = await db.account.create({ data: { encryptionMode: mode, settingsVersion: 2,
-            ...(mode === 'e2ee' ? binding : {}) } });
+        const encrypted = mode === 'e2ee' ? await createSavedSecretWriteRecipient(41) : null;
+        const owner = encrypted
+            ? await db.account.update({ where: { id: encrypted.id }, data: { settingsVersion: 2 } })
+            : await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 2 } });
         const resourceId = randomUUID();
         const ref = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, accountId: randomUUID() };
         if (teamSource) {
@@ -278,23 +279,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         }
         const content = { v: 1 as const, name: 'Vercel token', kind: 'token' as const, value: 'disposable-fixture' };
         const credential = { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } };
-        const verifiedBinding = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: Buffer.from(binding.publicKey, 'hex'),
-            contentPublicKey: binding.contentPublicKey, signature: binding.contentPublicKeySig });
-        if (!verifiedBinding) throw new Error('Fixture binding must verify');
         const dataKey = tweetnacl.randomBytes(32);
+        const keyEnvelopes = encrypted ? [await encrypted.seal(dataKey)] : null;
         const promoted = await inTx(tx => promoteSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             displayName: content.name, kind: content.kind, encryptionMode: mode,
-            storedContent: mode === 'plain' ? { t: 'plain', v: content }
-                : sealSavedSecretResourceStoredContentV1({ resourceId, mode, resourceDataKey: dataKey, content, randomBytes: tweetnacl.randomBytes }),
-            ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
-                recipientContentPublicKeyFingerprint: verifiedBinding.contentPublicKeyFingerprint,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }) }] } : {}),
+            storedContent: !encrypted ? { t: 'plain', v: content }
+                : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey, content, randomBytes: tweetnacl.randomBytes }),
+            ...(keyEnvelopes ? { keyEnvelopes } : {}),
             nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs', accountMode: mode, catalogs: {} },
             connectedAccountCredentialMutation: { ref, authenticationModeId: 'token', expectedCredentialRevision: null,
                 metadata: { scopes: [] }, savedSecretResourceIds: [resourceId],
-                content: mode === 'plain' ? { t: 'plain', v: credential }
-                    : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), kind: 'credential', accountMode: mode,
-                        material: { type: 'dataKey', machineKey: keys.secretKey }, payload: credential, randomBytes: tweetnacl.randomBytes }) },
+                content: !encrypted ? { t: 'plain', v: credential }
+                    : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: owner.accountScopedWriteV2At?.getTime() ?? null }), kind: 'credential', accountMode: 'e2ee',
+                        material: { type: 'contentRoot', contentRoot: encrypted.rotated.rotatedRoot }, payload: credential, randomBytes: tweetnacl.randomBytes }) },
         }));
         expect(promoted).toMatchObject({ ok: true, value: { connectedAccountCredential: { credentialRevision: expect.any(String) } } });
         expect(await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref })).toMatchObject({ status: 'resolved' });
