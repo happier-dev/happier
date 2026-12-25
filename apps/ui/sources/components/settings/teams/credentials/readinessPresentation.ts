@@ -18,6 +18,7 @@ export function resourceStateLabel(
         const reconnect = teamCredentialReconnectPresentation(readiness.reason);
         if (reconnect) return reconnect.title;
         if (isTeamCredentialShareAgainReason(readiness.reason)) return t('teams.credentials.share.againWaiting');
+        if (readiness.reason === 'shared_connection_changed') return t('teams.credentials.share.connectionChanged');
         if (readiness.reason === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
     }
     switch (state) {
@@ -49,7 +50,7 @@ export function resourceShortUnavailableLabel(
         case 'broker_unavailable': return t('teams.credentials.unavailableShort.brokerOffline');
         case 'source_unavailable': return teamCredentialReconnectPresentation(readiness.reason)
             ? presentConnectedAccountSignedOut().state
-            : isTeamCredentialShareAgainReason(readiness.reason) ? t('teams.credentials.share.againShort')
+            : isTeamCredentialShareAgainReason(readiness.reason) || readiness.reason === 'shared_connection_changed' ? t('teams.credentials.share.againShort')
             : readiness.reason === 'share_record_unavailable' ? t('common.unavailable')
             : t('teams.credentials.unavailableShort.sourceRemoved');
         case 'resource_corrupt': return t('common.unavailable');

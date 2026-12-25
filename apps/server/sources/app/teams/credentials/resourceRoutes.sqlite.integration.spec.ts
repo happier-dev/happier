@@ -944,7 +944,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect((await post("/v1/teams/credential-resources/get", owner.id, { resourceId: poolShare.id })).json())
                 .toMatchObject({ id: poolShare.id, readiness: { kind: "available" }, recoveryAction: null });
             sourceAvailable = false;
-            for (const reason of ["share_again_required", "share_record_unavailable"]) {
+            for (const reason of ["share_again_required", "share_record_unavailable", "shared_connection_changed"]) {
                 refusal = reason;
                 const readiness = { kind: "source_unavailable", reason };
                 expect((await post("/v1/teams/credential-resources/get", owner.id, { resourceId: resource.id })).json())
@@ -2884,7 +2884,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             runtime: { health: "available" as const, modelCount: 1, checkedAt: 1 },
         };
         let describedConnections: Array<Omit<typeof providerConnection, "contributionKey"> & { contributionKey: string | null }> = [providerConnection];
-        let brokerRefusal: "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
+        let brokerRefusal: "shared_connection_changed" | "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
         app.forwardRpcForUser = vi.fn(async (input: Readonly<{ method: string }>) => {
             if (input.method.endsWith("daemon.providers.connections.describe")) {
                 return { ok: true as const, result: {
@@ -3126,6 +3126,17 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 sourcePresentation: null,
             });
         }
+        // The sharer's computer says the connection was changed after it was shared.
+        brokerRefusal = "shared_connection_changed";
+        describedConnections = [{ ...providerConnection, teamCredentialSourceOffer: { ...providerConnection.teamCredentialSourceOffer,
+            connectionSecurityFingerprint: `connection-security:v1:${"d".repeat(43)}` } }];
+        for (const viewer of [custodian, manager]) {
+            const changed = await post("/v1/teams/credential-resources/get", viewer.id, { resourceId: resource.id });
+            expect(changed.json()).toMatchObject({ readiness: { kind: "source_unavailable", reason: "shared_connection_changed" },
+                recoveryAction: "source_owner_action" });
+        }
+        brokerRefusal = null;
+        describedConnections = [];
         const managerRecovery = await post("/v1/teams/credential-resources/get", manager.id, { resourceId: resource.id });
         expect(managerRecovery.statusCode, managerRecovery.body).toBe(200);
         expect(managerRecovery.json()).toMatchObject({
@@ -3520,12 +3531,13 @@ describe("Team credential resource routes (SQLite integration)", () => {
             [{}, "response_invalid"],
             [{ status: "error", error: { v: 1, code: "provider_endpoint_unavailable", retryable: true, action: "retry" } }, "projection_unavailable"],
             [{ status: "error", error: { v: 1, code: "connected_service_credential_reconnect_required", retryable: false, action: "review_connection" } }, "connected_service_credential_reconnect_required"],
+            [{ status: "error", error: { v: 1, code: "provider_connection_changed", retryable: true, action: "review_connection" } }, "shared_connection_changed"],
         ] as const) {
             app.forwardRpcForUser = vi.fn(async () => ({ ok: true as const, result }));
             const failed = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, application });
             expect(failed.statusCode, failed.body).toBe(200);
             expect(failed.json().resources.find((resource: { id: string }) => resource.id === combinedResource.id)).toMatchObject({
-                readiness: { kind: reason === "connected_service_credential_reconnect_required" ? "source_unavailable" : "broker_unavailable", reason },
+                readiness: { kind: reason === "connected_service_credential_reconnect_required" || reason === "shared_connection_changed" ? "source_unavailable" : "broker_unavailable", reason },
                 mayBroker: true,
                 mayReceiveDirect: true,
                 providerModels: [],

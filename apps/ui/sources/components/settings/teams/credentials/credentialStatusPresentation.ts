@@ -7,7 +7,7 @@ import type {
 import { t } from '@/text';
 import { resourceStateLabel } from './readinessPresentation';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
-import { isTeamCredentialShareAgainReason, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
+import { isTeamCredentialShareAgainReason, teamCredentialConnectionChangedMessage, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
 
 /**
  * The Home's recovery instruction for one unavailable resource, mapped to the
@@ -144,6 +144,11 @@ export function teamCredentialStatusPresentation(
         isSourceCustodian: teamCredentialViewerIsSourceCustodian(resource),
     });
     const ownerName = resource.sourceOwnerDisplayName;
+    if (resource.readiness.kind === 'source_unavailable' && resource.readiness.reason === 'shared_connection_changed') {
+        return teamCredentialViewerIsSourceCustodian(resource) ? {
+            cause: `${resourceStateLabel(resource.readiness)} ${t('teams.credentials.share.connectionChooseAgain')}`, handoff: null, recovery,
+        } : { cause: teamCredentialConnectionChangedMessage(ownerName), handoff: null, recovery: null };
+    }
     if (resource.readiness.kind === 'broker_unavailable'
         && (recovery?.destination === 'broker_selection' || recovery?.destination === 'source_owner_handoff')) {
         const name = ownerName?.trim();

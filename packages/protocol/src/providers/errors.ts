@@ -29,7 +29,7 @@ export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'provider_endpoint_rate_limited', 'provider_endpoint_auth_required', 'provider_endpoint_unauthorized',
   'provider_probe_response_invalid', 'provider_model_not_found', 'provider_model_unloaded',
   'provider_model_config_option_unsupported',
-  'provider_authorization_changed', 'share_again_required', 'share_record_unavailable', 'provider_binding_changed', 'provider_switch_unsupported',
+  'provider_authorization_changed', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'provider_binding_changed', 'provider_switch_unsupported',
   'provider_agent_runtime_unsupported', 'provider_managed_requires_daemon', 'provider_materialization_failed',
   'runner_entrypoint_unavailable',
   'provider_probe_authorization_invalid', 'provider_settings_limit_exceeded',
@@ -104,6 +104,8 @@ const ERROR_DEFAULTS = {
   // The person who shared the account has to share it again; trying again here cannot help.
   share_again_required: [false, 'choose_connection'],
   share_record_unavailable: [true, 'retry'],
+  // Its owner changed the connection after sharing it; only a new share names the new version.
+  shared_connection_changed: [false, 'choose_connection'],
   provider_binding_changed: [false, 'review_and_restart'],
   provider_switch_unsupported: [false, 'review_and_restart'],
   provider_agent_runtime_unsupported: [false, 'review_connection'],
@@ -169,6 +171,12 @@ export function providerBindingIncompatibilityCodeV1(
   if (result.reasons.includes('model_context_window_required')) return 'model_context_window_required';
   if (result.reasons.includes('credential_transport_unavailable')) return 'provider_credential_transport_unavailable';
   return 'provider_incompatible_with_agent';
+}
+
+/** A Team share names the connection as it was shared. For its members a mismatch means that its owner changed it since. */
+export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1 {
+  return error.code === 'provider_connection_changed'
+    ? createProviderErrorV1('shared_connection_changed', { connectionId: error.connectionId, machineId: error.machineId }) : error;
 }
 
 export function createProviderErrorV1(

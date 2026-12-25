@@ -1,12 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
-import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { ProviderErrorV1Schema, sharedConnectionErrorV1 } from '../providers/errors.js';
 import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
 export const TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 = [
   'response_invalid', 'projection_unavailable', 'not_granted', 'incompatible',
-  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, 'shared_connection_changed',
 ] as const;
 
 export type TeamCredentialSourceModelProjectionFailureV1 = Readonly<{
@@ -28,9 +28,11 @@ export function admitTeamCredentialSourceModelRowsV1(response: unknown):
   const parsed = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
   if (!parsed.success) return { status: 'unavailable', reason: 'response_invalid' };
   if (parsed.data.status === 'error') {
-    return { status: 'unavailable', reason: parsed.data.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-      ? parsed.data.error.code : parsed.data.error.code === 'provider_incompatible_with_agent'
-        ? 'incompatible' : 'projection_unavailable', error: parsed.data.error };
+    const error = sharedConnectionErrorV1(parsed.data.error);
+    return { status: 'unavailable', reason: error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      || error.code === 'shared_connection_changed'
+      ? error.code : error.code === 'provider_incompatible_with_agent'
+        ? 'incompatible' : 'projection_unavailable', error };
   }
   const projection = parsed.data;
   let failure: TeamCredentialSourceModelProjectionFailureV1 | undefined;

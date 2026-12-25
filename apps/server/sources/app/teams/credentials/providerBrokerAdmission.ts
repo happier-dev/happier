@@ -723,6 +723,7 @@ function finalizePreparedBrokerOpen(
             return failure('model_not_allowed');
         }
         if (projection.status === 'unavailable') {
+            if (projection.reason === 'shared_connection_changed') return failure(projection.reason);
             return unavailableBrokerOpen(projection.error?.code
                 ?? (projection.reason === 'incompatible' ? 'application_unavailable' : 'provider_catalog_unavailable'));
         }

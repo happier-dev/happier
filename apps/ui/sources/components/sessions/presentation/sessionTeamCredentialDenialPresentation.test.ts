@@ -36,6 +36,14 @@ describe('presentSessionTeamCredentialDenial', () => {
         for (const { body } of [named!, unnamed!, unchecked!]) expect(body).not.toMatch(/share_(again|record)/);
     });
 
+    it('says who changed the shared connection, not that the provider refused', () => {
+        const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_changed' } });
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.body)
+            .toBe('Acme OpenAI · Ada Lovelace changed this shared connection. Ask them to share it again.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
+            .toBe('Acme OpenAI · This connection was changed. Ask the person who shared this to share it again.');
+    });
+
     it('preserves reconnect recovery from the real retained transcript reader', () => {
         const issue = runtimeIssue({ teamCredential: {
             v: 1, resourceId: 'resource-acme', reasonCode: 'connected_service_credential_reconnect_required',

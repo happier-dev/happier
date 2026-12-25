@@ -31,7 +31,7 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
-import { teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import { teamCredentialConnectionChangedMessage, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { teamCredentialRecoveryPresentation, teamCredentialStatusPresentation, type TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
 import { teamCredentialBrokerMachineLabel } from './teamCredentialBrokerMachineSelection';
@@ -502,6 +502,8 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
             return t('teams.credentials.share.accountsChanged');
         case 'share_again_required':
             return `${t('teams.credentials.share.againWaiting')} ${t('teams.credentials.share.askAgain')}`;
+        case 'shared_connection_changed':
+            return teamCredentialConnectionChangedMessage();
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':

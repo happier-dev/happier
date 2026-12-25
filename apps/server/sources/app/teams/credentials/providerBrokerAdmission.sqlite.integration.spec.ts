@@ -2250,6 +2250,7 @@ describe('Team credential Provider broker admission', () => {
         { condition: 'a conflicting Iroh endpoint identity', refusal: 'broker_machine_mismatch' },
         { condition: 'an unavailable custodian catalog transport', refusal: 'provider_catalog_unavailable' },
         { condition: 'a stale Chat model projection', refusal: 'projection_not_current' },
+        { condition: 'a connection its owner changed after sharing it', refusal: 'shared_connection_changed' },
     ] as const)('opens or explains a single-model Grok share with $condition', async ({ refusal }) => {
         const application = {
             agentTargetKey: 'agent:happier.agent.grok/grok',
@@ -2291,10 +2292,13 @@ describe('Team credential Provider broker admission', () => {
             readProviderProjection: async ({ custodianAccountId }) => {
                 expect(custodianAccountId).toBe(fixture.custodian.id);
                 if (refusal === 'provider_catalog_unavailable') throw new Error('RPC transport unavailable');
+                if (refusal === 'shared_connection_changed') return { status: 'error', error: { v: 1, code: 'provider_connection_changed', retryable: true, action: 'review_connection' } };
                 return projection;
             },
         });
-        if (refusal) {
+        if (refusal === 'shared_connection_changed') {
+            expect(result).toEqual({ ok: false, reasonCode: refusal });
+        } else if (refusal) {
             expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', failureCause: {
                 phase: 'providers.team_credential.broker_admission', errorCode: refusal,
             } });

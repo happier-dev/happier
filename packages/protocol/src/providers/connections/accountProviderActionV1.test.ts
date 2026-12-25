@@ -24,6 +24,8 @@ import { changesNothingAtProviderEndpointV1, prepareProviderEndpointPolicyReview
 import { prepareApprovalRequest } from '../../actions/executor/approvalPreparation.js';
 import { describeApprovalActionFields } from '../../actions/actionApprovalPresentation.js';
 import { createProviderDiscoveryCandidateIdV1 } from '../detection/v1.js';
+import { addRecipientsToShareStatementV1 } from '../../teams/shareStatementV1.js';
+import { createTeamCredentialShareStoreV1, projectTeamCredentialShareSourceV1 } from '../../teams/credentials/shareRecordV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 
@@ -1167,6 +1169,62 @@ describe('shared Provider Account Action producer', () => {
     expect(result).toMatchObject({ ok: true, result: { action: 'setEndpointOverride', connection: {
       endpoints: [{ baseUrl: 'https://next.example/v1' }], grants: { effectiveState: before === 'on' ? 'valid' : wasOn ? 'stale' : 'absent' },
       ...(before === 'refused' ? { authorizationError: { code: 'provider_connection_not_found' } } : before === 'unreachable' ? { authorizationError: { code: expect.any(String) } } : {}) } } });
+  });
+
+  it.each([
+    { mode: 'plain', by: 'owner', renewed: true }, { mode: 'encrypted', by: 'owner', renewed: true }, { mode: 'plain', by: 'approval', renewed: true },
+    { mode: 'plain', by: 'agent', renewed: false }, { mode: 'plain', by: 'sharedByAnother', renewed: false }, { mode: 'plain', by: 'offline', renewed: false },
+    { mode: 'encrypted', by: 'homeNamesAnother', renewed: false }, { mode: 'encrypted', by: 'homeAddsRoute', renewed: false },
+  ] as const)('carries the Team share of a connection along with its owner\'s own change only ($mode, $by)', async ({ mode, by, renewed }) => {
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_custom', source: { kind: 'custom', template: customTemplate },
+      role: 'named', displayName: 'Work models', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
+      { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+    const fingerprint = () => row.catalog.accountGrants[0]!.connectionSecurityFingerprint;
+    const shared = { v: 1, kind: 'provider_connection', connectionId: connection.id, connectionSecurityFingerprint: fingerprint(), credentialSlotId: 'apiKey' } as const;
+    const brokerPlacement = { kind: 'machine', machineId: 'machine' } as const;
+    const share = { id: 'share', teamId: 'team', custodianAccountId: 'owner', displayName: { content: { t: 'plain', v: 'Work models' }, recipientEnvelope: null },
+      enabled: true, revision: 3, deliveryPolicy: { preferredAllowedModes: by === 'homeAddsRoute' ? ['brokered', 'direct'] : ['brokered'] }, sessionUsePolicy: 'personal_allowed',
+      // The Home shows a share's source to the person who shared it only.
+      source: by === 'sharedByAnother' ? null : by === 'homeNamesAnother' ? { ...shared, connectionId: 'pc_other' } : shared, sourcePresentation: { kind: 'provider', provider: null }, requestPolicy: null, brokerPlacement,
+      allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [], readiness: { kind: 'available' }, recoveryAction: null,
+      brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+    const noShareCapabilities = { manageAudience: false, managePolicy: false, manageLimits: false, updateBrokerPlacement: true, narrowDisclosure: true,
+      refreshDirectMaterial: false, disable: true, enable: false, delete: true };
+    const updates: unknown[] = [];
+    let recorded: unknown = { v: 1, kind: 'team_credential_shares', shares: [{ statement: addRecipientsToShareStatementV1(null, [{ kind: 'team', teamId: 'team' }]),
+      resourceId: 'share', source: projectTeamCredentialShareSourceV1(shared), routes: ['brokered'], unencryptedRecipients: false }] };
+    const before = recorded;
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ providerActionExecute: row.execute, presentUserActionConfirmation: async () => true,
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'providers.connections.endpoint.set': ['agent'] } }),
+      teamCredentialShareRecord: async () => mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', accountId: 'owner', store: createTeamCredentialShareStoreV1({
+        read: async () => ({ value: recorded, version: 1 }), compareAndSet: async value => { recorded = value; return { success: true, version: 1 }; } }) },
+      // The Home is the boundary.
+      homeDomainAction: async ({ actionId, input }) => {
+        if (by === 'offline') throw new Error('offline');
+        if (actionId === 'teams.credentials.sourceResources.list') return { resources: [{ id: share.id, displayName: share.displayName, enabled: true, revision: 3,
+          deliveryPolicy: share.deliveryPolicy, brokerPlacement, brokerPresentation: share.brokerPresentation, readiness: share.readiness, recoveryAction: null,
+          capabilities: noShareCapabilities, createdAt: share.createdAt, updatedAt: share.updatedAt }], nextCursor: null };
+        if (actionId === 'teams.credentials.get') return share;
+        if (actionId === 'teams.credentials.update') { updates.push(input); return { resourceId: 'share', revision: 4 }; }
+        throw new Error(actionId);
+      } }));
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner' } as const;
+    const agent = { ...person, surface: 'agent', authority: 'account_automation', defaultSessionId: 'session',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } as const;
+    const change = { action: 'setEndpointOverride', scope: 'account', connectionId: connection.id, expectedRevision: 0, endpointTemplateId: 'chat',
+      baseUrl: 'https://next.example/v1' } as const;
+    const saved = by === 'approval' ? await row.execute(parseProviderActionRequestV1('providers.connections.endpoint.set', change), { ...agent,
+      approvedActionReplay: { artifactId: 'address', approvedProviderAddress: { connection: 'Work models', from: 'https://old.example/v1',
+        to: 'https://next.example/v1', keySaved: true } },
+      carryOwnTeamShares: async moved => { updates.push({ moved: moved.fingerprints.get(shared.connectionSecurityFingerprint) }); } })
+      : await executor.execute('providers.connections.endpoint.set', change, by === 'agent' ? agent : person);
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { status: 'success' } });
+    if (by !== 'agent') expect(fingerprint()).not.toBe(shared.connectionSecurityFingerprint);
+    expect(updates).toEqual(!renewed ? [] : by === 'approval' ? [{ moved: fingerprint() }] : [{ resourceId: 'share', expectedRevision: 3, replacement: { custodian: {
+      source: { ...shared, connectionSecurityFingerprint: fingerprint() }, deliveryPolicy: share.deliveryPolicy, brokerPlacement } } }]);
+    expect(recorded).toEqual(before);
   });
 
   it('rejects stale custom edits and template replacement on built-in connections before catalog writes', async () => {

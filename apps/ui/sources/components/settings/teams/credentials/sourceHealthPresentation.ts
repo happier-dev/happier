@@ -17,8 +17,16 @@ export function isTeamCredentialShareAgainReason(reason: unknown): boolean {
 /** What somebody using a shared credential reads when only its sharer can make it usable again, or that can't be checked. */
 export function teamCredentialShareRefusalForMember(code: unknown, sourceOwnerDisplayName?: string | null): string | null {
     if (code === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
+    if (code === 'shared_connection_changed') return teamCredentialConnectionChangedMessage(sourceOwnerDisplayName);
     if (!isTeamCredentialShareAgainReason(code)) return null;
     return `${t('teams.credentials.share.againWaiting')} ${teamCredentialShareAgainHandoff(sourceOwnerDisplayName)}`;
+}
+
+/** Its owner changed the connection after sharing it, so only they can share the new version. */
+export function teamCredentialConnectionChangedMessage(sourceOwnerDisplayName?: string | null): string {
+    const name = sourceOwnerDisplayName?.trim();
+    return name ? t('teams.credentials.share.connectionChangedNamed', { name })
+        : `${t('teams.credentials.share.connectionChanged')} ${teamCredentialShareAgainHandoff()}`;
 }
 
 /** "Ask <sharer> to share it again.", or the person who shared it when the name isn't known. */

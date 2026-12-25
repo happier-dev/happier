@@ -51,7 +51,8 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     const credentialName = !accessRemoved && resourceId ? openedNames[resourceId] ?? null : null;
     const denial = presentSessionTeamCredentialDenial({ issue: props.issue, resolveResourceDisplayName: () => credentialName });
     // The row above says what happened; only this viewer's catalog knows whom to ask.
-    const sharer = isTeamCredentialShareAgainReason(props.issue.teamCredential?.reasonCode) && resource?.sourceOwnerDisplayName
+    const reason = props.issue.teamCredential?.reasonCode;
+    const sharer = (isTeamCredentialShareAgainReason(reason) || reason === 'shared_connection_changed') && resource?.sourceOwnerDisplayName
         ? t('session.sharing.sharedBy', { name: resource.sourceOwnerDisplayName }) : null;
     if (!denial) return null;
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,

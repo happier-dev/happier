@@ -350,6 +350,20 @@ it('projects private native source tickets through the real source catalog and r
   } finally { await fixture.cleanup(); }
 });
 
+it('says that the owner changed the connection after sharing its key with a managed Machine', async () => {
+  const fixture = await createTeamCredentialNativeProviderSourceFixture();
+  try {
+    const { services, request, resource } = fixture;
+    if (resource?.source.kind !== 'provider_connection') throw new Error('Expected a shared connection');
+    const former = ProviderConnectionSecurityFingerprintV1Schema.parse(`connection-security:v1:${'d'.repeat(43)}`);
+    fixture.setResource({ ...resource, source: { ...resource.source, connectionSecurityFingerprint: former } });
+    const shared = { ...request, providerConnection: { ...request.providerConnection, expectedConnectionSecurityFingerprint: former } };
+    const changed = { error: { code: 'shared_connection_changed' } };
+    await expect(services.prepareTeamCredentialNativeSource(shared)).resolves.toMatchObject({ ok: false, ...changed });
+    await expect(services.projectModels(shared)).resolves.toMatchObject({ status: 'error', ...changed });
+  } finally { await fixture.cleanup(); }
+});
+
 it('puts a key on a managed Machine only while its owner shares it that way', async () => {
   const shareAdmission = recordedShareAdmission();
   const fixture = await createTeamCredentialNativeProviderSourceFixture({ shareAdmission });
@@ -2253,6 +2267,15 @@ describe('runtime provider model-management composition', () => {
     };
     await expect(services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
       .resolves.toEqual({ status: 'eligible' });
+    // Its owner changed the connection after sharing it: every question about the share says so.
+    const sharedBefore = { ...teamProviderSource,
+      connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:before') };
+    const changed = { status: 'unavailable', reason: 'shared_connection_changed' };
+    await expect(services.resolveTeamCredentialBrokerEligibility({ ...sourceEligibility, source: sharedBefore })).resolves.toEqual(changed);
+    const { scope: _scope, ...sharedRequest } = { ...sourceEligibility, source: sharedBefore };
+    await expect(services.resolveTeamCredentialBrokerEligibility({ ...sharedRequest, application: canonicalBrokerApplication,
+      modelId: 'same-id' })).resolves.toEqual(changed);
+    await expect(services.resolveTeamCredentialResourceTestCandidate(sharedRequest)).resolves.toEqual(changed);
     // The Provider and its fresh static model remain installed after the broker application is withdrawn.
     currentLease = {
       ...lease,

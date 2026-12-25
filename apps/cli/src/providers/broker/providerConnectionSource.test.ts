@@ -251,6 +251,7 @@ describe('Provider Connection Team broker source', () => {
 
   it.each([
     ['ready', null],
+    ['changed', null],
     ['selection', 'source_selection_unavailable'],
     ['selectionTransport', 'source_currentness_unknown'],
     ['resource', 'resource_not_current'],
@@ -300,12 +301,15 @@ describe('Provider Connection Team broker source', () => {
       readSourceModelCatalogs: models.readSourceModelCatalogs }))[0];
     if (!catalog) throw new Error('Expected Team source catalog');
     registryUnavailable = scenario === 'selectionTransport';
+    // The share still names the connection as it was before its owner changed it.
+    const shared = scenario === 'changed' ? { ...source,
+      connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:before') } : source;
     const custody = { retire: async () => true };
     const transport = createProviderConnectionHttpTransport();
     const sourceOwner = createTeamCredentialBrokerSourceOwner({ machineId: 'machine-a', custody,
       selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null,
       openProviderConnectionSource: createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
-        readResource: async () => ({ teamId: 'team-a', source, revision: 4, enabled: scenario !== 'resource',
+        readResource: async () => ({ teamId: 'team-a', source: shared, revision: 4, enabled: scenario !== 'resource',
           brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
         withRegistry: async read => read(chatRegistry),
         getAccountSettingsSnapshot: () => scenario === 'account' ? null : settings,
@@ -321,8 +325,10 @@ describe('Provider Connection Team broker source', () => {
     const operation = { kind: 'session', sessionId: 'member-opencode' } as const;
     const lifetime = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
     try {
-      const result = await lifetime.acquireSource({ share: plainShare(source), resourceId: 'team-resource', brokerMachineId: 'machine-a',
+      const acquiring = lifetime.acquireSource({ share: plainShare(shared), resourceId: 'team-resource', brokerMachineId: 'machine-a',
         expectedResourceRevision: 4, application, operation, modelId: 'openai/gpt-4.1-mini', sourceRevision: scenario === 'selection' ? 'catalog-r162-stale' : catalog.sourceRevision });
+      if (scenario === 'changed') return await expect(acquiring).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_changed' } });
+      const result = await acquiring;
       if (reason) {
         expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', sourceOpenFailureReason: reason });
         if (scenario === 'selectionTransport') expect(result).toMatchObject({ failureCause });
@@ -485,7 +491,7 @@ describe('Provider Connection Team broker source', () => {
       .toMatchObject({ status: 'resolved', record: { authorization: { authorized: true } } });
     expect(resolveProviderConnectionBrokerSource({ ...request, registry: changedDeclaration,
       protocol: 'openai-responses', endpointTemplateId: 'responses' }))
-      .toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      .toMatchObject({ ok: false, error: { code: 'shared_connection_changed' } });
   });
 
   it('leases both independent source secrets and refuses the source after companion withdrawal', async () => {
@@ -962,7 +968,7 @@ describe('Provider Connection Team broker source', () => {
       },
       machineId: 'machine-a', protocol: 'openai-responses', endpointTemplateId: 'responses',
       ...sourceFacts(settings), registry, dnsEvidenceByEndpointUrl,
-    })).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    })).toMatchObject({ ok: false, error: { code: 'shared_connection_changed' } });
   });
 
   it('follows the current Saved Secret in the pinned Provider credential slot', async () => {

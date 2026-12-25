@@ -1,11 +1,12 @@
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
-import { TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from '../../teams/credentials/actionIdsV1.js';
+import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from '../../teams/credentials/actionIdsV1.js';
+import { TeamCredentialSourceResourceListOutputV1Schema, type TeamCredentialSourceResourceListOutputV1 } from '../../teams/credentials/sourceCandidatesV1.js';
 import type { TeamCredentialCreateActionInputV1 } from '../../teams/credentials/actionsV1.js';
-import type { TeamCredentialResourceSummaryV1, TeamCredentialUpdateActionInputV1 } from '../../teams/credentials/resourceV1.js';
+import { TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceSummaryV1, type TeamCredentialUpdateActionInputV1 } from '../../teams/credentials/resourceV1.js';
 import { addRecipientsToShareStatementV1 } from '../../teams/shareStatementV1.js';
-import { projectTeamCredentialShareSourceV1, type createTeamCredentialShareStoreV1, type TeamCredentialShareEntryV1 } from '../../teams/credentials/shareRecordV1.js';
+import { admitTeamCredentialShareV1, projectTeamCredentialShareSourceV1, type createTeamCredentialShareStoreV1, type TeamCredentialShareEntryV1 } from '../../teams/credentials/shareRecordV1.js';
 
 /**
  * The person's own record of what they shared, from the host that holds their Account.
@@ -42,6 +43,36 @@ const unrecorded = (resourceId: string, result: unknown) => readActionFailureEnv
   : shareAgain(resourceId, ' from the Happier app or your own computer before anyone can use it');
 const teamChanged = () => refuse('resource_changed', 'This share belongs to another Team than the one you chose. Nothing changed. Open it again and check the Team.');
 const poolAccountsRequired = () => refuse('share_pool_accounts_required', 'Name every account of the pool in share.poolAccountIds.');
+
+/**
+ * The Home shows a share's source only to the person who shared it, so only their own shares move.
+ * Their own record must already cover the share as it is.
+ */
+export async function carryOwnTeamSharesV1(moved: Readonly<{ connectionId: string; fingerprints: ReadonlyMap<string, string> }>,
+  host: TeamCredentialShareRecordHost,
+  execute: (actionId: 'teams.credentials.sourceResources.list' | typeof TEAM_CREDENTIAL_GET_ACTION_ID_V1 | typeof TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
+    input: unknown) => Promise<unknown>): Promise<void> {
+  if (host.mode !== 'plain' && host.mode !== 'e2ee') return;
+  const record = host.mode === 'e2ee' ? await host.store.read() : null;
+  let cursor: string | null = null;
+  do {
+    const page: TeamCredentialSourceResourceListOutputV1 = TeamCredentialSourceResourceListOutputV1Schema.parse(await execute('teams.credentials.sourceResources.list',
+      { source: { v: 1, kind: 'provider_connection', connectionId: moved.connectionId }, ...(cursor ? { cursor } : {}) }));
+    for (const { id: resourceId } of page.resources) {
+      try {
+        const { teamId, source, revision, deliveryPolicy, brokerPlacement } = TeamCredentialResourceSummaryV1Schema.parse(
+          await execute(TEAM_CREDENTIAL_GET_ACTION_ID_V1, { resourceId }));
+        const next = source?.kind === 'provider_connection' && source.connectionId === moved.connectionId
+          ? moved.fingerprints.get(source.connectionSecurityFingerprint) : undefined;
+        if (!source || !next || record && !deliveryPolicy.preferredAllowedModes.every(route =>
+          admitTeamCredentialShareV1(record, { teamId, resourceId, source, route }).ok)) continue;
+        await execute(TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1, { resourceId, expectedRevision: revision,
+          replacement: { custodian: { source: { ...source, connectionSecurityFingerprint: next }, deliveryPolicy, brokerPlacement } } });
+      } catch { /* One share that stays behind doesn't hold the others back. */ }
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+}
 
 /** What both the old and the new share allow; nothing when they differ in what is shared. */
 function narrow(recorded: TeamCredentialShareEntryV1, next: TeamCredentialShareEntryV1): TeamCredentialShareEntryV1 | null {

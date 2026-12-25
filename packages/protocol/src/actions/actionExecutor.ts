@@ -38,7 +38,7 @@ import {
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_DELETE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
 } from '../teams/credentials/actionIdsV1.js';
-import { executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
+import { carryOwnTeamSharesV1, executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './executor/itemShares.js';
 import type { ItemShareKindV1 } from '../teams/itemShareRecordV1.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
@@ -6969,7 +6969,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (isProviderActionIdV1(actionId)) {
         if (!deps.providerActionExecute) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const request = { actionId, input: parsed.data } as ReturnType<typeof parseProviderActionRequestV1>;
-        return await deps.providerActionExecute(request, ctx);
+        if (actionId !== 'providers.connections.endpoint.set' && actionId !== 'providers.connections.update') return await deps.providerActionExecute(request, ctx);
+        // The save is the person's yes for their own shares too, so no second question; whatever the Team requires, the Home still asks for.
+        const { approvedActionReplay: _answered, presentUserConfirmation: _confirmed, ...shareContext } = ctx;
+        return await deps.providerActionExecute(request, { ...ctx, carryOwnTeamShares: async moved => carryOwnTeamSharesV1(moved,
+          await deps.teamCredentialShareRecord?.({ actionId: TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 }, ctx) ?? { mode: 'needs_key' }, async (childId, childInput) => {
+            const child = await executeHostChild(childId, childInput, { ...shareContext, bypassApprovals: true });
+            if (!child.ok) throw createActionExecuteFailureError(child);
+            return child.result;
+          }) });
       }
 
       if (isRemoteHostActionIdV1(actionId)) {

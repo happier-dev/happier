@@ -65,6 +65,18 @@ describe('teamCredentialStatusPresentation', () => {
     expect(member.handoff).toBeNull();
   });
 
+  it('tells the owner to choose a changed connection again and everyone else who changed it', () => {
+    const changed = { readiness: { kind: 'source_unavailable', reason: 'shared_connection_changed' }, recoveryAction: 'source_owner_action' } as const;
+    const owner = teamCredentialStatusPresentation(teamCredentialResourceFixture(changed));
+    expect(owner).toMatchObject({ cause: 'This connection was changed. Choose it again to share the new version.', handoff: null,
+      recovery: { destination: 'resource_settings' } });
+    const manager = teamCredentialStatusPresentation(teamCredentialResourceFixture({ ...changed,
+      sourceOwnerDisplayName: 'Rina Okafor', capabilities: NOT_CUSTODIAN }));
+    expect(manager).toEqual({ cause: 'Rina Okafor changed this shared connection. Ask them to share it again.', handoff: null, recovery: null });
+    const member = teamCredentialStatusPresentation({ ...recipientEntry('retry'), ...changed });
+    expect(member).toEqual({ cause: 'This connection was changed. Ask the person who shared this to share it again.', handoff: null, recovery: null });
+  });
+
   it('keeps a repair anyone can make as the viewer’s own action', () => {
     const member = teamCredentialStatusPresentation(recipientEntry('retry'));
     expect(member.recovery?.destination).toBe('retry');

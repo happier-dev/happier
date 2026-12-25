@@ -215,7 +215,12 @@ export async function projectTeamCredentialCatalogModels(
             delete resource.deliveryUnavailableReason;
         } else if (resource.providerModels.length === 0) {
             if (!reasons?.length) continue;
-            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required');
+            if (reasons.includes('shared_connection_changed')) {
+                resource.readiness = { kind: 'source_unavailable', reason: 'shared_connection_changed' };
+                resource.recoveryAction = 'source_owner_action';
+                continue;
+            }
+            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && reason !== 'shared_connection_changed');
             const reason = brokerReasons.every(candidate => candidate === brokerReasons[0]) ? brokerReasons[0]! : 'projection_unavailable';
             resource.readiness = { kind: 'broker_unavailable', reason };
             resource.recoveryAction = reason === 'not_granted' || reason === 'incompatible'

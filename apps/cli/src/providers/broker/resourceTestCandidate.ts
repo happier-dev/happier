@@ -74,6 +74,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   }, caught, 'provider.broker_eligibility'));
   if (source.status === 'unavailable') return source;
   if (source.status === 'error') return withActionFailureCauseDiagnostic({ status: 'unavailable' as const, reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    || source.error.code === 'shared_connection_changed'
     ? source.error.code : 'source_unavailable' as const }, source.error, 'provider.broker_eligibility');
   const sameApplication = source.catalogs.filter(catalog => pluginJsonValuesEqual(catalog.application, input.application));
   if (sameApplication.length === 0) return { status: 'unavailable', reason: 'application_unavailable' };

@@ -204,6 +204,10 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'teams.credentials.share.againWaiting',
         descriptionKey: 'teams.credentials.share.askAgain',
     },
+    shared_connection_changed: {
+        titleKey: 'teams.credentials.share.connectionChanged',
+        descriptionKey: 'teams.credentials.share.askAgain',
+    },
     share_record_unavailable: {
         titleKey: 'teams.credentials.sessionDeniedTitle',
         descriptionKey: 'teams.credentials.share.memberCheckFailed',

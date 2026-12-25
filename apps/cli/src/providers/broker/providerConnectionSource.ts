@@ -191,11 +191,13 @@ function projectProviderConnectionBrokerSource(
     | 'accountSettings' | 'providerSettings' | 'savedSecretMaterializer' | 'registry'>,
   record: ResolvedProviderConnectionRecord,
 ): ResolveResult {
+  // Before consent: turning a changed connection on again does not share its new version.
+  const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
+  if (!sourceFingerprint.matches) return fail('shared_connection_changed', input.source, input.machineId);
   if (!record.authorization.authorized) {
     return fail(record.authorization.errorCode, input.source, input.machineId);
   }
-  const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
-  if (!supportsTeamProviderConnectionDeployment(record.deployment) || !sourceFingerprint.matches) {
+  if (!supportsTeamProviderConnectionDeployment(record.deployment)) {
     return fail('provider_authorization_changed', input.source, input.machineId);
   }
   const endpoint = record.endpoints.find((candidate) => (

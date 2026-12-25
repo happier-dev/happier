@@ -409,6 +409,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       settings = { ...settings, accountGrants: enabled ? [...remaining, { v: 1, connectionId: connection.id,
         connectionSecurityFingerprint: securityFingerprint(connection, requireSource(connection)), confirmedAt: now }] : remaining };
     };
+    const movedFingerprints = new Map<string, string>();
     /**
      * What a person saves in their own form, or approves in a question that shows the address, is their yes: the connection
      * stays on where it was on. Everybody else's change turns it off.
@@ -418,6 +419,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       const asked = context.approvedActionReplay;
       if (asked?.artifactId ? !asked.approvedProviderAddress : !isPresentUserHostInvocation(context)) return;
       const source = requireSource(connection);
+      // A Team share names the connection as one computer reads it: with that computer's own address, where it has one.
+      for (const machineId of [undefined, ...Object.keys(previous.endpointOverridesByMachineId ?? {}), ...Object.keys(connection.endpointOverridesByMachineId ?? {})]) {
+        const next = securityFingerprint(connection, source, machineId);
+        if (securityFingerprint(previous, previousSource, machineId) === next) continue;
+        for (const legacy of [false, true]) {
+          const former = securityFingerprint(previous, previousSource, machineId, legacy);
+          if (!movedFingerprints.has(former)) movedFingerprints.set(former, next);
+        }
+      }
       if (securityFingerprint(previous, previousSource) !== securityFingerprint(connection, source) && accountEndpointsAreReady(connection, source)
         && resolveAccountConnectionGrant(previous, previousSource, grants.accountGrants.find(grant => grant.connectionId === previous.id)).state === 'valid') {
         enable(connection, true);
@@ -856,6 +866,10 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         refuse('provider_connection_changed', connectionId);
       }
       if (receipt.status !== 'updated') return { ok: false, errorCode: `provider_catalog_${receipt.status}`, error: `provider_catalog_${receipt.status}`, details: receipt };
+      // The save stands whatever becomes of the shares: one that stays behind says so where it is used.
+      if (movedFingerprints.size && 'connectionId' in request.input) {
+        await context.carryOwnTeamShares?.({ connectionId: request.input.connectionId!, fingerprints: movedFingerprints }).catch(() => undefined);
+      }
       // A durable receipt survives Account retirement; projections are transport-owned best effort.
       return { ok: true, result: parsed };
     } catch (caught) {

@@ -729,7 +729,7 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
         // A Provider connection can still match its offer while the broker has no usable model.
         const sourceRefusal = projectTeamCredentialBrokerSourceRefusal(eligibility);
         const sourceReadiness = source.kind === 'provider_connection' && providerSourceState === 'changed'
-            ? { kind: 'source_unavailable' as const }
+            ? sourceRefusal ?? { kind: 'source_unavailable' as const }
             : source.kind === 'provider_connection' && sourceRefusal?.reason === undefined
                 ? null
                 : sourceRefusal;

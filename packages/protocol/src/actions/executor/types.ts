@@ -1352,6 +1352,9 @@ export type ActionExecutorContext = Readonly<{
     decidedAtMs?: number;
   }>;
 
+  /** Host-only: moves the person's own Team shares of a connection to what they just saved, from its former to its new fingerprint. */
+  carryOwnTeamShares?: (moved: Readonly<{ connectionId: string; fingerprints: ReadonlyMap<string, string> }>) => Promise<void>;
+
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */

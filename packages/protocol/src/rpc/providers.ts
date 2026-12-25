@@ -138,7 +138,7 @@ export const DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema =
   }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'application_unavailable', 'model_unavailable',
+    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'application_unavailable', 'model_unavailable',
       CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));
@@ -184,7 +184,7 @@ export const DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema = laz
   z.strictObject({ status: z.literal('eligible') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'application_unavailable', 'model_unavailable', 'source_changed',
+    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'application_unavailable', 'model_unavailable', 'source_changed',
       CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));

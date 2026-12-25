@@ -63,7 +63,7 @@ export async function readTeamCredentialBrokerSourceEligibility(
 export function projectTeamCredentialShareRefusal(
     answers: readonly (Readonly<{ status: string; reason?: string }> | null)[],
 ): Extract<TeamCredentialResourceReadinessV1, { kind: 'source_unavailable' }> | null {
-    const reason = (['share_again_required', 'share_record_unavailable'] as const)
+    const reason = (['share_again_required', 'share_record_unavailable', 'shared_connection_changed'] as const)
         .find(refusal => answers.some(answer => answer?.status === 'unavailable' && answer.reason === refusal));
     return reason ? { kind: 'source_unavailable', reason } : null;
 }

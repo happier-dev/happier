@@ -66,7 +66,8 @@ export async function resolveRunnerCredentialSelectionCurrentness(
   if (!eligibility.success) return { kind: 'source_unavailable' };
   if (eligibility.data.status === 'eligible') return { kind: 'available' };
   if (eligibility.data.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    || eligibility.data.reason === 'share_again_required' || eligibility.data.reason === 'share_record_unavailable') {
+    || eligibility.data.reason === 'share_again_required' || eligibility.data.reason === 'share_record_unavailable'
+    || eligibility.data.reason === 'shared_connection_changed') {
     return carryActionFailureDiagnostic({ kind: 'source_unavailable' as const, reason: eligibility.data.reason }, rawEligibility);
   }
   if (eligibility.data.reason === 'model_unavailable') {
