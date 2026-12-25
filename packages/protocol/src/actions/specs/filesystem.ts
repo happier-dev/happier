@@ -13,6 +13,8 @@ function createFilesystemActionSpecs() {
   return Object.freeze([
   {
     id: 'daemon.filesystem.readFile', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Read from the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     machineRuntimeDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine'
       ? { target: context.externalActionTarget, ...(context.serverId ? { serverId: context.serverId } : {}) } : null,
     title: 'Read file',
@@ -187,6 +189,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.listDirectory', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Read from the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'List directory',
     description: 'List a directory under the explicitly admitted workspace root.',
     safety: 'safe',
@@ -204,6 +208,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.getDirectoryTree', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Read from the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Get directory tree',
     description: 'Read a bounded directory tree under the explicitly admitted workspace root.',
     safety: 'safe',
@@ -251,6 +257,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Read from the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'List workspace filenames',
     description: 'Find filenames under the admitted workspace root by name or glob.',
     safety: 'safe',

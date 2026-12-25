@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
-import { mkdir } from 'node:fs/promises';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -15,6 +15,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
@@ -37,6 +38,8 @@ import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
 import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
 import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createFilesystemEffectAdmission } from '../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { executeConfiguredFilesystemEffect } from '../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { registerMachineFileBrowserHandlers } from '../../../../cli/src/rpc/handlers/machineFileBrowser/registerMachineFileBrowserHandlers';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../cli/src/api/machine/machineRpcAuthorization';
 import { encrypt } from '../../../../cli/src/api/encryption';
@@ -52,9 +55,20 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { machineFilesystemListDirectory } from './machineFileBrowser';
+import { machineWorkspaceFileList } from './machineWorkspaceFileList';
+import { workspaceGetDirectoryTree, workspaceListDirectory } from './workspaceFileSystem/directoryBrowsing';
+import { workspaceReadFile } from './workspaceFileSystem/fileReadWrite';
+import { storage } from '@/sync/domains/state/storage';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import integrationConfig from '../../../vitest.integration.config';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { Modal } from '@/modal';
+import { captureLazyActionAccountContext } from './actions/actionAccountContext';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 describe('recipient directory through real Home, socket and daemon filesystem owners', () => {
     let database: LightSqliteHarness;
@@ -95,6 +109,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const requesterEnvelope = await requesterEncryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' });
         const root = join(database.baseDir, 'project');
         await mkdir(join(root, 'src'), { recursive: true });
+        await writeFile(join(root, 'src', 'notes.md'), 'Read by a guest');
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId: installed.id, active: true,
             installationId, installationPublicKey: new Uint8Array(installationKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1,
@@ -141,6 +156,15 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             externalActionMachineInstallationId: installationId,
             externalActionMachineRequestPrivateKey: installationPrivateKey,
         };
+        // What the daemon does with a file Action: one admission, then the read on its own disk. Isolation is off here.
+        const fileAdmission = createFilesystemEffectAdmission({ readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            resolveHomeServerIdentityId: async () => serverIdentityId,
+            resolveHostIdentity: async () => ({ custodianAccountId: owner.id, machineId: machine.id, installationId }) });
+        const filesystemActionExecute: NonNullable<Parameters<typeof createActionExecutor>[0]['filesystemActionExecute']> = async ({ actionId, input, context }) => {
+            const refusal = await fileAdmission.action(context);
+            return refusal ? { ok: false, ...refusal } : executeConfiguredFilesystemEffect({ workingDirectory: root,
+                accessPolicy: { kind: 'restrictedRoots', roots: [root] } }, { actionId, input }, context.signal);
+        };
         const verifyRoot: Parameters<typeof registerExternalActionRpcHandler>[1]['verifyExecutionAuthorization'] = input =>
             verifyExternalActionExecutionAuthorizationCurrent({ ...input, privateKey: installationPrivateKey,
                 installationId, serverHttpBaseUrl: endpoint });
@@ -149,7 +173,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             resolveInstallationId: () => installationId, externalActionMachineRequestPrivateKey: installationPrivateKey,
             verifyExecutionAuthorization: verifyRoot,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials: ownerCredentials, serverApiUrl: endpoint }),
-            executor: createActionExecutor(createCliActionDeps(actionParams)),
+            executor: createActionExecutor({ ...createCliActionDeps(actionParams), filesystemActionExecute }),
             prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,
                 purpose: request.purpose ?? { kind: 'external_action' }, machineId: machine.id, installationId,
                 installationPrivateKey: installationKeys.secretKey, serverId: serverIdentityId, serverIdentityId,
@@ -157,12 +181,12 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
                 isCurrent: () => verifyRoot({ authorization: request.authorization,
                     effectActionId: request.authorization.binding.actionId,
                     target: request.authorization.binding.target, signal: request.signal }),
-                createExecutor: context => createActionExecutor(createCliActionDeps({ ...actionParams,
+                createExecutor: context => createActionExecutor({ ...createCliActionDeps({ ...actionParams,
                     token: context.credentials.token, credentials: context.credentials,
                     savedSecretOperationContext: context.savedSecretOperationContext,
                     actionsSettingsProvider: { getActionsSettings: () => context.accountSettingsContext.settings.actionsSettingsV1,
                         getAccountSettings: () => context.accountSettingsContext.settings },
-                })),
+                }), filesystemActionExecute }),
             }),
         });
         const daemonSocket = io(endpoint, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
@@ -205,6 +229,69 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         // Only this device is signed in: the look into a folder made no sign-in for the other person's computer.
         expect(await db.accountSignIn.count({ where: { accountId: requester.id } })).toBe(1);
         expect(daemonReceipts).toBe(1);
+        // The Files view, the "@" file search and an opened file: read from the computer's own disk, so no sign-in either.
+        const folder = { machineId: machine.id, serverId: profile.id, rootPath: root };
+        // Reading a file looks the computer up in the App's list first.
+        const sync = await loadSyncSingletonForTests();
+        const machinesBefore = storage.getState().machineListByServerId;
+        onTestFinished(() => { storage.setState({ machineListByServerId: machinesBefore }); sync.dispose(); });
+        storage.setState({ machineListByServerId: { [profile.id]: [createMachineFixture({ id: machine.id })] } });
+        const prompt = vi.mocked(Modal.confirm);
+        prompt.mockClear();
+        const reads = {
+            listed: await workspaceListDirectory(folder, 'src', { accountId: requester.id }),
+            tree: await workspaceGetDirectoryTree(folder, 'src', 1, { accountId: requester.id }),
+            found: await machineWorkspaceFileList(machine.id, { rootPath: root, query: 'notes' }, { serverId: profile.id, accountId: requester.id }),
+            file: await workspaceReadFile(folder, 'src/notes.md'),
+        };
+        expect(reads, JSON.stringify(reads)).toMatchObject({
+            listed: { success: true, entries: [expect.objectContaining({ name: 'notes.md', type: 'file' })] },
+            tree: { success: true, tree: { children: [expect.objectContaining({ name: 'notes.md' })] } },
+            found: { ok: true, paths: ['src/notes.md'] },
+            file: { success: true, content: Buffer.from('Read by a guest').toString('base64') },
+        });
+        expect(await db.accountSignIn.count({ where: { accountId: requester.id } })).toBe(1);
+        expect(daemonReceipts).toBe(5);
+        expect(prompt).not.toHaveBeenCalled();
+
+        const actionId = 'daemon.filesystem.readFile';
+        const scope = await captureLazyActionAccountContext(profile.id);
+        onTestFinished(() => scope.dispose());
+        const choose = (choice: 'off' | 'ask' | 'allow') => scope.mutateRawSettings(raw => ({
+            ...raw,
+            actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1,
+                actions: { [actionId]: choice === 'off' ? { disabledSurfaces: ['ui'] }
+                    : choice === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} },
+                ...(choice === 'allow' ? { approvalWaivedSurfaces: { [actionId]: ['ui'] } } : {}),
+            }),
+        }));
+        const read = () => workspaceReadFile(folder, 'src/notes.md');
+        const file = { success: true, content: Buffer.from('Read by a guest').toString('base64') };
+        await choose('off');
+        expect(await read()).toMatchObject({ success: false, errorCode: 'action_disabled' });
+        expect(daemonReceipts).toBe(5);
+        expect(prompt).not.toHaveBeenCalled();
+
+        await choose('ask');
+        const confirmation = createDeferred<boolean>();
+        prompt.mockReturnValueOnce(confirmation.promise);
+        const reading = read();
+        try {
+            await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+            expect(daemonReceipts).toBe(5);
+        } finally {
+            confirmation.resolve(true);
+        }
+        expect(await reading).toEqual(file);
+        expect(daemonReceipts).toBe(6);
+
+        await choose('allow');
+        expect(await read()).toEqual(file);
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(daemonReceipts).toBe(7);
+        expect(await db.accountSignIn.count({ where: { accountId: requester.id } })).toBe(1);
+
         const outsiderSocket = io(endpoint, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
             auth: { ...currentAccountStoredContentCompatibilitySocketAuth, token: outsiderToken, clientType: 'user-scoped' } });
         onTestFinished(() => { outsiderSocket.disconnect(); });
@@ -212,6 +299,6 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         await expect(callSocketRpc({ socket: outsiderSocket, target: { kind: 'machine', id: machine.id },
             method: RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, params: { path: root }, content: { mode: 'plain' }, timeoutMs: 10_000,
         })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
-        expect(daemonReceipts).toBe(1);
+        expect(daemonReceipts).toBe(7);
     });
 });

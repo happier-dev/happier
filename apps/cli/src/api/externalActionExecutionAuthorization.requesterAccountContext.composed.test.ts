@@ -4489,6 +4489,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { actionId: 'daemon.filesystem.listRoots' as const, input: {}, result: { ok: true, roots: [{ id: 'home', label: 'Home', path: '/home/alice' }] } },
     { actionId: 'daemon.filesystem.browseDirectory' as const, input: { path: '/home/alice' },
       result: { ok: true, path: '/home/alice', entries: [{ name: 'src', path: '/home/alice/src', type: 'directory' }], truncated: false } },
+    { actionId: 'daemon.filesystem.listDirectory' as const, input: { rootPath: '/home/alice', path: 'src' },
+      result: { success: true, entries: [{ name: 'notes.md', type: 'file' }] } },
+    { actionId: 'daemon.filesystem.getDirectoryTree' as const, input: { rootPath: '/home/alice', path: 'src', maxDepth: 1 },
+      result: { success: true, tree: { name: 'src', path: '/home/alice/src', type: 'directory' } } },
+    { actionId: 'daemon.filesystem.listFiles' as const, input: { rootPath: '/home/alice', query: 'notes' },
+      result: { ok: true, paths: ['src/notes.md'], truncated: false } },
+    { actionId: 'daemon.filesystem.readFile' as const, input: { rootPath: '/home/alice', path: 'src/notes.md' },
+      result: { success: true, content: 'bm90ZXM=' } },
   ].flatMap(read => (['plain', 'e2ee'] as const).map(mode => ({ ...read, mode }))))('delivers the identity-free $actionId read without requester credentials ($mode)', async ({ actionId, input, result, mode }) => {
     const events: string[] = [];
     const execution = { ok: true as const, result };

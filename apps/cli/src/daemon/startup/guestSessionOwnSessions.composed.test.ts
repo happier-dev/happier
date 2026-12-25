@@ -87,7 +87,12 @@ import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarn
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { keepScopedSessionStoppedByPerson, readKeptScopedSession, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { reopenWaitingScopedSessions } from '@/daemon/sessions/reopenScopedSession';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
+import { createRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
+import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
+import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
@@ -99,7 +104,7 @@ import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER
 import { ensureLocalMachineId, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { execFileSync } from 'node:child_process';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
-import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { readReviewRunKeyForSession } from '../sessionEncryption/reviewRunKeyHandover';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -298,19 +303,24 @@ async function runSession({ home, cleanups }: Home, input: Readonly<{ token: str
   return runner.socket;
 }
 
-function openInstalledMachine({ home, cleanups }: Home) {
+function openInstalledMachine({ home, cleanups }: Home,
+  withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext']) {
   // The owner didn't ask for a separate system user per person.
   const metadata = { host: 'owner computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
   const machine = new ApiMachineClient(home.daemonToken, { id: home.machineId, encryptionMode: 'plain', metadata, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-  undefined, { resolveCurrentServerIdentityId: () => home.serverId });
+  undefined, { resolveCurrentServerIdentityId: () => home.serverId,
+    ...(withSessionAccountContext ? { withSessionAccountContext, agentIsolation: { read: keepsNobodyApart } } : {}) });
   cleanups.push(() => machine.shutdown());
-  machine.setRPCHandlers({ spawnSession: unmounted('Session start'), stopSession: async () => true, requestShutdown() {} });
-  return machine;
+  const installHandlers = (externalActionIngressOwner?: NonNullable<Parameters<ApiMachineClient['setRPCHandlers']>[1]>['externalActionIngressOwner']) =>
+    machine.setRPCHandlers({ spawnSession: unmounted('Session start'), stopSession: async () => true, requestShutdown() {} },
+      externalActionIngressOwner ? { externalActionIngressOwner } : undefined);
+  if (!withSessionAccountContext) installHandlers();
+  return { machine, installHandlers };
 }
 
 /** The daemon's own Action road for one Session on the owner's computer. */
 async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<typeof addGuest>>,
-  running?: Readonly<{ key: Uint8Array; serve: (calls: RpcHandlerManager) => void }>) {
+  running?: Readonly<{ key: Uint8Array; serve: (calls: RpcHandlerManager) => void }>, retainWorkspace = false) {
   const { home, serverId, features, cleanups } = fixture;
   const accountId = guest?.accountId ?? home.accountId;
   // An encrypted guest's device seals the Session it starts: this computer opens neither its key's envelope nor the guest's own record of it.
@@ -361,7 +371,9 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   const reported = createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
   const readHostedSessionMetadata = (id: string) => id === sessionId ? reported : undefined;
   // With Full access the computer's own handlers answer, and a command really runs.
-  const machine = guest?.level === 'admin' ? openInstalledMachine(fixture) : null;
+  const withSessionAccountContext = retainWorkspace && bootstrap ? await retainGuestWorkspace(fixture, bootstrap, sessionId) : undefined;
+  const installed = guest?.level === 'admin' ? openInstalledMachine(fixture, withSessionAccountContext) : null;
+  const machine = installed?.machine ?? null;
   const createExecutor = createDaemonExternalActionExecution({
     readHostedSessionMetadata,
     params: { machineId: home.machineId, serverId, serverBaseUrl: home.baseUrl, credentials: fixture.ownerCredentials,
@@ -417,19 +429,49 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       ...(askedBy ? { actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: askedBy },
         persona: { serverId: home.serverId, sessionId: inSessionId }, origin: null } } : {}) }),
   }, { sessionId: inSessionId, isCurrent: async () => true }));
-  return { run, execute, sessionId, executed, createExecutor, socket, turn, issued, bootstrap };
+  return { run, execute, sessionId, executed, createExecutor, socket, turn, issued, bootstrap, installed };
 }
 
-type Policy = Readonly<Partial<Record<ActionId, Readonly<{ approvalRequiredSurfaces?: readonly string[] }>>>>;
+type Policy = Readonly<Partial<Record<ActionId, Readonly<{ disabledSurfaces?: readonly string[]; approvalRequiredSurfaces?: readonly string[] }>>>>;
 type Waived = Readonly<Partial<Record<ActionId, readonly string[]>>>;
 /** Stop and Archive are off for an Agent until the person allows them. */
 const allowForAgent = (accountId: string, actions: Policy, approvalWaivedSurfaces: Waived = {}) =>
   db.account.update({ where: { id: accountId }, data: { settingsVersion: 1, settings: JSON.stringify({ actionsSettingsV1: {
     v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } }) } });
 
+async function retainGuestWorkspace({ home, serverId, ownerCredentials, cleanups }: Home,
+  bootstrap: AdmittedRequesterSessionBootstrap, sessionId: string): Promise<RequesterSessionAccountContextCustody['withSessionAccountContext']> {
+  const trackedSessions: TrackedSessionMap = new Map();
+  const registry = new ConnectedServiceRuntimeRegistry();
+  const materialized = join(home.baseDir, 'materialized');
+  const processEnv = { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' };
+  let requester: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
+  const host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+    activeServerDir: configuration.activeServerDir, serverId, serverHttpBaseUrl: home.baseUrl,
+    machineId: home.machineId, custodianAccountId: home.accountId, credentials: ownerCredentials,
+    connectedServicesMaterializationBaseDir: materialized, registry, trackedSessions,
+    getRequester: () => requester, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', processEnv });
+  cleanups.push(() => host.dispose());
+  requester = await createRequesterSessionRuntimeContext({ bootstrap, bootstrapOwnership: 'borrowed',
+    providerAccountUsageStore: createProviderAccountUsageStore(), activeServerDir: configuration.activeServerDir,
+    connectedServicesMaterializationBaseDir: materialized, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+    coordinatorInput: { machineId: home.machineId, machineIdProvider: () => home.machineId, runtimeId: 'guest-workspace',
+      happyHomeDir: configuration.happyHomeDir, logger: { debug() {}, info() {}, warn() {} }, processEnv,
+      trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+      connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
+  if (!requester) throw new Error('Missing retained guest runtime');
+  cleanups.push(() => requester?.dispose());
+  const trackingKey = legacyPidSessionTrackingKey(process.pid);
+  trackedSessions.set(trackingKey, { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+    requesterWorkAttributionV1: bootstrap.attribution, requesterSessionRuntimeContext: requester });
+  await writeSessionMarker({ trackingKey, pid: process.pid, processStartTimeMs: 1, happySessionId: sessionId,
+    respawn: { version: 1, directory: home.baseDir }, requesterWorkAttributionV1: bootstrap.attribution });
+  return host.runtime.withSessionAccountContext;
+}
+
 /** A guest's Session on the owner's computer, the guest's Session on their own, and a Session the owner didn't share. */
 async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy, level?: 'view' | 'admin',
-  running?: Parameters<typeof openSessionActions>[2]) {
+  running?: Parameters<typeof openSessionActions>[2], retainWorkspace = false) {
   const fixture = await openHome();
   const guest = await addGuest(fixture, encryptionMode, level);
   if (policy) await allowForAgent(guest.accountId, policy);
@@ -440,7 +482,7 @@ async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Polic
   const unsharedId = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
   const unsharedReceived: string[] = [];
   await runSession(fixture, { token: home.daemonToken, sessionId: unsharedId, machineId: home.machineId }, unsharedReceived);
-  return { fixture, guest, ownId, unsharedId, received, unsharedReceived, ...await openSessionActions(fixture, guest, running) };
+  return { fixture, guest, ownId, unsharedId, received, unsharedReceived, ...await openSessionActions(fixture, guest, running, retainWorkspace) };
 }
 /** The owner didn't ask for a separate system user per person. */
 const keepsNobodyApart = () => readAgentIsolationSnapshot({ metadata: { status: 'ready', metadata: { host: 'owner computer', platform: 'linux', happyCliVersion: 'test', homeDir: '/', happyHomeDir: '/' }, metadataVersion: 1 },
@@ -460,7 +502,7 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
   fixture.requestRoad.current = daemon.externalActionIngressOwner;
   const device: StoredCredentials = guest.secret ? { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } } : guest.credentials;
   const headers = { Authorization: `Bearer ${device.token}`, 'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
-  const saveActions = async (actions: Readonly<Partial<Record<ActionId, Readonly<{ disabledSurfaces?: readonly ['agent'] }>>>>,
+  const saveActions = async (actions: Readonly<Partial<Record<ActionId, Readonly<{ disabledSurfaces?: readonly ['agent']; approvalRequiredSurfaces?: readonly ['agent'] }>>>>,
     approvalWaivedSurfaces: Waived = {}) => {
     const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
     const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
@@ -1010,6 +1052,45 @@ it("runs an encrypted guest's request only for their own Session on this compute
     expect(await deliver({ token })).toMatchObject({ kind: 'invalid_request', failureCause: { nativeErrorReason: 'reviewed_input_unavailable' } });
   }
   expect(await runs()).toBe(1);
+}, 180_000);
+
+it.each((['plain', 'e2ee'] as const).flatMap(mode => (['off', 'ask', 'nothing', 'allow'] as const).map(choice => ({ mode, choice }))))(
+  "follows a $mode guest's choice when their Agent reads a file ($choice)", async ({ mode, choice }) => {
+  const actionId = 'daemon.filesystem.readFile';
+  const { fixture, guest, run, bootstrap, createExecutor, installed } = await openGuestJourney(mode, undefined, 'admin', undefined, true);
+  const { home, serverId, features } = fixture;
+  const note = 'Read by the guest’s Agent';
+  await writeFile(join(home.baseDir, 'note.txt'), note);
+  const chosen = { [actionId]: choice === 'off' ? { disabledSurfaces: ['agent'] as const }
+    : choice === 'ask' ? { approvalRequiredSurfaces: ['agent'] as const } : {} };
+  const waived = choice === 'allow' ? { [actionId]: ['agent'] } : {};
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  if (!installed) throw new Error('Missing installed Machine');
+  installed.installHandlers(device.ingress);
+  if (mode === 'plain') await allowForAgent(guest.accountId, chosen, waived);
+  else {
+    await device.saveActions(chosen, waived);
+    await device.sendAnyRequest();
+  }
+  const questions = () => db.artifact.count({ where: { accountId: guest.accountId } });
+  const before = await questions();
+  const read = await run(actionId, { rootPath: home.baseDir, path: 'note.txt' });
+  const expectedRead = { ok: true, result: { success: true, content: Buffer.from(note).toString('base64') } };
+  if (choice === 'off') {
+    expect(read).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  } else if (choice === 'ask') {
+    expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(read.ok ? read.result : null);
+    const decided = await runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({
+      credentials: device.credentials, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
+      readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features,
+    }).execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user',
+      serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: expectedRead } });
+  } else {
+    expect(read, JSON.stringify(read)).toMatchObject(expectedRead);
+  }
+  expect(await questions()).toBe(before + (choice === 'ask' ? 1 : 0));
 }, 180_000);
 
 it.each(['ask', 'allow', 'off'] as const)("leaves a Workflow that an encrypted guest's Agent wants to start to the guest's App (%s)", async saved => {

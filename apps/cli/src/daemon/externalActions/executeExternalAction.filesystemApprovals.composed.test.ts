@@ -2051,6 +2051,46 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       await h.close();
     }
   });
+  it.each((['cli', 'mcp', 'second-computer'] as const).flatMap(surface =>
+    (['off', 'ask', 'nothing', 'allow'] as const).map(choice => ({ surface, choice }))))(
+    "follows the requester's choice when reading a file ($surface, $choice)", async ({ surface, choice }) => {
+    const actionId = 'daemon.filesystem.readFile';
+    const approval = surface === 'mcp' ? 'default' : choice === 'off' ? 'denied' : choice === 'ask' ? 'ask' : 'default';
+    const h = await createHarness(actionId, approval, false, 'srv_n2', undefined, false, false, {
+      authentication: 'account',
+      ...(surface === 'second-computer' ? { machineCustodianAccountId: 'account' } : { machineCustodianAccountId: 'host', machineRole: 'use' }),
+      ...(surface === 'mcp' && (choice === 'off' || choice === 'ask') ? { stopPolicy: choice } : {}),
+      ...(choice === 'allow' ? { allowedActionIds: [actionId] } : {}),
+    });
+    try {
+      await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
+        credentials: { token: h.humanToken, encryption: null }, mode: 'blocking', refresh: 'force',
+      }));
+      const input = { rootPath: h.rootPath, path: 'original' };
+      const answer = surface === 'mcp' ? await h.runSavedProfileMcp(input, actionId)
+        : await h.runOriginalCli(input, actionId, { serverId: 'srv_n2', authority: 'present_user', fromAnotherComputer: true });
+      const requests = () => h.networkPaths.filter(path => path.startsWith(`POST /v1/actions/${actionId}`));
+      const questions = () => h.networkPaths.filter(path => path === 'POST /v1/artifacts');
+      if (choice === 'nothing' || choice === 'allow') {
+        const read = { success: true, content: bytes.toString('base64') };
+        expect(answer, JSON.stringify({ answer, paths: h.networkPaths, outcomes: h.rpcOutcomes })).toMatchObject(
+          surface === 'mcp' ? read : { ok: true, result: read });
+        expect(questions()).toEqual([]);
+        return;
+      }
+      expect(requests()).toEqual([]);
+      if (choice === 'off') {
+        expect(answer).toMatchObject({ errorCode: 'action_disabled' });
+        expect(questions()).toEqual([]);
+        return;
+      }
+      const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(surface === 'mcp' ? answer : (answer as { result?: unknown }).result);
+      const decided = await h.runPublicCli({ artifactId, decision: 'approve' }, 'approval.request.decide', { yes: true });
+      expect(decided).toMatchObject({ ok: true, data: { status: 'executed',
+        execution: { ok: true, result: { success: true, content: bytes.toString('base64') } } } });
+      expect(questions()).toHaveLength(1);
+    } finally { await h.close(); }
+  });
   it.each([
     ['present_user', 'off', 'refused'], ['present_user', 'ask', 'asked'], ['present_user', 'nothing', 'runs'],
     ['account_automation', 'off', 'refused'], ['account_automation', 'ask', 'asked'], ['account_automation', 'nothing', 'asked'],

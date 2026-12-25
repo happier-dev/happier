@@ -177,6 +177,22 @@ it('refuses the Agent of a Session without its person’s sign-in before the Mac
   expect(await setTitle()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'action_disabled' } } });
   choose(3, { approvalRequiredSurfaces: ['agent'] });
   expect(await setTitle()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'approvals_not_supported', error: refuseAgentActionWithoutRequesterSignInV1().error } } });
+  // Reading a file needs no sign-in of theirs. Their Agent still gets it only past their own choices, and never here.
+  const readFile = () => execute('daemon.filesystem.readFile', { rootPath: '/', path: 'note.txt' });
+  const chooseReading = (settingsVersion: number, choice: object, allowed = false) => rememberRequesterActionChoices('guest', {
+    settingsVersion,
+    settings: normalizeActionsSettingsV1({ v: 1, actions: { 'daemon.filesystem.readFile': choice },
+      ...(allowed ? { approvalWaivedSurfaces: { 'daemon.filesystem.readFile': ['agent'] } } : {}) }),
+  });
+  chooseReading(4, { disabledSurfaces: ['agent'] });
+  expect(await readFile()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'action_disabled' } } });
+  chooseReading(5, { approvalRequiredSurfaces: ['agent'] });
+  expect(await readFile()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'approvals_not_supported' } } });
+  for (const [version, allowed] of [[6, false], [7, true]] as const) {
+    chooseReading(version, {}, allowed);
+    expect(await readFile()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'requester_account_material_unavailable',
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } } } });
+  }
   expect(homePaths).toEqual([]);
 
   // The Machine owner's own scoped Session still acts as that owner.

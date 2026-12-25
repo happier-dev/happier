@@ -4976,8 +4976,11 @@ request leaves. `machines.agents.signIn.status`,
 `machines.agents.install.cancel`, `machines.work.summary.get`,
 `localServices.actions.stopManaged`, `daemon.filesystem.listRoots` and
 `daemon.filesystem.browseDirectory` opt in. The last two are the folder choice before
-a start, so it also works for a person with Restricted access. The App, their CLI and
-the other person's computer need the same build for it.
+a start, so it also works for a person with Restricted access. The same
+credential-free transport covers `daemon.filesystem.listFiles` (the @ file search),
+`daemon.filesystem.listDirectory`, `daemon.filesystem.getDirectoryTree` and
+`daemon.filesystem.readFile`. The caller's saved Action preferences still apply.
+Use the same build for the Home, the App or CLI, and the receiving computer.
 The shared credential-carrier policy also selects credential-free transport for
 Services inventory reads (`machines.services.list`, `machines.services.discovery`
 and `machines.services.detail`). CLI and browser dispatch consume that same

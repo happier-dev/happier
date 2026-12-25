@@ -643,6 +643,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         : path === '/v1/actions/projects.execution.output.read' ? 'projects.execution.output.read'
         : path === '/v1/actions/projects.execution.output.copy' ? 'projects.execution.output.copy' : additionalActionId ?? actionId;
       const originalEnvelope = requestedActionId === 'projects.worker.status' || requestedActionId === 'session.delete'
+        || getActionSpec(requestedActionId).originalExecution?.requesterCredentials === 'none'
         ? ExternalActionRequestEnvelopeV1Schema.safeParse(body) : null;
       const request = originalEnvelope?.success ? (() => {
         const envelope = originalEnvelope.data;
@@ -650,6 +651,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           || options?.headers?.Authorization === `Bearer ${cliToken}` ? 'terminal' : 'account', tokenEpoch: 1 };
         const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-relay`, binding: {
           accountId: 'account', custodianAccountId: 'account', authentication, accountEncryptionMode: 'plain',
+          admittedMachineRole: 'manage',
           serverIdentityId: homeId, machineId: target.machineId, installationId: installation.installationId,
           actionId: requestedActionId, requestId: envelope.requestId, target: envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
