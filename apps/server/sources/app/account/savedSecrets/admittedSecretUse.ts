@@ -435,7 +435,7 @@ export async function mintPluginWebhookSecretUseInTx<
 /**
  * Which revision of a person's Saved Secret the Home uses for work that runs later: the current one. Replacing a key
  * keeps its computers, syncs, posts and alerts running. The reader checks owner, access and consent on that
- * revision. Only an arm the person signed keeps the revision it names.
+ * revision. An armed Workflow keeps the revision it names: nobody can renew the sealed copy in its arm.
  */
 async function readFollowedSecretRevisionInTx(tx: Tx, resourceId: string): Promise<number | null> {
     const resource = await tx.savedSecretResource.findUnique({ where: { id: resourceId }, select: { revision: true } });
@@ -625,7 +625,7 @@ export async function acquireHostedChannelsDelivery(
             if (!arm?.scopedCustody) return hostedChannelsCustodyRequired;
             return {
                 kind: 'current' as const, identity: arm.armIdentity, connection: arm.connection, connectionId, connectionRevision,
-                outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId, signedRevision: arm.expectedRevision,
+                outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId,
                 expiresAt: leaseExpiresAt,
             };
         }
@@ -644,7 +644,7 @@ export async function acquireHostedChannelsDelivery(
         if (!rowId) return hostedChannelsCustodyRequired;
         return {
             kind: 'current' as const, identity: null, connection, connectionId, connectionRevision, rowId, ...custody,
-            resourceDataKey: undefined, resourceId, signedRevision: undefined, expiresAt: leaseExpiresAt,
+            resourceDataKey: undefined, resourceId, expiresAt: leaseExpiresAt,
         };
     }
 
@@ -710,7 +710,7 @@ export async function acquireHostedChannelsDelivery(
         kind: 'admitted' as const, connection, destination, connectionRevision, outboundTextLimit, store, authority,
         readRetained: () => store.lookupSelected(rowId),
         openCredential: () => useCurrentScope(async (tx, current) => {
-            const expectedRevision = current.signedRevision ?? await readFollowedSecretRevisionInTx(tx, current.resourceId);
+            const expectedRevision = await readFollowedSecretRevisionInTx(tx, current.resourceId);
             if (expectedRevision === null) return null;
             const admitted = createAdmittedSecretUse({
                 resourceId: current.resourceId, expectedRevision,

@@ -14330,11 +14330,12 @@ subject inside the existing Home escrow grant on the Automation definition.
 Issuance requires an exact matching hosted View consent. The subject pins the
 View and Channels connection revisions, destination digest, Saved Secret
 revision, and the digest of the sealed delivery material. The signed arm
-decides the Saved Secret revision; the published View only names the Saved
-Secret. Scheduled Home work (Search Console syncs, social posts, and on a Plain
-Account alerts and digests) opens its Saved Secret at the current revision, so
-replacing a key keeps it running. On an E2EE Account a replaced key refuses the
-signed alert or digest arm at the next due Run until the person arms again. Existing
+names the Saved Secret and its owner; the published View only
+names the Saved Secret. Scheduled Home work (Search Console syncs, social posts, alerts and
+digests) opens its Saved Secret at the current revision, so replacing a key keeps
+it running, on E2EE Accounts without a new signature. The current revision must
+carry the person's consent for the Home; without it a due delivery is refused.
+Existing
 Restricted Workflow readers keep their original subject. Hosts and writers
 must use matching Protocol builds to use the new arm. The sealed
 material accepts an optional custody projection. A scheduled E2EE delivery without

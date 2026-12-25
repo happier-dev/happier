@@ -185,9 +185,7 @@ async function readCurrentHostedDeliveryBindingInTx(tx: Tx, input: Readonly<{
     const [credential] = resources;
     if (resources.length !== 1 || credential?.kind !== 'savedSecret'
         || credential.ownerAccountId !== accountId || credential.resourceId !== binding.credentialResourceId) return null;
-    // The signed arm names the key revision; the published View only names the key.
-    return await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding)
-        ? { ...binding, credentialRevision: credential.resourceRevision } : null;
+    return await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding) ? binding : null;
 }
 
 export async function readCurrentHostedChannelsConnectionPinInTx(tx: Tx, accountId: string, binding: Readonly<{
@@ -297,9 +295,6 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     if (!account || account.tokenEpoch !== arm.tokenEpoch) return null;
     const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin, resources: arm.resources });
     if (!binding) return null;
-    // A Run at its due time and the review both say that the signed key was replaced, before any alert is due.
-    // Delivery itself opens the key at the signed revision.
-    if (!input.selectCustodyRow && !await areArmedSavedSecretsCurrentInTx(tx, arm.resources)) return null;
     return await useHostedEscrowContent(arm, async (plaintext, rowSeed) => {
         const material = readHostedDeliveryMaterial(plaintext, pin);
         if (!material || material.intent !== binding.intent) return null;
@@ -313,7 +308,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
             scopedCustody = { rowId, resourceDataKey, routingIdentityKey };
         }
         return { ...material, resourceId: binding.credentialResourceId, connectionRevision: binding.connectionRevision,
-            expectedRevision: binding.credentialRevision, armIdentity, scopedCustody };
+            armIdentity, scopedCustody };
     });
 }
 
@@ -718,7 +713,8 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
             const pin = await readOwnedHostedCredentialPinInTx(tx, {
                 requesterAccountId: accountId, resourceId: binding.credentialResourceId, purpose: 'telegram_automation_result',
             });
-            if (!pin.ok || pin.value.revision !== binding.credentialRevision) {
+            // The revision in grant.resources was compared with the current one above.
+            if (!pin.ok) {
                 throw new AutomationValidationError('automation_resource_consent_required');
             }
             const signingKey = decodeCanonicalBase64UrlFixedLength(account.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);

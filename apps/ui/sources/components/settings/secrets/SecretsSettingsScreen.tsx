@@ -33,7 +33,7 @@ import {
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { deleteUnreadableOlderSecret } from '@/sync/ops/settings/savedSecretDeletion';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -153,25 +153,17 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
             try {
                 if (await account.resolveAccountMode() === 'e2ee') {
-                    const choice = await withActionAccountRequestSignal(account, undefined, signal => Modal.confirm(
-                        t('secretsSettings.storageTitle'),
-                        t('secretsSettings.editStorageDescription'),
-                        {
-                            cancelText: t('common.cancel'),
-                            confirmText: t('common.save'),
-                            toggle: {
-                                label: t('secretsSettings.keepHomeManaged'),
-                                description: t('secretsSettings.storagePlainDescription'),
-                            },
-                            signal,
-                        },
-                    ));
-                    if (!choice.confirmed) {
+                    // No default: the Home can't be asked whether the person let it use the key before.
+                    await Modal.alertAsync(t('secretsSettings.storageTitle'), t('secretsSettings.editStorageDescription'), [
+                        { text: t('secretsSettings.keepHomeManaged'), onPress: () => { toMode = 'plain'; } },
+                        { text: t('secretsSettings.encryptStorage'), onPress: () => { toMode = 'e2ee'; } },
+                        { text: t('common.cancel'), style: 'cancel' },
+                    ]);
+                    if (!toMode) {
                         if (currentScopeKey.current === requestedScopeKey) setSharedMutationPending(false);
                         return;
                     }
                     account.assertCurrent();
-                    toMode = choice.checked ? 'plain' : 'e2ee';
                 }
             } finally {
                 account.dispose();

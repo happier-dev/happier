@@ -586,6 +586,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             const providerRequests: unknown[] = [];
             const providerMethods: string[] = [];
+            const providerLogins = new Set<string>();
             const documentRequests: FormData[] = [];
             let retryOnFirstSend = mode === 'plain';
             let retryResponseAt = 0;
@@ -594,6 +595,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(endpoint.origin).toBe('https://api.telegram.org');
                 const method = endpoint.pathname.split('/').at(-1) ?? '';
                 providerMethods.push(method);
+                providerLogins.add(endpoint.pathname.split('/')[1] ?? '');
                 if (method === 'getMe') return Response.json({
                     ok: true, result: { id: 123, is_bot: true, first_name: 'Fixture bot', username: 'FixtureBot' },
                 });
@@ -945,13 +947,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     { period: { from: observedPeriodEnd - 3_600_000, to: observedPeriodEnd }, value: 20 },
                 ],
             };
-            for (const [offset, period, value, expected] of [
-                [100, 0, 20, 'delivered'],
-                [300, 1, 20, 'cooldown'],
-                [400, 2, 10, undefined],
-                [500, 3, 20, 'delivered'],
-                [1_500, 3, 20, undefined],
-            ] as const) {
+            const expectAlert = async (offset: number, period: number, value: number, expected: 'delivered' | 'cooldown' | undefined) => {
                 const occurrence = await startOccurrence(scheduledFor + offset);
                 const alert = await readHostedDataViewDeliveryForClaim({ claim: occurrence, workerId });
                 if (alert.kind !== 'ready' || alert.intent !== 'alert') throw new Error('Expected the current leased alert');
@@ -971,7 +967,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 })).toBe(true);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
                     .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
-            }
+            };
+            for (const step of [
+                [100, 0, 20, 'delivered'],
+                [300, 1, 20, 'cooldown'],
+                [400, 2, 10, undefined],
+                [500, 3, 20, 'delivered'],
+                [1_500, 3, 20, undefined],
+            ] as const) await expectAlert(...step);
             expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
             expect(providerRequests).toHaveLength(3);
 
@@ -1012,14 +1015,75 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             // The published View keeps the revision it was accepted with; the person only replaces the bot's key.
             await replaceKey('replacement-login');
+            expect(await delivery.openCredential()).toBe('replacement-login');
+            providerLogins.clear();
+            await expectAlert(1_850, 4, 10, undefined);
+            await expectAlert(1_860, 5, 20, 'delivered');
+            expect([...providerLogins]).toEqual(['botreplacement-login']);
+            expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage']);
+            expect(providerRequests.splice(3)).toHaveLength(1);
             if (rotated) {
-                // The person signed the old key. The schedule says so at its next due time, also when no alert is due.
-                expect(await delivery.openCredential()).toBeNull();
-                expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toEqual(custodyRequired);
-                const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
-                expect(AutomationDefinitionDetailSchema.parse(review.json()).hostedDataViewDeliveryReview).toEqual({ kind: 'unavailable' });
+                const readReview = async () => {
+                    const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
+                    return AutomationDefinitionDetailSchema.parse(review.json()).hostedDataViewDeliveryReview;
+                };
+                const expectFollowed = async () => {
+                    expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'ready' });
+                    expect(await readReview()).toMatchObject({ kind: 'delivery' });
+                    expect(await delivery.openCredential()).toBe('replacement-login');
+                };
+                await expectFollowed();
+                // The signature names this key of this person, not the revision. Everything else stays as signed.
+                const published = await db.dataView.findUniqueOrThrow({ where: { id: view.id }, select: { sourceRef: true } });
+                const otherOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const otherResourceId = randomUUID();
+                const other = await inTx(tx => createSavedSecretResourceInTx(tx, {
+                    accountId, resourceId: otherResourceId, displayName: 'Fixture Telegram login', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Fixture Telegram login', kind: 'token', value: 'another-login',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'telegram_automation_result' }] } },
+                }));
+                if (!other.ok) throw new Error(other.error);
+                const publish = (change: Record<string, unknown>) => {
+                    const sourceRef = published.sourceRef as { deliveryBinding: Record<string, unknown> };
+                    return db.dataView.update({ where: { id: view.id }, data: {
+                        sourceRef: { ...sourceRef, deliveryBinding: { ...sourceRef.deliveryBinding, ...change } } as never } });
+                };
+                const giveTo = async (ownerAccountId: string) => {
+                    await db.savedSecretResource.update({ where: { id: resourceId }, data: { ownerAccountId } });
+                    if (ownerAccountId === accountId) await db.savedSecretAccountGrant.deleteMany({ where: { resourceId } });
+                    else await db.savedSecretAccountGrant.create({ data: { resourceId, accountId, createdByAccountId: ownerAccountId } });
+                };
+                let offset = 1_870;
+                for (const [name, change, revert] of [
+                    ['no consent for the Home', () => replaceKey('replacement-login', false), () => replaceKey('replacement-login')],
+                    ['another owner who shares the key', () => giveTo(otherOwner.id), () => giveTo(accountId)],
+                ] as const) {
+                    await change();
+                    const refused = await startOccurrence(scheduledFor + offset++);
+                    expect(await delivery.openCredential(), name).toBeNull();
+                    expect(await runHostedDataViewDelivery({ ...input, claim: refused, resultId: refused.runId }, fetchTelegram), name)
+                        .toEqual(custodyRequired);
+                    // What was already delivered stays delivered when its Run is tried again.
+                    expect(await readHostedDataViewDeliveryForClaim({ claim, workerId }), name).toMatchObject({ kind: 'ready' });
+                    expect(await runHostedDataViewDelivery(input, fetchTelegram), name).toMatchObject(delivered);
+                    await revert();
+                    await expectFollowed();
+                }
+                expect(providerMethods).toHaveLength(6);
+                for (const [name, change, revert] of [
+                    ['another key', () => publish({ credentialResourceId: otherResourceId }), () => publish({})],
+                    ['another chat', () => publish({ destinationDigest: 'b'.repeat(64) }), () => publish({})],
+                    ['another connection revision', () => publish({ connectionRevision: connectionRow.revision + 1 }), () => publish({})],
+                    ['a later token epoch', () => db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } }),
+                        () => db.account.update({ where: { id: accountId }, data: { tokenEpoch: { decrement: 1 } } })],
+                ] as const) {
+                    await change();
+                    expect(await readHostedDataViewDeliveryForClaim({ claim, workerId }), name).toEqual(custodyRequired);
+                    expect(await delivery.openCredential().catch(() => null), name).toBeNull();
+                    await revert();
+                    await expectFollowed();
+                }
             } else {
-                expect(await delivery.openCredential()).toBe('replacement-login');
                 const later = await startOccurrence(scheduledFor + 1_900);
                 expect(await readHostedDataViewDeliveryForClaim({ claim: later, workerId })).toMatchObject({ kind: 'ready' });
                 const laterDelivery = await acquireHostedChannelsDelivery({ claim: later, workerId }, request);
@@ -1051,14 +1115,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: oldKey }, ciphertext: content.c }))
                     .toMatchObject({ payload: { content: obligation.content } });
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
-                const rearm = await app.inject({
+                const rearmWith = async (arm: ReturnType<typeof buildArm>) => app.inject({
                     method: 'PUT', url: `/v3/automations/${automationId}`, headers: { 'x-test-user-id': accountId },
                     payload: { expectedTemplateVersion: resumedDetail.templateVersion, name: 'Fixture hosted analytics alert', description: null, enabled: true,
                         observationOnly: { kind: 'observationOnly', templateVersion: resumedDetail.templateVersion + 1 },
                         cloudDataView: { dataViewId: view.id, revision: view.revision },
                         assignments: [], triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision }],
-                        removedTriggers: [], restrictedArmingGrant: await signArm(buildArm(resumedDetail.templateVersion + 1)) },
+                        removedTriggers: [], restrictedArmingGrant: await signArm(arm) },
                 });
+                const nextArm = buildArm(resumedDetail.templateVersion + 1);
+                const signedBefore = nextArm.resources.map(key => ({ ...key, resourceRevision: resource.value.revision }));
+                expect((await rearmWith({ ...nextArm, resources: signedBefore })).statusCode).toBe(400);
+                const rearm = await rearmWith(nextArm);
                 expect(rearm.statusCode, rearm.body).toBe(200);
                 expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
                 await expect(delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });

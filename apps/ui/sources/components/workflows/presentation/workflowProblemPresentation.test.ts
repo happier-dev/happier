@@ -162,8 +162,13 @@ describe('workflowProblemPresentation', () => {
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',
         });
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'offline_delivery_requires_home_custody' })).toMatchObject({
-            message: 'workflows.problem.scheduledDeliveryNeedsNewView', repair: 'none',
+            message: 'workflows.problem.scheduledDeliveryStopped', repair: 'none',
         });
+        for (const errorCode of ['hosted_worker_use_not_allowed', 'secret_requires_home_managed_storage', 'binding_not_found']) {
+            expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({
+                message: 'workflows.problem.scheduledKeyNotAllowed', repair: 'none',
+            });
+        }
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'private-unknown-server-error' })).toMatchObject({
             message: 'errors.operationFailed', repair: 'none',
         });

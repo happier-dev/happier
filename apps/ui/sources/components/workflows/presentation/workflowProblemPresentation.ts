@@ -557,7 +557,11 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.automationResourceConsentRequired',
     });
     if (code === 'offline_delivery_requires_home_custody') return present(null, {
-        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.scheduledDeliveryNeedsNewView',
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.scheduledDeliveryStopped',
+    });
+    if (code === 'hosted_worker_use_not_allowed' || code === 'secret_requires_home_managed_storage'
+        || code === 'binding_not_found') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.scheduledKeyNotAllowed',
     });
     // Also raised by a computer that holds the key, when one item can't be opened.
     if (code === 'artifact_encryption_material_unavailable' || code === 'encryption_material_unavailable') return present(null, {
