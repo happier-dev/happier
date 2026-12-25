@@ -1,19 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod/mini';
 import {
     DaemonContributionRegistryProjectionDescribeResponseSchema,
     PluginProjectionV2Schema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
 import { createSessionPaneScopeId } from './sessionPaneScopeId';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 // Only the native SDK/router and actual Home HTTP/Socket transport are
 // substituted. Session lookup, projection, pane reducer and launch owners run real.
@@ -41,44 +43,18 @@ const destinationBinding = normalizePluginUiDestinationBindingV1({
     container: 'rightSidebarTab', target: { kind: 'session' },
 });
 if (!destinationBinding) throw new Error('Canonical destination schema refused the Session sidebar fixture');
-// This journey admits the Account's named daemon to serve its sidebar projection.
-// Declare the external custody explicitly, independently of the hydrated UI row.
-const sidebarMachine = createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' });
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId,
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     scopeId: ({ serverId }) => createSessionPaneScopeId(sessionId, serverId),
-    request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
-            return createMachineReadBatchResponseFixture(init.body, id => id === sidebarMachine.id ? sidebarMachine : null);
+    rpc: async method => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1,
+                projection: createProjection(destinationBinding, destination.localId),
+            });
         }
-        return (init?.method ?? 'GET') === 'GET' && path === '/v1/machines/m1'
-            ? Response.json({ machine: sidebarMachine }) : null;
-    },
-    configureSocket: socket => {
-        vi.mocked(socket.connect).mockImplementation(() => {
-            socket.connected = true;
-            socket.id = 'standalone-sidebar-socket';
-            for (const listener of socket.listeners('connect')) listener();
-            return socket;
-        });
-        vi.spyOn(socket, 'emit').mockReturnValue(socket);
-        vi.spyOn(socket, 'disconnect').mockImplementation(() => {
-            socket.connected = false;
-            for (const listener of socket.listeners('disconnect')) listener('io client disconnect');
-            return socket;
-        });
-        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
-            if (event !== 'rpc-call') throw new Error(`Unexpected sidebar transport event: ${event}`);
-            const request = z.looseObject({ method: z.string() }).parse(payload);
-            if (request.method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
-                return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
-                    protocolVersion: 1,
-                    projection: createProjection(destinationBinding, destination.localId),
-                }) };
-            }
-            return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-        });
+        throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
     },
 });
 
@@ -118,7 +94,10 @@ function AppSidebarOwner(props: Readonly<{ binding: ReturnType<typeof createPlug
 beforeEach(async () => {
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     clearDaemonMergedProjectionCacheForTests();
-    storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: 0 })], false, { sourceServerId: runtime.serverId });
+    // The sidebar page comes from the Session's computer, which has just been seen.
+    await publishMachineInventoryForTest(runtime.accountScope!, [
+        createHydratedPlainMachineFixture({ id: 'm1', accountId: 'account-a', machine: { activeAt: Date.now() } }),
+    ]);
     const session = createSessionFixture({ id: sessionId, serverId: runtime.serverId });
     storage.getState().applySessions([{ ...session, metadata: { path: '/worktree', host: 'localhost', ...session.metadata, machineId: 'm1' } }]);
 });
