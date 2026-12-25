@@ -1,13 +1,13 @@
 import { FileDownloadDestinationV1ProtocolSchema as FileDownloadDestinationV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { type ProtocolSchemaOutput, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
-import { DatabaseRowsResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DatabaseCompletenessV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DatabaseValueRangeV1Schema } from '@happier-dev/plugin-sdk/database';
 
-/** A person supplies only the selected, already-loaded result; export never fetches more rows. */
+/** Loaded table rows or a query's result as it was answered; export never fetches more rows. */
 export const DatabaseSelectedRowsExportInputV1Fields = {
-    format: defineProtocolUnion([defineProtocolLiteral('csv'), defineProtocolLiteral('json')]), result: DatabaseRowsResultV1Schema,
+    format: defineProtocolUnion([defineProtocolLiteral('csv'), defineProtocolLiteral('json')]), result: DatabaseStatementResultV1Schema,
 };
 export const DatabaseSelectedRowsExportInputV1Schema = defineProtocolObject(DatabaseSelectedRowsExportInputV1Fields, { policy: 'closed' });
 export type DatabaseSelectedRowsExportInputV1 = ProtocolSchemaOutput<typeof DatabaseSelectedRowsExportInputV1Schema>;

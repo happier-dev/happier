@@ -16,6 +16,9 @@ it('exports selected loaded cells through real Action admission, keeps exact val
     try {
         const result = await testkit.invokeAction(databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_ACTION_ID_V1), input);
         expect(result).toMatchObject({ format: 'csv', rowCount: 2, completeness: { complete: false, reason: 'page' }, content: 'id,text\r\n9007199254740993,"a,""b""\nc"\r\n\\N,""' });
+        // What a query answers can be exported as it is, with its timing and counts.
+        expect(await testkit.invokeAction(databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_ACTION_ID_V1),
+            { ...input, result: { ...input.result, command: 'SELECT', affectedRows: '0', durationMs: 1.5 } })).toEqual(result);
         const json = await testkit.invokeAction(databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_ACTION_ID_V1), { ...input, format: 'json' });
         expect(json).toMatchObject({ format: 'json', content: expect.stringContaining('9007199254740993') });
         const action = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions?.find(
