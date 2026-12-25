@@ -259,6 +259,7 @@ const readOwnRecord = (task: Parameters<Parameters<typeof withHandedOffTask>[1]>
 
 it.each([
     { kept: true, ioMode: 'streaming' }, { kept: true, ioMode: 'request_response' }, { kept: false, ioMode: 'streaming' },
+    { kept: false, ioMode: 'request_response' },
 ] as const)('stores each message once when the Agent also hands over its own record (kept $kept, $ioMode)', { timeout: 90_000 }, async ({ kept, ioMode }) => {
     await withHandedOffTask({ kept, ioMode, first: { intent: 'agent', instructions: 'Check the notes.', intentInput: {} } }, async task => {
         if (kept) await task.accepted(task.native.inputs[0]!.inputIds[0]!);

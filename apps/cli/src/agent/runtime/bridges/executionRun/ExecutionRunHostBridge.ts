@@ -207,7 +207,7 @@ import type {
 } from '@/agent/runtime/registry/engineRegistryTypes';
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
-import { joinStreamedAnswersToTranscript } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import { joinStreamedAnswersToTranscript, writeTranscriptAnswerByHost } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -1025,11 +1025,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let runtimeLifetimeSignal: AbortSignal;
     if (controller.kind === 'backend') {
       runtimeLifetimeSignal = controller.backend.getRuntimeLifetimeSignal();
-      const transcript = controller.streamWriter && this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
-      if (controller.streamWriter && transcript) {
+      const transcript = this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
+      if (transcript && controller.streamWriter) {
         controller.streamWriter = joinStreamedAnswersToTranscript({
           writer: controller.streamWriter, session: transcript, sidechainId, streamedSoFar: async () => await controller.pendingHostBarrier,
         });
+      } else if (transcript && this.runs.get(runId)?.runClass === 'bounded') {
+        writeTranscriptAnswerByHost(transcript);
       }
     } else {
       const lifetime = new AbortController();

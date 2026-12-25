@@ -96,6 +96,8 @@ type SessionTranscriptProjection = {
   stoppedAnswer?: StreamedTranscriptFlushSummary['segments'][number]['interrupted'];
   /** Settles once everything the Agent streamed so far, and a Stop, reached the writer. */
   streamedSoFar?: () => Promise<unknown>;
+  /** The host writes the main answer itself once the work is done, so the Agent's record adds none of it. */
+  hostWritesAnswer?: true;
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
@@ -533,6 +535,11 @@ function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary, eve
   const sequence = summary.segments.find(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId)?.committedSequence;
   return { persisted: true, delivered: summary.segments.every(segment => !segment.sawText || segment.didDeliver === true),
     ...(sequence === undefined ? {} : { committedSequence: sequence }) };
+}
+
+/** A one-off Run whose caller only waits for the reply stores its answer as one row at the end. */
+export function writeTranscriptAnswerByHost(session: RuntimeTranscriptProjectionSession): void {
+  getSessionTranscriptProjection(session).hostWritesAnswer = true;
 }
 
 /**
@@ -1185,6 +1192,9 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
   }
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
+  if (projection.hostWritesAnswer && event.role === 'assistant' && !event.sidechainId && !event.peer) {
+    return { projected: true, kind: event.kind };
+  }
   if (event.role === 'assistant' && !event.turnId && !event.sidechainId && !event.peer
     && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
     // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
