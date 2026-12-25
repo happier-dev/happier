@@ -154,6 +154,26 @@ describe('Team overview: Shared with this Team', () => {
     await screen.unmount();
   });
 
+  it('lists a kind that only turns up on a later page', async () => {
+    const serverId = await addHome([{ kind: 'otherArtifacts', status: 'available', count: 102 }]);
+    const cursors: string[] = [];
+    harness.answer(serverId, '/v1/artifacts', { select: (_input, request) => {
+      const query = new URL(request.url).searchParams;
+      const last = cursors.push(query.get('cursor') ?? 'start') > 2;
+      const page = artifactPage(Array.from({ length: last ? 2 : Number(query.get('limit')) },
+        () => ({ kind: last ? ROLE_ARTIFACT_KIND_V1 : LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'One' })));
+      const items = page.items.map(item => ({ ...item, id: `${cursors.length}-${item.id}` }));
+      return { body: { ...page, items } };
+    } });
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    const label = (kind: string, count: number) => t('teams.overview.shared.countA11y', { kind, count });
+    await vi.waitFor(() => expect(screen.findByTestId('team-overview-shared:roles')?.props.accessibilityLabel).toBe(label(t('roles.rail.label'), 2)));
+    expect(screen.findByTestId('team-overview-shared:presets')?.props.accessibilityLabel).toBe(label(t('profiles.title'), 100));
+    expect(new Set(cursors).size).toBe(3);
+    expect(cursors).toHaveLength(3);
+    await screen.unmount();
+  });
+
   it.each(['page', 'pane'] as const)('opens the shared Roles with the ordinary Team-scoped New action in the %s', async (surface) => {
     detailsPane.available = surface === 'pane';
     const serverId = await addHome([{ kind: 'otherArtifacts', status: 'available', count: 1 }]);

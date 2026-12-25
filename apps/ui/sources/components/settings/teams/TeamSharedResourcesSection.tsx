@@ -19,6 +19,7 @@ import type { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedR
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { usePreferredLanguage, t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { credentialFailureMessage } from './credentials/teamCredentialPresentation';
 import type { TeamSectionContext } from './teamSectionContext';
@@ -39,10 +40,10 @@ const LOADING_ROWS = 1;
 export type TeamSharedOverviewRow =
   | TeamSharedResourceSummaryRowV1
   | Readonly<{ kind: ExactTeamKind; status: 'available'; count: number }>
-  /** Shared, but more than one page: how many of this exact kind isn't known here. */
+  /** Shared, but its pages are still coming: how many of this exact kind isn't known here. */
   | Readonly<{ kind: ExactTeamKind | SplitBucket; status: 'uncounted' }>;
 
-/** The Home counts these as one; their first page tells a Doc from a Preset, a Role or a Skill. */
+/** The Home counts these as one; their rows tell a Doc from a Preset, a Role or a Skill. */
 type SplitBucket = 'otherArtifacts' | 'prompts';
 type BucketPage = Readonly<{ rows: readonly Readonly<{ header: Readonly<Record<string, unknown>> }>[]; hasMore: boolean }>;
 
@@ -61,12 +62,16 @@ function splitBucketRows(row: TeamSharedOverviewRow, bucket: SplitBucket, page: 
   return [...counts].map(([kind, count]) => page.hasMore ? { kind, status: 'uncounted' } : { kind, status: 'available', count });
 }
 
-/** The bucket's first page, read only when the Home counted something in it. */
+/** The bucket's rows, read only when the Home counted something in it, and to their end: any later page can hold a kind the earlier ones don't. */
 function useSplitBucketPage(context: TeamSectionContext, summary: TeamSharedSummaryState, bucket: SplitBucket): BucketPage {
   const shared = summary.kinds.some(row => row.kind === bucket && row.status === 'available' && row.count > 0);
-  const { rows, hasMore } = useTeamSharedArtifacts({
+  const { rows, hasMore, status, loadMore } = useTeamSharedArtifacts({
     scope: context.scope, address: context.address, teamResourceKind: bucket, enabled: shared, pageSize: TEAM_SHARED_PAGE_SIZE,
   });
+  React.useEffect(() => {
+    // A failed page waits for the next refresh instead of being asked again at once.
+    if (hasMore && status === 'ready') fireAndForget(loadMore(), { tag: 'TeamSharedResourcesSection.bucket' });
+  }, [hasMore, status, loadMore, rows]);
   return React.useMemo(() => ({ rows, hasMore }), [rows, hasMore]);
 }
 
