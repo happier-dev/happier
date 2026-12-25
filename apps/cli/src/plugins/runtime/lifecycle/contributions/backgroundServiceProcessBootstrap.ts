@@ -6,6 +6,7 @@ import { resolveAgentContributionQualifiedId } from '@/plugins/projection/regist
 import type { AdmittedBackgroundServicePlugin } from './backgroundServiceProcessSource';
 import { createBackgroundServiceProcessServices, type PreparedBackgroundServiceProcessOperationServices } from './backgroundServiceProcessServices';
 import type { CreateAgentInvocationServices } from '../../invocation/services/types';
+import { createBackgroundServiceManagedEndpointReadHost, type OpenBackgroundServiceManagedEndpointRead } from './backgroundServiceManagedEndpointRead';
 
 
 export type BackgroundServiceProcessBootstrap = Readonly<{
@@ -42,6 +43,8 @@ export type BackgroundServiceProcessPluginHost = Readonly<{
     prepareAgentInvocationServices(
         input: BackgroundServiceProcessAgentInvocationRequest,
     ): Promise<PreparedBackgroundServiceProcessOperationServices>;
+    /** Reads an Agent's own server, which only the daemon starts and holds. */
+    openManagedEndpointRead?: OpenBackgroundServiceManagedEndpointRead;
 }>;
 
 export type BackgroundServiceProcessAgentInvocationRequest = Pick<
@@ -117,6 +120,11 @@ export async function resolveBackgroundServiceProcessBootstrap(
         if (signal.aborted) { await owned.dispose(); signal.throwIfAborted(); }
         return local.services;
     };
+    const managedEndpointRead = createBackgroundServiceManagedEndpointReadHost(async (request) => {
+        const host = currentContext && Reflect.get(currentContext.services, '__backgroundServiceProcessPlugins') as BackgroundServiceProcessPluginHost | undefined;
+        if (!host?.openManagedEndpointRead) throw new Error('background_service_process_managed_endpoint_unavailable');
+        return await host.openManagedEndpointRead(request);
+    });
     const run = async (
         context: BackgroundServiceContext | HostBackgroundServiceProcessContext,
         operation: () => Promise<void>,
@@ -130,7 +138,8 @@ export async function resolveBackgroundServiceProcessBootstrap(
         }
     };
     const registry = plugins.length > 0
-        ? await loadAdmittedPlugins(plugins, bootstrap.entry === 'plugin' ? bootstrap.payload.generation : 0, createAgentInvocationServices)
+        ? await loadAdmittedPlugins(plugins, bootstrap.entry === 'plugin' ? bootstrap.payload.generation : 0, createAgentInvocationServices,
+            undefined, { managedEndpointRead })
         : null;
     const readers: HostBackgroundServiceProcessContext['agentRuntimesByAgentId'] = registry
         ? new Map([...registry.agentRuntimesByAgentId].map(([id, lease]) => [id, Object.freeze({

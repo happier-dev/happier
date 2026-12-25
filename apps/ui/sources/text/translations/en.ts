@@ -26398,6 +26398,7 @@ const enConversationSearch = {
     agentsDescription: 'Only the Agents you turn on are indexed.',
     agentsNone: 'No Agent on this machine keeps conversations that can be indexed.',
     agentsNoneOn: 'Nothing is indexed yet. Turn on an Agent to start.',
+    agentUnreadable: 'Search can’t find these conversations: they can’t be read on this machine right now.',
     historyTitle: 'How far back',
     historyDays: ({ count }: { count: number }) => `${count} days`,
     historyYear: '1 year',

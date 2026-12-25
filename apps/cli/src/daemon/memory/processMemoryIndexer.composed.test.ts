@@ -1748,6 +1748,114 @@ describe('Memory process placement composition', () => {
     } finally { lifetime.abort(); await services.dispose(); }
   });
 
+  it('reads an Agent whose conversations are only behind its own server, and names it when that server fails', async () => {
+    const { ingestCanonicalPluginManifest } = await import('@/plugins/manifest/ingest');
+    const { bindPluginRuntimeSourceAuthority, resolvePluginSourceCustody } = await import('@/plugins/runtime/sourceAuthority');
+    const { projectAdmittedBackgroundServicePlugin } = await import('@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource');
+    const { openBackgroundServiceManagedEndpointRead } = await import('@/plugins/runtime/lifecycle/contributions/backgroundServiceManagedEndpointRead');
+    const { createProductionPluginInvocationServiceOwners } = await import('@/plugins/runtime/invocation/services/production');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const pluginId = 'acme.memory-server-reader';
+    const agentId = `${pluginId}/reader`;
+    const occurrenceId = 'admitted-server-reader';
+    const root = join(home, 'server-reader');
+    const entryPath = join(root, 'daemon.mjs');
+    const activityAtMs = Date.now();
+    await mkdir(root, { recursive: true });
+    // The Agent's server is started and held by the daemon, never by the child that reads.
+    await writeFile(entryPath, `
+      const ask = async (request, path) => {
+        try {
+          const response = await request.managedEndpointRead({ pathAndQuery: path });
+          return response.ok ? { ok: true, value: await new Response(response.body).json() } : { ok: false, code: 'agent_unavailable' };
+        } catch { return { ok: false, code: 'agent_unavailable' }; }
+      };
+      export function activate(api) {
+        api.agents.registerExternalSessions('reader', {
+          resolveManagedEndpointService() { return null; },
+          async resolveSource(request) { return { ok: true, value: { source: request.source } }; },
+          async resolveLinkIdentity(request) { return { ok: true, value: { source: request.source, remoteSessionId: request.remoteSessionId, linkData: {} } }; },
+          async resolveLinkedIdentity(request) { return { ok: true, value: { source: request.source, remoteSessionId: request.remoteSessionId, linkData: request.linkData } }; },
+          async listCandidates(request) { return ask(request, '/session'); },
+          async pageTranscript(request) { return ask(request, '/session/' + request.remoteSessionId); },
+          async readAfterTranscript() { return { ok: true, value: { outcome: 'already_current' } }; },
+        });
+      }
+    `);
+    const parsed = ingestCanonicalPluginManifest({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Memory server fixture',
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+      contributes: { agents: [{ id: 'reader', title: 'Server fixture', capabilities: { surfaces: ['externalSessions'] },
+        surfaces: { externalSession: { sources: [{ sourceKind: 'serverFixture',
+          schema: { fields: [{ name: 'kind', kind: 'literal', value: 'serverFixture' }] },
+          key: { segments: [{ kind: 'literal', value: 'serverFixture' }] }, instances: [{ kind: 'default', constants: {} }],
+        }] } },
+      }] },
+    }, { sourceProvenance: 'registryCustodied' });
+    if (!parsed.ok) throw new Error(parsed.diagnostics.map(item => item.message).join('\n'));
+    const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: root }, resolvedRoot: root, observedRevision: 1 });
+    const sourceCustody = resolvePluginSourceCustody(sourceAuthority);
+    const admitted = projectAdmittedBackgroundServicePlugin({
+      target: { provenance: 'external', source: { kind: 'path' }, pluginId,
+        manifestPath: join(root, 'plugin.json'), daemonEntryPath: entryPath,
+        sourceSpec: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link' }, manifest: parsed.manifest },
+      occurrenceId, sourceCustody, source: { kind: 'file_backed', sourceAuthority, entryPath },
+    });
+    const services = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+    const lifetime = new AbortController();
+    let serverRuns = false;
+    const conversation = { items: [{ id: 'row-1', createdAtMs: activityAtMs, messageRole: 'user', userProjection: 'source_fact',
+      raw: { role: 'user', content: { type: 'text', text: 'Only the server knows this marker' } } }], nextCursor: null };
+    const pluginHost: BackgroundServiceProcessPluginHost = {
+      prepareAgentInvocationServices: request => services.prepareBackgroundServiceProcessOperationServices({
+        plugin: { id: request.pluginId, version: request.pluginVersion }, contribution: { id: 'reader', qualifiedId: `${pluginId}/agents/reader` },
+        occurrenceId: request.occurrenceId, correlationId: request.correlationId, surface: 'agent', signal: request.signal,
+        isOccurrenceCurrent: () => !lifetime.signal.aborted,
+      }, { hostAccessRequests: [], filesystemRoots: { pluginData: root, workspace: root, projects: new Map() } }),
+      openManagedEndpointRead: request => openBackgroundServiceManagedEndpointRead(async () => async ({ pathAndQuery }) => {
+        if (!serverRuns) throw new Error('fixture server is not running');
+        const body = pathAndQuery === '/session'
+          ? { candidates: [{ remoteSessionId: 'native-1', updatedAtMs: activityAtMs }], nextCursor: null }
+          : conversation;
+        return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, body: Response.json(body).body };
+      }, { identity: { pluginId, agentId, occurrenceId: request.occurrenceId, contributionQualifiedId: `${pluginId}/agents/reader`, sourceCustody },
+        source: request.source, signal: request.signal }),
+    };
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: [], hasNext: false, nextCursor: null } };
+      throw new Error(`Unexpected server reader HTTP path: ${path}`);
+    });
+    const source = { type: 'external_transcript' as const, agentId, sourceKey: 'serverFixture' };
+    let changes: readonly Readonly<{ agentId: string; sourceKey: string; refreshSources: boolean }>[] = [];
+    try {
+      const { connection, snapshots } = await setup({ readExternalSources: async () => ({
+        sources: [{ agentId, sourceKey: 'serverFixture', source: { kind: 'serverFixture' }, occurrenceId }],
+        configuredSourceKeys: [JSON.stringify([agentId, 'serverFixture'])], changes,
+      }) }, { enabled: true, indexMode: 'deep', deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1 },
+        conversationSearch: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch,
+          indexExternal: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch.indexExternal, enabled: true, agents: [agentId] } },
+      }, { plugins: [admitted], pluginHost });
+      const latestSources = () => snapshots.flatMap(snapshot => snapshot.externalSources ? [snapshot.externalSources] : []).at(-1);
+      await connection.tick();
+      expect(latestSources()).toEqual([expect.objectContaining({ source, state: 'error', errorCode: 'agent_unavailable' })]);
+      serverRuns = true;
+      changes = [{ agentId, sourceKey: 'serverFixture', refreshSources: true }];
+      await connection.tick();
+      changes = [];
+      await connection.tick();
+      expect(latestSources()).toEqual([{ source, state: 'ready' }]);
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try {
+        expect(reader.search({ query: 'marker', scope: { type: 'global' }, maxResults: 5, includeExternal: true })
+          .map(hit => hit.source)).toEqual([{ ...source, nativeSessionId: 'native-1' }]);
+      } finally { reader.close(); }
+    } finally { lifetime.abort(); await services.dispose(); }
+  });
+
   it('runs one hint turn when concurrent commands reach the same Session', async () => {
     vi.useRealTimers();
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');

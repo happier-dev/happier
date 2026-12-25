@@ -212,6 +212,8 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
     startupInstructionsVersions?: readonly [1];
     externalSessions?: BoundedAgentExternalSessionsContribution;
+    /** The endpoint host behind `externalSessions`, for a reader that runs in a child process of this daemon. */
+    externalSessionsManagedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     importNativeExternalSession?(request: Omit<AgentExternalSessionNativeImportRequest, 'exec' | 'managedServices'>,
         approvalContext?: ActionExecutorContext): Promise<AgentExternalSessionNativeImportResult>;
     bindExternalSessionsHttpPurpose?(purpose: ExternalSessionHttpPurpose): BoundedAgentExternalSessionsContribution;
@@ -1296,6 +1298,7 @@ function createLease(params: Readonly<{
     createAgentInvocationServices?: CreateAgentInvocationServices;
     readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    daemonManagedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
 }>): AgentRuntimeRegistrationLease {
     const assertCurrent = (): void => {
@@ -1382,7 +1385,7 @@ function createLease(params: Readonly<{
      * so no second endpoint authority is created.
      */
     const contributionOwnedManagedEndpointRead =
-        params.registration.externalSessions && params.createAgentInvocationServices
+        params.registration.externalSessions && params.createAgentInvocationServices && !params.daemonManagedEndpointRead
             ? resolveContributionOwnedManagedServiceEndpointReadHost(params.contributionOwnedManagedEndpointReads, {
                 contribution: params.registration.externalSessions,
                 identity: {
@@ -1397,7 +1400,8 @@ function createLease(params: Readonly<{
                 retirementSignal: params.retirementSignal,
             })
             : null;
-    const managedEndpointRead = contributionOwnedManagedEndpointRead?.demand
+    const managedEndpointRead = params.daemonManagedEndpointRead
+        ?? contributionOwnedManagedEndpointRead?.demand
         ?? params.managedEndpointRead;
     const externalSessionContribution = params.registration.externalSessions
         && composeAcpExternalHistorySource(params.registration.externalSessions, { pluginId: params.pluginId, agentId: params.agentId });
@@ -1587,6 +1591,9 @@ function createLease(params: Readonly<{
         ...(externalSessions
             ? { externalSessions }
             : {}),
+        ...(managedEndpointRead
+            ? { externalSessionsManagedEndpointRead: managedEndpointRead }
+            : {}),
         ...(importNativeExternalSession ? {
             async importNativeExternalSession(request: Omit<AgentExternalSessionNativeImportRequest, 'exec' | 'managedServices'>,
                 approvalContext?: ActionExecutorContext) {
@@ -1774,6 +1781,8 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
     createAgentInvocationServices?: CreateAgentInvocationServices;
     readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    /** In a child process: every endpoint is read through the daemon that started the child. */
+    daemonManagedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     /** Registry-lifetime memo so a lease rebuild reuses an unchanged occurrence's managed server. */
     contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
     onDuplicate(duplicate: AgentRuntimeOwnerDuplicate): void;
@@ -1895,6 +1904,9 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
             readAgentAccountSettings: params.readAgentAccountSettings,
             ...(params.managedEndpointRead
                 ? { managedEndpointRead: params.managedEndpointRead }
+                : {}),
+            ...(params.daemonManagedEndpointRead
+                ? { daemonManagedEndpointRead: params.daemonManagedEndpointRead }
                 : {}),
             ...(params.contributionOwnedManagedEndpointReads
                 ? { contributionOwnedManagedEndpointReads: params.contributionOwnedManagedEndpointReads }

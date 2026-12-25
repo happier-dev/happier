@@ -263,7 +263,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                         occurrenceId: resolved.boundary.occurrenceId, resourceKey: observation.resourceKey,
                         retirementSignal: AbortSignal.any([signal, lifetime.signal, resolved.boundary.retirementSignal]) },
                     source: resolved.descriptor.source, changeObservation: observation.changeObservation,
-                    ...(observation.watchFileChanges ? { watchFileChanges: observation.watchFileChanges } : {}),
+                    ...(observation.changeObservation === 'watch_file_changes' && observation.watchFileChanges
+                        ? { watchFileChanges: observation.watchFileChanges } : {}),
                     onChange: ({ reason, changedNativeSessionIds, changedNativeInferences }) => {
                         if (disposed || signal.aborted || lifetime.signal.aborted) return;
                         onChange(changedNativeSessionIds, changedNativeInferences);

@@ -2334,6 +2334,7 @@ export const pt: TranslationStructure = {
         agentsDescription: 'Somente os agentes que você ativar são indexados.',
         agentsNone: 'Nenhum agente nesta máquina mantém conversas que possam ser indexadas.',
         agentsNoneOn: 'Nada está sendo indexado ainda. Ative um agente para começar.',
+        agentUnreadable: 'A pesquisa não encontra estas conversas: no momento, não é possível lê-las nesta máquina.',
         historyTitle: 'Até quando voltar',
         historyDays: ({ count }: { count: number }) => `${count} dias`,
         historyYear: '1 ano',

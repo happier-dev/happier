@@ -2317,6 +2317,7 @@ export const ru: TranslationStructure = {
         agentsDescription: 'Индексируются только включённые агенты.',
         agentsNone: 'Ни один агент на этой машине не хранит разговоры, которые можно индексировать.',
         agentsNoneOn: 'Пока ничего не индексируется. Включите агента, чтобы начать.',
+        agentUnreadable: 'Поиск не находит эти разговоры: сейчас их нельзя прочитать на этой машине.',
         historyTitle: 'Насколько далеко назад',
         historyDays: ({ count }: { count: number }) => `${count} дн.`,
         historyYear: '1 год',

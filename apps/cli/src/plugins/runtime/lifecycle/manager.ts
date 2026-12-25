@@ -278,6 +278,8 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     /** A daemon-admitted child loads registrations without starting sibling services. */
     serviceHost?: true;
     serviceHostCreateAgentInvocationServices?: import('../invocation/services/types').CreateAgentInvocationServices;
+    /** The child asks the daemon to read an Agent's own server; it cannot start one itself. */
+    serviceHostManagedEndpointRead?: import('@/session/external/agentExternalSessionsInvocation').AgentExternalSessionsManagedEndpointReadHost;
     happyHomeDir?: string;
     pluginIds?: readonly string[];
     retainedRegistries?: readonly ActivatedPluginRuntimeRegistry[];
@@ -867,6 +869,9 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         isOccurrenceCurrent: () => lifecycleState === 'active',
         ...(params.serviceHost && params.serviceHostCreateAgentInvocationServices
             ? { createAgentInvocationServices: params.serviceHostCreateAgentInvocationServices }
+            : {}),
+        ...(params.serviceHost && params.serviceHostManagedEndpointRead
+            ? { daemonManagedEndpointRead: params.serviceHostManagedEndpointRead }
             : {}),
         retirementSignal: agentExternalSessionsRetirement.signal,
         onDuplicate: ({ agentId, firstPluginId, secondPluginId }) => {

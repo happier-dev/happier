@@ -165,6 +165,12 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
     && agents.length > 0
     && !agents.some((agent) => indexExternal.agents.includes(agent.id));
 
+  // An Agent that is on but can't be read is named on its row: its conversations are missing from search.
+  const indexSources = memoryStatus?.sources;
+  const unreadableAgentIds = React.useMemo(() => new Set((indexSources ?? []).flatMap(({ source, state }) => (
+    source.type === 'external_transcript' && state === 'error' ? [source.agentId] : []
+  ))), [indexSources]);
+
   const historyOptions = React.useMemo(() => {
     const windows = HISTORY_WINDOW_DAYS.includes(indexExternal.historyDays)
       ? HISTORY_WINDOW_DAYS
@@ -399,6 +405,10 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                 key={agent.id}
                 testID={`search-settings-agent-item:${agent.id}`}
                 title={agent.title}
+                subtitle={indexExternal.agents.includes(agent.id) && unreadableAgentIds.has(agent.id)
+                  ? t('conversationSearch.agentUnreadable')
+                  : undefined}
+                subtitleLines={0}
                 icon={
                   agent.entry ? (
                     <AgentCatalogIdentityIcon

@@ -366,6 +366,10 @@ export type AgentExternalSessionAccountingSource = Readonly<{
     rootField?: string;
     resourceKey: string;
     changeObservation: AgentExternalSessionObservationResourceDescriptorV1['changeObservation'];
+    /**
+     * Required with `watch_file_changes`. With `observe_resource` it names the files the Agent's other
+     * processes write too, so conversations its server does not report are found as well.
+     */
     watchFileChanges?: AgentExternalSessionObservationWatchFileChangesV1;
 }>;
 

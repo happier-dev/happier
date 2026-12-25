@@ -13,6 +13,8 @@ export type { MemoryExternalObservation, MemoryExternalTranscriptSourceDescripto
 type MemoryExternalTranscriptCandidate = Readonly<{
   source: MemoryExternalTranscriptSourceV1;
   native: MemoryExternalSourceReader;
+  /** When the Agent last wrote this conversation, as its own list says. */
+  updatedAtMs?: number;
 }>;
 
 type NativeInventory = {
@@ -422,7 +424,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           })
         )));
         signal.throwIfAborted();
-        for (const identity of identities) {
+        for (const [index, identity] of identities.entries()) {
           if (!identity.ok) { state.needsInventory = true; state.pendingIdentitiesComplete = false; continue; }
           const source = { type: 'external_transcript' as const,
             agentId: native.agentId, sourceKey: native.sourceKey, nativeSessionId: identity.value.remoteSessionId };
@@ -430,8 +432,12 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           // Inventory may finish long before transcript backfill. A sibling
           // discovered by a later ordinary crawl needs the same refresh slot
           // as one found during an interrupted inventory's refresh pass.
-          if ((refresh || state.initialInventoryComplete) && !state.pending!.has(id) && !state.candidates.has(id)) refreshIds.add(id);
-          state.pending!.set(id, { native: { ...native, source: identity.value.source,
+          const updatedAtMs = eligibleCandidates[index]?.updatedAtMs;
+          const known = state.pending!.get(id) ?? state.candidates.get(id);
+          // An Agent that keeps every conversation in one store cannot name the written one; its list can.
+          if (known ? known.updatedAtMs !== undefined && updatedAtMs !== undefined && updatedAtMs > known.updatedAtMs
+            : refresh || state.initialInventoryComplete) refreshIds.add(id);
+          state.pending!.set(id, { ...(updatedAtMs === undefined ? {} : { updatedAtMs }), native: { ...native, source: identity.value.source,
             readObservation: () => state.native.readObservation?.() ?? state.native.observation }, source });
         }
         if (page.value.nextCursor) {
@@ -471,10 +477,11 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           state.pending = null;
         }
         state.needsInventory = true;
+        const firstFailure = !state.failed;
         state.failed = true;
         state.failure = memoryExternalSourceFailure(error);
         completeSources.delete(key);
-        logger.debug('[memoryWorker] Native inventory failed; retaining incomplete coverage', {
+        logger[firstFailure ? 'warn' : 'debug']('[memoryWorker] Native inventory failed; retaining incomplete coverage', {
           agentId: native.agentId, ...state.failure,
         });
       } finally {

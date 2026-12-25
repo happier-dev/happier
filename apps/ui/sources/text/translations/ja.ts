@@ -2280,6 +2280,7 @@ export const ja: TranslationStructure = {
         agentsDescription: 'オンにしたエージェントだけがインデックスされます。',
         agentsNone: 'このマシンにインデックスできる会話を保持するエージェントはありません。',
         agentsNoneOn: 'まだ何もインデックスされていません。エージェントをオンにして開始してください。',
+        agentUnreadable: '検索ではこれらの会話が見つかりません。現在このマシンで読み取れないためです。',
         historyTitle: 'さかのぼる期間',
         historyDays: ({ count }: { count: number }) => `${count} 日`,
         historyYear: '1 年',

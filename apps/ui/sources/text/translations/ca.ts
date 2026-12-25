@@ -2266,6 +2266,7 @@ export const ca: TranslationStructure = {
         agentsDescription: 'Només s’indexen els agents que activis.',
         agentsNone: 'Cap agent d’aquesta màquina conserva converses que es puguin indexar.',
         agentsNoneOn: 'Encara no s’indexa res. Activa un agent per començar.',
+        agentUnreadable: 'La cerca no troba aquestes converses: ara mateix no es poden llegir en aquesta màquina.',
         historyTitle: 'Fins on cal retrocedir',
         historyDays: ({ count }: { count: number }) => `${count} dies`,
         historyYear: '1 any',

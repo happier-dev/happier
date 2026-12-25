@@ -2316,6 +2316,7 @@ export const pl: TranslationStructure = {
         agentsDescription: 'Indeksowani są tylko włączeni agenci.',
         agentsNone: 'Żaden agent na tej maszynie nie przechowuje rozmów, które można indeksować.',
         agentsNoneOn: 'Nic nie jest jeszcze indeksowane. Włącz agenta, aby zacząć.',
+        agentUnreadable: 'Wyszukiwanie nie znajduje tych rozmów: nie można ich teraz odczytać na tej maszynie.',
         historyTitle: 'Jak daleko wstecz',
         historyDays: ({ count }: { count: number }) => `${count} dni`,
         historyYear: '1 rok',

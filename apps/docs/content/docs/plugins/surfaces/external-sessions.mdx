@@ -185,7 +185,10 @@ plugin-owned index. The host Memory worker ingests selected, readable native
 sources only after the user enables Memory and opts in per machine and Agent.
 Existing `resolveSource.accountingSource` change observation, including optional
 `watchFileChanges`, shares the host's incumbent observation resources; it does
-not require another watcher. Source removal and native windows follow those
+not require another watcher. If the Agent's server reports only its own
+conversations, keep `observe_resource` and also name the files that the
+Agent's other windows write in `watchFileChanges`. Memory then reads the list
+again when one of them changes. Source removal and native windows follow those
 same readers. The `contentSearch` declaration advertises standard scanning;
 it does not itself enable indexing or grant consent. Explain local plaintext
 storage to users via [local memory search](/organize/local-memory-search).

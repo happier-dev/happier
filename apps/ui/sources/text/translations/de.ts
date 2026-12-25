@@ -2075,6 +2075,7 @@ export const de: TranslationStructure = {
         agentsDescription: 'Nur eingeschaltete Agenten werden indexiert.',
         agentsNone: 'Kein Agent auf diesem Rechner bewahrt indexierbare Unterhaltungen auf.',
         agentsNoneOn: 'Noch wird nichts indexiert. Aktiviere einen Agenten, um zu starten.',
+        agentUnreadable: 'Die Suche findet diese Unterhaltungen nicht: Sie lassen sich auf diesem Rechner gerade nicht lesen.',
         historyTitle: 'Wie weit zurück',
         historyDays: ({ count }: { count: number }) => `${count} Tage`,
         historyYear: '1 Jahr',

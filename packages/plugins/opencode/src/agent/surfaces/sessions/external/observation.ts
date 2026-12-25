@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import {
   createExternalSessionObservationFailureFacts,
   createExternalSessionObservationKey,
@@ -105,9 +108,13 @@ function buildResourceKey(source: NormalizedOpenCodeObservationSource): string {
 export function describeOpenCodeAccountingSource(source: AgentExternalSessionsResolvedIdentity['source'],
   env: Readonly<Record<string, string | undefined>>) {
   const normalized = normalizedSourceOrThrow({ source, remoteSessionId: '', linkData: {} }, env);
+  const database = join(homedir(), '.local', 'share', 'opencode', 'opencode.db');
   return { resourceKey: buildResourceKey(normalized),
     rootField: 'directory', ...(normalized.directory ? { rootPath: normalized.directory } : {}),
-    changeObservation: 'observe_resource' as const };
+    changeObservation: 'observe_resource' as const,
+    // The server Happier starts reports only its own Sessions. Every OpenCode window writes this
+    // database: the server keeps the default data folder (see OPENCODE_DATA_ROOT_OVERRIDE_ENV_KEYS).
+    ...(normalized.mode === 'managed' ? { watchFileChanges: { files: [database, `${database}-wal`] } } : {}) };
 }
 
 function parseResourceKey(resourceKey: string): Readonly<{

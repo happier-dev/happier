@@ -8,6 +8,7 @@ import type { PluginDaemonModuleNamespace } from '../../types';
 import type { AdmittedBackgroundServicePlugin } from '../contributions/backgroundServiceProcessSource';
 import { activatePluginRuntimeRegistry } from '../manager';
 import type { CreateAgentInvocationServices } from '../../invocation/services/types';
+import type { AgentExternalSessionsManagedEndpointReadHost } from '@/session/external/agentExternalSessionsInvocation';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import {
     resolveAuthoritativePackagedRuntimeCustody,
@@ -31,6 +32,7 @@ export async function loadAdmittedPluginProcessRegistrations(
     options?: Readonly<{
         resolveBundledActivationSource?: ReturnType<typeof createBundledActivationSourceResolver>;
         resolveExecutingPackagedRuntimeCustody?: () => AuthoritativePackagedRuntimeCustody | null;
+        managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     }>,
 ) {
     const executingPackagedRuntime = (() => {
@@ -105,6 +107,7 @@ export async function loadAdmittedPluginProcessRegistrations(
     const registry = await activatePluginRuntimeRegistry({
         contributes, generation, serviceHost: true,
         serviceHostCreateAgentInvocationServices: createAgentInvocationServices,
+        ...(options?.managedEndpointRead ? { serviceHostManagedEndpointRead: options.managedEndpointRead } : {}),
         pluginIds: plugins.map(({ target }) => target.pluginId),
         occurrenceIdsByPluginId: new Map(plugins.map(({ target, occurrenceId }) => [target.pluginId, occurrenceId])),
         admittedPluginSourceCustodiesByPluginId: new Map(plugins.map(({ target, sourceCustody }) => [target.pluginId, sourceCustody])),

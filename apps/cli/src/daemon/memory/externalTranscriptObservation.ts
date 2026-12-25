@@ -87,6 +87,9 @@ function createNewTranscriptCheck(listed: readonly string[] | undefined, asked: 
   };
 }
 
+/** One database, with its write-ahead log, holds all conversations of an Agent. */
+const isConversationDatabase = (file: string | undefined): boolean => file !== undefined && /\.(?:db|sqlite3?|vscdb)(?:-wal)?$/iu.test(file);
+
 /** Shared daemon observation survives each finite indexer lifetime. */
 export function createMemoryExternalTranscriptObservation(input: Readonly<{
   credentials: StoredCredentials;
@@ -102,24 +105,42 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
   const pendingObservations = new WeakMap<ObservationDemand, ReturnType<ObservationDemand['readObservation']>>();
   let nextObservationId = 0;
   const askedTranscripts = new Map<string, Set<string>>();
+  const databaseChanges = new Map<string, ReturnType<typeof setTimeout>>();
   let refreshAllSources = true;
   let stopped = false;
   let unsubscribeRegistry: (() => void) | null = null;
   let unsubscribeAccountSources: (() => void) | null = null;
   const lifetime = new AbortController();
 
-  const changed = (change: MemoryExternalTranscriptSourceChange) => {
+  const changed = (change: MemoryExternalTranscriptSourceChange, rediscover = change.refreshSources) => {
     const key = JSON.stringify([change.agentId, change.sourceKey]);
     const prior = changes.get(key);
     changes.set(key, { ...change, refreshSources: change.refreshSources || prior?.refreshSources === true,
       ...(prior && (!prior.changedNativeSessionIds || !change.changedNativeSessionIds)
         ? { changedNativeSessionIds: undefined }
         : change.changedNativeSessionIds ? { changedNativeSessionIds: [...new Set([...(prior?.changedNativeSessionIds ?? []), ...change.changedNativeSessionIds])] } : {}) });
-    input.onChange(change.refreshSources);
+    input.onChange(rediscover);
+  };
+
+  /**
+   * A database does not say which conversation was written, so the Agent's list is read again. An Agent
+   * at work writes many times a second: the list is read at Memory's own pace, once for all writes until then.
+   */
+  const databaseChanged = (change: MemoryExternalTranscriptSourceChange, delayMs: number) => {
+    const key = JSON.stringify([change.agentId, change.sourceKey]);
+    if (databaseChanges.has(key)) return;
+    const timer = setTimeout(() => {
+      databaseChanges.delete(key);
+      changed(change, false);
+    }, delayMs);
+    timer.unref?.();
+    databaseChanges.set(key, timer);
   };
 
   const release = async () => {
     const prior = records;
+    for (const timer of databaseChanges.values()) clearTimeout(timer);
+    databaseChanges.clear();
     records = [];
     configuredSourceKeys = [];
     askedTranscripts.clear();
@@ -291,16 +312,34 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
             const asked = askedTranscripts.get(key) ?? new Set<string>();
             askedTranscripts.set(key, asked);
             const isNewTranscript = createNewTranscriptCheck(sourceObservation?.watchFileChanges?.files, asked);
-            const demand = sourceObservation ? await activeObservation.registerAccountingSource({
+            // A server reports only its own conversations. The store it shares with the Agent's other
+            // windows reports all of them, so Memory follows that where the Agent names it.
+            const sharedStore = sourceObservation?.changeObservation === 'observe_resource' && sourceObservation.watchFileChanges !== undefined;
+            const registering = sourceObservation ? activeObservation.registerAccountingSource({
               resource: { pluginId: descriptor.agent.pluginId, agentLocalId: descriptor.agent.localId,
-                occurrenceId: boundary.occurrenceId, resourceKey: sourceObservation.resourceKey,
+                occurrenceId: boundary.occurrenceId, resourceKey: sharedStore ? `${sourceObservation.resourceKey}:store` : sourceObservation.resourceKey,
                 retirementSignal: AbortSignal.any([lifetime.signal, boundary.retirementSignal]) },
-              source: admittedSource.source, changeObservation: sourceObservation.changeObservation,
+              source: admittedSource.source, changeObservation: sharedStore ? 'watch_file_changes' : sourceObservation.changeObservation,
               ...(sourceObservation.watchFileChanges ? { watchFileChanges: sourceObservation.watchFileChanges } : {}),
-              onChange: ({ reason, changedFile, changedNativeSessionIds }) => changed({ agentId, sourceKey,
-                refreshSources: reason !== 'file_changed' || isNewTranscript(changedFile),
-                ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
+              onChange: ({ reason, changedFile, changedNativeSessionIds }) => {
+                if (reason === 'file_changed' && isConversationDatabase(changedFile)) {
+                  // The list names a written conversation by its time; a server is not asked about all the others.
+                  databaseChanged({ agentId, sourceKey, refreshSources: true, ...(sharedStore ? { changedNativeSessionIds: [] } : {}) },
+                    settings.worker.tickIntervalMs);
+                  return;
+                }
+                changed({ agentId, sourceKey,
+                  refreshSources: reason !== 'file_changed' || isNewTranscript(changedFile),
+                  ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) });
+              },
             }) : null;
+            const demand = sharedStore ? await registering!.catch(error => {
+              // An Agent that never ran here has no store yet. Its conversations are listed all the same.
+              if (refreshController.signal.aborted) throw error;
+              logger.warn('[memoryWorker] New conversations of an Agent are found only when Memory starts: its store cannot be watched', {
+                agentId, message: error instanceof Error ? error.message : String(error) });
+              return null;
+            }) : await registering;
             if (demand) createdDemands.push(demand);
             return { descriptor: { agentId, sourceKey, source: admittedSource.source, occurrenceId: boundary.occurrenceId }, demand };
           } catch (error) {

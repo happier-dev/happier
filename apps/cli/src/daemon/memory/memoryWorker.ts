@@ -301,6 +301,22 @@ export async function prepareMemoryWorker(params: Readonly<{
         plugins: registry?.readAdmittedBackgroundServicePlugins?.(pluginIds),
         ...(registry?.prepareBackgroundServiceProcessAgentServices ? { pluginHost: {
           prepareAgentInvocationServices: request => registry.prepareBackgroundServiceProcessAgentServices!(request),
+          openManagedEndpointRead: async ({ agentId, occurrenceId, source, signal }) => {
+            const [{ readRegistryCatalogHook }, { openBackgroundServiceManagedEndpointRead }, { resolveAgentContributionQualifiedId }] = await Promise.all([
+              import('@/agent/catalog/runtimeEntry'), import('@/plugins/runtime/lifecycle/contributions/backgroundServiceManagedEndpointRead'),
+              import('@/plugins/projection/registry/agentRoutingIdentity'),
+            ]);
+            await readRegistryCatalogHook(registry, agentId, entry => entry);
+            const runtime = registry.agentRuntimesByAgentId.get(agentId);
+            if (!runtime?.externalSessionsManagedEndpointRead || runtime.occurrenceId !== occurrenceId || !runtime.isCurrent()) {
+              throw new Error('memory_indexer_agent_endpoint_unavailable');
+            }
+            return await openBackgroundServiceManagedEndpointRead(runtime.externalSessionsManagedEndpointRead, {
+              identity: { pluginId: runtime.pluginId, agentId, occurrenceId, sourceCustody: runtime.sourceCustody,
+                contributionQualifiedId: resolveAgentContributionQualifiedId({ pluginId: runtime.pluginId, localId: runtime.localAgentId }) },
+              source, signal,
+            });
+          },
         } } : {}),
       });
       return { ...indexer, retire: async () => { try { await indexer.retire(); } finally { await lease?.release(); } } };

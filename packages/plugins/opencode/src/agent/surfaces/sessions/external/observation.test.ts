@@ -133,6 +133,7 @@ describe('OpenCode External Session observation', () => {
           resourceKey: expect.stringMatching(/^opencode-resource-v2:managed:[A-Za-z0-9_-]{43}$/u),
           rootField: 'directory',
           changeObservation: 'observe_resource',
+          watchFileChanges: expect.any(Object),
         },
       },
     });

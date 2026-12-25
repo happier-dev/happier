@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryHintRunnerPatchRequestV1Schema, MemorySettingsV1Schema, type MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
+import { MemoryStatusV1Schema, type MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -133,6 +134,7 @@ function installDaemons(initial: Record<string, unknown>, options: Readonly<{
     second?: Record<string, unknown>;
     readFirstAfter?: PromiseLike<void>;
     readProjectionAfter?: PromiseLike<void>;
+    status?: MemoryStatusV1;
     projectionFailure?: 'error' | 'unsupported';
     clearFailure?: 'throw' | 'refused';
     settingsWrite?: (request: RpcRequest, daemon: Daemon) => unknown;
@@ -154,7 +156,7 @@ function installDaemons(initial: Record<string, unknown>, options: Readonly<{
             daemon.settings = MemorySettingsV1Schema.parse(params.payload);
             return daemon.settings;
         }
-        if (params.method === RPC_METHODS.DAEMON_MEMORY_STATUS) { daemon.statusReads += 1; return null; }
+        if (params.method === RPC_METHODS.DAEMON_MEMORY_STATUS) { daemon.statusReads += 1; return options.status ?? null; }
         if (params.method === RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX) {
             if (options.clearFailure === 'throw') throw new Error('clear failed');
             if (options.clearFailure === 'refused') return { ok: false, errorCode: 'memory_clear_index_failed' };
@@ -461,6 +463,22 @@ describe('SearchSettingsView', () => {
         await toggle(screen, 'search-settings-agent:acme.archive');
         expect(screen.getTextContent()).toContain('conversationSearch.agentsDescription');
         expect(screen.getTextContent()).not.toContain('conversationSearch.agentsNoneOn');
+    });
+
+    it('names an Agent whose conversations cannot be read, and only while it is on', async () => {
+        const unreadable = (agentId: string) => ({ source: { type: 'external_transcript' as const, agentId, sourceKey: 'default' },
+            state: 'error' as const, errorCode: 'agent_unavailable' });
+        installDaemons({ enabled: true, conversationSearch: { indexExternal: { enabled: true, agents: ['acme.archive'] } } }, {
+            status: MemoryStatusV1Schema.parse({ v: 1, enabled: true, indexMode: 'deep', hintsIndexReady: false, deepIndexReady: true,
+                activeIndexReady: true, embeddingsEnabled: false, embeddingsMode: 'disabled', embeddingsPresetId: null,
+                embeddingsProviderKind: null, embeddingsModelId: null, embeddingsRuntimeState: 'unavailable', embeddingsUsingFallback: false,
+                tier1DbPath: null, deepDbPath: null, tier1DbBytes: null, deepDbBytes: null,
+                sources: [unreadable('acme.archive'), unreadable('claude')] }) });
+        const screen = await renderSearchSettings();
+        await renderedControl(screen, 'search-settings-agent:acme.archive');
+        expect(screen.getTextContent().split('conversationSearch.agentUnreadable')).toHaveLength(2);
+        await toggle(screen, 'search-settings-agent:acme.archive');
+        expect(screen.getTextContent()).not.toContain('conversationSearch.agentUnreadable');
     });
 
     it('reveals the indexing prerequisite when settings search requests unavailable Agent controls', async () => {

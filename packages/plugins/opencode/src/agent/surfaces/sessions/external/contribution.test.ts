@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentExternalSessionsManagedEndpointRead,
@@ -265,6 +268,8 @@ describe('OpenCode public External Sessions contribution', () => {
           resourceKey: expect.stringMatching(/^opencode-resource-v2:managed:[A-Za-z0-9_-]{43}$/u),
           changeObservation: 'observe_resource',
           rootField: 'directory',
+          // Conversations of other OpenCode windows show only in the database they share.
+          watchFileChanges: { files: ['opencode.db', 'opencode.db-wal'].map(file => join(homedir(), '.local', 'share', 'opencode', file)) },
         },
       },
     });

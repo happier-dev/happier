@@ -2296,6 +2296,7 @@ export const zhHans: TranslationStructure = {
         agentsDescription: '只会索引你开启的智能体。',
         agentsNone: '这台机器上没有保存可索引对话的智能体。',
         agentsNoneOn: '尚未索引任何内容。开启一个智能体即可开始。',
+        agentUnreadable: '搜索找不到这些对话：目前无法在这台机器上读取它们。',
         historyTitle: '回溯范围',
         historyDays: ({ count }: { count: number }) => `${count} 天`,
         historyYear: '1 年',

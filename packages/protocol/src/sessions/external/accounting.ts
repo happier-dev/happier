@@ -16,6 +16,7 @@ export const AgentExternalSessionAccountingSourceSchema = lazyZodSchema(() => z.
     rootField: z.optional(z.string().check(z.minLength(1))),
     resourceKey: ExternalAgentObservationResourceKeyV1Schema,
     changeObservation: z.enum(['observe_resource', 'watch_file_changes', 'reconcile_only']),
+    /** With `observe_resource`: the store the resource shares with the Agent's other processes. */
     watchFileChanges: z.optional(z.strictObject({
         files: z.array(z.string().check(z.refine(isCanonicalAbsoluteObservationFilePath))),
         topologyDirectories: z.optional(z.array(z.string().check(z.refine(isCanonicalAbsoluteObservationTopologyDirectoryPath)))),
@@ -25,8 +26,8 @@ export const AgentExternalSessionAccountingSourceSchema = lazyZodSchema(() => z.
         if (!value.watchFileChanges || (value.watchFileChanges.files.length === 0 && !value.watchFileChanges.topologyDirectories?.length)) {
             ctx.addIssue({ code: 'custom', path: ['watchFileChanges'], message: 'File accounting observation requires a file or topology directory.' });
         }
-    } else if (value.watchFileChanges !== undefined) {
-        ctx.addIssue({ code: 'custom', path: ['watchFileChanges'], message: 'Only file observation declares file changes.' });
+    } else if (value.changeObservation === 'reconcile_only' && value.watchFileChanges !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['watchFileChanges'], message: 'Only file or resource observation declares file changes.' });
     }
 })));
 

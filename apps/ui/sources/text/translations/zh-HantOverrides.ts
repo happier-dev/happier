@@ -2015,6 +2015,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         moreExhausted: '此來源中沒有更多相符項目。',
         pagePurpose: '選擇在每台機器上查找過往對話的方式。',
         agentsNoneOn: '尚未索引任何內容。開啟一個智慧代理即可開始。',
+        agentUnreadable: '搜尋找不到這些對話：目前無法在這台機器上讀取它們。',
     },
     homeDeviceApproval: homeDeviceApprovalTranslations['zh-Hant'],
     settingsOverview: settingsOverviewTranslations['zh-Hant'],

@@ -24,11 +24,11 @@ await import('@/plugins/testkit/admittedRuntime');
 await import('./externalTranscriptSources');
 
 type ConfigureInventory = (next: (page: number) => string | null,
-  options?: Readonly<{ available?: boolean; watchedFiles?: number; candidates?: boolean; headId?: string; unavailableIds?: readonly string[]; searchIncomplete?: boolean }>) => void;
+  options?: Readonly<{ sharedStore?: boolean; available?: boolean; watchedFiles?: number; candidates?: boolean; headId?: string; unavailableIds?: readonly string[]; searchIncomplete?: boolean }>) => void;
 
 async function withInventory(run: (sources: ReturnType<typeof createMemoryExternalTranscriptSources>, configure: ConfigureInventory,
   signal: AbortSignal, settings: ReturnType<typeof normalizeMemorySettings>, demands: WeakRef<Disposable>[], db: ReturnType<typeof openDeepIndexDb>,
-  notifyTopology: (kind?: 'file' | 'topology') => Promise<void>,
+  notifyTopology: (kind?: 'file' | 'topology' | 'store') => Promise<void>,
   inspectSplit?: Readonly<{ stopReader(): Promise<void>; readSnapshot(): unknown; createReader(): Promise<number>;
     readCounts(): Readonly<{ inventory: number; transcript: number }>; readTranscript(): Promise<unknown> }>) => Promise<void>, split = false,
   onChange: (refreshSources: boolean) => void = () => {}) {
@@ -46,12 +46,13 @@ async function withInventory(run: (sources: ReturnType<typeof createMemoryExtern
   let sources: ReturnType<typeof createMemoryExternalTranscriptSources> | undefined;
   const topologyChanges = new Map<string, (changedFile?: string) => void>();
   const contentChanges = new Map<string, (changedFile?: string) => void>();
+  const fileChanges = new Map<string, () => void>();
   // Use the actual batched directory-delivery owner so both OS event kinds
   // reach source inventory; the projection's legacy test hook is structural-only.
   const observation = createExternalSessionObservationReconciler({
     // Replace only OS attachments; admission, resource sharing and disposal stay real.
     acquireObserver: async () => ({ dispose() {} }),
-    watchFile: () => () => {},
+    watchFile: (file, onChange) => { fileChanges.set(file, () => onChange(file)); return () => { fileChanges.delete(file); }; },
     watchTopologyDirectories: (targets, lifecycle) => {
       for (const target of targets) {
         topologyChanges.set(target.directory, target.onStructuralChange);
@@ -85,6 +86,7 @@ let candidates = false;
 let headId = 'fixture-0';
 let unavailableIds = new Set();
 let searchIncomplete = false;
+let sharedStore = false;
 const readCounts = { inventory: 0, transcript: 0 };
 export function counts() { return { ...readCounts }; }
 export function configure(value, options = {}) {
@@ -92,10 +94,14 @@ export function configure(value, options = {}) {
   headId = options.headId ?? 'fixture-0';
   unavailableIds = new Set(options.unavailableIds ?? []);
   searchIncomplete = options.searchIncomplete ?? false;
+  sharedStore = options.sharedStore ?? false;
 }
 export function createFixtureAgentRuntime() { return { sessions: {} }; }
 export const externalSessions = {
-    async resolveSource({ source }) { return available ? { ok: true, value: { source, ...(watchedFiles ? { accountingSource: {
+    async resolveSource({ source }) { return available ? { ok: true, value: { source, ...(sharedStore ? { accountingSource: {
+      resourceKey: 'synthetic-server', changeObservation: 'observe_resource',
+      watchFileChanges: { files: ['/synthetic/store.db', '/synthetic/store.db-wal'] },
+    } } : {}), ...(watchedFiles ? { accountingSource: {
       resourceKey: 'synthetic-accounting', changeObservation: 'watch_file_changes', watchFileChanges: {
         files: Array.from({ length: watchedFiles }, (_, index) => '/synthetic/inventory-' + index + '.jsonl'), topologyDirectories: ['/synthetic'],
       },
@@ -169,6 +175,12 @@ export function activate(api) {
     expect(settings.conversationSearch.indexExternal).toMatchObject({ enabled: true, agents: [agentId] });
     await sources.refresh(settings, signal);
     await run(sources, configure, signal, settings, demands, db, async (kind = 'topology') => {
+      if (kind === 'store') {
+        const notifyStore = fileChanges.get('/synthetic/store.db-wal');
+        if (!notifyStore) throw new Error('Synthetic store is not watched');
+        for (let write = 0; write < 5; write++) notifyStore();
+        return;
+      }
       const notify = (kind === 'file' ? contentChanges : topologyChanges).get('/synthetic');
       if (!notify) throw new Error('Synthetic source has no admitted topology watcher');
       const before = delivered;
@@ -319,6 +331,28 @@ describe('native inventory cursor lifetime', () => {
       expect(completed?.completeSources.size).toBe(1);
       expect(await sources.inventory(signal)).toBeNull();
     });
+  });
+  it('finds a new conversation of an Agent that keeps all of them in one store behind its server', async () => {
+    const changes: boolean[] = [];
+    await withInventory(async (sources, configure, signal, settings, _demands, db, notifyTopology) => {
+      const paced = { ...settings, worker: { ...settings.worker, tickIntervalMs: 500 } };
+      configure(() => null, { sharedStore: true, candidates: true, headId: 'known' });
+      await sources.refresh(paced, signal);
+      await sources.inventory(signal);
+      const [known] = sources.take(1);
+      db.setExternalSourceState({ sessionId: externalMemoryStorageId(known!.source),
+        source: known!.source, cursor: JSON.stringify({ type: 'tail' }), nextOrdinal: 1 });
+      sources.noteSyncResult(known!.source, 'current');
+      expect(sources.hasPendingWork()).toBe(false);
+      configure(() => null, { sharedStore: true, candidates: true, headId: 'started elsewhere' });
+      changes.length = 0;
+      await notifyTopology('store');
+      // Many writes of an Agent at work are one reading of its list, at Memory's pace.
+      await vi.waitFor(() => expect(changes).toEqual([false]), { timeout: 5_000 });
+      await sources.refresh(paced, signal);
+      await sources.inventory(signal);
+      expect(sources.take(1).map(candidate => candidate.source.nativeSessionId)).toEqual(['started elsewhere']);
+    }, false, refreshSources => { changes.push(refreshSources); });
   });
   it('reports a configured but unreadable native source as unavailable and recovers when it returns', async () => {
     await withInventory(async (sources, configure, signal, settings, _demands, db) => {
