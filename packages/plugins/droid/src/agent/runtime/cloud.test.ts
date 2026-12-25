@@ -29,6 +29,8 @@ function fixture() {
   let messagesGate: Promise<void> | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
+  /** Factory's answer to a Stop. */
+  let interrupt: { status: number; body: unknown } = { status: 200, body: { status: 'running' } };
   const request = vi.fn<HttpService['request']>(async request => {
     const url = new URL(request.url);
     expect(url.origin).toBe(FACTORY_CLOUD_ORIGIN);
@@ -38,6 +40,10 @@ function fixture() {
     if (url.pathname === '/api/v0/droid/execute') {
       expect(body.target).toEqual(body.prompt === input.input.text ? { kind: 'environment', environmentId: 'env-one' } : { kind: 'session', sessionId: 'factory-session' });
       return reply(202, { sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-one' });
+    }
+    if (url.pathname === '/api/v0/sessions/factory-session/interrupt') {
+      expect(request.method).toBe('POST');
+      return reply(interrupt.status, interrupt.body);
     }
     if (url.pathname.endsWith('/elicitations')) {
       started.elicitations += 1;
@@ -60,7 +66,8 @@ function fixture() {
   const context = { signal, session: { id: 'session' }, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
   return { runtime, context, request, started, messagesStarted: messagesStarted.promise,
     holdMessages(until: Promise<void>) { messagesGate = until; },
-    finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; },
+    finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
+    answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
     recordReply() { pending = false; status = 'idle'; } };
 }
 
@@ -257,7 +264,6 @@ describe('Factory hosted Droid Session', () => {
       await expect(session.send({ ...input, causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
       } })).resolves.toEqual({ status: 'admitted' });
-      cloudProviderConformance.unsupportedStop(session);
       cloudProviderConformance.admittedPrompt(events, submittedPrompts(factory.request), 'first', input.input.text);
       cloudProviderConformance.providerThread(events, 'factory-session');
       const waiting = await session.readCloudTranscript!({ after: null, signal });
@@ -298,6 +304,71 @@ describe('Factory hosted Droid Session', () => {
     } finally {
       await session.dispose();
     }
+  });
+
+  async function openRunningTurn() {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+    factory.finishVendorQuestion();
+    return { factory, session, events, read: () => session.readCloudTranscript!({ after: null, signal }) };
+  }
+
+  it('ends a turn that Factory finished without an answer, but not on the idle status from before the turn', async () => {
+    const { factory, session, read } = await openRunningTurn();
+    try {
+      for (let reading = 0; reading < 5; reading += 1) expect(await read()).not.toHaveProperty('terminalTurn');
+      factory.setRunning();
+      expect(await read()).not.toHaveProperty('terminalTurn');
+      factory.setIdle();
+      expect(await read()).toMatchObject({ terminalTurn: { kind: 'turn-failed', turnId: 'turn-one', diagnostic: {
+        code: 'factory_cloud_turn_without_answer', message: expect.stringContaining('Factory') } } });
+      // An answer that Factory shows later still reaches the person.
+      factory.recordReply();
+      expect(await read()).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ messageId: 'reply-one', text: 'Review ready' })]) });
+    } finally { await session.dispose(); }
+  });
+
+  it('stops the turn at Factory and ends it once Factory is idle', async () => {
+    const { factory, session, events, read } = await openRunningTurn();
+    try {
+      expect(session.explicitTurnCancellationSupported).toBeUndefined();
+      factory.setRunning();
+      await read();
+      await expect(session.cancel!({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      expect(await read()).not.toHaveProperty('terminalTurn');
+      expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
+      factory.setIdle();
+      expect(await read()).toMatchObject({ terminalTurn: { kind: 'turn-cancelled', turnId: 'turn-one', cause: 'user' } });
+      await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } }))
+        .resolves.toEqual({ status: 'admitted' });
+    } finally { await session.dispose(); }
+  });
+
+  it('ends the turn at once when Factory answers the Stop with idle', async () => {
+    const { factory, session, events, read } = await openRunningTurn();
+    try {
+      factory.answerInterrupt(200, { status: 'idle' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      cloudProviderConformance.terminal(events, 'turn-one', 'turn-cancelled');
+      expect(await read()).not.toHaveProperty('terminalTurn');
+    } finally { await session.dispose(); }
+  });
+
+  it.each([403, 503])('says that Factory may still work when it does not confirm the Stop (%i)', async status => {
+    const { factory, session, events } = await openRunningTurn();
+    try {
+      factory.answerInterrupt(status, {});
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      expect(events.map(event => event.kind)).not.toContain('turn-cancelled');
+      expect(events.at(-1)).toMatchObject({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringContaining('did not confirm the Stop') });
+    } finally { await session.dispose(); }
   });
 
   it('goes on with a turn that another process started and ends it only with the answer to its own message', async () => {

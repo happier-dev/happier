@@ -12,7 +12,7 @@ export function createCloudTranscriptObservation(input: CloudTranscriptProjectio
     readCloudTranscript: NonNullable<AgentSessionRuntime['readCloudTranscript']>;
     accountKey?: string;
     lifetime: AbortSignal;
-    observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>) => void;
+    observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>) => void;
 }>) {
     return observeCloudTranscript({
         ...prepareCloudTranscriptProjection(input),

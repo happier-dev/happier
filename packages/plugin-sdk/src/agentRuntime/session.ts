@@ -974,7 +974,7 @@ export interface AgentSessionRuntime extends Disposable {
         events: readonly Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'tool-call' | 'tool-result' }>[];
         nextCursor: string | null;
         /** Exact active Host Turn outcome, published by the host after durable transcript replay. */
-        terminalTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>;
+        terminalTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
       }>
     | Readonly<{
         status: 'unavailable' | 'unsupported';

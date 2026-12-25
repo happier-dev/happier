@@ -58,7 +58,8 @@ function readUnsentPrompt(error: unknown): PluginDiagnosticData | undefined {
 /** What a failed vendor call says about calling again; undefined when the vendor did answer it. */
 function readCloudVendorFailure(error: unknown) {
   if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
-  const { status, retryAfter } = (error.data.details ?? {}) as Readonly<{ status?: unknown; retryAfter?: unknown }>;
+  const details = (error.data.details ?? {}) as Readonly<{ status?: unknown; httpStatus?: unknown; retryAfter?: unknown }>;
+  const { status = details.httpStatus, retryAfter } = details;
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
@@ -159,7 +160,7 @@ export function createCloudTurnRuntime(
     emit({ kind: 'turn-progress', turnId });
   }
 
-  /** Vendor HTTP errors carry `details: { status, retryAfter }`; anything that isn't a PluginError never reached the vendor. */
+  /** Vendor HTTP errors carry `details: { status, retryAfter }`, or `httpStatus` for the status; anything that isn't a PluginError never reached the vendor. */
   function readingFailed(error: unknown, diagnostic: PluginDiagnosticData, turnId: string | undefined, signal: AbortSignal) {
     const failure = signal.aborted ? undefined : readCloudVendorFailure(error);
     if (!failure) {

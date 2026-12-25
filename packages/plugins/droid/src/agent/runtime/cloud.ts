@@ -21,7 +21,7 @@ import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE, readFactoryWorkspace } from '../../connectedAccounts/cloudIdentity.js';
 
 type Target = { kind: 'environment'; environmentId: string } | { kind: 'computer'; computerId: string } | { kind: 'session'; sessionId: string };
-type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>;
+type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
 
 function issue(code: string, message: string): PluginDiagnosticData {
   return { code, message, severity: 'error' };
@@ -128,6 +128,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   await acquireAuthorization(context.signal);
 
   const { emit, stamp, signalFor } = cloudTurn;
+  const { explicitTurnCancellationSupported: _, ...runtime } = cloudTurn.runtime;
   const modelSelection = request.configuration?.model;
   const explicitModel = modelSelection?.selectionSource === 'explicit'
     ? readNonBlankOpaqueIdentifier(modelSelection.value)
@@ -136,6 +137,9 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   let computerId: string | null = null;
   let active: {
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
+    /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
+    ran?: boolean;
+    stopAsked?: boolean;
   } | null = null;
   let sending = false;
   /** The account that last reached the Factory Session here. */
@@ -155,12 +159,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   }
 
   async function call(authorization: string, path: string, signal: AbortSignal,
-    payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
+    payload?: 'interrupt' | { target: Target; prompt: string; model?: string }): Promise<unknown> {
+    const body = typeof payload === 'object' ? payload : undefined;
     const response = await context.services.http.request({ url: `${FACTORY_CLOUD_ORIGIN}/api/v0${path}`,
       method: payload ? 'POST' : 'GET', redirect: 'error', headers: {
-        authorization, Accept: 'application/json', ...(payload ? { 'Content-Type': 'application/json' } : {}),
-      }, ...(payload ? { body: new TextEncoder().encode(JSON.stringify(payload)) } : {}) }, { signal });
-    if (response.status !== (payload ? 202 : 200)) {
+        authorization, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}),
+      }, ...(body ? { body: new TextEncoder().encode(JSON.stringify(body)) } : {}) }, { signal });
+    if (response.status !== (body ? 202 : 200)) {
       const spentUsage = readSpentUsage(response);
       throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.`,
         details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null, ...(spentUsage ? { spentUsage } : {}) } });
@@ -171,7 +176,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
 
   return {
     runtimeDescriptorV1: descriptor,
-    ...cloudTurn.runtime,
+    ...runtime,
     // Factory's own polling example: docs.factory.com/droid-exec/execute-api.
     cloudTranscriptReadingIntervalMs: 5_000,
     // Factory documents 100 requests a minute and a reading takes three.
@@ -235,6 +240,27 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
       emit({ kind: 'turn-start', turnId: active.turnId, agentTurnId: active.messageId, startedBy: 'host' });
       return { status: 'admitted' };
+    },
+    async cancel({ turnId, reason }, options) {
+      if (reason !== 'user') return { status: 'unsupported' };
+      const turn = active;
+      if (!turn || turn.terminalTurn || turn.turnId !== turnId || !sessionId) return { status: 'notRunning' };
+      const signal = signalFor(options?.signal);
+      try {
+        const { authorization } = await acquireAuthorization(signal);
+        const answer = await call(authorization, `/sessions/${encodeURIComponent(sessionId)}/interrupt`, signal, 'interrupt');
+        turn.stopAsked = true;
+        // Otherwise the next reading that finds Factory idle ends the turn.
+        if (isRecord(answer) && answer.status === 'idle' && turn === active) {
+          active = null;
+          emit({ kind: 'turn-cancelled', cause: 'user', turnId });
+        }
+      } catch {
+        // Factory offers this Stop only to some organizations. Closing the Session here must still work.
+        emit({ kind: 'transcript-message-committed', messageId: `factory-stop:${turn.messageId}`, role: 'assistant',
+          text: 'Factory did not confirm the Stop. Open Factory to check this turn.', turnId });
+      }
+      return { status: 'requested', turnId };
     },
     takeUpCloudTurn({ turnId, agentTurnId }) {
       active = { turnId, messageId: agentTurnId, promptTime: null, replyTime: null };
@@ -308,9 +334,17 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           }
           unfinishedTurn.promptTime = promptTime;
           unfinishedTurn.replyTime = replyTime;
-          if (!held && status.status === 'idle' && promptTime !== null && replyTime !== null && replyTime > promptTime) {
+          // After an answer given in Factory, its idle status can again be an old one.
+          if (held) unfinishedTurn.ran = false;
+          else if (status.status !== 'idle') unfinishedTurn.ran = true;
+          else if (unfinishedTurn.stopAsked) {
+            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId } as const);
+          } else if (promptTime !== null && replyTime !== null && replyTime > promptTime) {
             // Keep the proof available if the host retries required durable transcript publication.
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
+          } else if (unfinishedTurn.ran && promptTime !== null && nextCursor === null) {
+            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,
+              diagnostic: issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.') } as const);
           }
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };

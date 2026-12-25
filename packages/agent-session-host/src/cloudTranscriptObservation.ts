@@ -58,7 +58,7 @@ export function createCloudTranscriptObservation(input: Readonly<{
     /** The vendor account this Session reads with. */
     accountKey?: string;
     lifetime: AbortSignal;
-    observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>) => void;
+    observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>) => void;
 }>) {
     const lock = new AsyncLock();
     const committed = input.committedLocalIds;

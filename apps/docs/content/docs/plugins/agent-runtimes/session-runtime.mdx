@@ -76,7 +76,7 @@ if a later runtime can go on with a running Turn from its `agentTurnId`; the Hom
 calls it after a restart. The host writes through
 the Session's normal transcript writer and advances the cursor after delivery.
 
-When the provider proves completion or failure for the active Host Turn, include
+When the provider proves completion, failure or a requested Stop for the active Host Turn, include
 `terminalTurn` with that exact Session and Turn identity. Keep the completion
 available on retry until the caller advances its replay cursor. The host
 settles the still-active Turn through the normal runtime event path after all

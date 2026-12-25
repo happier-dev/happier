@@ -83,7 +83,7 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
     const retainedPath = (sessionId: string) => devinRestSessionPath(orgId, sessionId);
 
     async function request(path: string, operation: Readonly<
-        { method: 'GET' } | { method: 'POST'; body: Readonly<Record<string, string | readonly string[]>> }
+        { method: 'GET' } | { method: 'POST'; body?: Readonly<Record<string, string | readonly string[]>> }
     >, signal?: AbortSignal): Promise<unknown> {
         const response = await http.request({
             url: DEVIN_REST_ORIGIN + path,
@@ -92,9 +92,9 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
             headers: {
                 ...headers,
                 Accept: 'application/json',
-                ...(operation.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+                ...(operation.method === 'POST' && operation.body ? { 'Content-Type': 'application/json' } : {}),
             },
-            ...(operation.method === 'POST'
+            ...(operation.method === 'POST' && operation.body
                 ? { body: new TextEncoder().encode(JSON.stringify(operation.body)) }
                 : {}),
         }, { signal });
@@ -120,6 +120,10 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
         async send(sessionId: string, text: string, signal?: AbortSignal) {
             const response = await request(`${retainedPath(sessionId)}/messages`, { method: 'POST', body: { message: text } }, signal);
             return readSession(response, orgId, sessionId);
+        },
+        /** Devin's own way to stop a Session; the next message wakes it again. */
+        async sleep(sessionId: string, signal?: AbortSignal) {
+            return readSession(await request(`${retainedPath(sessionId)}/sleep`, { method: 'POST' }, signal), orgId, sessionId);
         },
         async read(sessionId: string, signal?: AbortSignal) {
             return readSession(await request(retainedPath(sessionId), { method: 'GET' }, signal), orgId, sessionId);

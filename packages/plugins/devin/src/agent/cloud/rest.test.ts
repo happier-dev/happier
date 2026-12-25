@@ -111,12 +111,13 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
 }
 
 it('continues the exact retained Devin session and reads its terminal result and history', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(promptSubmittedAt * 1000);
     const { runtime, context, request, signal, sessionId, orgId, base, calls, submissions } = await createSessionFixture();
     const started = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
     const events: AgentSessionRuntimeEvent[] = [];
     started.watch(event => events.push(event));
     await started.send({ inputIds: ['first'], input: { text: 'Start on this repository' }, delivery: { kind: 'newTurn', turnId: 'start' } });
-    cloudProviderConformance.unsupportedStop(started);
     cloudProviderConformance.admittedPrompt(events, submissions, 'first', 'Start on this repository');
     cloudProviderConformance.providerThread(events, sessionId);
     await started.dispose();
