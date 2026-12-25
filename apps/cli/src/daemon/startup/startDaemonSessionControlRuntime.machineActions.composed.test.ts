@@ -16,6 +16,8 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonLocalServices';
 
@@ -46,6 +48,14 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
     if (path === `/v1/machines/${machineId}`) return { status: 200, data: {
       machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER },
     } };
+    // Whether an Action asks first is decided by the person's saved settings.
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+    if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: { status: 'absent', revision: 0 } };
+    if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+    const empty = emptyAccountSettingsHistoryCaptureResponse(path);
+    if (empty) return empty;
     throw new Error(`Unexpected Home GET: ${path}`);
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -143,16 +153,17 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
     const filesystemFactory = vi
       .spyOn(active, 'createFilesystemActionExecutor')
       .mockReturnValue(filesystemExecute);
-    const invokeLocalMachineAction = vi
-      .spyOn(active, 'invokeLocalMachineAction')
-      .mockResolvedValue({
-        controllerMachineId: machineId,
-        sets: [],
-        relationships: [],
-        remoteRelationships: [],
-        membership: { workspaceRefId: null, found: null },
-        discoveryAvailable: true,
+    const invokeLocalMachineAction = vi.spyOn(active, 'invokeLocalMachineAction')
+      .mockRejectedValue(new Error('Unexpected local Machine Action'));
+    channel = await createRequesterCurrentnessSocketHarness();
+    const outbound: unknown[] = [];
+    let relayed: unknown = { ok: false, errorCode: 'unexpected_self_rpc', error: 'unexpected_self_rpc' };
+    channel.server.on('connection', socket => {
+      socket.on(SOCKET_RPC_EVENTS.CALL, (request: unknown, acknowledge: (response: unknown) => void) => {
+        outbound.push(request);
+        acknowledge({ ok: true, result: relayed });
       });
+    });
     vi.spyOn(active, 'hasConnectedClientRpcHandler').mockImplementation(
       method => method === RPC_METHODS.UI_ACTION_EXECUTE,
     );
@@ -172,15 +183,19 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
     expect(filesystemFactory).toHaveBeenCalledWith(serverId);
     expect(filesystemExecute).toHaveBeenCalledTimes(1);
 
+    // The computer's own saved sign-in works by itself, so Home admits this call to the computer it addresses.
+    const unexpected = relayed;
+    relayed = { controllerMachineId: machineId, sets: [], relationships: [], remoteRelationships: [],
+      membership: { workspaceRefId: null, found: null }, discoveryAvailable: true };
     const relationshipsResult = await owner.executor.execute('workspace.sync.relationships.list', {
       controllerMachineId: machineId,
     }, context);
     expect(relationshipsResult, JSON.stringify(relationshipsResult)).toMatchObject({ ok: true });
-    expect(invokeLocalMachineAction).toHaveBeenCalledWith(
-      RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
-      expect.anything(),
-      expect.anything(),
-    );
+    expect(outbound).toEqual([expect.objectContaining({
+      method: `${machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST}`,
+    })]);
+    outbound.length = 0;
+    relayed = unexpected;
     // The daemon must bind its private service owner, not round-trip this
     // Action through the local RPC stub used by unrelated Machine families.
     const services = await owner.executor.execute('machines.services.list', { serverId, machineId }, context);
@@ -192,14 +207,6 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
     invokeLocalMachineAction.mockRestore();
     if (!receiving.routes) throw new Error('Missing startup Local Services receiver');
     active.registerLocalServicesRoutes(receiving.routes);
-    channel = await createRequesterCurrentnessSocketHarness();
-    const outbound: unknown[] = [];
-    channel.server.on('connection', socket => {
-      socket.on(SOCKET_RPC_EVENTS.CALL, (request: unknown, acknowledge: (response: unknown) => void) => {
-        outbound.push(request);
-        acknowledge({ ok: true, result: { ok: false, errorCode: 'unexpected_self_rpc', error: 'unexpected_self_rpc' } });
-      });
-    });
     const received = await active.getPeerMediationMachineRpcHandlerManager().invokeLocal(
       RPC_METHODS.MACHINES_SERVICE_LIST, { serverId, machineId },
       { verifiedPeerAccountId: 'owner', verifiedPeerAuthority: 'present_user' },

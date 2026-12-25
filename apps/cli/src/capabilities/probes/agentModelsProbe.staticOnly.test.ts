@@ -29,16 +29,20 @@ describe('probeAgentModelsBestEffort (static Agent models)', () => {
   });
 
   it('does not start a hidden ACP backend when no canonical preflight model probe exists', async () => {
+    vi.stubEnv('HAPPIER_QWEN_PATH', process.execPath);
     const res = await probeAgentModelsBestEffort({
       agentId: 'qwen',
+      catalogEntry: null,
       cwd: process.cwd(),
       timeoutMs: 100,
     });
 
     expect(res).toMatchObject({
       agentId: 'qwen',
-      source: 'static',
-      availableModels: [{ id: 'default', name: 'Default', capabilities: { structuredOutput: 'unknown' } }],
+      // Qwen names no models of its own: an unread list says so, and a model can still be typed.
+      source: 'unavailable',
+      availableModels: [],
+      supportsFreeform: true,
     });
     expect(spawnProcess).not.toHaveBeenCalled();
   });
