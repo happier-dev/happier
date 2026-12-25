@@ -5,6 +5,7 @@ import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 
 import { AGENT_IDS } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -13,6 +14,7 @@ import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { formatUsageDimensionLabel } from '@/sync/api/account/formatUsageDimensionLabel';
 import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
 import { getTranslationValue, t } from '@/text';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 const SOURCE_LABEL_KEYS = {
@@ -135,6 +137,13 @@ export function usageModelLabel(key: string, label?: string): Readonly<{ kind: '
         && display !== formatUsageDimensionLabel('source', key) && fromCatalog === resolveModelDisplayName({ id: modelId }, [])
         ? display : fromCatalog;
     return { kind: 'named', label: name };
+}
+
+/** Where a source's usage is read: its folder, or the address of a server set up for it. Null is the Agent's own default. */
+export function usageSourceLocation(source: UsageSourceV1, homeDir: string | undefined): string | null {
+    if (source.root.path) return formatPathRelativeToHome(source.root.path, homeDir);
+    const address = source.externalSessionSource?.baseUrl;
+    return typeof address === 'string' && address ? address : null;
 }
 
 /** Shared label projection for accounting dimensions; identity remains the unchanged key. */

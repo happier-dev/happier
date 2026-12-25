@@ -167,6 +167,16 @@ describe('usage approvals', () => {
         expect(stop.getTextContent()).not.toContain('already there');
     });
 
+    it('names a server a person set up by its address', async () => {
+        harness = await createQualifiedQuotaTestHarness();
+        const input = { serverId: getActiveServerSnapshot().serverId, machineId: 'machine-first', sourceId: 'source-1' };
+        const answer = sourceAnswer(input);
+        machineRpc.mockResolvedValue({ sources: [{ ...answer.sources[0], agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            root: { kind: 'default', path: null }, externalSessionSource: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' } }] });
+        const card = await renderReview('usage.sources.consent.set', { ...input, enabled: true });
+        await settled(() => expect(card.getTextContent()).toContain('OpenCode · http://127.0.0.1:4096'));
+    });
+
     it('titles a Coach fix and its Undo with what they change, open or settled', () => {
         const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
         const reference = { query, evidenceKey: 'finding-1' };

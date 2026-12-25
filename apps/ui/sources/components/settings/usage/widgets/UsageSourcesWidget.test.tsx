@@ -339,6 +339,21 @@ describe('Usage Sources body', () => {
     await screen.unmount();
   });
 
+  it('tells a server a person set up apart from the Agent\'s default folder', async () => {
+    const agent = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+    const folder = { ...found, sourceId: 'folder', agent, root: { kind: 'default', path: null } } satisfies UsageSourceV1;
+    const server = { ...folder, sourceId: 'server',
+      externalSessionSource: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' } } satisfies UsageSourceV1;
+    const screen = await mount(machineBoundary(found, undefined, new Map([['mac', [folder, server]]])).executor);
+    const label = (sourceId: string) =>
+      screen.findByTestId(`sources.machine.mac.source.${sourceId}.add`)?.props.accessibilityLabel;
+    await vi.waitFor(() => expect(label('server')).toBeTruthy());
+    expect(label('server')).toContain('http://127.0.0.1:4096');
+    expect(label('server')).not.toContain(t('usage.board.sources.defaultFolder'));
+    expect(label('folder')).toContain(t('usage.board.sources.defaultFolder'));
+    await screen.unmount();
+  });
+
   it.each(['found', 'missing'] as const)('reports the actual settlement of the mounted %s Source folder prompt', async (kind) => {
     const initial: UsageSourceV1 = kind === 'found' ? found : {
       ...found, root: { kind: 'default', path: null }, status: 'unavailable',

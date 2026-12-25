@@ -3,14 +3,13 @@ import { USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSou
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveResetLimitLabels } from '@/components/settings/connectedServices/account/accountBlockModel';
-import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import { usageAgentTitle, usageSourceLocation } from '@/sync/domains/usage/usageLabels';
 import { readQualifiedConnectedAccountQuota } from '@/sync/api/account/qualifiedConnectedAccountQuotaTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiUsageSourceActionPort } from '@/sync/ops/actions/usageSourceActionDeps';
 import { t } from '@/text';
-import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 export type ApprovalUsageReference = Extract<ApprovalActionReference, { kind: 'usageSource' | 'usageResetLimits' }>;
 
@@ -25,7 +24,7 @@ export async function readApprovalUsageText(reference: ApprovalUsageReference, a
         : await readResetLimits(reference, account);
 }
 
-/** "Codex · ~/.codex": the same Agent and folder the Sources page names this source by. */
+/** "Codex · ~/.codex": the same Agent and location the Sources page names this source by. */
 async function readSourceName(reference: Extract<ApprovalUsageReference, { kind: 'usageSource' }>, account: LazyActionAccountContext,
     homeDir: string | undefined, signal?: AbortSignal): Promise<string | null> {
     const result = await createUiUsageSourceActionPort(account)({ actionId: USAGE_SOURCE_GET_ACTION_ID,
@@ -34,7 +33,8 @@ async function readSourceName(reference: Extract<ApprovalUsageReference, { kind:
     const source = 'sources' in result ? result.sources.find(row => row.sourceId === reference.id) : undefined;
     if (!source) return null;
     const agent = usageAgentTitle(normalizeBundledAgentRoutingId(buildQualifiedPluginContributionKey(source.agent)));
-    return source.root.path ? `${agent} · ${formatPathRelativeToHome(source.root.path, homeDir)}` : agent;
+    const location = usageSourceLocation(source, homeDir);
+    return location ? `${agent} · ${location}` : agent;
 }
 
 /**

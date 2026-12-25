@@ -37,12 +37,12 @@ import {
     useMachineListStatusForServer,
 } from '@/sync/domains/state/storage';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { useReportUsageBodySettled } from './usageBodyHeightMemory';
 import { describeMachineLockedReason, getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
 import { sync } from '@/sync/sync';
+import { usageSourceLocation } from '@/sync/domains/usage/usageLabels';
 import { t } from '@/text';
 import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -589,8 +589,7 @@ const MachineSources = React.memo(function MachineSources(
         <SurfaceFreshnessLine testID={`${props.testID}.deleteSettlement`} tone="warning"
           reason={t(partialDelete.error.errorCode === 'usage_source_mutation_outcome_unknown'
             ? 'usage.board.sources.deleteUnconfirmed' : 'usage.board.sources.deleteRefused', {
-            source: deleteSource.root.path ? formatPathRelativeToHome(deleteSource.root.path, props.homeDir)
-              : usageAgentTitle(usageSourceAgentKey(deleteSource)),
+            source: usageSourceLocation(deleteSource, props.homeDir) ?? usageAgentTitle(usageSourceAgentKey(deleteSource)),
             count: partialDelete.local.discardedPendingCount,
           })} />
       ) : null}
@@ -794,7 +793,7 @@ function useSourceRow(props: SourceRowProps, visible = true) {
   const agentId = usageSourceAgentKey(source);
   const agent = usageAgentTitle(agentId);
   const busy = props.snapshot.pending.some(operation => operation.sourceId === source.sourceId && operation.actionId !== USAGE_SOURCE_GET_ACTION_ID);
-  const folder = source.root.path ? formatPathRelativeToHome(source.root.path, props.homeDir) : t('usage.board.sources.defaultFolder');
+  const folder = usageSourceLocation(source, props.homeDir) ?? t('usage.board.sources.defaultFolder');
   const accessibilityContext = `${folder}, ${props.machineName}`;
   const changeFolder = useSourceFolderPrompt(controller, source.sourceId, source.root.path, agent, props.machineName);
   const commands = useCurrentUiContextLocalCommands(visible && !busy ? [{ key: 'change-folder',
