@@ -44,3 +44,15 @@ test('only a deploy to next refreshes generated files instead of refusing stale 
   assert.ok(refresh > steps.findIndex((step) => step.name === 'Install dependencies'));
   assert.ok(refresh < steps.findIndex((step) => step.name === 'Build docs'), 'the content check in the build still judges the refreshed pages');
 });
+
+// The website and the docs deploy on their own: a type error in the server, the CLI or the app must not
+// stop them. Preview and production still install, and so check, the whole workspace.
+test('a deploy to next installs only the packages the website or the docs read', async () => {
+  for (const [name, install, scope] of [
+    ['promote-website.yml', 'Install candidate dependencies', 'protocol'],
+    ['promote-docs.yml', 'Install dependencies', 'protocol,agents,cli-common,plugin-sdk,release-runtime'],
+  ]) {
+    const { steps } = parse(await loadWorkflow(name)).jobs.validate_candidate;
+    assert.equal(steps.find((step) => step.name === install).env.HAPPIER_INSTALL_SCOPE, `\${{ inputs.environment == 'next' && '${scope}' || '' }}`, name);
+  }
+});

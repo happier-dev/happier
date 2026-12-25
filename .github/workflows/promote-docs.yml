@@ -232,6 +232,9 @@ jobs:
           # v0.3 receives sources before their generated files. A deploy to next refreshes them in
           # this checkout; preview and production still refuse a stale candidate.
           HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ inputs.environment == 'next' && '1' || '0' }}
+          # Build only what this site reads (the reference pages are generated from these), so an error in the
+          # server, CLI or app can't stop it. Preview and production still build everything.
+          HAPPIER_INSTALL_SCOPE: ${{ inputs.environment == 'next' && 'protocol,agents,cli-common,plugin-sdk,release-runtime' || '' }}
         uses: ./.github/actions/install-pnpm-dependencies
 
       - name: Refresh the generated reference pages
