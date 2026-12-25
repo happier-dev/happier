@@ -268,6 +268,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     body: {
         minHeight: 0,
     },
+    bodyFill: { flexGrow: 1 },
     actions: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -1033,7 +1034,9 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
                             <View
                                 testID={`${testID}-body`}
-                                style={[styles.body, resolvedHeight ? { height: resolvedHeight.height } : null]}
+                                style={[styles.body, resolvedHeight ? { height: resolvedHeight.height }
+                                    // Opened large, a page that fills its room has only the frame's: take it.
+                                    : props.expanded ? styles.bodyFill : null]}
                             >
                                 {configuredReference ? (
                                     <SurfaceStateSizeProvider size={props.expanded ? 'pane' : 'line'}>{body}</SurfaceStateSizeProvider>

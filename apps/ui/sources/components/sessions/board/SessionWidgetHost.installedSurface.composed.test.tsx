@@ -1384,6 +1384,10 @@ describe('SessionWidgetHost installed surface placements', () => {
         const height = StyleSheet.flatten(viewport.props.style).height;
         expect(typeof height).toBe('number');
         expect(height).toBeGreaterThan(0);
+        // The page's own box fills that frame; without a height a hosted page would fall back to the browser's 150 px.
+        const boxes = screen.findAllHostsByTestId('widget-body').map(box => StyleSheet.flatten(box.props.style).flexGrow);
+        expect(boxes.length).toBeGreaterThan(0);
+        expect(boxes.every(grow => grow === 1)).toBe(true);
         await act(async () => { viewport.props.onLayout({ nativeEvent: { layout: { width: 350, height } } }); });
         await vi.waitFor(async () => {
             await flushHookEffects();
