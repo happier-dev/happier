@@ -602,7 +602,8 @@ it('persists the corrected Pi artifact from a bounded Session-derived Run', asyn
                     terminalMarkerWritePromises: new Map() });
             },
         });
-        const expected = 'Earlier result.\nCorrected report.\nArtifact delivered.';
+        // A Run's result keeps a blank line between the Agent's messages.
+        const expected = 'Earlier result.\n\n\nCorrected report.\n\n\nArtifact delivered.';
         expect(runs.get(runId)).toMatchObject({ status: 'succeeded', latestToolResult: expected });
         const retained = await readRetainedExecutionRunRecords();
         expect(retained.find((record) => record.state.runId === runId)?.state).toMatchObject({

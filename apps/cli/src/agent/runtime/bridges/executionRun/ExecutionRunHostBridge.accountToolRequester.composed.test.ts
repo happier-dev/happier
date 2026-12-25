@@ -187,18 +187,19 @@ it.each([
     plugins: [{ manifest: plugin.manifest, replaceExisting: true, files: { 'daemon.mjs': 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: plugin.activate }) }] });
   onTestFinished(() => fixture.dispose());
-  const resolvedRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });
-  const { contributions } = resolvedRegistry;
-  const [workerId, worker] = [...contributions.agentDefinitionsById].find(([, agent]) => agent.identity?.pluginId === 'test.account-tools')!;
   // This Agent signs in by itself in a home of its own, so an encrypted guest's start that names no account isn't refused.
-  const engineRegistry = { ...resolvedRegistry, contributions: { ...contributions,
-    agentDefinitionsById: new Map([...contributions.agentDefinitionsById, [workerId, { ...worker, catalogEntry: { ...worker.catalogEntry!,
+  const acquireEntry = fixture.registry.acquireAgentCatalogEntry!;
+  vi.spyOn(fixture.registry, 'acquireAgentCatalogEntry').mockImplementation(async agentId => {
+    const entry = await acquireEntry(agentId);
+    return entry && { ...entry,
       getCliAuthSpec: async () => ({ binaryNames: [], isSafeForBackgroundChecks: true, observesLocalCredentials: true as const }),
-      getConnectedServiceStateSharingDescriptor: async () => ({ providerId: workerId, providerSupportStatus: 'supported' as const,
+      getConnectedServiceStateSharingDescriptor: async () => ({ providerId: agentId, providerSupportStatus: 'supported' as const,
         nativeHome: { environmentKey: 'EXAMPLE_AGENT_HOME', defaultRelativePath: '.example', materializedDirectoryName: 'example-home' },
         config: { supported: false, modes: [], entries: [] },
         state: { supported: false, modes: [], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' as const },
-        authIsolation: { mode: 'materialized_home' as const, secretEntries: [] } }) } }]]) } };
+        authIsolation: { mode: 'materialized_home' as const, secretEntries: [] } }) };
+  });
+  const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });
   const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog();
   const installationId = f.installation.installationId;
   const machineAdmission = { actorAccountId: actor, custodianAccountId: 'owner', machineId: 'machine', installationId,
