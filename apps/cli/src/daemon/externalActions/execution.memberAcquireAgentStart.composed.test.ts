@@ -1,9 +1,11 @@
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, readSettings, updateSettings } from '@/persistence';
+import { logger } from '@/ui/logger';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
@@ -199,6 +201,8 @@ type AcquireCase = Readonly<{
   automaticSignIn?: true;
   /** This Home publishes no connection for the sign-in, so the question stays open. */
   unansweredSignIn?: true;
+  /** The member chose Restricted for their own computers: Home lets no daemon answer for them. */
+  memberChoseRestricted?: true;
   guestPairingLifetimeMs?: number;
   /** The member's Session runs on a Machine another person holds custody of, as a Use guest. */
   sessionHost?: 'custodian machine';
@@ -665,6 +669,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
     }
     // Home's pairing response: the approving Account's own sign-in seals the guest's credential.
     if (path === '/v1/auth/response') {
+      const named = (args[1] as { admittedManagedMachine?: unknown }).admittedManagedMachine;
+      if (acquire.memberChoseRestricted && isDeepStrictEqual(named, { homeId, managedId }))
+        throw Object.assign(new Error('Request failed with status code 403'), { response: { status: 403, data: { error: 'present_user_required' } } });
       pairingApprovals.push(String(account));
       return { status: 200, data: { success: true } };
     }
@@ -1377,6 +1384,18 @@ it.each(['ask', 'allow'] as const)("a member's Agent acquire under %s signs its 
   expect(JSON.stringify(run.controllerReceived)).not.toContain(run.credentials.token);
   expect(run.homeRequests.filter(request => request.endsWith('POST /v1/auth/response'))).toEqual(['requester POST /v1/auth/response']);
   expect(run.approvals('owner')).toEqual([]);
+}, 180_000);
+
+it('leaves the sign-in of a Team computer to a member who chose Restricted for their own computers', async () => {
+  const warn = vi.spyOn(logger, 'warn');
+  const run = await runMemberAcquire({ controller: 'owner machine', namesController: false, memberPolicy: 'allow',
+    delegated: true, guestEnrollment: true, automaticSignIn: true, memberChoseRestricted: true });
+  await vi.waitFor(() => expect(run.homeRequests).toContain('requester POST /v1/auth/response'), { timeout: 60_000 });
+  // The daemon's answer would follow Home's at once; the question stays open for the person instead.
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ errorCode: 'present_user_required' })), { timeout: 10_000 });
+  expect(run.pairingApprovals).toEqual([]);
+  expect(run.installationAnswers).toEqual([expect.objectContaining({ delivery: { kind: 'terminalPairing' } })]);
+  expect(run.requesterOccurrences.at(-1)).toMatchObject({ state: 'pending' });
 }, 180_000);
 
 it("a member stops their own creation on the owner's controller, and the controller's work ends", async () => {

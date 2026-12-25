@@ -1,6 +1,8 @@
 import { resolveManagedTerminalClaimInTx } from "@/app/auth/managedTerminalEnrollment";
 import { completeTerminalAuthRequestInTx, isTerminalAuthRequestDeclined, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
 import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
+import { readManagedEnrollmentAccountId } from "@/app/machines/managed/managedRows";
+import { readManagedEnrollmentAccessInTx } from "@/app/machines/managed/restrictedControllerEnrollment";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
@@ -517,6 +519,8 @@ export function registerTerminalAuthRequestRoutes(
                 accessClass: z.optional(MachineAccessClassV1Schema),
                 authorizeUnattendedTeamAccess: z.optional(z.boolean()),
                 installationBinding: z.optional(z.unknown()),
+                /** The computer whose already admitted acquire this answers with nobody present. It only ever refuses more. */
+                admittedManagedMachine: z.optional(z.strictObject({ homeId: z.string(), managedId: z.string() })),
             }),
             response: {
                 200: TerminalApprovalSuccessSchema,
@@ -563,12 +567,19 @@ export function registerTerminalAuthRequestRoutes(
         if (restricted !== (responseKind === "restricted") || (restricted && requestedUnattendedAccess)) {
             return reply.code(409).send({ error: "provisioning_kind_mismatch" });
         }
-        const submittedInstallationBinding = request.body.installationBinding;
+        const { installationBinding: submittedInstallationBinding, admittedManagedMachine } = request.body;
         const bindingHomeId = submittedInstallationBinding === undefined ? null : await getOrCreateServerIdentityId(process.env);
         const outcome = await inTx(async (tx) => {
             const approver = await admitPairingApproverInTx(tx, request);
             if (approver === "invalid_token") return { status: approver } as const;
             if (approver === "present_user_required") return { status: approver } as const;
+            if (admittedManagedMachine) {
+                const row = await tx.managedMachine.findUnique({ where: { id: admittedManagedMachine.managedId } });
+                if (row?.homeId !== admittedManagedMachine.homeId || readManagedEnrollmentAccountId(row) !== request.userId
+                    || !(await readManagedEnrollmentAccessInTx(tx, row)).unattendedSignInAllowed) {
+                    return { status: "present_user_required" } as const;
+                }
+            }
             return completeTerminalAuthRequestInTx(tx, {
                 accountId: request.userId, publicKeyHex, response: request.body.response, responseKind,
                 restricted, requestedUnattendedAccess, submittedInstallationBinding, bindingHomeId,

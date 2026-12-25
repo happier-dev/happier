@@ -272,6 +272,8 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   invocationAuthority?: ActionRequiredAuthority;
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
+  /** The computer whose already admitted acquire this answers with nobody present: Home leaves it to a person who chose Restricted. */
+  admittedManagedMachine?: Readonly<{ homeId: string; managedId: string }>;
   presentPhoneApproval?: (link: string) => void;
   submitApproval?: (payload: Readonly<{ publicKey: string; response: string; responseKind: SealedProvisioningResponseKind }>) => Promise<void>;
   signal?: AbortSignal;
@@ -357,6 +359,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
           ...(params.authorizeUnattendedTeamAccess === true
             ? { authorizeUnattendedTeamAccess: true }
             : {}),
+          ...(params.admittedManagedMachine ? { admittedManagedMachine: params.admittedManagedMachine } : {}),
         },
         {
           headers: {

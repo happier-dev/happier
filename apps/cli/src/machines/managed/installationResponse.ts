@@ -150,6 +150,8 @@ export function createCliManagedInstallationRespond(params: Readonly<{
                         supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials, signal,
                         invocationAuthority: presentUser ? 'present_user' : 'account_automation',
                         ...(presentUser && !configuration.isDaemonProcess ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
+                        ...(params.admittedAcquire ? { admittedManagedMachine: {
+                            homeId: params.admittedAcquire.homeId, managedId: params.admittedAcquire.managedId } } : {}),
                     });
                 } catch (error) {
                     if (error instanceof PresentUserApprovalRequiredError) return error.code;

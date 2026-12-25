@@ -23,12 +23,17 @@ type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machin
 export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
     const declaration = await resolveManagedRowDeclarationInTx(tx, row);
     const identity = readManagedAdmissionState(row.admittedInput).computeInput?.enrollmentIdentity;
-    if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true };
+    if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignInAllowed: true };
     const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
+    // A Team's computer signs in as the member who asked for it: that person's own choice counts, not the managing person's.
+    const enrollmentAccountId = readManagedEnrollmentAccountId(row);
+    const unattendedSignInAllowed = enrollmentAccountId === row.custodianAccountId ? accessClass === 'full'
+        : (await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId }, select: { cloudMachineDefaultAccess: true } }))
+            .cloudMachineDefaultAccess === 'full';
     // Full custody pairs through the admitted controller for known local provisioning and for an
     // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
-    return { accessClass, controllerPairingAllowed: accessClass === 'full'
+    return { accessClass, unattendedSignInAllowed, controllerPairingAllowed: accessClass === 'full'
         && (declaration?.billing.location === 'local' || isStoredOpaquePresetMachine(row)) };
 }
 
