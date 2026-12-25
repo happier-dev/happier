@@ -78,17 +78,18 @@ import { scmFallbackError, type ScmRpcFailure } from './scm/scmRpcFailure';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { readMachineControlTargetForSession } from './sessionMachineTarget';
+import type { SessionMachineControlTarget } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { invokeUiScmAction, normalizeUiScmFacadeResult } from './scm/scmActionInvocation';
 import { createFrontDoorActionExecute } from './actions/frontDoorRuntimeActionExecutor';
 
 /** Resolve the admitted Session workspace once, before choosing its Action or RPC carrier. */
 export function resolveSessionScmRequestTarget(sessionId: string, method: string, request: Readonly<{ cwd?: string }>,
-    serverId?: string | null, accountId?: string | null):
+    serverId?: string | null, accountId?: string | null, readTarget?: SessionMachineControlTarget | null):
     | Readonly<{ ok: true; machineId: string; cwd: string; serverId: string | null | undefined }>
     | Readonly<{ ok: false; failure: ScmRpcFailure }> {
     const machineTarget = readMachineControlTargetForSession(
         serverId === undefined ? sessionId : { sessionId, serverId: serverId ?? '', ...(accountId ? { accountId } : {}) },
-    );
+    ) ?? readTarget;
     if (!machineTarget) return { ok: false, failure: scmFallbackError(createRpcCallError({
         error: RPC_ERROR_MESSAGES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
         errorCode: RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE,
@@ -109,6 +110,7 @@ async function callScmPreferMachineTransport<
     signal?: AbortSignal,
     accountId?: string | null,
     bindResolvedRequest?: (request: R & { cwd: string }) => R & { cwd: string },
+    readTarget?: SessionMachineControlTarget | null,
 ): Promise<ScmRpcTransportResult<T>> {
     const workEvidence = (method === RPC_METHODS.SCM_BRANCH_LIST || method === RPC_METHODS.SCM_PULL_REQUEST_LIST || method === RPC_METHODS.SCM_PULL_REQUEST_GET)
         && 'workEvidence' in request ? request.workEvidence : undefined;
@@ -116,7 +118,7 @@ async function callScmPreferMachineTransport<
         || !('sessionId' in workEvidence) || workEvidence.sessionId !== sessionId)) {
         return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: 'Invalid Work Session scope' };
     }
-    const target = resolveSessionScmRequestTarget(sessionId, method, request, serverId, accountId);
+    const target = resolveSessionScmRequestTarget(sessionId, method, request, serverId, accountId, readTarget);
     if (!target.ok) {
         const { failure } = target;
         return method.startsWith('scm.diffSummary.')

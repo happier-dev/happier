@@ -2075,7 +2075,8 @@ function deferActionPort<T>(create: () => T): () => T {
       ? createUiPublicProfileActionPorts(accountContext, home, usage,
         (actionId, input, context) => executor.execute(actionId, input, context)) : undefined;
   });
-  const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
+  const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched,
+    ...(accountContext ? { readSessionTarget: (sessionId: string, signal?: AbortSignal) => readAccountSessionControlTarget(accountContext, sessionId, signal) } : {}) });
   const readRawHomeDomainAction = () => opts?.homeDomainAction ?? readCapturedFamilyPorts?.()?.homeDomainAction;
   const readReviewHumanAction = deferActionPort(() => {
     if (!accountContext) return undefined;

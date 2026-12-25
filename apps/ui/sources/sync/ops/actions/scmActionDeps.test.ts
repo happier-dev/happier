@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildScmChangeKeys,
     buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { subscribeAcknowledgedWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
@@ -185,6 +185,26 @@ describe('SCM Action target binding', () => {
             expect(harness.requestsFor('/v1/actions/scm.diffSummary.generate')).toHaveLength(0);
             expect(rpc).not.toHaveBeenCalled();
         } finally { account.dispose(); }
+    });
+    it('reads the repository of a Session no page has opened yet from its Home', async () => {
+        const serverId = await harness.addHome({ name: 'Just started', serverUrl: 'https://scm-just-started.test',
+            serverIdentityId: 'srv_scm_just_started', accountId: 'requester', currentAccount: true });
+        harness.answer(serverId, '/v2/sessions/just-started', { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'just-started', serverId,
+            metadata: { path: '/repo/started', machineId: 'machine', host: 'host', homeDir: '/home/user' } })) });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const result = await createDefaultActionExecutor().execute('scm.status.snapshot', {}, {
+            serverId, defaultSessionId: 'just-started', surface: 'cli', authority: 'account_automation' });
+        expect(rpc, JSON.stringify(result)).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'srv_scm_just_started', machineId: 'machine',
+            method: 'scm.status.snapshot', payload: expect.objectContaining({ cwd: '/repo/started' }) }));
+    });
+    it("keeps the Home's own reason when it doesn't show a Session no page has opened", async () => {
+        const serverId = await harness.addHome({ name: 'Withheld', serverUrl: 'https://scm-withheld.test',
+            serverIdentityId: 'srv_scm_withheld', accountId: 'requester', currentAccount: true });
+        harness.answer(serverId, '/v2/sessions/withheld', { status: 403, body: { error: 'forbidden' } });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        expect(await createDefaultActionExecutor().execute('scm.status.snapshot', {}, {
+            serverId, defaultSessionId: 'withheld', surface: 'cli', authority: 'account_automation' })).toMatchObject({ ok: false, errorCode: 'forbidden' });
+        expect(rpc).not.toHaveBeenCalled();
     });
     it('acknowledges Discard and Restore hashes but not refused or kept-edited files', async ({ onTestFinished }) => {
         const hashes: Array<string | null> = [];

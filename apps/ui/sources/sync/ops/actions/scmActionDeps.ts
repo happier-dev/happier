@@ -10,6 +10,9 @@ import type { ScmComparison, ScmReviewedUnmarkInput } from '@happier-dev/protoco
 import { RPC_METHODS, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc';
 import { runMachineScmRpcWithFallback } from '@/sync/ops/scm/machineScm';
 import { resolveSessionScmRequestTarget, runSessionScmRpc } from '@/sync/ops/sessionScm';
+import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import type { SessionMachineControlTarget } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { scmReviewComparisonMatchesSource } from '@/sync/domains/scm/diffSummary/selection';
@@ -20,7 +23,10 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 /** Admission and schemas belong to Actions; repository policy belongs to SCM. */
 export function createUiScmAction(
     account?: LazyActionAccountContext,
-    options?: Readonly<{ onDispatched?: () => void }>,
+    options?: Readonly<{
+        onDispatched?: () => void;
+        readSessionTarget?: (sessionId: string, signal?: AbortSignal) => Promise<Readonly<{ target: SessionMachineControlTarget | null }>>;
+    }>,
 ): NonNullable<ActionExecutorDeps['scmActionExecute']> {
     const requesterAction = account ? createUiAccountAction({ account }) : null;
     const writeReviewedMarks = async (evidence: ScmComparison | ScmReviewedMarksSource,
@@ -63,6 +69,13 @@ export function createUiScmAction(
         if (workspace && (target?.kind !== 'machine' || target.machineId !== workspace.controller.machineId || context.defaultSessionId)) {
             return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
         }
+        // A Session that just started, or that no page opened, isn't in the App yet; then its Home says where it works.
+        const readUnopenedTarget = async (sessionId: string) => readMachineControlTargetForSession({ sessionId, serverId: serverId ?? '',
+            ...(accountId ? { accountId } : {}) }) ? { target: null }
+            : await options?.readSessionTarget?.(sessionId, context.signal).catch(error => {
+                if (!(error instanceof SessionSnapshotReadError)) throw error;
+                return { ok: false as const, errorCode: error.errorCode, error: error.errorCode };
+            });
         const finish = (result: unknown) => {
             const effectClass = getActionSpec(actionId).sideEffectClass;
             account?.assertResultCurrent(effectClass);
@@ -157,7 +170,9 @@ export function createUiScmAction(
             } else {
                 const sessionId = target?.kind === 'session' ? target.sessionId : context.defaultSessionId;
                 if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-                const resolved = resolveSessionScmRequestTarget(sessionId, method, addressesSavedResult ? request : { ...request, cwd: undefined }, serverId, accountId);
+                const opened = await readUnopenedTarget(sessionId);
+                if (opened && 'ok' in opened) return opened;
+                const resolved = resolveSessionScmRequestTarget(sessionId, method, addressesSavedResult ? request : { ...request, cwd: undefined }, serverId, accountId, opened?.target);
                 if (!resolved.ok) return { ok: false, errorCode: resolved.failure.errorCode, error: resolved.failure.error };
                 requesterContext = { ...context, defaultSessionId: sessionId, externalActionTarget: {
                     kind: 'machine', machineId: resolved.machineId, project: { machineId: resolved.machineId, directory: resolved.cwd },
@@ -200,9 +215,11 @@ export function createUiScmAction(
         // Live repository operations stay bound to the Session workspace. Saved result
         // operations address their record through the same Session-authorized transport.
         const sessionRequest = actionId === 'scm.repository.clone' || addressesSavedResult ? request : { ...request, cwd: undefined };
+        const opened = await readUnopenedTarget(sessionId);
+        if (opened && 'ok' in opened) return opened;
         options?.onDispatched?.();
         const result = await runSessionScmRpc(sessionId, method, sessionRequest, serverId, context.signal, accountId,
-            actionId === 'scm.pullRequest.prepareWorktree' ? (resolved) => ({ ...resolved, sourcePath: resolved.cwd }) : undefined);
+            actionId === 'scm.pullRequest.prepareWorktree' ? (resolved) => ({ ...resolved, sourcePath: resolved.cwd }) : undefined, opened?.target);
         return finish(result);
     };
 }
