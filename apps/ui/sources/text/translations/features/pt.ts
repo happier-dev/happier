@@ -679,7 +679,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'Essa Máquina não está mais neste Home. Escolha outra.',
       hosted_analytics_not_included: "O plano deste ambiente não inclui eventos de produto alojados.",
-      hosted_analytics_not_configured: "Os eventos de produto alojados não estão configurados neste Home.",
+      hosted_analytics_not_configured: "Este Home não recolhe eventos de produto. Ative também “Requisições e consultas” para guardá-los na sua própria máquina.",
       plan_config_unavailable: "Este Home não conseguiu verificar o plano para eventos de produto alojados. Tenta novamente.",
       other:
         'Não foi possível salvar a telemetria. Suas escolhas continuam aqui.',

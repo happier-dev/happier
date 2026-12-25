@@ -686,7 +686,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'Этой Машины больше нет в этом Home. Выберите другую.',
       hosted_analytics_not_included: "Тариф этой среды не включает размещённые события продукта.",
-      hosted_analytics_not_configured: "На этом Home размещённые события продукта не настроены.",
+      hosted_analytics_not_configured: "Этот Home не собирает события продукта. Включите также «Запросы и обращения к базе», чтобы хранить их на своей машине.",
       plan_config_unavailable: "Этот Home не смог проверить тариф для размещённых событий продукта. Попробуйте ещё раз.",
       other: 'Не удалось сохранить телеметрию. Ваш выбор сохранён здесь.',
     },

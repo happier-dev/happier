@@ -677,7 +677,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'そのマシンはもうこの Home にありません。別のマシンを選んでください。',
       hosted_analytics_not_included: "この環境のプランには、ホスト型のプロダクトイベントは含まれていません。",
-      hosted_analytics_not_configured: "この Home では、ホスト型のプロダクトイベントが設定されていません。",
+      hosted_analytics_not_configured: "この Home はプロダクトイベントを収集しません。「リクエストとクエリ」もオンにすると、自分のマシンに保存できます。",
       plan_config_unavailable: "この Home は、ホスト型のプロダクトイベントのプランを確認できませんでした。もう一度お試しください。",
       other: 'テレメトリを保存できませんでした。選択内容はここに残っています。',
     },

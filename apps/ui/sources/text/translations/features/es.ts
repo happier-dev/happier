@@ -678,7 +678,7 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
         'El rol de Telemetría de esa Máquina está desactivado. Actívalo o elige otra Máquina.',
       machine_unavailable: 'Esa Máquina ya no está en esta Home. Elige otra.',
       hosted_analytics_not_included: "El plan de este entorno no incluye los eventos de producto alojados.",
-      hosted_analytics_not_configured: "Los eventos de producto alojados no están configurados en este Home.",
+      hosted_analytics_not_configured: "Este Home no recopila eventos de producto. Activa también «Peticiones y consultas» para guardarlos en tu propia máquina.",
       plan_config_unavailable: "Este Home no ha podido comprobar el plan de los eventos de producto alojados. Inténtalo de nuevo.",
       other:
         'No se pudo guardar la telemetría. Tus opciones se mantienen aquí.',

@@ -679,7 +679,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'Aquesta Màquina ja no és en aquesta Home. Tria’n una altra.',
       hosted_analytics_not_included: "El pla d’aquest entorn no inclou els esdeveniments de producte allotjats.",
-      hosted_analytics_not_configured: "Els esdeveniments de producte allotjats no estan configurats en aquest Home.",
+      hosted_analytics_not_configured: "Aquest Home no recull esdeveniments de producte. Activa també «Peticions i consultes» per desar-los a la teva màquina.",
       plan_config_unavailable: "Aquest Home no ha pogut comprovar el pla dels esdeveniments de producte allotjats. Torna-ho a provar.",
       other:
         'No s’ha pogut desar la telemetria. Les teves opcions es mantenen aquí.',

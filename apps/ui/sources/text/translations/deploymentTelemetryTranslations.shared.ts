@@ -795,7 +795,7 @@ const en: Copy = {
       machine_unavailable:
         'That Machine isn’t in this Home anymore. Choose another one.',
       hosted_analytics_not_included: 'This Environment’s plan doesn’t include hosted Product events.',
-      hosted_analytics_not_configured: 'Hosted Product events aren’t configured on this Home.',
+      hosted_analytics_not_configured: 'This Home doesn’t collect Product events. Turn on Requests and queries too, to keep them on your own Machine.',
       plan_config_unavailable: 'This Home couldn’t check the plan for hosted Product events. Try again.',
       other: 'Telemetry couldn’t be saved. Your choices are kept here.',
     },

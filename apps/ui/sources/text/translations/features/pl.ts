@@ -676,7 +676,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
         'Rola Telemetria tej Maszyny jest wyłączona. Włącz ją lub wybierz inną Maszynę.',
       machine_unavailable: 'Tej Maszyny nie ma już w tym Home. Wybierz inną.',
       hosted_analytics_not_included: "Plan tego środowiska nie obejmuje hostowanych zdarzeń produktu.",
-      hosted_analytics_not_configured: "W tym Home nie skonfigurowano hostowanych zdarzeń produktu.",
+      hosted_analytics_not_configured: "Ten Home nie zbiera zdarzeń produktu. Włącz też „Żądania i zapytania”, aby przechowywać je na własnej maszynie.",
       plan_config_unavailable: "Ten Home nie mógł sprawdzić planu hostowanych zdarzeń produktu. Spróbuj ponownie.",
       other:
         'Nie udało się zapisać telemetrii. Twoje wybory zostały zachowane.',

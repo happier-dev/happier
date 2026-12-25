@@ -698,7 +698,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'Cette Machine n’est plus dans ce Home. Choisissez-en une autre.',
       hosted_analytics_not_included: "Le forfait de cet Environnement n’inclut pas les événements Produit hébergés.",
-      hosted_analytics_not_configured: "Les événements Produit hébergés ne sont pas configurés sur ce Home.",
+      hosted_analytics_not_configured: "Ce Home ne collecte pas les événements produit. Activez aussi « Requêtes et appels » pour les conserver sur votre propre machine.",
       plan_config_unavailable: "Ce Home n’a pas pu vérifier le forfait pour les événements Produit hébergés. Réessayez.",
       other:
         'La télémétrie n’a pas pu être enregistrée. Vos choix sont conservés ici.',

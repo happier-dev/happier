@@ -675,7 +675,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
       machine_unavailable:
         'Dieser Rechner ist nicht mehr in diesem Home. Wähle einen anderen.',
       hosted_analytics_not_included: "Der Tarif dieser Umgebung umfasst keine gehosteten Produktereignisse.",
-      hosted_analytics_not_configured: "Gehostete Produktereignisse sind auf diesem Home nicht eingerichtet.",
+      hosted_analytics_not_configured: "Dieses Home sammelt keine Produktereignisse. Schalte auch „Anfragen und Abfragen“ ein, um sie auf deiner eigenen Maschine aufzubewahren.",
       plan_config_unavailable: "Dieses Home konnte den Tarif für gehostete Produktereignisse nicht prüfen. Versuche es erneut.",
       other:
         'Die Telemetrie konnte nicht gespeichert werden. Deine Auswahl bleibt hier erhalten.',
