@@ -1,10 +1,11 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { expect, it, onTestFinished, vi } from 'vitest';
-import { dirname, join } from 'node:path';
+import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { dirname, join, resolve } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ConnectedAccountAttemptResponseSchema, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, normalizeActionsSettingsV1, accountSettingsParse, type ActionExecuteResult } from '@happier-dev/protocol';
+import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
@@ -34,6 +35,13 @@ import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/usage/usageSources';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+
+// GitHub's sign-in runs from its plugin's Account runtime, which a plain source copy has not built.
+beforeAll(async () => {
+  const prepared = await prepareSourceCliPluginUiArtifacts({ repoRoot: resolve(import.meta.dirname, '../../../../..'),
+    workspaceNames: ['plugins-scm-github'] });
+  expect(prepared?.pluginFailures).toEqual([]);
+});
 
 it('delivers public and private authentication completions through CLI, Home and the installed daemon approval executor', async () => {
   const cleanup: Array<() => unknown | Promise<unknown>> = [];
