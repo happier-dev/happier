@@ -1264,10 +1264,14 @@ describe('deployment teardown through the canonical Action front door', () => {
         it('does not replay an unknown removal, publish equal uncertainty, or continue after cancellation', async () => {
             const completed = new Set<string>();
             let removals = 0;
+            const unknownRemoval = { kind: 'unknown', reason: 'removal_unproved' } as const;
             const boundary: DeploymentTeardownBoundary = {
-                async observe(request) { return completed.has(request.step) ? { kind: 'proved', resources: [] } : { kind: 'needed' }; },
+                async observe(request) {
+                    if (request.step === 'removeTarget' && removals > 0) return unknownRemoval;
+                    return completed.has(request.step) ? { kind: 'proved', resources: [] } : { kind: 'needed' };
+                },
                 async execute(request) {
-                    if (request.step === 'removeTarget') { removals++; throw new Error('Remote removal outcome unavailable'); }
+                    if (request.step === 'removeTarget') { removals++; return unknownRemoval; }
                     completed.add(request.step);
                     return { kind: 'proved', resources: [] };
                 },
