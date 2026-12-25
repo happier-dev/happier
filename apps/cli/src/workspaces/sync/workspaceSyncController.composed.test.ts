@@ -1470,7 +1470,7 @@ describe('WorkspaceSyncController', () => {
     });
     await expect(controller.rehydrateFromSettings([])).resolves.toMatchObject([{ relationshipId: 'r1' }]);
 
-    expect(rehydrate).toHaveBeenLastCalledWith([definition], undefined, new Set());
+    expect(rehydrate).toHaveBeenLastCalledWith([definition], undefined, new Set(), new Set());
     expect(adapter.terminate).not.toHaveBeenCalled();
     expect(prepareRelationshipTarget).toHaveBeenCalledTimes(1);
 
@@ -1502,7 +1502,7 @@ describe('WorkspaceSyncController', () => {
     });
     await controller.rehydrateFromSettings([disabled]);
 
-    expect(rehydrate).toHaveBeenLastCalledWith([definition], undefined, new Set());
+    expect(rehydrate).toHaveBeenLastCalledWith([definition], undefined, new Set(), new Set());
     expect(adapter.terminate).not.toHaveBeenCalled();
     await expect(controller.flush(definition.relationshipId)).resolves.toMatchObject({ relationshipId: 'r1' });
     await controller.shutdown();
@@ -2323,7 +2323,7 @@ describe('WorkspaceSyncController', () => {
     expect(prepareRelationshipTarget).not.toHaveBeenCalled();
     expect(ownership.tryAcquire).not.toHaveBeenCalled();
     expect(managerLifecycle.start).toHaveBeenCalledOnce();
-    expect(adapter.rehydrate).toHaveBeenCalledWith([], undefined, new Set());
+    expect(adapter.rehydrate).toHaveBeenCalledWith([], undefined, new Set(), new Set());
     expect(adapter.ensure).not.toHaveBeenCalled();
   });
 
@@ -2571,7 +2571,7 @@ describe('WorkspaceSyncController', () => {
         errorCode: 'git_selection_unavailable',
       }),
     ]);
-    expect(rehydrate).toHaveBeenCalledWith([allFilesDefinition], undefined, new Set());
+    expect(rehydrate).toHaveBeenCalledWith([allFilesDefinition], undefined, new Set(), new Set());
   });
 
   it('resolves the Git runtime dependency through the canonical SCM command owner by default', async () => {
@@ -2977,7 +2977,7 @@ describe('WorkspaceSyncController', () => {
     });
     await controller.rehydrateFromSettings([definition]);
     expect(events.slice(0, 5)).toEqual(['fence', 'target', 'fence', 'start', 'rehydrate']);
-    expect(rehydrate).toHaveBeenCalledWith([definition], undefined, new Set());
+    expect(rehydrate).toHaveBeenCalledWith([definition], undefined, new Set(), new Set());
     expect(ensure).toHaveBeenCalledTimes(1);
     expect(ensure).toHaveBeenCalledWith(definition, undefined);
     await controller.shutdown();
@@ -3207,7 +3207,7 @@ describe('WorkspaceSyncController', () => {
 
     await controller.rehydrateFromSettings([definition, invalidSecond, invalidCycle, valid]);
 
-    expect(rehydrate).toHaveBeenCalledWith([valid], undefined, new Set());
+    expect(rehydrate).toHaveBeenCalledWith([valid], undefined, new Set(), new Set());
     expect(adapter.ensure).not.toHaveBeenCalled();
     expect(adapter.terminate).not.toHaveBeenCalled();
     await controller.shutdown();
@@ -3287,9 +3287,9 @@ describe('WorkspaceSyncController', () => {
     failStop = false;
     await expect(controller.rehydrateFromSettings([])).resolves.toEqual([]);
 
-    expect(rehydrate).toHaveBeenNthCalledWith(1, [definition], undefined, new Set());
-    expect(rehydrate).toHaveBeenNthCalledWith(2, [], undefined, new Set());
-    expect(rehydrate).toHaveBeenNthCalledWith(3, [], undefined, new Set());
+    expect(rehydrate).toHaveBeenNthCalledWith(1, [definition], undefined, new Set(), new Set());
+    expect(rehydrate).toHaveBeenNthCalledWith(2, [], undefined, new Set(), new Set());
+    expect(rehydrate).toHaveBeenNthCalledWith(3, [], undefined, new Set(), new Set());
     expect(releases).toHaveLength(2);
     expect(releases.every((release) => release.mock.calls.length === 1)).toBe(true);
     expect(stop).toHaveBeenCalledTimes(2);
@@ -4615,7 +4615,7 @@ describe('WorkspaceSyncController copy_once restart recovery', () => {
     expect(copyOnce).toHaveBeenCalledWith(operation);
     expect(releaseTarget).toHaveBeenCalledWith('commit');
     expect(adapter.terminate).not.toHaveBeenCalled();
-    expect(adapter.rehydrate).toHaveBeenCalledWith([], undefined, new Set());
+    expect(adapter.rehydrate).toHaveBeenCalledWith([], undefined, new Set(), new Set());
   });
 
   it('retains recovered root and target fences until terminal cleanup succeeds', async () => {

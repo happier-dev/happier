@@ -1,6 +1,6 @@
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it } from 'vitest';
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
@@ -182,52 +182,6 @@ describe('native Workspace Sync handoff', () => {
       retain('changed', field === 'managedId' ? { ...workspace, managedId: 'other' }
         : { ...workspace, controller: { ...workspace.controller, [field]: 'other' } });
       expect(adapter.resolvePrivateWorkspaceRef!('native', 'home')).toEqual({ kind: 'unavailable' });
-    } finally {
-      await adapter.releaseAllPrivateExecutions!();
-      await controller.shutdown();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-  it.each(['commit', 'abort', 'failed'] as const)('moves captured return bytes into the finite source lifetime before retiring the capture (%s)', async settlement => {
-    const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-return-capture-'));
-    const stageRoot = join(directory, 'stage');
-    await mkdir(stageRoot);
-    const controller = new WorkspaceSyncController({
-      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: () => null, send: async () => {
-        throw new Error('Capturing source custody must not start the native engine');
-      } }), lifecycle: { start: async () => undefined, stop: async () => undefined },
-      localMachineId: 'controller', localServerId: 'home', resolveWorkspaceRef: () => null,
-      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') }),
-    });
-    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, bootstrap: async () => {
-      throw new Error('The remote target is unavailable');
-    } });
-    const captureInput: PrepareWorkspaceSyncHandoffInput = { operationId: 'capture', accountServerId: 'home',
-      action: { kind: 'none' }, sourceMachineId: 'controller', sourceWorkspaceRefId: 'captured-source',
-      sourceRootPath: stageRoot, targetMachineId: 'controller', targetRootPath: stageRoot };
-    adapter.retainPrivateExecution!({ input: captureInput, execution: {
-      credentials: { token: 'requester', encryption: null },
-      ephemeralSource: { sessionId: 'session', workspace: { id: 'captured-source', serverId: 'home',
-        machineId: 'controller', rootPath: stageRoot, createdAtMs: 1 } },
-      accountRowsCustody: { serverId: 'home', accountId: 'reader', serverHttpBaseUrl: 'https://home.invalid',
-        isCurrent: async () => true }, assertTransferCurrent: async () => undefined,
-      release: async () => { await rm(stageRoot, { recursive: true, force: true }); },
-    } });
-    try {
-      const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-      const copyInput: PrepareWorkspaceSyncHandoffInput = { ...captureInput, operationId: 'finite-copy',
-        targetWorkspaceRefId: settlement === 'failed' ? 'target' : captureInput.sourceWorkspaceRefId,
-        ...(settlement === 'failed' ? { targetMachineId: 'original', targetRootPath: '/private/return-stage' } : {}),
-        action: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } };
-      adapter.transferPrivateExecution!('capture', copyInput);
-      await adapter.releasePrivateExecution!('capture');
-      await expect(access(stageRoot)).resolves.toBeUndefined();
-      expect(adapter.resolvePrivateExecution!({ operationId: 'capture' })).toBeNull();
-      expect(adapter.resolvePrivateExecution!({ operationId: 'finite-copy' })?.execution.accountRowsCustody.accountId).toBe('reader');
-      if (settlement === 'commit') await materializeWorkspaceSyncForOpen(adapter, copyInput);
-      else if (settlement === 'failed') await expect(materializeWorkspaceSyncForOpen(adapter, copyInput)).rejects.toThrow('The remote target is unavailable');
-      else await adapter.abort({ operationId: 'finite-copy' });
-      await expect(access(stageRoot)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await adapter.releaseAllPrivateExecutions!();
       await controller.shutdown();

@@ -70,7 +70,7 @@ describe('workspace sync machine RPC handlers', () => {
     await expect(handler?.({ relationshipId: 'rel-1', workspaceRefId: 'workspace-b', path: 'src/index.ts' }, { signal }))
       .resolves.toEqual({ kind: 'missing' });
     expect(observeEntryAtTarget).toHaveBeenCalledWith(
-      { relationshipId: 'rel-1', workspaceRefId: 'workspace-b', path: 'src/index.ts' }, signal,
+      { relationshipId: 'rel-1', workspaceRefId: 'workspace-b', path: 'src/index.ts' }, signal, { signal },
     );
     await expect(handler?.({ relationshipId: 'rel-1', workspaceRefId: 'workspace-b', path: 'src/index.ts', rootPath: '/caller' }))
       .rejects.toThrow();
@@ -260,6 +260,7 @@ describe('workspace sync machine RPC handlers', () => {
       conflictRequest,
       expect.any(AbortSignal),
       'conflict-action-1',
+      undefined,
     );
     await expect(handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_FILE_READ)?.({
       relationshipId: 'rel-1', side: 'alpha', path: 'src/index.ts', maxBytes: 1024,
@@ -313,7 +314,7 @@ describe('workspace sync machine RPC handlers', () => {
     expect(readFileAtTarget).toHaveBeenCalledWith(expect.objectContaining({
       relationshipId: 'rel-1', workspaceRefId: 'workspace-beta',
       path: 'src/index.ts', maxBytes: 1024,
-    }), expect.any(AbortSignal));
+    }), expect.any(AbortSignal), undefined);
 
     await expect(first.handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ)?.({
       relationshipId: 'rel-1', workspaceRefId: 'workspace-beta',
