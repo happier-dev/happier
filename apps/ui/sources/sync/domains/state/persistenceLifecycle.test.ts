@@ -52,15 +52,18 @@ describe('clearPersistence storage lifecycle', () => {
 
         syncPerformanceTelemetry.configure({ enabled: true });
         try {
+            // An unchanged value is not written again.
             storage.set('private-key', '秘密');
-            expect(storage.getString('private-key')).toBe('秘密');
+            expect(syncPerformanceTelemetry.snapshot().events).toEqual([]);
+            storage.set('private-key', '新密');
+            expect(storage.getString('private-key')).toBe('新密');
             for (const operation of ['read', 'write']) {
                 expect(syncPerformanceTelemetry.snapshot().events.find(event =>
                     event.name === `sync.storage.mmkv.${operation}`)).toMatchObject({
                     count: 1, totalMs: expect.any(Number), fields: { codeUnits: 2 },
                 });
             }
-            expect(JSON.stringify(syncPerformanceTelemetry.snapshot())).not.toMatch(/private-key|秘密/);
+            expect(JSON.stringify(syncPerformanceTelemetry.snapshot())).not.toMatch(/private-key|秘密|新密/);
         } finally {
             syncPerformanceTelemetry.reset();
             syncPerformanceTelemetry.configure({ enabled: false });

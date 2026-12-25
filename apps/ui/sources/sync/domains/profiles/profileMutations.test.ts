@@ -45,7 +45,9 @@ describe('createEmptyCustomProfile', () => {
         if (result.status !== 'draft') throw new Error(result.reason);
         const draft = result.profile;
         expect(draft).toMatchObject({ id: 'profile-id', name: 'Shared source Copy', enabled: false,
-            promptStack: source.promptStack, secretBindings: source.secretBindings });
+            secretBindings: source.secretBindings });
+        // Guidance belongs to Roles; a released prompt list stays with its own row until it is moved there.
+        expect(draft).not.toHaveProperty('promptStack');
         expect(draft).not.toHaveProperty('artifactId');
         expect(draft).not.toHaveProperty('revision');
         expect(draft).not.toHaveProperty('profileRecordRevision');

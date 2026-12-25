@@ -73,12 +73,6 @@ describe('deriveSessionAuthoringSnapshot', () => {
                     },
                     permissionMode: 'read-only',
                     permissionModeUpdatedAt: 10,
-                    acpConfiguredBackendV1: {
-                        v: 1,
-                        updatedAt: 20,
-                        backendId: 'review-bot',
-                        title: 'Review Bot',
-                    },
                     mcpSelectionV1: {
                         v: 1,
                         managedServersEnabled: true,
@@ -106,14 +100,9 @@ describe('deriveSessionAuthoringSnapshot', () => {
 
         expect(snapshot).toEqual({
             directory: '/tmp/project',
-            agentId: null,
-            agentTarget: null,
-            backendTarget: {
-                kind: 'backend',
-                backendId: 'review-bot',
-                sourceKind: 'configured',
-                configuredBackendId: 'review-bot',
-            },
+            agentId: 'codex',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            backendTarget: null,
             transcriptStorage: null,
             profileId: 'profile-1',
             permissionMode: 'safe-yolo',
@@ -122,13 +111,14 @@ describe('deriveSessionAuthoringSnapshot', () => {
                 v: 1,
                 updatedAt: 456,
                 ref: {
-                    agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot',
+                    agentTargetKey: 'agent:happier.agent.codex/codex',
                     providerConnectionId: null,
                     modelId: 'gpt-5',
                 },
             },
             modelId: 'gpt-5',
             modelUpdatedAt: 456,
+            approvalProfileId: undefined,
             capabilitySelection: { mcp: {
                 v: 1,
                 managedServersEnabled: true,

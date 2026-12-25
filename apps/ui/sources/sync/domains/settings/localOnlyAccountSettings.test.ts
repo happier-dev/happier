@@ -32,19 +32,21 @@ describe('localOnlyAccountSettings', () => {
     });
 
     it('does not recreate a retired local target map during remote settings hydration', () => {
+        const executionOrigins = {
+            v: 1, pluginExecutionOriginsByPluginId: { 'acme.plugin': {
+                serverIdentityId: 'srv_one', materializationRef: {
+                    machineId: 'remote', materializationId: 'materialization', pluginId: 'acme.plugin',
+                },
+            } },
+        };
         const hydrated = normalizeAccountSettingsForLocalStorage({
             mode: 'plain', settingsSecretsKey: null,
-            raw: { machineAdministrationSelectionsV1: {
-                v: 1, pluginExecutionOriginsByPluginId: { 'acme.plugin': {
-                    serverIdentityId: 'srv_one', materializationRef: {
-                        machineId: 'remote', materializationId: 'materialization', pluginId: 'acme.plugin',
-                    },
-                } },
-            } },
+            raw: { machineAdministrationSelectionsV1: executionOrigins },
             localSettings: {},
         });
         expect(pickLocalOnlyAccountSettings(hydrated)).not.toHaveProperty('machineAdministrationTargetsLocalV1');
-        expect(hydrated).not.toHaveProperty('machineAdministrationSelectionsV1');
+        // The Account's own entry stays as received, like every setting this App has no reader for.
+        expect(hydrated).toHaveProperty('machineAdministrationSelectionsV1', executionOrigins);
     });
 
     it('strips UI-local lastUsedAgent from server-synced settings', () => {
