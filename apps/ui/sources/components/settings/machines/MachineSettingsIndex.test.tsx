@@ -782,7 +782,7 @@ describe('All machines (the Settings door index)', () => {
     await act(async () => storage.getState().applyMachineActivityUpdates([
       { id: 'machine-offline', active: true, activeAt: Date.now() },
     ], { sourceServerId: 'srv_a' }));
-    expect(anchor.props.viewportRef.current).toBe(meterNode);
+    expect(anchor.props.viewportRef?.current).toBe(meterNode);
     expect(probes.mock.calls.some(([node]) => node === meterNode)).toBe(true);
   });
 

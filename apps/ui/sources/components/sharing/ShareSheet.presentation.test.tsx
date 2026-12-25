@@ -10,6 +10,7 @@ import type { LayoutChangeEvent, ViewStyle } from 'react-native';
 import type { CustomModalChromeConfig, CustomModalInjectedProps } from '@/modal/types';
 import { act } from 'react-test-renderer';
 import type { ShareSheetModel, ShareSheetActions } from './shareSheetTypes';
+import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SessionAccessEditorModel, SessionAccessEditorActions } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { installMessageViewCommonModuleMocks } from '@/components/sessions/transcript/messageViewTestHelpers';
@@ -49,13 +50,13 @@ installMessageViewCommonModuleMocks({
     unistyles: async () => {
         const { lightTheme, darkTheme } = await import('@/theme');
         const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        const { StyleSheet: webStyleSheet } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+        const { StyleSheet: webStyleSheet } = await vi.importActual<typeof import('react-native')>('react-native-web');
         const light = await createUnistylesMock({ theme: lightTheme });
         const dark = await createUnistylesMock({ theme: darkTheme });
         const current = () => ({ ...(capture.dark ? dark : light).useUnistyles(),
             rt: { screen: { width: capture.width, height: 1000 }, colorScheme: capture.dark ? 'dark' : 'light' } });
         return { ...light, useUnistyles: current, StyleSheet: { ...light.StyleSheet,
-            absoluteFill: webStyleSheet.absoluteFill, absoluteFill: webStyleSheet.absoluteFill,
+            absoluteFill: webStyleSheet.absoluteFill,
             create: (input: unknown) => {
                 if (typeof input !== 'function') return input;
                 const resolve = () => { const { theme, rt } = current(); return input(theme, rt) as Record<string, unknown>; };
@@ -340,7 +341,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
     collaborationHome.sessions.set('release', createCollaborationSessionRecord('release'));
     const roleDocument = { name: 'Code reviewer', instructions: 'Review changes for correctness and clarity.',
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true,
-        engine: { agentTargetKey: buildAgentUniverseBackendTargetKey('codex'), modelId: 'gpt-6', effort: 'high' } } as const;
+        engine: { agentTargetKey: buildAgentUniverseBackendTargetKey('codex'), modelId: 'gpt-6', effort: 'high' } } satisfies RoleArtifactV1;
     const home = await serveActionHomes({ homes: [{ key: 'share', serverUrl: 'https://dv3-share.test', accountId: scope.accountId,
         settings: { useProfiles: true } }], route: request => {
         if (request.path.startsWith('/v2/sessions') || request.path.startsWith('/v1/sessions') || request.path === '/v1/features') {

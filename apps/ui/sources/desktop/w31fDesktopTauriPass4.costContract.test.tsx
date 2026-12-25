@@ -85,7 +85,7 @@ const activeScopeMock = vi.hoisted(() => {
     return state;
 });
 
-const sessionRpcMock = vi.hoisted(() => vi.fn(async () => ({ status: 'rejected' })));
+const sessionRpcMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ status: 'rejected' })));
 const ENABLED_FEATURE_DECISION = Object.freeze({ state: 'enabled' as const });
 
 vi.mock('@/hooks/server/useFeatureDecision', () => ({

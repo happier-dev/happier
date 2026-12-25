@@ -1251,7 +1251,8 @@ describe('active Account Collection direct client', () => {
                 const migration = { id: 'retain-private-note', fromSchemaVersion: 1, toSchemaVersion: 2 };
                 const targetContract = normalizePluginAccountCollectionContractV1({ pluginId: contract.pluginId, contribution: {
                     id: contract.collectionId, schemaVersion: 2, rowIdField: contract.rowIdField, schema: contract.schema,
-                    identityFields: contract.identityFields, serverReadable: contract.serverReadable, indexes: contract.indexes,
+                    identityFields: contract.identityFields && [...contract.identityFields], serverReadable: [...contract.serverReadable],
+                    indexes: contract.indexes.map(index => ({ ...index, fields: [...index.fields] })),
                     uiQueries: [], relations: [], migrations: [migration], readableSchemaVersions: [1],
                 } });
                 const reference = ({ pluginId, collectionId, schemaVersion, contractDigest }: typeof contract) => ({

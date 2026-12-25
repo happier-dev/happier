@@ -39,7 +39,7 @@ it('settles unknown catalog switches without replacing row hosts or moving rows'
             mutePhoneWhenComputerFocused={false} setMutePhoneWhenComputerFocused={noop} openPushTroubleshooting={noop} />
         <NotificationTypesSection policy={DEFAULT_ATTENTION_DELIVERY_POLICY_V1} builtin={pending ? undefined : builtin}
             pushEnabled={!pending} pending={pending} setEventEnabled={noop} setReadyPreviewEnabled={noop}
-            setRequestPreviewEnabled={noop} setMachinesEnabled={noop} />
+            setRequestPreviewEnabled={noop} setMachinesEnabled={noop} setMessageContentEnabled={noop} />
     </ListPresentationProvider></View>;
     const ids = ['settings-notifications-push-enabled', 'settings-notifications-type-machines'];
     const row = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;

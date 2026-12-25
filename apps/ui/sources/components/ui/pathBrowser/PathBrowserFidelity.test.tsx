@@ -152,7 +152,7 @@ describe('Scene 2 path browser fidelity', () => {
             depth: 1,
             isExpanded: false,
             isLoadingChildren: false,
-            source: 'live',
+            source: 'remote',
         };
         const screen = await renderScreen(
             <MachinePathBrowserListRow

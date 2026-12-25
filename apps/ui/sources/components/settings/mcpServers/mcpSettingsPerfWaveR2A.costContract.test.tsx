@@ -298,6 +298,7 @@ import { McpServerWhereAndTools, type McpServerDetail } from './detail/McpServer
 import { McpPluginServerDetailPage } from './detail/McpPluginServerDetailPage';
 import { PluginMcpServerItemsContext } from './collection/usePluginMcpServerItems';
 import { McpAddModal } from './add/openMcpAddModal';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
     beforeEach(() => {
@@ -386,7 +387,7 @@ describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
         const baseProps = {
             catalogRevision: 1 as const,
             secrets: [],
-            secretAvailability: { resolveReference: () => ({ status: 'ready' as const }) },
+            secretAvailability: { resolveReference: (ref: string) => resolveSavedSecretReference({ serverId: 's1', accountId: 'a1' }, [], ref) },
             scope: { serverId: 's1', accountId: 'a1' },
             onCommitConfiguration: vi.fn(),
             configurationSaveState: 'idle' as const,
@@ -414,7 +415,7 @@ describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
             name: 'docs',
             title: 'Docs',
             transport: 'http',
-            remote: { url: 'https://docs.example/mcp' },
+            remote: { url: 'https://docs.example/mcp', auth: { kind: 'oauth' } },
             source: { kind: 'plugin', pluginId: 'demo', pluginName: 'Demo Plugin' },
         };
         const screen = await renderScreen(
@@ -479,7 +480,7 @@ describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
             draftServer: server,
             catalogRevision: 1 as const,
             secrets: [],
-            secretAvailability: { resolveReference: () => ({ status: 'ready' as const }) },
+            secretAvailability: { resolveReference: (ref: string) => resolveSavedSecretReference({ serverId: 's1', accountId: 'a1' }, [], ref) },
             scope: { serverId: 's1', accountId: 'a1' },
             onCommitConfiguration: vi.fn(),
             configurationSaveState: 'idle' as const,

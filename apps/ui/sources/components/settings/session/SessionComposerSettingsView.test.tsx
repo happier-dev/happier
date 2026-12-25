@@ -57,7 +57,7 @@ describe('SessionComposerSettingsView', () => {
         const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
         const screen = await renderSettingsView(React.createElement(ComposerBannerCollapseProvider, null,
             React.createElement(BannerCollapseProbe), React.createElement(SessionComposerSettingsView)));
-        const probe = () => screen.findAll(node => node.type === 'banner-collapse-probe')[0]!;
+        const probe = () => screen.findAll(node => String(node.type) === 'banner-collapse-probe')[0]!;
         expect(probe().props.cli.collapsed).toBe(true);
         act(() => probe().props.cli.toggle());
         expect(probe().props.cli.collapsed).toBe(false);

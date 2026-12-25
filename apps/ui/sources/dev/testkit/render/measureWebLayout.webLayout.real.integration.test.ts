@@ -181,7 +181,7 @@ describe('real browser layout convergence', () => {
         })).rejects.toThrow(/measureWebLayout.*did not settle/u);
     });
 
-    it.each([['absolute', 'settles'], ['static', 'keeps measuring']] as const)('with %s rows, %s when their order alone changes', async (position) => {
+    it.each<['absolute' | 'static', string]>([['absolute', 'settles'], ['static', 'keeps measuring']])('with %s rows, %s when their order alone changes', async (position) => {
         const { container, field } = createChangingLayout();
         const rows = ['first', 'second'].map((testId, index) => {
             const row = document.createElement('div');

@@ -51,7 +51,7 @@ describe('storage Action and Machine RPC boundary', () => {
     });
 
     it('preserves typed non-permission failures through Action reads and parked watches', async () => {
-        const failureCause = { phase: 'dispatch' as const, errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
+        const failureCause = { phase: 'dispatch' as const, errorClass: 'RpcError' as const, errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
         boundary.rpc.mockRejectedValue(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, failureCause));
         const failure = { ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause };
         expect(await fetchMachineStorageSummaryViaAction(key)).toEqual(failure);

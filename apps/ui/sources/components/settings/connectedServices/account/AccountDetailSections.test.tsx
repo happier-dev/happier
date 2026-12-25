@@ -367,8 +367,7 @@ describe('AccountDetailFactsSections', () => {
         const resetSpy = vi.spyOn(useAccountUsageResetActionModule, 'useAccountUsageResetAction').mockReturnValue({
             pending: false,
             outcome: null,
-            cancelWait: null,
-            use: vi.fn(async () => {}),
+            use: vi.fn(async () => undefined),
             check: vi.fn(async () => {}),
         });
         const quotaSpy = vi.spyOn(useQualifiedConnectedAccountQuotaModule, 'useQualifiedConnectedAccountQuota').mockReturnValue({
@@ -381,8 +380,7 @@ describe('AccountDetailFactsSections', () => {
                 planLabel: null,
                 accountLabel: null,
                 meters: [],
-                recoveryCredits: null,
-                state: 'observed',
+                state: 'loaded_data',
             },
             loading: false,
             error: null,
@@ -392,7 +390,7 @@ describe('AccountDetailFactsSections', () => {
         });
         const pinsSpy = vi.spyOn(useConnectedAccountPinnedMetersModule, 'useConnectedAccountPinnedMeters').mockReturnValue({
             pinnedMeterIds: [],
-            togglePin: vi.fn(),
+            onToggle: vi.fn(),
         });
         try {
             await renderScreen(
@@ -419,7 +417,7 @@ describe('AccountDetailFactsSections', () => {
                     accountLabel: null,
                     meters: [],
                     recoveryCredits: { availableCount: 1, credits: [] },
-                    state: 'observed',
+                    state: 'loaded_data',
                 },
                 loading: false,
                 error: null,

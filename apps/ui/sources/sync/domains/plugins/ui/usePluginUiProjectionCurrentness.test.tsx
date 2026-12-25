@@ -1154,8 +1154,9 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         const deferred = buildDeferredDaemonProjectionSections(response);
         projectionRuntime.describe.mockImplementation(async (_machineId, options) => {
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse((options as { payload: unknown }).payload);
-            return request.sectionRead ? deferred.read(request.sectionRead.digest, request.sectionRead.offset,
-                request.sectionRead.includeDigests) : deferred.manifest;
+            const sectionRead = request.selection === undefined ? request.sectionRead : undefined;
+            return sectionRead ? deferred.read(sectionRead.digest, sectionRead.offset,
+                sectionRead.includeDigests) : deferred.manifest;
         });
         const ready = createDeferred<void>();
         let readsStarted = 0;
@@ -1390,7 +1391,8 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
       const paths = PluginAvailabilityActionHttpPathsV1;
       const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(manifest);
       const database = { pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version,
-          packageName: '@happier-dev/plugins-database-workbench', displayName: normalizedManifest.displayName,
+          packageName: '@happier-dev/plugins-database-workbench', displayName: typeof normalizedManifest.displayName === 'string'
+              ? normalizedManifest.displayName : normalizedManifest.displayName.fallback,
           normalizedManifest, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest) };
       installBundledPluginUiDeclarationsForTest([database]);
       const readInputs: unknown[] = [];
@@ -3631,7 +3633,7 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
                     .toMatchObject({ artifactGraph: { digest: artifactDigest }, runtime: { decision: { state: 'load' } } });
             });
             expect(rendered.getCurrent().pluginUiProjection?.reactNativeBundlesById[bundleId]).toBeUndefined();
-            const identity = { pluginId, contributionId, artifactId, artifactDigest, platform: 'web' };
+            const identity = { pluginId, contributionId, artifactId, artifactDigest, platform: 'web' as const };
             const cache = getInstalledPluginReactNativeBundleCache();
             expect(cache.putInstalledArtifact({ identity, bytes, format: 'plainJs', accountScope: lifetime.scope },
                 cache.captureWriteFence(identity))).toMatchObject({ ok: true });

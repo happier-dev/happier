@@ -1,3 +1,4 @@
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -418,9 +419,9 @@ describe('Account Provider UI actions without a machine', () => {
         installSavedSecretCatalogHttpBoundary({ home: account.home, serverId, resources: [{
             resourceId, encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'Saved token', kind: 'token', value: 'synthetic' } },
-            entry: { source: 'shared_resource', ref, relationship: 'owner', ownerAccountId: accountId, name: 'Saved token',
+            entry: SavedSecretCatalogEntryV1Schema.parse({ source: 'shared_resource', ref, relationship: 'owner', ownerAccountId: accountId, name: 'Saved token',
                 kind: 'token', revision: 1, materialStatus: 'ready',
-                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
         }] });
         const posted: Array<ReturnType<typeof ProviderConnectionsRowMutationV1Schema.parse>> = [];
         account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {

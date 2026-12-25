@@ -38,7 +38,7 @@ describe('Account Settings history maintenance requests', () => {
         const observation = createSocketAccountEncryptionObservation({ credentials: context.credentials,
             serverId: context.serverId, endpointUrl: serverUrl, runtimeOrigin: serverUrl, homeCarrierEndpointId: null,
             request: context.request, isCurrent: context.accountLifetime.isCurrent });
-        const request = bindAccountEncryptionObservation((...args: Parameters<typeof context.request>) => context.request(...args), observation.binding);
+        const request = bindAccountEncryptionObservation<typeof context.request>((input, init) => context.request(input, init), observation.binding);
         try {
             observation.connected();
             await observation.binding.readWitness();

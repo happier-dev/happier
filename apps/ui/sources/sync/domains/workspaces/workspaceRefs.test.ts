@@ -23,7 +23,7 @@ describe('workspaceRefs', () => {
             controller: { machineId: 'machine', installationId: 'installed' }, rootPath: '/repo', createdAtMs: 1 };
         const controller: WorkspaceRefV1 = { id: 'local', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
         const address = workspaceAddressFromRefV2(managed);
-        if (!('kind' in address)) throw new Error('Expected managed address');
+        if (address.kind !== 'managed') throw new Error('Expected managed address');
         const scope = { serverId: 'home', machineId: 'machine', rootPath: '/repo', workspace: address };
         for (const find of [findWorkspaceRefByScope, (refs: readonly WorkspaceRefV1[], target: typeof scope) => createWorkspaceRefScopeFinder(refs)(target)]) {
             expect(find([controller, managed], scope)).toBe(managed);
@@ -49,7 +49,7 @@ describe('workspaceRefs', () => {
         const managed = { v: 2 as const, kind: 'managed' as const, id: 'guest', serverId: 'home', managedId: 'native',
             controller: { machineId: 'machine', installationId: 'original' }, rootPath: '/repo', createdAtMs: 1 };
         const current = workspaceAddressFromRefV2(managed);
-        if (!('kind' in current)) throw new Error('Missing managed address');
+        if (current.kind !== 'managed') throw new Error('Missing managed address');
         const replacement = { ...current, controller: { ...current.controller, installationId: 'replacement' } };
         expect(tryBuildWorkspaceCacheKey({ ...controller, workspace: current })).not.toEqual(tryBuildWorkspaceCacheKey(controller));
         expect(tryBuildWorkspaceCacheKey({ ...controller, workspace: current })).not.toEqual(tryBuildWorkspaceCacheKey({ ...controller, workspace: replacement }));

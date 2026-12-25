@@ -265,7 +265,7 @@ describe('Team roster admission refusal', () => {
         await vi.waitFor(() => expect(screen.getTextContent().split(refusal.message)).toHaveLength(2));
         const submit = screen.findByTestId('team-member-add-submit');
         expect(!submit || submit.props.disabled || submit.props.accessibilityState?.disabled).toBeTruthy();
-        if ('destination' in refusal) {
+        if ('destination' in refusal && refusal.destination) {
             await screen.pressByTestIdAsync('team-member-add-refusal-action');
             const path = new URL(addMemberRouterPush.mock.lastCall?.[0] ?? '', 'https://app.example').pathname;
             expect(path).toMatch(refusal.destination);

@@ -70,6 +70,7 @@ function requests() {
 it.each([false, true])('prefills with one starter-scoped page despite newer teammate history (own Run: %s)', async hasOwnRun => {
     const sourceArtifactId = 'shared-definition';
     const own = createWorkflowRunSummaryFixture({ ...run, sourceArtifactId, origin: { kind: 'direct' } });
+    if (!own.machineId) throw new Error('Expected a Run on a Machine');
     const teammate = createWorkflowRunSummaryFixture({ id: 'newer-teammate', ownerAccountId: 'teammate', sourceArtifactId, origin: { kind: 'direct' } });
     const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
         document: { text: 'Continue', references: [], attachments: [] } }] });

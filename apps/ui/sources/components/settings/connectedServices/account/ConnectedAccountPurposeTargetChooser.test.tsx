@@ -60,8 +60,8 @@ installProviderSettingsRpcBoundary(rpc);
 const accountHarness = createProviderSettingsAccountHarness();
 const features = (qualifiedAccounts = true) => createRootLayoutFeaturesResponse({
   features: { connectedServices: { enabled: true }, plugins: { enabled: true,
-    ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
-  capabilities: { connectedServices: { qualifiedAccounts: qualifiedAccounts ? { protocolVersion: 4 } : undefined } },
+    ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
+  capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: qualifiedAccounts ? { protocolVersion: 4 } : undefined } },
 });
 let descriptorGate = createDeferred<void>();
 const disposeLoader = await installRealActionExecutorModuleLoader();

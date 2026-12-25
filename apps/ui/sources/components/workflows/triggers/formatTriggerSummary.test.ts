@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { AutomationActionConsentTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 const language = vi.hoisted(() => ({ value: 'en' }));
 
@@ -92,10 +94,10 @@ describe('formatTriggerSummary', () => {
     it('uses the same Before Action clause in the Library and immutable Run origin', async () => {
         const { formatAutomationRunCauseLabel } = await import('@/components/automations/list/automationListFormatting');
         const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
-        const trigger = { kind: 'action', phase: 'before', actionIds: [actionId], mode: 'wait' } as const;
+        const trigger = { kind: 'action' as const, phase: 'before' as const, actionIds: [actionId], mode: 'wait' as const };
         const library = formatTriggerSetSummary([trigger]);
         const cause = formatAutomationRunCauseLabel({ kind: 'trigger', triggerKind: 'action',
-            triggerId: 'before-command', occurrenceKey: 'command-occurrence',
+            triggerId: AutomationTriggerIdSchema.parse('before-command'), occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)),
             evidence: { phase: 'before', actionId, requestId: 'invocation' },
         });
         expect(library).toBe(cause);

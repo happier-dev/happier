@@ -837,7 +837,8 @@ describe('session resume and fork routing through the Home and Account boundary'
         const result = await ops.forkSession({ machineId: 'machine-1', parentSessionId: 'sess-parent',
             forkPoint: { type: 'latest' }, serverId: home.id });
         const { classifySessionForkRpcOutcome } = await import('@/sync/domains/sessionFork/sessionForkStrategy');
-        expect(classifySessionForkRpcOutcome(result)).toMatchObject({ type: 'unknown', errorCode: 'UNEXPECTED' });
+        const { SessionForkRpcResultSchema } = await import('@happier-dev/protocol/sessions/fork');
+        expect(classifySessionForkRpcOutcome(SessionForkRpcResultSchema.parse(result))).toMatchObject({ type: 'unknown', errorCode: 'UNEXPECTED' });
         expect(forkRequests()).toHaveLength(1);
     });
 

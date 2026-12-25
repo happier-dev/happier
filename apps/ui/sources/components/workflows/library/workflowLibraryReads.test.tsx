@@ -110,6 +110,7 @@ async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummary
     const acceptedEnvelopesByRunId: Record<string, string> = {};
     const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
     for (const run of runs) {
+        if (!run.machineId) throw new Error('Expected a Run on a Machine');
         const definition = destination ? createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             conversation: { kind: 'existing_session', sessionId: destination, machineId: run.machineId },

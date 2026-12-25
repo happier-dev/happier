@@ -298,7 +298,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         );
         const pane = screen.findHostByTestId('pane')!;
         expect([pane.props.role, pane.props['aria-label']]).toEqual(['navigation', 'Navigation column']);
-        expect(pane.findAll(node => node.type === 'Pressable')).toHaveLength(1);
+        expect(pane.findAll(node => String(node.type) === 'Pressable')).toHaveLength(1);
     });
 
     it('paints the pane above the neighbour its handle\'s target reaches into', async () => {

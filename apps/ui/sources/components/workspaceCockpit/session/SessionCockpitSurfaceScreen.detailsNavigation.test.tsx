@@ -763,6 +763,7 @@ it.each(['tabs', 'git', 'git-review', 'empty', 'file-tree', 'file-recent'] as co
         serverIdentityId: 'srv_phone_intents', rpc: request => {
             if (request.method === 'scm.diffSummary.capture') {
                 const source = ScmComparisonCaptureInputSchema.parse(request.payload).source;
+                if (!source) throw new Error('Expected the captured comparison to name its source');
                 const comparison = { ...captured, source, id: (source.kind === 'session' ? 'e' : 'd').repeat(64) };
                 return { success: true, comparison, metadata: { sourceKey: comparison.id, source } };
             }

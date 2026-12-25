@@ -482,7 +482,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn, ...deriveApprovalArtifactQueryHintsV1(header),
             header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) }));
         const hook = await renderHook(({ presented }) => useSharedInboxSummary(presented, { exactArtifactCounts: true }), {
-            initialProps: { presented: false }, wrapper: InboxSummaryProvider,
+            initialProps: { presented: false }, wrapper: ({ children }) => <InboxSummaryProvider>{children}</InboxSummaryProvider>,
         });
         try {
             await vi.waitFor(() => expect(Object.keys(storage.getState().artifacts)).toHaveLength(100));

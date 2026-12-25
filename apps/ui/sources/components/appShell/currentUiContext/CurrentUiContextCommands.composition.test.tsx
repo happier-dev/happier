@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { CurrentUiContextReadResultV1Schema, CurrentUiContextSnapshotV1AttachmentSchema, CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -163,8 +163,8 @@ describe('mounted current-context descendant commands', () => {
         const readRevealInput = async () => {
             const { execution: read } = await readContext({ includeRevealTargets: true });
             expect(read).toMatchObject({ ok: true });
-            const snapshot = read.ok && isJsonObject(read.result) ? read.result : null;
-            const targets = snapshot && Array.isArray(snapshot.revealableTargets) ? snapshot.revealableTargets : [];
+            const snapshot = read.ok ? normalizeStrictJsonValue(read.result) : undefined;
+            const targets = isJsonObject(snapshot) && Array.isArray(snapshot.revealableTargets) ? snapshot.revealableTargets : [];
             const target = targets.find(candidate => isJsonObject(candidate) && candidate.title === t(setting.titleKey));
             expect(target, 'The mounted setting should be discoverable as a reveal target').toMatchObject({ id: expect.any(String) });
             if (!isJsonObject(target) || typeof target.id !== 'string') throw new Error('Missing mounted reveal target');
@@ -346,8 +346,8 @@ describe('mounted current-context descendant commands', () => {
             const context = { surface: 'agent' as const };
             const read = await executor.execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, { includeRevealTargets: true }, context);
             expect(read).toMatchObject({ ok: true });
-            const snapshot = read.ok && isJsonObject(read.result) ? read.result : null;
-            const target = Array.isArray(snapshot?.revealableTargets) && snapshot.revealableTargets.find(value =>
+            const snapshot = read.ok ? normalizeStrictJsonValue(read.result) : undefined;
+            const target = isJsonObject(snapshot) && Array.isArray(snapshot.revealableTargets) && snapshot.revealableTargets.find(value =>
                 isJsonObject(value) && value.title === t('files.pane.page.changes'));
             expect(target).toMatchObject({ id: expect.any(String) });
             if (!isJsonObject(target) || typeof target.id !== 'string') throw new Error('Missing plugin Changes reveal target');

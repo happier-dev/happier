@@ -223,7 +223,7 @@ it.each(['sentence', 'list'] as const)('opens the same trigger inspector with it
       expect(screen.findByTestId(`${row}-starts.trigger`)).not.toBeNull();
       expect(screen.findHostByTestId(`${row}-more`)).not.toBeNull();
       const menu = screen.findAllByType(DropdownMenu)
-        .find(node => node.props.items.some(item => item.testID === `${row}-more-open`));
+        .find(node => node.props.items.some((item: { testID?: string }) => item.testID === `${row}-more-open`));
       expect(menu).toBeDefined();
       await act(async () => { menu!.props.onOpenChange(true); });
       await act(async () => { menu!.props.onSelect('open'); });

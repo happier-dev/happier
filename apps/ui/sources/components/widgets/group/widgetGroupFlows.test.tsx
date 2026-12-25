@@ -123,7 +123,7 @@ describe('a saved group in Add', () => {
     const field = { path: 'location', title: 'Location', widget: 'text' } as const;
     const project = { path: 'project', title: 'Project', widget: 'text', required: true } as const;
     const inputs = { fields: [field, project] };
-    const candidate: WidgetCandidate = { key: 'location', title: 'Location viewer', pluginName: 'Usage',
+    const candidate: WidgetCandidate = { sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, key: 'location', title: 'Location viewer', pluginName: 'Usage',
       sharedPluginName: false, icon: 'squares-four', homeDefault: 'available', target: 'app', definition, inputs };
     const path = '/private/saved-group-location';
     const follower = { kind: 'widget', instance: { v: 1, definition, bindings: {

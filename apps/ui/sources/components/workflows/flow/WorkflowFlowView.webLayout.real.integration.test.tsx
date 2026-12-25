@@ -300,6 +300,7 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         const projection = projectWorkflowFlow(definition, {}, {}, { editableLists: true });
         const canvasEdit: WorkflowFlowCanvasEdit = {
             holdsList: node => resolveWorkflowCanvasNodeList(projection, node) !== null,
+            blockForNode: () => undefined,
             renderSlot: slot => <View testID={`slot-${slot.parentNodeId ?? 'root'}-${slot.index}`} style={{ width: 24, height: 24 }} />,
             renderLabel: () => undefined,
             onNodeKeyDown: () => false,

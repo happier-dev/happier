@@ -865,7 +865,7 @@ describe('machine resource visibility and demand', () => {
         const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         // The daemon cannot answer right now: the held state is a failure, which a real daemon change re-reads.
-        boundary.rpc.mockRejectedValue(new RpcError('Daemon unavailable', RPC_ERROR_CODES.INTERNAL_ERROR));
+        boundary.rpc.mockRejectedValue(new RpcError('Daemon unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE));
         const key = { serverId: homeA, machineId: machine.id };
         // A row reads the published summary, and its meter demands live values without knowing the daemon version.
         const hook = await renderHook(() => {

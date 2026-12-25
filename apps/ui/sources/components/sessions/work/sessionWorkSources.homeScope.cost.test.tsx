@@ -218,7 +218,7 @@ describe('useSessionWorkSourcesOwner Home-scoped storage subscriptions (mounted 
 
         const deliveryCounter = installDeliveryCounter();
         let commits = 0;
-        let latestWork: SessionWorkSources | null = null;
+        let latestWork = null as SessionWorkSources | null;
 
         const WorkSourcesProbe = React.memo(function WorkSourcesProbe(
             props: Readonly<{ sessionId: string; serverId: string; enabled: boolean }>,

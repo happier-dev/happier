@@ -89,7 +89,7 @@ describe('W39-U4 UI engine cost contracts and semantic equivalence', () => {
 
       expect(merged.kind).toBe('ready');
       expect(merged.descriptors).toHaveLength(20);
-      expect(merged.descriptors[0]!.diagnostics).toEqual(['diag-0', 'diag-1', 'diag-2']);
+      expect(merged.descriptors?.[0]?.diagnostics).toEqual(['diag-0', 'diag-1', 'diag-2']);
       // Previously >100,000 Object.entries calls inside equalFact; now zero-alloc traversal + fingerprint
       expect(entriesCalls).toBeLessThanOrEqual(250);
     } finally {
@@ -112,7 +112,7 @@ describe('W39-U4 UI engine cost contracts and semantic equivalence', () => {
       { kind: 'ready', descriptors: [makeDescriptor(1, { title: 'Alpha' })] },
     ]);
     expect(divergent.kind).toBe('conflict');
-    expect(divergent.descriptors.map((d) => d.title)).toEqual(['Alpha', 'Bravo']);
+    expect(divergent.descriptors?.map((d) => d.title)).toEqual(['Alpha', 'Bravo']);
 
     const pub = createConnectedAccountDescriptorProjectionPublication();
     const first = pub.publish([{ kind: 'ready', descriptors: [makeDescriptor(2)] }]);

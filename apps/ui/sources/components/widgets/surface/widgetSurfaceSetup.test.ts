@@ -97,7 +97,8 @@ it('uses the typed value and declared field labels in a grouped widget’s Edit 
 
 it.each([true, false])('offers the runtime group alias with or without a same-named page slot (%s)', (includePageSlot) => {
     const field = { path: 'period', title: 'Period', widget: 'text' } as const;
-    const candidate: WidgetCandidate = { key: 'alias', title: 'Alias', pluginName: 'Usage', sharedPluginName: false,
+    const candidate: WidgetCandidate = { definition: { kind: 'builtin', id: 'usage_period_summary' },
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, key: 'alias', title: 'Alias', pluginName: 'Usage', sharedPluginName: false,
         icon: 'squares-four', homeDefault: 'available', target: 'app', inputs: { fields: [field] } };
     const instance: WidgetInstanceV1 = { v: 1, id: 'child', definition: { kind: 'builtin', id: 'usage_period_summary' },
         bindings: { period: { kind: 'context', slot: 'first' } } };

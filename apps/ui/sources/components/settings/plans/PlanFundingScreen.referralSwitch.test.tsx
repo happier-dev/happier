@@ -44,13 +44,13 @@ it('turns referral links off through the synced Account setting', async () => {
     try {
         const screen = await renderScreen(<PlanFundingScreen />);
         await flush();
-        const control = screen.findByTestId('plan-funding-referral-switch');
+        const control = screen.findByTestId('plan-funding-referral-switch')!;
         expect(control.props.value).toBe(true);
 
         await act(async () => { control.props.onValueChange(false); });
 
         await vi.waitFor(() => expect(account.persistedSettings.showReferralLinks).toBe(false));
         await flush();
-        expect(screen.findByTestId('plan-funding-referral-switch').props.value).toBe(false);
+        expect(screen.findByTestId('plan-funding-referral-switch')?.props.value).toBe(false);
     } finally { await account.dispose(); }
 });

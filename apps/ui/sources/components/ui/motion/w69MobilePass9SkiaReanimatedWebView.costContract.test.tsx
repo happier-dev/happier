@@ -260,7 +260,7 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
         spies: {
-            show: () => {},
+            show: () => 'modal',
         },
     }).module;
 });

@@ -60,7 +60,7 @@ import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCat
 installDisconnectedServerSocketBoundary();
 
 const scope = { serverId: 'entity-profile-home', accountId: 'entity-profile-account' };
-const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'entity', name: 'Entity', extraEnvironmentVariables: [],
+const profile = { v: SESSION_PRESET_BODY_VERSION as typeof SESSION_PRESET_BODY_VERSION, id: 'entity', name: 'Entity', extraEnvironmentVariables: [],
     envVarRequirements: [{ name: 'TOKEN', kind: 'secret' as const, required: true }],
     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
     createdAt: 1, updatedAt: 1 };
@@ -127,7 +127,7 @@ describe('Profile collection entity projection', () => {
         await saveAs.unmount();
     });
     it('uses the scoped entity inventory, not a retained Settings profile argument', async () => {
-        const hook = await renderHook(() => useAiLaunchProfiles([{ ...profile, id: 'retained', name: 'Retained' }]));
+        const hook = await renderHook(() => useAiLaunchProfiles());
         expect(hook.getCurrent()).toMatchObject([{ id: 'entity', enabled: false, profileRecordRevision: 7 }]);
         await hook.unmount();
     });
@@ -831,7 +831,7 @@ describe('Profile editor entity writer', () => {
             records: [{ revision: 8, record: { definition: { profile: { name: draft.name } } } }] }));
         expect(settingsWrites).not.toHaveBeenCalled();
         expect(getStorage().getState().settingsVersion).toBe(13);
-        const reopened = await renderHook(() => useAiLaunchProfiles([]));
+        const reopened = await renderHook(() => useAiLaunchProfiles());
         expect(reopened.getCurrent()).toMatchObject([{ id: profile.id, name: draft.name, enabled: false, profileRecordRevision: 8 }]);
         await reopened.unmount();
         await hook.unmount();

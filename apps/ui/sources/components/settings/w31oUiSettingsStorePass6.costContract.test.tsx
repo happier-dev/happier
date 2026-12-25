@@ -106,8 +106,8 @@ describe('W31-O UI Settings & Store Pass 6 — Subscription Locality Cost Contra
                         pageKind="session"
                         pageTitle="Session"
                         device="desktop"
-                        desktop={[{ id: 'rail', title: 'Rail', address: { surfaceId: 'sessionRail' }, items }]}
-                        phone={[{ id: 'rail', title: 'Rail', address: { surfaceId: 'sessionRail' }, items }]}
+                        desktop={[{ id: 'rail', title: 'Rail', address: { pageKind: 'session', device: 'desktop', section: 'companions' }, items }]}
+                        phone={[{ id: 'rail', title: 'Rail', address: { pageKind: 'session', device: 'phone', section: 'items' }, items }]}
                         onClose={() => {}}
                     />
                 </React.Profiler>
@@ -187,7 +187,7 @@ describe('W31-O UI Settings & Store Pass 6 — Subscription Locality Cost Contra
                         ...current,
                         firstName: `Name-${i}`,
                         username: `user-${i}`,
-                        linkedProviders: [{ id: `provider-${i}`, login: `u${i}`, displayName: `U${i}`, avatarUrl: null, showOnProfile: false }],
+                        linkedProviders: [{ id: `provider-${i}`, login: `u${i}`, displayName: `U${i}`, avatarUrl: null, profileUrl: null, showOnProfile: false }],
                     },
                 });
             });

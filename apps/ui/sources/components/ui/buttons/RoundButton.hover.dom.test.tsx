@@ -11,13 +11,13 @@ installPopoverCommonModuleMocks({
 });
 // The pill is an Animated.View: draw it as the real react-native-web View, so the DOM carries the style it paints with.
 vi.mock('react-native-reanimated', async () => {
-  const { View } =
+  const { View, ScrollView, Text } =
     await vi.importActual<typeof import('react-native-web')>(
       'react-native-web',
     );
   const { createReanimatedModuleMock } =
     await import('@/dev/testkit/mocks/reanimated');
-  return createReanimatedModuleMock({ hostComponents: { View } });
+  return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
 });
 
 const { RoundButton } = await import('./RoundButton');

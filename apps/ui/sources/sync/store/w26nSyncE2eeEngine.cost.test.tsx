@@ -160,7 +160,10 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
             version: 1,
             pins: sessionIds.map((sessionId, idx) => ({
                 sessionId,
+                sortKey: null,
                 pinnedAt: 1000 + idx,
+                listPinned: true,
+                railPinned: false,
             })),
             folders: [],
             folderAssignments: [],
@@ -173,7 +176,10 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
         const beforePins = store.getState().sessionOrganizationPinsBySessionKey;
         store.getState().setSessionPinOptimistic(serverId, 'sess-77', {
             sessionId: 'sess-77',
+            sortKey: null,
             pinnedAt: 9999,
+            listPinned: true,
+            railPinned: false,
         });
         const afterPins = store.getState().sessionOrganizationPinsBySessionKey;
         expect(afterPins).not.toBe(beforePins);
@@ -198,13 +204,13 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
         const previous = { ...settingsDefaults };
         const next = {
             ...settingsDefaults,
-            viewInline: !settingsDefaults.viewInline,
+            analyticsOptOut: !settingsDefaults.analyticsOptOut,
         };
         const reconciled = reconcileSettingsReferences(previous, next);
         expect(reconciled).not.toBe(previous);
 
         const subscribedKeys = Object.keys(previous).slice(0, 60);
-        if (!subscribedKeys.includes('viewInline')) subscribedKeys[0] = 'viewInline';
+        if (!subscribedKeys.includes('analyticsOptOut')) subscribedKeys[0] = 'analyticsOptOut';
 
         const { reads, notifiedKeys } = measureTrackedPropertyReads(
             'settings',
@@ -214,7 +220,7 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
         );
 
         expect(reads).toBe(2);
-        expect(notifiedKeys).toEqual(['viewInline']);
+        expect(notifiedKeys).toEqual(['analyticsOptOut']);
     });
 
     it('machineDisplayRenderable and sessionListRenderableMetadataComparison avoid JSON.stringify on equal projections', () => {
@@ -318,7 +324,10 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
         const serverId = 'srv-2';
         const basePins = Array.from({ length: 150 }, (_, i) => ({
             sessionId: `sess-${i}`,
+            sortKey: null,
             pinnedAt: 1000 + i,
+            listPinned: true,
+            railPinned: false,
         }));
         store.getState().applySessionOrganizationSnapshot(serverId, {
             schemaVersion: 1,

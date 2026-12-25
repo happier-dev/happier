@@ -86,7 +86,7 @@ it('keeps the title editor mounted when the actions move between the title row a
       title="Release check"
       alwaysShowTitle
       actionsLayout={actionsLayout}
-      titleEditor={{ value: 'Release check', onChangeText: () => {}, accessibilityLabel: 'Name', testID: 'name' }}
+      titleEditor={{ value: 'Release check', placeholder: 'Name', onChangeText: () => {}, accessibilityLabel: 'Name', testID: 'name' }}
       actions={<RoundButton testID="run" title="Run now" />}
     />
   );

@@ -6,7 +6,7 @@ const repairSavedSecretsMock = vi.fn();
 const prepareOwedTaskKeysMock = vi.fn();
 const prepareOwedArtifactRecipientKeysMock = vi.fn();
 const prepareOwedMachinePresetKeysMock = vi.fn();
-const createServerFetchForActiveServerMock = vi.fn(() => vi.fn());
+const createServerFetchForActiveServerMock = vi.fn((..._args: unknown[]) => vi.fn());
 
 vi.mock('@/log', () => ({
     log: {

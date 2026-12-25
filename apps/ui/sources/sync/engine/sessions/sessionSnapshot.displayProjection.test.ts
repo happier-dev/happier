@@ -99,7 +99,7 @@ it.each([[2, 1], [32, 17], [200, 370]])('publishes a hydrated query page once fo
         serverId, credentials, encryption,
         accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
         sessionDataKeys, contentDemand: 'list-projection',
-        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true,
+        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'all_accessible', attention: 'any', includeInactive: true,
             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
         request: async path => {
             if (path === '/v2/sessions/query') {
@@ -736,7 +736,7 @@ function createHistoricalDisplayFixture(options: Readonly<{
         serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
         signal,
         accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
-        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work',
+        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', attention: false,
             includeInactive: true, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } } : undefined,
         request: async (path, init) => {
             if (path === '/v2/sessions/query') return Response.json(wire);
@@ -781,8 +781,8 @@ it('opens missing layout-one display data through the owner projection without p
         accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE,
     }]);
 
-    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
-    expect(result.prefetchedFullSessionReads.has(hidden.id)).toBe(false);
+    expect(result.prefetchedFullSessionReads!.has(regular.id)).toBe(false);
+    expect(result.prefetchedFullSessionReads!.has(hidden.id)).toBe(false);
 
     await refresh();
     expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
@@ -800,7 +800,7 @@ it('lists inactive historical owner Sessions through the ordinary Home index wit
     expect(readRows()[regular.id]?.metadata?.name).toBe('Historical title');
     expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
     expect(state.sessions[regular.id]).toBeUndefined();
-    expect(result.prefetchedFullSessionReads.size).toBe(0);
+    expect(result.prefetchedFullSessionReads!.size).toBe(0);
     expect(openedBatches).toEqual([{
         ids: [regular.id, hidden.id],
         projection: SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
@@ -818,7 +818,7 @@ it('publishes the inline historical-page sibling when the owner batch is unavail
     expect(isUserFacingSession(readRows()[inline.id]!)).toBe(true);
     expect(readRows()[regular.id]?.metadata?.name).toBeUndefined();
     expect(isUserFacingSession(readRows()[regular.id]!)).toBe(false);
-    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
+    expect(result.prefetchedFullSessionReads!.has(regular.id)).toBe(false);
 });
 
 it('propagates cancellation of an in-flight historical owner batch', async () => {
@@ -865,7 +865,7 @@ it('opens historical encrypted owner names without hydrating Session keys and ke
         serverId, credentials: { token: 'historical-encrypted-display-query', secret: encodeBase64(secret) },
         encryption, sessionDataKeys, accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
         sessionListBackgroundHydrationMaxRows: 0,
-        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
+        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', attention: 'any', includeInactive: true,
             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
         request: async (path, init) => {
             if (path === '/v2/sessions/query') return Response.json(wire);
@@ -890,7 +890,7 @@ it('opens historical encrypted owner names without hydrating Session keys and ke
     expect(sessionDataKeys.size).toBe(0);
     expect(encryption.getSessionEncryption(ownerId)).toBeNull();
     expect(encryption.getSessionEncryption(mismatchedId)).toBeNull();
-    expect(result.prefetchedFullSessionReads.size).toBe(0);
+    expect(result.prefetchedFullSessionReads!.size).toBe(0);
 });
 
 it('opens a shared audience display without requiring or carrying an owner leaf', async () => {

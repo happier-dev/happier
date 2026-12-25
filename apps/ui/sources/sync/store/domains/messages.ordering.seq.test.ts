@@ -27,10 +27,10 @@ function createHarness(initial: any) {
 function buildStreamSegmentMeta(updatedAtMs: number) {
     return {
         happierStreamSegmentV1: {
-            v: 1,
-            segmentKind: 'assistant',
+            v: 1 as const,
+            segmentKind: 'assistant' as const,
             segmentLocalId: 'assistant-segment-1',
-            segmentState: 'streaming',
+            segmentState: 'streaming' as const,
             startedAtMs: 1_000,
             updatedAtMs,
         },

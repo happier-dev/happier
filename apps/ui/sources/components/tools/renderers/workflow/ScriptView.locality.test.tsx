@@ -176,7 +176,7 @@ describe('ScriptView render locality (themes.F1.card-locality)', () => {
       const unrelated = renders();
 
       counter.start();
-      await act(async () =>
+      await act(async () => {
         storage
           .getState()
           .applyMessages(session.id, [
@@ -184,8 +184,8 @@ describe('ScriptView render locality (themes.F1.card-locality)', () => {
               output: { matches: 3 },
               stdout: 'Searched 3 servers\n',
             }),
-          ]),
-      );
+          ]);
+      });
       const own = renders();
       console.info('script-card-locality-renders', {
         siblings: SIBLINGS,

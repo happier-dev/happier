@@ -525,7 +525,7 @@ describe('PromptDocEditorScreen', () => {
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Concurrent', createdAtMs: 1, updatedAtMs: 2 }) }),
       expectedHeaderVersion: second.headerVersion, expectedBodyVersion: second.bodyVersion,
       provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id,
-        bodyVersion: second.bodyVersion! + 1, provenance: { savedBy: { kind: 'person', accountId: second.ownerAccountId } } }),
+        bodyVersion: second.bodyVersion! + 1, provenance: { savedBy: { kind: 'person', accountId: second.ownerAccountId! } } }),
       provenanceDataEncryptionKey: null,
     }) });
     expect(await concurrentWrite?.json()).toMatchObject({ success: true });

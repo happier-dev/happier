@@ -11,6 +11,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installVitestRnShim } from '@/dev/vitestRnShim';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import { createDeferred } from '@/dev/testkit';
@@ -341,6 +344,7 @@ describe('useInboxSummary workflow source', () => {
     it('promotes the shell window only while Inbox rows are open, then removes cleared membership on the next wake', async () => {
         const run = createWorkflowRunSummaryFixture({ id: 'release-review', ownerAccountId: 'account-a', state: 'interrupted',
             origin: { kind: 'direct' } });
+        if (!run.machineId) throw new Error('Expected a Run on a Machine');
         const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: createWorkflowDefinitionFixture({
             blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
         }),
@@ -394,10 +398,10 @@ describe('useInboxSummary workflow source', () => {
             id: 'failed-trigger', state: 'failed', workflowRunState: 'failed',
             triggerId: '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa',
             cause: {
-                kind: 'trigger', triggerKind: 'pluginEvent', triggerId: '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa',
-                triggerRevision: 0, occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1,
+                kind: 'trigger', triggerKind: 'pluginEvent', triggerId: AutomationTriggerIdSchema.parse('73dbecb1-6b80-4a7f-8047-7ee6cb1219aa'),
+                triggerRevision: 0, occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1,
                 evidence: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
-                    sourceSelectorId: '23024dc0-4df5-4618-88ae-83547a17f7ff' },
+                    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('23024dc0-4df5-4618-88ae-83547a17f7ff') },
             },
         });
         const workflowRun = createWorkflowRunSummaryFixture({
@@ -425,7 +429,7 @@ describe('useInboxSummary workflow source', () => {
 
         let inbox: InboxModel | null = null;
         const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
-        let membership: ReturnType<typeof useInboxWorkMembershipWhen> = null;
+        let membership = null as ReturnType<typeof useInboxWorkMembershipWhen>;
         function MembershipProbe() {
             membership = useInboxWorkMembershipWhen(true);
             return null;
@@ -462,7 +466,7 @@ describe('useInboxSummary workflow source', () => {
 
         let inbox: InboxModel | null = null;
         const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
-        let membership: ReturnType<typeof useInboxWorkMembershipWhen> = null;
+        let membership = null as ReturnType<typeof useInboxWorkMembershipWhen>;
         function MembershipProbe() {
             membership = useInboxWorkMembershipWhen(true);
             return null;

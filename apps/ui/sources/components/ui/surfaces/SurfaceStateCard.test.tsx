@@ -589,7 +589,7 @@ describe('SurfaceStateCard pane-state composition', () => {
         }
     });
 
-    it.each(['card', 'sheet', 'pane'] as const)('reserves the %s live row before revealing how long it has been waiting', async (size) => {
+    it.each(['page', 'phone', 'pane'] as const)('reserves the %s live row before revealing how long it has been waiting', async (size) => {
         vi.useFakeTimers();
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
         const { SurfaceStateSizeProvider } = await import('./surfaceStateSize');

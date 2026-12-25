@@ -52,6 +52,9 @@ import { useSessionManagedWorkflowRuns, type SessionManagedWorkflowRunsState } f
 import { projectWork, resolveWorkReadPresentation } from '@/components/sessions/work/workProjection';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createAccountNoticeArtifactFixture, createServiceHealthNoticeArtifactFixture, createUsageNoticeArtifactFixture, usageNoticeFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import { buildVoiceBrief, type VoiceBriefItem } from '@/voice/context/buildVoiceBrief';
@@ -115,7 +118,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
  */
 const listRuns = vi.hoisted(() => vi.fn<(params: { filter?: Record<string, unknown> }) => Promise<WorkflowRunListPage>>());
 const executed = vi.hoisted(() => [] as Array<{ actionId: string; input: unknown }>);
-const automationBoundary = vi.hoisted((): { request: ReturnType<typeof vi.fn>;
+const automationBoundary = vi.hoisted((): { request: ReturnType<typeof vi.fn<typeof fetch>>;
     definition?: (path: string, init?: RequestInit) => Response } => ({ request: vi.fn() }));
 const resourceBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 // The daemon network is the boundary; Resource admission, shared stores and Inbox remain real.
@@ -1296,7 +1299,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
                         ExecutionRunListResponseSchema.parse(await executionRunBoundary.list(payload.method)), request.callId) };
                 });
-            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>) => async (url, init) => {
+            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>): typeof fetch => async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (pendingCensusSessions.size > 0) {
                 if (path === '/v2/sessions' && (init?.method ?? 'GET') === 'GET') pendingCensusListReads.push(path);
@@ -2068,7 +2071,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         });
         seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
         const screen = await renderModel(<MountedInboxContent view="updates" />);
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
         try {
             if (readFails) {
                 await vi.waitFor(() => expect(screen.findByTestId('inbox.artifacts_retry') !== null
@@ -2133,7 +2136,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const screen = await renderModel(
             <InjectedAuthProvider credentials={credentials}><TerminalNoticeDetail /></InjectedAuthProvider>,
         );
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
         try {
             await vi.waitFor(() => expect(model?.accountSignIns?.names.get(current.id)).toBe(current.label));
             expect(accountSignInListQueries).toEqual(['']);
@@ -2864,14 +2867,14 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             id, activeAt: Date.now(), active: true, storageMode: 'plain', daemonStateVersion: 1,
             daemonState: { status: 'running', contributionRegistryProjectionRevision: 0 },
         })));
-        const triggerId = '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa';
+        const triggerId = AutomationTriggerIdSchema.parse('73dbecb1-6b80-4a7f-8047-7ee6cb1219aa');
         const runs = machineIds.map(id => createAutomationRunFixture({
             id: 'run:' + id, state: 'failed', claimedByMachineId: id, triggerId,
             cause: {
                 kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 0,
-                occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1,
+                occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1,
                 evidence: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
-                    sourceSelectorId: '23024dc0-4df5-4618-88ae-83547a17f7ff' },
+                    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('23024dc0-4df5-4618-88ae-83547a17f7ff') },
             },
         }));
         automationBoundary.request.mockImplementation(async () => Response.json({ runs, nextCursor: null }));
@@ -2904,7 +2907,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             }
             const projection = projections.get(machineId);
             if (!projection) throw new Error('Unexpected Machine: ' + machineId);
-            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            const describe = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            const sectionRead = describe.selection === undefined ? describe.sectionRead : undefined;
             if (!sectionRead) {
                 manifests.push(machineId);
                 return projection.manifest;
@@ -2920,7 +2924,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await act(async () => {});
             expect([...manifests].sort()).toEqual(machineIds);
             expect(loadProjection.mock.calls.flatMap(([input]) =>
-                input.sections !== 'complete' && input.sections.includes('automationEligibleEvents') ? [input.machineId] : [],
+                input.sections !== 'complete' && input.sections?.includes('automationEligibleEvents') ? [input.machineId] : [],
             )).toEqual([]);
             expect(eventReads).toEqual([]);
 

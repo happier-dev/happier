@@ -760,8 +760,8 @@ describe('KeyboardShortcutProvider', () => {
         vi.stubGlobal('window', dom.window);
         vi.stubGlobal('document', dom.window.document);
         vi.stubGlobal('navigator', { platform: 'Win32' });
-        const address = dom.window.document.querySelector<HTMLInputElement>('#address')!;
-        const page = dom.window.document.querySelector<HTMLDivElement>('#page')!;
+        const address = dom.window.document.querySelector('#address') as HTMLInputElement;
+        const page = dom.window.document.querySelector('#page') as HTMLDivElement;
         const guestKeys: string[] = [];
         page.addEventListener('pointerdown', () => page.focus());
         page.addEventListener('keydown', event => {

@@ -241,6 +241,6 @@ test('browser schema validation and workflow diagnostics work under the script p
         });
     } finally {
         await browser?.close();
-        await new Promise<void>(resolveClose => server.close(resolveClose));
+        await new Promise<void>(resolveClose => server.close(() => resolveClose()));
     }
 });

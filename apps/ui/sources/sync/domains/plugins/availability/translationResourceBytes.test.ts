@@ -227,7 +227,7 @@ describe('translation packaged Resource byte sources', () => {
         });
         const reader = createPluginAccountAvailabilityReader({ scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
-            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
+            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version,                 displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
                 packageName: '@happier-dev/plugins-fixture', normalizedManifest: manifest, artifactGraphs: [],
                 entriesById: projectPluginPortableUiDeclarationsV1(manifest) }],
         });

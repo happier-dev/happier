@@ -258,7 +258,8 @@ describe('ItemLoadStateRows', () => {
         const leadingStyle = StyleSheet.flatten(leading?.props.style);
         const dividerHeight = (id: string) => {
             const row = ready.findHostByTestId(id)!;
-            return StyleSheet.flatten(row.findAllByType(HappierDivider)[0]?.props.style)?.height ?? 0;
+            const divider = StyleSheet.flatten(row.findAllByType(HappierDivider)[0]?.props.style) as Readonly<{ height?: number }> | undefined;
+            return divider?.height ?? 0;
         };
         const expected = {
             height: Math.max(style.minHeight, 2 * style.paddingVertical + titleStyle.lineHeight

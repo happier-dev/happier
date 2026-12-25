@@ -363,7 +363,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const apply = (machineId: string, enabled: boolean) => act(async () => {
                 const base = createMachineFixture({ id: machineId });
                 getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: 'linux',
-                    agentIsolation: { version: 1, enabled } } }], true, { sourceServerId: serverId });
+                    agentIsolation: { enabled } } }], true, { sourceServerId: serverId });
             });
             const open = (machineId: string) => act(async () => showMachineShareSheet({ machineId, machineName: 'Devbox', scope, shared: false }));
             const ownerLead = t('machines.sharing.fallback.ownerLead', { machine: 'Devbox' });

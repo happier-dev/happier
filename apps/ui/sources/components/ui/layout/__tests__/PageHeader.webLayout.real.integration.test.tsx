@@ -35,7 +35,7 @@ it.each([
     try {
         const positions = [];
         for (const page of [
-            <VirtualizedItemList data={[]} renderItem={() => null} ListHeaderComponent={header} />,
+            <VirtualizedItemList data={[]} keyExtractor={(_item, index) => String(index)} renderItem={() => null} ListHeaderComponent={header} />,
             <ItemList>{header}</ItemList>,
         ]) {
             await act(async () => root.render(

@@ -5136,7 +5136,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             if (patch.agentState.expectedVersion !== row.agentStateVersion) return { result: 'version-mismatch' };
             row = {
                 ...row, metadataVersion: row.metadataVersion + 1, agentStateVersion: row.agentStateVersion + 1,
-                metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
+                metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata as typeof row.ownerMetadata,
                 agentState: patch.agentState.ciphertext!,
             };
             return { result: 'success', metadataLayoutVersion: 1, version: row.metadataVersion, agentStateVersion: row.agentStateVersion };

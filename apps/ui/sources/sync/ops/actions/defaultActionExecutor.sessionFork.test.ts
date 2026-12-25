@@ -655,7 +655,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     const alert = vi.spyOn(Modal, 'alert');
     const screen = await renderScreen(React.createElement(SessionForkStrategyModal, {
       onClose: vi.fn(), navigate: vi.fn(), navigation: { push: vi.fn() },
-      request: { parentSessionId: 'sess_parent', serverId, machineId: 'machine_shared', forkPoint: { type: 'latest' } },
+      request: { parentSessionId: 'sess_parent', serverId, machineId: 'machine_shared', forkPoint: { type: 'latest' as const } },
       availability: { native: true, replay: true, configure: false, nativeUnavailableReason: null },
     }));
     await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-replay')?.props.disabled).not.toBe(true));

@@ -281,14 +281,13 @@ describe('MCP signing display lifecycle', () => {
         signIn={{
           start: vi.fn(async () => {}),
           cancel: vi.fn(async () => {}),
-          complete: vi.fn(async () => {}),
-          signOut: vi.fn(async () => {}),
+          complete: vi.fn(async () => true),
+          signOut: vi.fn(async () => true),
           busy: false,
           view: {
             state: 'signing',
             authorizationUrl: 'https://issuer.test/authorize?state=abc',
             expiresAtMs: now + 3_000,
-            machineName: 'This computer',
           },
         }}
       />,

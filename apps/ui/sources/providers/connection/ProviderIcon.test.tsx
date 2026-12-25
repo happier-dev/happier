@@ -57,9 +57,10 @@ describe('ProviderIcon', () => {
             const resource = manifest.brand
                 ? manifest.contributes?.resources?.find((entry: { id: string }) => entry.id === manifest.brand.iconResourceId)
                 : null;
-            if (!resource) continue;
+            if (!manifest.brand || !resource || !('path' in resource)) continue;
             bundledBrands.push({
-                pluginId: manifest.id, resourceId: resource.id, releaseVersion: '0.0.0', displayName: manifest.displayName,
+                pluginId: manifest.id, resourceId: resource.id, releaseVersion: '0.0.0',
+                displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
                 digest: '', monochrome: manifest.brand.monochrome === true,
                 bytes: new Uint8Array(readFileSync(new URL(`${directory}/${resource.path}`, pluginsRoot))),
             });

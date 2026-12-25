@@ -389,7 +389,7 @@ describe('phone Work List → Map', () => {
         const machineId = session.metadata?.machineId;
         if (!machineId) throw new Error('Expected the parent Session Machine');
         const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account' });
-        const { emitWithAck } = createSocketIoBoundaryStub();
+        const { emitWithAck } = createSocketIoBoundaryStub().socket;
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-run-answer.test', serverIdentityId: 'srv_work_run_answer', accountId: 'account',
             configureSocket(socket) {
@@ -723,9 +723,9 @@ describe('phone Work List → Map', () => {
                 kind: 'discussion' as const, serverId, discussionId: 'discussion_1',
                 messageIds: ['message_1'], draftCorrelationId: 'selection_1',
             };
-            const discussion = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source: discussionSource, initialText: 'Investigate this' });
+            const discussion = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source: discussionSource, sessionId: 'lead', initialText: 'Investigate this' });
             const otherDiscussion = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({
-                source: { ...discussionSource, messageIds: ['message_2'], draftCorrelationId: 'selection_2' }, initialText: 'Investigate another selection',
+                source: { ...discussionSource, messageIds: ['message_2'], draftCorrelationId: 'selection_2' }, sessionId: 'lead', initialText: 'Investigate another selection',
             });
             await act(async () => {
                 for (const [key, text] of [

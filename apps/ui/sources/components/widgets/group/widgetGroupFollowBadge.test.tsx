@@ -31,6 +31,7 @@ afterEach(standardCleanup);
 
 const definition = { kind: 'builtin', id: 'usage_period_summary' } as const;
 const candidate: WidgetCandidate = {
+    sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
     key: 'summary', title: 'Period summary', pluginName: 'Usage', sharedPluginName: false,
     icon: 'squares-four', homeDefault: 'available', target: 'app', definition,
     inputs: {
@@ -292,7 +293,7 @@ it('prints only label-owner answers across the five mounted group input surfaces
     }
 }, 30_000);
 
-const hiddenCases = [
+const hiddenCases: readonly { title: string; field: Pick<InputFieldHint, 'widget' | 'inputType' | 'optionsSourceId'>; value: JsonValue }[] = [
     { title: 'Session', field: { widget: 'json', inputType: { hostType: 'session' } },
         value: { serverId: 'home', sessionId: 'missing-private-session' } },
     { title: 'Machine', field: { widget: 'json', inputType: { hostType: 'machine' } },
@@ -312,7 +313,7 @@ const hiddenCases = [
         value: { id: 'private-participant' } },
     { title: 'Secret reference', field: { widget: 'json', inputType: { hostType: 'savedSecretReference' } },
         value: { id: 'private-secret-reference' } },
-] satisfies readonly { title: string; field: Pick<InputFieldHint, 'widget' | 'inputType' | 'optionsSourceId'>; value: JsonValue }[];
+];
 
 it.each(hiddenCases)('does not disclose the withheld $title in either follow surface', async ({ title, field, value }) => {
     const descriptor: WidgetCandidate = {

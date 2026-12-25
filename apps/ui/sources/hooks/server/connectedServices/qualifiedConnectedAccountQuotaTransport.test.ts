@@ -158,7 +158,7 @@ describe('qualifiedConnectedAccountQuotaTransport', () => {
             expect(fetchEncryptionModeMock).toHaveBeenCalledTimes(1);
         });
 
-        resolveRecord(quotaTestProviderUsageResponse({ ref }));
+        resolveRecord(quotaTestProviderUsageResponse());
 
         await expect(pending).resolves.toMatchObject({
             recordId: 'paug_v1_testrecord',

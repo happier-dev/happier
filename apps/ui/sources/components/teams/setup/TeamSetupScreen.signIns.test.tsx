@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
@@ -162,9 +163,9 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
     [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines]: { serverIdentityId: 'srv_setup_sign_ins', machineId },
   })};
   if (options.requirementsDisabled) {
-    settings.actionsSettingsV1 = { v: 1, actions: {
+    settings.actionsSettingsV1 = normalizeActionsSettingsV1({ v: 1, actions: {
       [PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1]: { enabled: false },
-    } };
+    } });
     homes.answer(serverId, '/v2/account/settings', {
       body: { content: { t: 'plain', v: settings }, version: 1 },
     });

@@ -155,7 +155,7 @@ it('preserves the built-in Home section menu name in its frame', async () => {
     const write = vi.fn(async () => {});
     const layout: HomeHubLayout = {
         order: [section.id], sections: [section], items: [], available: [], isDefault: true,
-        hiddenSetupStepCount: 0, status: 'ready', hasSnapshot: true, canCancelFailedIntent: false,
+        hiddenSetupStepCount: 0, status: 'ready', hasSnapshot: true, preview: false, canCancelFailedIntent: false,
         cancelFailedIntent: vi.fn(), projectMove: () => [section.id], retry: write, move: write, moveTo: write,
         reorder: write, setHidden: write, setFrameStyle: write, showHiddenSetupSteps: write, reset: write,
         addInstance: write, remove: write, rename: write, setInputs: write, setSize: write, setNetwork: write,
@@ -181,14 +181,14 @@ it('builds no group destinations for closed Home card menus, and builds them whe
     const sections = (['automations', 'machines', 'sessions'] as const).map(id => ({ kind: 'builtin', id, hidden: false, hideable: true } as const));
     const layout: HomeHubLayout = {
         order: sections.map(section => section.id), sections, items: [], available: [], isDefault: true,
-        hiddenSetupStepCount: 0, status: 'ready', hasSnapshot: true, canCancelFailedIntent: false,
+        hiddenSetupStepCount: 0, status: 'ready', hasSnapshot: true, preview: false, canCancelFailedIntent: false,
         cancelFailedIntent: vi.fn(), projectMove: () => sections.map(section => section.id), retry: write, move: write, moveTo: write,
         reorder: write, setHidden: write, setFrameStyle: write, showHiddenSetupSteps: write, reset: write,
         addInstance: write, remove: write, rename: write, setInputs: write, setSize: write, setNetwork: write,
         createGroup: write, ungroup: write, setGroup: write, setGroupInputs: write, moveItem: write,
     };
     // The group builder walks the layout and fits each group; a closed menu must not run it.
-    const groupWalks = vi.fn(() => [{ id: 'widget-group-move', title: 'Move to group', onPress: () => {} }]);
+    const groupWalks = vi.fn(() => [{ id: 'widget-group-move', title: 'Move to group', icon: 'stack', onPress: () => {} }]);
     try {
         await act(async () => root.render(<>{sections.map((section, index) => (
             <WidgetFrame key={section.id} testID={`${section.id}-section`} placement="home" frameStyle="card"
@@ -531,7 +531,7 @@ it('announces the current disclosure state when reopening a widget’s exact val
         const chartTheme = usePluginUiTheme(theme);
         return <HappierDataValuesMenuContext.Provider value={values.lend}>
             <ItemRowActions title="Daily usage" overflowOnly overflowTriggerTestID="usage-chart-menu"
-                actions={values.actions} renderOverflowSurface={({ children }) => <div>{children}</div>} />
+                actions={[...values.actions]} renderOverflowSurface={({ children }) => <div>{children}</div>} />
             <StackedSeriesChart theme={chartTheme} label="Daily tokens" variant="bar" width={480} size="full"
                 testID="usage-chart" valuesLabel="Exact values" valuesCollapseLabel="Hide values"
                 series={[{ id: 'tokens', label: 'Tokens', points: [{ id: 'a', x: 'Mon', y: 1234 }, { id: 'b', x: 'Tue', y: 21 }] }]} />

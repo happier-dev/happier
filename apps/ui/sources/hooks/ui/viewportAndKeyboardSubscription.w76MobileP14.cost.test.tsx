@@ -53,6 +53,7 @@ vi.mock("react-native-keyboard-controller", () => ({
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
+    SafeAreaInsetsContext: undefined,
     useSafeAreaInsets: () => {
         env.safeAreaCalls += 1;
         return { top: 47, right: 0, bottom: 34, left: 0 };
@@ -107,7 +108,7 @@ describe("W76 Mobile Native Pass 14 — viewport class, width threshold & keyboa
     it("ApprovalPostThreads uses canonical useViewportClass: 0 useWindowDimensions calls and 0 extra renders on non-crossing mobile height/width changes", async () => {
         const { ApprovalPostThreads } = await import("@/components/approvals/ApprovalPostThreads");
         const threads = [] as const;
-        await renderScreen(<ApprovalPostThreads threads={threads} />);
+        await renderScreen(<ApprovalPostThreads serverId="home-a" threads={threads} />);
         expect(env.dimHookCalls).toBe(0);
 
         await act(async () => {

@@ -497,7 +497,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         const reads = vi.spyOn(usageCache, 'getProviderAccountUsageCacheState');
         const hook = await renderHook(({ recordIds }: { recordIds: string[] }) =>
             useProviderAccountUsageSnapshots(recordIds, { fetchPolicy: 'cache_only' }),
-        { initialProps: { recordIds: [] }, wrapper: Wrapper });
+        { initialProps: { recordIds: [] as string[] }, wrapper: Wrapper });
         try {
             await flushHookEffects();
             reads.mockClear();

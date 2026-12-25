@@ -67,6 +67,9 @@ function Grid() {
       detail="none"
       scroll="page"
       minCardWidth={300}
+      minListWidth={200}
+      minDetailWidth={200}
+      preferredListRatio={1}
     />
   );
 }

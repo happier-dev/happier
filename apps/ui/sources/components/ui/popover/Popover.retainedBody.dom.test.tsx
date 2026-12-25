@@ -56,7 +56,7 @@ describe('Popover content across its anchored and sheet presentations', () => {
         const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); };
         try {
             await render(168, false);
-            expect(createElement.mock.calls.filter(([tag]) => tag === 'div')).toHaveLength(0);
+            expect(createElement.mock.calls.filter(([tag]) => String(tag) === 'div')).toHaveLength(0);
             expect(listen.mock.calls.filter(([event]) => event === 'focusout')).toHaveLength(0);
             expect(dimensionSubscriptions.size).toBe(0);
             await render(168, true);
@@ -81,7 +81,7 @@ describe('Popover content across its anchored and sheet presentations', () => {
             // React's delegated portal listeners live with their collectible node. The retained host's
             // own focus listener is explicitly released once, at the same exit boundary.
             const releasedFocus = unlisten.mock.calls.slice(beforeClose).flatMap(([event, listener], index) =>
-                event === 'focusout' ? [{ listener, host: unlisten.mock.contexts[beforeClose + index] }] : []);
+                event === 'focusout' ? [{ listener, host: unlisten.mock.contexts[beforeClose + index] as HTMLElement }] : []);
             expect(releasedFocus).toHaveLength(1);
             expect(releasedFocus[0]!.host.isConnected).toBe(false);
             expect(listen.mock.calls.some(([event, listener], index) => event === 'focusout'

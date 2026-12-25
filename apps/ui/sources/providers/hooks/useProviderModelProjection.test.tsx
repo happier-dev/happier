@@ -90,7 +90,7 @@ describe('useProviderModelProjection', () => {
             baseUrl: 'https://models.example/v1', requiresApiKey: false });
         const connections = [source, other].map(id => ({
             v: 1 as const, id, source: { kind: 'custom' as const, template }, role: 'named' as const,
-            displayName: id, displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1,
+            displayName: id, displayNameMode: 'custom' as const, deployment: { kind: 'external' as const }, revision: 1, createdAt: 1, updatedAt: 1,
         }));
         let edited = other;
         let revision = 1;
@@ -134,7 +134,7 @@ describe('useProviderModelProjection', () => {
         const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
             serverIdentityId: 'srv_provider_refresh_guest', machines: [shared],
             catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
-                role: 'named', displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] } });
+                role: 'named', displayName: 'Mine', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1 }] } });
         const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
             serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex',
             sourceConnectionId: connectionId }));
@@ -259,7 +259,7 @@ describe('useProviderModelProjection', () => {
             baseUrl: 'https://models.example/v1', requiresApiKey: false });
         const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
             v: 1 as const, id: connectionId, source: { kind: 'custom' as const, template }, role: 'named' as const,
-            displayName: 'Acme', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1,
+            displayName: 'Acme', displayNameMode: 'custom' as const, deployment: { kind: 'external' as const }, revision: 1, createdAt: 1, updatedAt: 1,
         }] };
         const scope = await account.restore({ waivedActions: ['providers.models.refresh'], httpAnswers: {
             [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]: { select: async () => {
@@ -302,7 +302,7 @@ describe('useProviderModelProjection', () => {
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Acme',
             baseUrl: 'https://models.example/v1', requiresApiKey: false });
         const connections = [{ v: 1 as const, id: connectionId, source: { kind: 'custom' as const, template },
-            role: 'named' as const, displayName: 'Acme', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }];
+            role: 'named' as const, displayName: 'Acme', displayNameMode: 'custom' as const, deployment: { kind: 'external' as const }, revision: 1, createdAt: 1, updatedAt: 1 }];
         const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections, manualModelsByConnectionId: { [connectionId]: [model] } };
         const updatedCatalog = { ...catalog, manualModelsByConnectionId: {} };
         let revision = 1;
@@ -682,7 +682,7 @@ describe('useProviderModelProjection', () => {
         const { buildTeamCredentialModelPickerSections } = await import('@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections');
         const sections = buildTeamCredentialModelPickerSections({
             declarationContext: { kind: 'machine', projection: declarationProjection },
-            agentTargetKey, nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set<string>(),
+            agentTargetKey, providerGroups: [], hiddenNativeModelKeys: new Set<string>(),
             providerProjectionAuthoritative: true, teamCredentialResources: hook.getCurrent().resources,
             teamCredentialResourceStatusByKey: hook.getCurrent().resourceStatusByKey,
         });

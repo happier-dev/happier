@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { readRetainedFavoriteModelSelectionsV1 } from '@/sync/domains/settings/sessionAuthoringSelectionPersistence';
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { markAccountSettingsHeadUnverified } from './accountSettingsRawSnapshot';
 import { bindCurrentAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
@@ -130,7 +131,7 @@ describe('rapid Account settings intents', () => {
 
         await sync();
         expect(posts).toBe(0);
-        expect(storage.getState().settings.favoriteModelSelectionsV1).toEqual([favorite, opaque]);
+        expect(readRetainedFavoriteModelSelectionsV1(storage.getState().settings)).toEqual([favorite, opaque]);
         pending = { analyticsOptOut: true };
         await sync();
         expect(posts).toBe(1);

@@ -6,6 +6,7 @@ import { createDeferred } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen, findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
+import type { ManagedGitHubAppSurface } from './managedGitHubAppSurface';
 import { homeAdministrationGitHubAppPath, homeAdministrationGitHubAppEditPath, homeAdministrationPoliciesPath, homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
 import { teamDirectoryPath } from '../../teams/teamsRoutes';
 
@@ -61,16 +62,17 @@ const apps = ManagedGitHubAppsListOutputV1Schema.parse({
     }],
 });
 
-const surface = {
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+const surface: Mutable<Omit<ManagedGitHubAppSurface, "scope" | "routes">> & { scope: Mutable<ManagedGitHubAppSurface["scope"]>; routes: Mutable<ManagedGitHubAppSurface["routes"]> } = {
     scope: { serverId: '', accountId: 'account-1' },
     owner: { kind: 'home' as const },
     mutationsAvailable: true,
     routes: {
         detail: (id: string) => homeAdministrationGitHubAppPath(surface.scope.serverId, id),
         edit: (id: string) => homeAdministrationGitHubAppEditPath(surface.scope.serverId, id),
-        signIn: '', directory: '',
+        signIn: homeAdministrationPoliciesPath(''),
     },
-    githubEnterpriseOriginPolicyPath: '',
+    githubEnterpriseOriginPolicyPath: homeAdministrationSignInProvidersPath(''),
     onApprovalPending: approvalPendingMock,
 };
 

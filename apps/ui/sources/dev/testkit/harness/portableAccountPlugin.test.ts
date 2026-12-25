@@ -170,7 +170,7 @@ it('submits the schema-derived form of a released portable Account Action on a n
         const controller = createPluginContributedActionController({ resolveCurrent: () => ({
             pluginProjectionById: buildV2PluginProjectionById(projection), pluginUiProjection: projection,
             resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
-            host: { serverId: accountLifetime.scope.serverId, accountLifetime },
+            host: { serverId: accountLifetime.scope.serverId, machineId: null, accountLifetime },
         }) });
         const descriptor = controller.list({ placement: 'commandPalette', scope: 'global' })[0];
         if (!descriptor) throw new Error('Expected portable note in catalog');

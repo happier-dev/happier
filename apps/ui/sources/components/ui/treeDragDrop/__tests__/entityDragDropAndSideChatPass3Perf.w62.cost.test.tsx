@@ -20,6 +20,7 @@ import * as catalogModule from "@/components/appShell/destinations/compactAppDes
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from "@/components/appShell/workspace/WorkspaceNavigationContext";
 import { WorkspaceDestinationRow } from "@/components/appShell/workspace/WorkspaceDestinationRow";
 import { createWorkspaceState } from "@/components/appShell/workspace/workspaceState";
+import { buildSessionListTreeRows } from "@/components/sessions/shell/drop-resolution/buildSessionListTreeRows";
 import { useSessionListStagedMove } from "@/components/sessions/shell/keyboardMove/useSessionListStagedMove";
 import { storage } from "@/sync/domains/state/storageStore";
 
@@ -326,7 +327,7 @@ describe("W62-DND-SC-P3 DnD & Side-Chat Pass #3 Deep Perf & QA Cost Contracts", 
         const phaseSubSpy = vi.spyOn(runtime as Required<typeof runtime>, "subscribePhase");
         const stagedHook = await renderHook(() => useSessionListStagedMove({
             runtime,
-            getItems: () => [],
+            getTree: () => buildSessionListTreeRows({ items: [] }),
             foldersFeatureEnabled: false,
             beginCarry: () => null,
         }));

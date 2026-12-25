@@ -244,7 +244,7 @@ describe('Agent contributed Account preferences', () => {
                 fields: [{
                     key: 'claudeCodeModeEnabled', control: 'switch', valueType: 'boolean', valueSchema: { type: 'boolean' },
                     title: 'Code Mode', secretCustody: null, redaction: 'none', clearWhenEmpty: 'persist',
-                    availability: { state: 'available', reason: 'available', when: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' }, diagnostics: [] },
+                    availability: { when: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' } },
                 }],
             }],
         };

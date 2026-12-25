@@ -254,7 +254,7 @@ describe('shared workspace filesystem Action admission', () => {
                     machineId: workspace.controller.machineId,
                     payload: { workspace, rootPath: workspace.rootPath, path, includeGitIgnore: true },
                 })));
-                const actionPath = `/v1/actions/${FILESYSTEM_BROWSER_ACTION_IDS_V1.listDirectory}`;
+                const actionPath = `/v1/actions/${FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory}`;
                 // This own-Machine fixture uses the admitted Machine RPC carrier.
                 expect(homes.requests.slice(homeRequestsBeforeOpen).filter(request =>
                     request.method === 'POST' && request.path === actionPath)).toHaveLength(0);

@@ -123,7 +123,7 @@ it('returns from a Skill detail to the expanded Installed row after releasing hi
             columns={1} preview={4} testIDPrefix="installed" /></ItemList>}
         </ManagedInventorySections>
       </DestinationInstanceContext.Provider>}
-      {detail && <Pressable testID="detail.back" onPress={navigation.back}><Text>{detail.href}</Text></Pressable>}
+      {detail && <Pressable testID="detail.back" onPress={() => navigation.back()}><Text>{detail.href}</Text></Pressable>}
     </>;
   }
   const screen = await renderScreen(<PhoneNavigationHost />);
