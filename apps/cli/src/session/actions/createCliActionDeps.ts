@@ -1502,7 +1502,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }
       return await openPrivateLabel(request, context);
     },
-    prepareApprovalExecutionOriginContext: async ({ targetSessionId, signal }) => {
+    prepareApprovalExecutionOriginContext: async ({ targetSessionId: requestedSessionId, signal }) => {
+      // Work outside a Session has no Session to look for.
+      const targetSessionId = readCliActionBoundSessionId(requestedSessionId ?? '');
       // Session features can arrive after composition. Capture authenticated
       // Home identity at the existing origin boundary, without changing caller custody.
       const context = await enrichCliActionApprovalContext({
