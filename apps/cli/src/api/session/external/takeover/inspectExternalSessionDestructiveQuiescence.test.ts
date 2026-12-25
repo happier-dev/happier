@@ -410,7 +410,7 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
       linked: linkedSession(),
       linkedSessionId: 'session-1',
       machineId: 'machine-1',
-      agentStatus: agent,
+      readAgentStatus: async () => agent,
       listSessionMarkersFn: async () => [...processes[held].markers],
       verifySessionMarkerProcessLivenessFn: async () => ({
         status: processes[held].liveness,

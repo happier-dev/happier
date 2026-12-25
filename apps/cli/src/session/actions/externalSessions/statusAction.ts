@@ -129,13 +129,17 @@ export async function executeExternalSessionStatusGetAction(
         canTakeOverPersist = false;
     }
 
+    const externalAgentObservation = linked
+        ? reconcileExternalAgentStatus({ context, linked, sessionId: parsed.data.sessionId })
+        : Promise.resolve(null);
     const [externalAgent, quiescence] = linked
         ? await Promise.all([
-            reconcileExternalAgentStatus({ context, linked, sessionId: parsed.data.sessionId }),
+            externalAgentObservation,
             inspectExternalSessionDestructiveQuiescence({
                 linked,
                 linkedSessionId: parsed.data.sessionId,
                 machineId: parsed.data.machineId,
+                readAgentStatus: async () => (await externalAgentObservation)?.status ?? null,
             }),
         ])
         : [null, null];

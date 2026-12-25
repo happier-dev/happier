@@ -268,7 +268,7 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
     linkedSessionId: record.request.sessionId,
     machineId: record.request.source.machineId,
     provisionalTargetTrackingKey,
-    agentStatus: await readAgentStatus?.({ linked, sessionId: record.request.sessionId }),
+    readAgentStatus: async () => (await readAgentStatus?.({ linked, sessionId: record.request.sessionId })) ?? null,
   });
   const { sourceIdentity } = quiescence;
   const currentLink = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(linked.metadata);
@@ -1435,7 +1435,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     machineId: request.source.machineId,
     retainedQuiescence: record.canonicalOwnerEvidence.destructiveQuiescence,
     provisionalTargetTrackingKey,
-    agentStatus: await readAgentStatus?.({ linked, sessionId: request.sessionId }),
+    readAgentStatus: async () => (await readAgentStatus?.({ linked, sessionId: request.sessionId })) ?? null,
   });
   const refusal = readExternalSessionTakeoverRefusal(quiescence);
   if (refusal) throw externalSessionTakeoverRefusalError(refusal);

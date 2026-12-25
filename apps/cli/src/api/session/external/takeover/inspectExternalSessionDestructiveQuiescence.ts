@@ -81,7 +81,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   observedAtMs?: number;
   retainedQuiescence?: ExternalSessionDestructiveQuiescenceResultV1;
   provisionalTargetTrackingKey?: SessionTrackingKey;
-  agentStatus?: ExternalAgentObservationSnapshotV1['status'] | null;
+  readAgentStatus?: () => Promise<ExternalAgentObservationSnapshotV1['status'] | null>;
   listSessionMarkersFn?: typeof listSessionMarkers;
   verifySessionMarkerProcessLivenessFn?: (
     marker: DaemonSessionMarker,
@@ -112,9 +112,12 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     sourceKey,
     qualifiedIdentity: persistedLink.qualifiedIdentity,
   };
-  const inspection = await inspectOwnerProcesses(params, sourceIdentity, observedAtMs);
+  const [inspection, agentStatus] = await Promise.all([
+    inspectOwnerProcesses(params, sourceIdentity, observedAtMs),
+    params.readAgentStatus?.(),
+  ]);
   if (inspection.status !== 'verified_running'
-    && (params.agentStatus === 'working' || params.agentStatus === 'retrying')) {
+    && (agentStatus === 'working' || agentStatus === 'retrying')) {
     return { ...unknown(null), status: 'verified_running', sourceIdentity };
   }
   return inspection;

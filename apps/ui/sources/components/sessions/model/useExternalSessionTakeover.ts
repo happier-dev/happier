@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
@@ -16,6 +17,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
+import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import {
@@ -57,7 +59,10 @@ type UseExternalSessionTakeoverResult = Readonly<{
      * sheet then lists it as a third choice and runs it when chosen.
      */
     requestTakeoverPreflight: (options?: TakeoverPreflightOptions) => Promise<boolean>;
-    ensureReadyForSend: () => Promise<boolean>;
+    ensureReadyForSend: (continuation?: Readonly<{
+        signal: AbortSignal;
+        readPresentation: () => ExternalSessionOperationSharedPresentationV1 | null;
+    }>) => Promise<boolean>;
 }>;
 
 export function useExternalSessionTakeover(params: UseExternalSessionTakeoverParams): UseExternalSessionTakeoverResult {
@@ -147,7 +152,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     const requestConfirmedTakeover = React.useCallback(async (
         mode: DirectTakeoverMode,
         targetDirectory: string,
-    ): Promise<boolean> => {
+        sendSignal?: AbortSignal,
+    ): Promise<ExternalSessionOperationSharedPresentationV1 | null> => {
         const requestGeneration = preflightGenerationRef.current;
         const requestScopeKey = takeoverScopeKey;
         // Takeover is Account-scoped: the durable start runs against the Account
@@ -165,11 +171,11 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             && accountCurrentness?.isCurrent() === true
         );
         if (!isRequestCurrent()) {
-            return false;
+            return null;
         }
         if (!params.hasWriteAccess) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
-            return false;
+            return null;
         }
 
         const normalizedTargetDirectory = resolveExternalSessionTakeoverTargetDirectory(
@@ -177,12 +183,12 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             params.directorySuggestion.machineHomeDir,
         );
         if (!normalizedTargetDirectory) {
-            return false;
+            return null;
         }
 
         const externalSessionLink = params.externalSessionRuntime.externalSessionLink;
         if (!externalSessionLink) {
-            return false;
+            return null;
         }
 
         setTakeoverInFlight(mode);
@@ -211,11 +217,11 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             const captured = captureExternalSessionTakeoverStartInputV1(input, externalSessionLink);
             if (!captured) {
                 Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-                return false;
+                return null;
             }
             takeoverIdempotencyKeysRef.current[mode] = idempotencyEntry;
             if (!isRequestCurrent()) {
-                return false;
+                return null;
             }
             const result = await startConfirmedUiExternalSessionTakeover(input, {
                 source: captured.request.source, accountLifetime: params.accountLifetime ?? undefined,
@@ -228,38 +234,40 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             ) {
                 takeoverIdempotencyKeysRef.current[mode] = null;
             }
-            if (!isRequestCurrent()) {
-                return false;
+            if (!isRequestCurrent() && (!sendSignal || sendSignal.aborted)) {
+                return null;
             }
             if (!result.ok) {
                 Modal.alert(t('common.error'), result.error.message);
-                return false;
+                return null;
             }
 
             // The person confirmed the whole takeover, so it goes on at once.
             // If it can't, it stays in the conversation with its Resume button.
-            const signal = requestControllerRef.current?.signal;
-            if (signal && result.presentation.status === 'awaiting_user_resume') {
+            let presentation = result.presentation;
+            if (presentation.status === 'awaiting_user_resume') {
+                const signal = requestControllerRef.current?.signal;
+                if (!signal || !isRequestCurrent()) return null;
                 const continued = await executeUiExternalSessionOperationControl(
                     'sessions.external.operation.resume', result.operation, { serverId, signal },
                 );
-                if (!isRequestCurrent()) {
-                    return false;
-                }
+                if (!isRequestCurrent() && (!sendSignal || sendSignal.aborted)) return null;
                 if (!continued.ok) {
                     Modal.alert(t('common.error'), t(presentExternalSessionOperationActionError(continued.error.code)));
+                } else {
+                    presentation = continued.presentation;
                 }
             }
 
             // A transcript catch-up failure cannot undo the takeover.
             await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
 
-            return true;
+            return presentation;
         } catch (error) {
             if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSwitchControl'));
             }
-            return false;
+            return null;
         } finally {
             if (isRequestCurrent()) {
                 setTakeoverInFlight(null);
@@ -267,7 +275,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         }
     }, [normalizedSessionId, params.accountLifetime, params.externalSessionRuntime, params.hasWriteAccess, params.directorySuggestion.machineHomeDir, takeoverScopeKey]);
 
-    const ensureReadyForSend = React.useCallback(async (): Promise<boolean> => {
+    const ensureReadyForSend = React.useCallback<UseExternalSessionTakeoverResult['ensureReadyForSend']>(async (continuation) => {
         const requestGeneration = preflightGenerationRef.current;
         const requestScopeKey = takeoverScopeKey;
         // Takeover is Account-scoped: the durable start runs against the Account
@@ -339,11 +347,26 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!resolution.targetDirectory) {
             return false;
         }
-        await requestConfirmedTakeover(resolution.action, resolution.targetDirectory);
-        // The takeover is still running, so this send attempt must not emit
-        // output against the still-linked external authority.
-        return false;
-    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
+        const accepted = await requestConfirmedTakeover(resolution.action, resolution.targetDirectory, continuation?.signal);
+        if (!continuation || !accepted || !accountCurrentness.isCurrent() || continuation.signal.aborted) return false;
+        if (accepted.status !== 'running') return accepted.status === 'completed';
+        return await new Promise<boolean>((resolve) => {
+            const finish = (completed: boolean) => {
+                unsubscribe();
+                continuation.signal.removeEventListener('abort', onAbort);
+                resolve(completed);
+            };
+            const onAbort = () => finish(false);
+            const observe = () => {
+                const current = continuation.readPresentation();
+                if (current?.operationId !== accepted.operationId || current.revision < accepted.revision) return;
+                if (current.status !== 'running') finish(current.status === 'completed' && accountCurrentness.isCurrent());
+            };
+            const unsubscribe = storage.subscribe(observe, { sessions: [normalizedSessionId] });
+            continuation.signal.addEventListener('abort', onAbort);
+            observe();
+        });
+    }, [normalizedSessionId, params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     const requestTakeoverPreflight = React.useCallback((options?: TakeoverPreflightOptions): Promise<boolean> => {
         if (preflightPromiseRef.current) {
@@ -418,7 +441,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 // One way to go on with a run of ours in its own folder leaves nothing to ask.
                 if (canTakeOverDirect !== canTakeOverPersist && !options?.importOnly && !offersNativeImport
                     && params.isOwnRun && params.directorySuggestion.isConversationDirectory) {
-                    return requestConfirmedTakeover(canTakeOverDirect ? 'direct' : 'persisted', params.directorySuggestion.directory);
+                    return Boolean(await requestConfirmedTakeover(canTakeOverDirect ? 'direct' : 'persisted', params.directorySuggestion.directory));
                 }
                 const directUnavailableReason = canTakeOverDirect || !offersNativeImport ? undefined
                     : statusUnavailableReason ?? (latestStatus?.runnerActive
@@ -454,7 +477,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 if (!resolution.targetDirectory) {
                     return false;
                 }
-                return requestConfirmedTakeover(resolution.action, resolution.targetDirectory);
+                return Boolean(await requestConfirmedTakeover(resolution.action, resolution.targetDirectory));
             }
         })().finally(() => {
             if (preflightPromiseRef.current !== preflightPromise) return;

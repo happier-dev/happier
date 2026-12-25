@@ -9909,7 +9909,8 @@ describe('SessionView (direct sessions)', () => {
     expect(externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toEqual([]);
   });
 
-  it('runs the confirmed takeover on send and keeps the text for the next press', async () => {
+  it('sends the initiating message once after the confirmed takeover completes', async () => {
+    await seatMachineSendRelay();
     showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', targetDirectory: '/tmp' });
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata } };
     (storageState.sessions.s1 as any).metadata.directSessionV1 = {
@@ -9936,9 +9937,21 @@ describe('SessionView (direct sessions)', () => {
       agentInput.props.onChangeText('continue this session');
     });
 
+    let send: Promise<unknown> | undefined;
+    await act(async () => { send = agentInput.props.onSend(); });
+    await vi.waitFor(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+    })));
+    expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+
     await act(async () => {
-      await agentInput.props.onSend();
+      const current = storage.getState().sessions.s1!;
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata, startedBy: 'terminal',
+        externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
+          kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing' },
+      } }]);
     });
+    await send;
 
     expect(showDirectSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
@@ -9947,7 +9960,7 @@ describe('SessionView (direct sessions)', () => {
         machineId: 'machine-1',
         machineHomeDir: '/tmp',
         initialDirectory: '/tmp',
-        serverId: 'server-route-1',
+        serverId: 'srv_session_home',
       },
     }));
     expect(modalAlertSpy.mock.calls).toEqual([]);
@@ -9979,9 +9992,10 @@ describe('SessionView (direct sessions)', () => {
         targetRuntimeMode: 'terminal',
       },
     });
-    expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-    expect(readComposerText(findAgentInput(screen))).toBe('continue this session');
-
+    expect(syncSubmitMessageSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sid: 's1', localId: expect.any(String),
+      message: expect.objectContaining({ v: expect.objectContaining({ content: { type: 'text', text: 'continue this session' } }) }),
+    }));
   });
 
   it.each([
@@ -10061,7 +10075,7 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('runs the confirmed takeover with an import on send and keeps the text for the next press', async () => {
+  it('keeps the initiating text when persisted takeover fails', async () => {
     showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'persisted', targetDirectory: '/tmp' });
     storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata } };
     machineDirectSessionStatusGetSpy.mockResolvedValue({
@@ -10098,9 +10112,19 @@ describe('SessionView (direct sessions)', () => {
       agentInput.props.onChangeText('persist this');
     });
 
+    let send: Promise<unknown> | undefined;
+    await act(async () => { send = agentInput.props.onSend(); });
+    await vi.waitFor(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME,
+    })));
     await act(async () => {
-      await agentInput.props.onSend();
+      const current = storage.getState().sessions.s1!;
+      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+        externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
+          kind: 'takeover_persisted', status: 'failed', phase: 'finalizing' },
+      } }]);
     });
+    await send;
 
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({

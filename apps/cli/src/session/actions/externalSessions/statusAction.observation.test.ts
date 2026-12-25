@@ -485,6 +485,18 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         });
     });
 
+    it.each(['working', 'retrying'] as const)('withholds takeover while the linked Agent is %s', async (status) => {
+        setVerifiedStoppedOwnerMarker();
+        const { context } = actionContext(snapshot(status));
+
+        await expect(executeExternalSessionStatusGetAction(request, context as never)).resolves.toMatchObject({
+            ok: true,
+            externalAgent: snapshot(status),
+            canTakeOverDirect: false,
+            canTakeOverPersist: false,
+        });
+    });
+
     it('offers takeover for exact verified-stopped protocol evidence', async () => {
         setVerifiedStoppedOwnerMarker();
         const { context } = actionContext(snapshot('unknown'));

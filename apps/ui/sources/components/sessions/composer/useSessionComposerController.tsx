@@ -8489,7 +8489,10 @@ export function useSessionComposerController({
                                     if (!resumed && !homeKeepsMessage) return false;
                                 }
                             }
-                            return await externalSessionTakeover.ensureReadyForSend();
+                            return await externalSessionTakeover.ensureReadyForSend({
+                                signal: sessionViewCaller.signal,
+                                readPresentation: () => readExternalSessionOperationPresentationFromMetadata(readLatestSessionForSubmit().metadata),
+                            });
                         };
 
                         const submittedComposerText = composerTextBeforeSend;
