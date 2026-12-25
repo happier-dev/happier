@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import tweetnacl from 'tweetnacl';
 import { mkdtemp, mkdir, writeFile, readFile, copyFile, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
@@ -42,6 +42,7 @@ import { WorkspaceSyncPreparationRefusal } from '@/workspaces/sync/workspaceSync
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
 import { createWorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
+import type { WorkspaceSyncRelationshipV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { workspaceSyncTargetBootstrap } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import type { MutagenSessionSummaryV1 } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
@@ -2457,6 +2458,48 @@ describe('Project Open RPC', () => {
         }
       }
     } finally { await sync.shutdown(); await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it.each(['keep_synced', 'keep_both_in_sync'] as const)('opens a new folder on this computer as a lasting link from a managed workspace (%s)', async mode => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const targetPath = join(await mkdtemp(join(tmpdir(), 'happier-managed-link-')), 'project');
+    onTestFinished(() => rm(dirname(targetPath), { recursive: true, force: true }));
+    const key = { kind: 'workspace-ref' as const, serverId: 'srv_test_home', id: 'guest-workspace' };
+    const managed = { v: 2 as const, kind: 'managed' as const, serverId: 'srv_test_home', managedId: 'guest-resource',
+      rootPath: '/home/dev/site', controller: { machineId: 'machine', installationId: 'installation' } };
+    const rows: ProjectAccountRowV1[] = [{ key, revision: 0, content: { t: 'plain', v: { key, value: { ...managed, id: key.id, createdAtMs: 1 } } } }];
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    vi.spyOn(axios, 'get').mockImplementation(plainMachineRead);
+    const credentials = { token, encryption: null };
+    const accountRows = { credentials, serverId: 'srv_test_home' };
+    const readSnapshot = () => readProjectAccountRows({ ...accountRows, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
+    const clean = (relationshipId: string): WorkspaceSyncStatusV1 => ({ relationshipId, controllerMachineId: 'machine', state: 'watching',
+      alphaPath: managed.rootPath, betaPath: targetPath, mode, conflictCount: 0, lastCycleObservedAtMs: null, endpointStates: { alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+        beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } } });
+    const linked: WorkspaceSyncRelationshipV1[] = [];
+    // The Sync engine and the bytes it moves are the boundary; Open, the link owner and the Account rows are real.
+    const relationshipOwner = createWorkspaceSyncRelationshipOwner({ localMachineId: 'machine', readProjectSnapshot: readSnapshot,
+      mutateProjectSnapshot: createProjectAccountSnapshotMutation(accountRows), waitForProjectReconciliation: async () => undefined,
+      ensureRelationship: async relationship => { linked.push(relationship); await mkdir(targetPath, { recursive: true }); return clean(relationship.relationshipId); },
+      flushRelationship: async id => clean(id), commitRelationshipTarget: async () => undefined, terminateRelationshipRuntime: async () => undefined });
+    const sync = { ensure: async () => clean('link'), flush: async (id: string) => clean(id), get: async (id: string) => clean(id) };
+    const handoff = createWorkspaceSyncHandoffAdapter({ relationshipOwner, bootstrap: async () => ({ release: async () => undefined }),
+      sync: sync as unknown as Parameters<typeof createWorkspaceSyncHandoffAdapter>[0]['sync'] });
+    const fields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const opened = await register(RPC_METHODS.PROJECTS_OPEN, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine',
+      accountId: 'account', readCredentials: async () => credentials, workspaceSyncAdapter: handoff })({ serverId: 'srv_test_home', machineId: 'machine',
+      source: { kind: 'workspace', workspaceId: key.id, checkout: { ...managed, workspaceId: key.id } },
+      materialization: { kind: 'sync', targetPath, workspaceAction: { kind: 'create_relationship', mode,
+        contentPolicy: { ...fields, policyDigest: computeWorkspaceSyncPolicyDigest(fields) }, flushBeforeCommit: true } } },
+    { signal: new AbortController().signal, callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
+      machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true });
+    expect(opened).toMatchObject({ kind: 'opened', directory: targetPath, workspace: { machineId: 'machine', rootPath: targetPath } });
+    const { workspaceRefs, relationships } = await readSnapshot();
+    const copy = workspaceRefs.find(ref => ref.rootPath === targetPath);
+    expect(copy?.projectKey ?? copy?.id).toBe(key.id);
+    expect(relationships).toEqual([expect.objectContaining({ mode, enabled: true, controllerMachineId: 'machine',
+      alphaWorkspaceRefId: key.id, betaWorkspaceRefId: copy?.id })]);
+    expect(linked).toHaveLength(1);
   });
 
   it('reauthorizes Source selection on the private copy host before Sync effects', async () => {

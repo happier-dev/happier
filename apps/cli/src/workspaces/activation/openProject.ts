@@ -431,7 +431,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         }
         if (source.kind !== 'resolved') return refused('workspace_unavailable');
         if (isManagedWorkspaceRefV2(source.ref)) {
-          if (input.materialization.kind !== 'sync' || input.materialization.workspaceAction.kind !== 'copy_once'
+          if (input.materialization.kind !== 'sync' || !['copy_once', 'create_relationship'].includes(input.materialization.workspaceAction.kind)
             || privateSync || source.ref.controller.machineId !== runtime.machineId) {
             return refused('workspace_managed_target_required');
           }

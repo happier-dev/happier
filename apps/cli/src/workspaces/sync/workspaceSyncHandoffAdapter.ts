@@ -464,6 +464,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
             // A new target folder joins its source's Project.
             purpose: 'project_files',
             sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
+            ...(input.managedCopySource ? { sourceAddress: workspaceAddressFromRefV2(input.managedCopySource) } : {}),
             ...(input.targetManaged ? { targetManaged: input.targetManaged } : { targetMachineId: input.targetMachineId }),
             targetRootPath: input.targetRootPath,
             ...(input.sourceWorkspaceRefId ? { sourceWorkspaceRefId: input.sourceWorkspaceRefId } : {}),

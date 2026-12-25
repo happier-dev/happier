@@ -5263,7 +5263,7 @@ describe('recovered requester cleanup target phase routing', () => {
     expect(guestSnapshot.relationships).toHaveLength(1);
   });
 
-  it('closes managedTarget without terminating Mutagen on disable, and terminates plus releases registry on removal', async () => {
+  it.each(['second', 'first'] as const)('closes managedTarget without terminating Mutagen on disable, and terminates plus releases registry on removal (managed folder %s)', async managedEnd => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'prod-ws-managed-disable-'));
     onTestFinished(async () => { await rm(happyHomeDir, { recursive: true, force: true }); });
     const serverId = 'server-managed-disable';
@@ -5276,8 +5276,8 @@ describe('recovered requester cleanup target phase routing', () => {
       v: 1,
       relationshipId: 'managed-disable-rel-1',
       controllerMachineId: 'machine-a',
-      alphaWorkspaceRefId: 'ws-alpha',
-      betaWorkspaceRefId: 'ws-managed-beta',
+      ...(managedEnd === 'second' ? { alphaWorkspaceRefId: 'ws-alpha', betaWorkspaceRefId: 'ws-managed-beta' }
+        : { alphaWorkspaceRefId: 'ws-managed-beta', betaWorkspaceRefId: 'ws-alpha' }),
       mode: 'keep_synced',
       contentPolicy,
       enabled: true,
@@ -5409,7 +5409,7 @@ describe('recovered requester cleanup target phase routing', () => {
     expect(retainedList).toHaveLength(1);
     const retained = retainedList[0]!;
     expect(retained.relationshipId).toBe(relationship.relationshipId);
-    expect(retained.execution.managedTarget).toBeDefined();
+    expect(retained.execution.managedTarget?.workspace.id).toBe('ws-managed-beta');
     const closeSpy = vi.spyOn(retained.execution.managedTarget!, 'close');
     const replaceSnapshotSpy = vi.spyOn(retained.execution, 'replaceSnapshot');
 

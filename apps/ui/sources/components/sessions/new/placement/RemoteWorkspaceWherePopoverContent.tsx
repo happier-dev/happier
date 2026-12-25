@@ -24,15 +24,6 @@ export const REMOTE_WORKSPACE_WHERE_POPOVER_WIDTH_PX = 400;
 /** Compact ceiling so the popover stays well within 60% of a phone viewport and never clips desktop rows. */
 export const REMOTE_WORKSPACE_WHERE_POPOVER_MAX_HEIGHT_PX = 480;
 
-/**
- * A lasting sync can't start from a remote workspace: the daemon accepts it as the source of a single copy or a
- * clone only. Offer what starts; a draft that already holds a sync choice still shows it.
- */
-function offeredCopyOptions(selected: ProjectFilesOptionId | null): readonly ProjectFilesOption[] {
-    return PROJECT_FILES_OPTIONS.filter((option) =>
-        option.id === 'copy_once' || option.id === 'git_clone' || option.id === selected);
-}
-
 function copyModeTestId(optionId: ProjectFilesOptionId): string {
     // Preserve the existing copy-once testID used by composed session-creation tests.
     return optionId === 'copy_once'
@@ -79,7 +70,7 @@ function formatCopyModeSubtitle(
 /**
  * Focused Where popover for a remote workspace checkout (approved lab `where-open*` / `where-twoOpen*` /
  * `where-openp*`): lists "In <workspace>" (Default) followed by "On <controller>, in a copy" with the
- * Project files modes of `PROJECT_FILES_OPTIONS` that can start from it.
+ * four canonical Project files modes from `PROJECT_FILES_OPTIONS`.
  */
 export function RemoteWorkspaceWherePopoverContent(
     props: RemoteWorkspaceWherePopoverProps & Readonly<{
@@ -205,7 +196,7 @@ export function RemoteWorkspaceWherePopoverContent(
                 </Text>
             </View>
 
-            {offeredCopyOptions(props.copyOptionId).map((option) => {
+            {PROJECT_FILES_OPTIONS.map((option) => {
                 const isSelected = !cloudWhere?.selected && props.selected === 'copy' && props.copyOptionId === option.id;
                 const isAdvanced = option.mark === 'advanced';
                 const subtitle = formatCopyModeSubtitle(option, {

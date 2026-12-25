@@ -809,6 +809,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     // An unresolvable direction is target preparation's typed error to raise.
     if (!roles) return [];
     const source = roles.sourceEndpointRole === 'alpha' ? alpha : beta;
+    // A managed workspace has no folder here to fence. Its link runs between that guest and a folder of this controller.
+    if (isManagedWorkspaceRefV2(source) && [alpha, beta].every(ref => executionMachineId(ref).trim() === this.localMachineId.trim())
+      && (this.localServerId === null || source.serverId.trim() === this.localServerId)) return [];
     this.assertLocalSourcePlacement(source);
     const hubWorkspaceRefId = roles.sourceEndpointRole === 'alpha'
       ? definition.alphaWorkspaceRefId
@@ -2555,6 +2558,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       sourceWorkspaceRefId: string;
       targetMachineId: string;
       contentPolicy: WorkspaceContentPolicyV1;
+      /** The guest custody of a link's managed source; a copy brings its own with the authorization. */
+      managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource'];
     }>,
     exportSource: (canonicalSourcePath: string, managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource']) => Promise<T>,
   ): Promise<T> {
@@ -2566,7 +2571,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!areContentPoliciesEqual(operation.contentPolicy, request.contentPolicy)) {
       throw Object.assign(new Error('Workspace sync source seed policy does not match the active operation'), { code: 'relationship_definition_conflict' });
     }
-    const { managedSource, acceptedTarget } = authorization.endpoints;
+    const { acceptedTarget } = authorization.endpoints;
+    const managedSource = authorization.endpoints.managedSource ?? request.managedSource;
+    if (managedSource && (managedSource.workspace.id !== operation.alphaWorkspaceRefId || managedSource.workspace.serverId !== this.localServerId
+      || managedSource.workspace.controller.machineId !== this.localMachineId)) {
+      throw Object.assign(new Error('Workspace sync managed source does not match the active operation'), { code: 'workspace_machine_not_enrolled' });
+    }
     const [alpha, beta] = await Promise.all([
       managedSource?.workspace ?? this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
       acceptedTarget ?? this.resolveRef(operation.betaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),

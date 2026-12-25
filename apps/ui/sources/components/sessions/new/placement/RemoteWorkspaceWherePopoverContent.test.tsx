@@ -41,7 +41,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
         onRequestClose: vi.fn(),
     };
 
-    it('renders In <workspaceName> (Default) plus On <controller>, in a copy with the ways a copy can start and no machine search', async () => {
+    it('renders In <workspaceName> (Default) plus On <controller>, in a copy with all four canonical Project files modes and no machine search', async () => {
         const screen = await renderScreen(<RemoteWorkspaceWherePopoverContent {...baseProps} />);
         try {
             const text = screen.getTextContent();
@@ -50,13 +50,14 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             expect(text).toContain('The agent works in the workspace’s own files');
             expect(text).toContain('Default');
             expect(text).toContain('On NLDW3-5-36-33, in a copy');
-            // A lasting sync from a remote workspace isn't built: the daemon refuses it, so it isn't offered.
             for (const option of PROJECT_FILES_OPTIONS) {
-                const starts = option.id === 'copy_once' || option.id === 'git_clone';
-                expect(text.includes(t(option.titleKey as never)), option.id).toBe(starts);
+                expect(text).toContain(t(option.titleKey as never));
             }
             expect(text).toContain('Copies /home/coder/qa-rws-repo, uncommitted changes too; ignored files stay behind');
             expect(text).toContain('acme/api · main, without local changes');
+            expect(text).toContain('Your edits in qa-rws-workspace keep reaching the copy');
+            expect(text).toContain('qa-rws-workspace and the copy change together as the agent works');
+            expect(text).toContain('Advanced');
             // Caution stays hidden until Two-way sync is selected.
             expect(screen.findAllByTestId('new-session-remote-where-two-way-caution')).toHaveLength(0);
             // Generic machine search must not exist in this focused remote popover.
@@ -67,7 +68,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
         }
     });
 
-    it('selects each way to copy and still shows a saved Two-way sync choice with its caution', async () => {
+    it('selects each of the four Project files modes and shows the Two-way sync caution when Two-way sync is active', async () => {
         const onSelectCopyOption = vi.fn();
         const onSelectInPlace = vi.fn();
         const onRequestClose = vi.fn();
@@ -93,12 +94,15 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             await screen.pressByTestIdAsync('new-session-machine-managed-project-git_clone');
             expect(onSelectCopyOption).toHaveBeenLastCalledWith('git_clone');
 
+            await screen.pressByTestIdAsync('new-session-machine-managed-project-keep_synced');
+            expect(onSelectCopyOption).toHaveBeenLastCalledWith('keep_synced');
+
             await screen.pressByTestIdAsync('new-session-machine-managed-project-keep_both_in_sync');
             expect(onSelectCopyOption).toHaveBeenLastCalledWith('keep_both_in_sync');
 
             await screen.pressByTestIdAsync('new-session-machine-managed-project-in-place');
             expect(onSelectInPlace).toHaveBeenCalledTimes(1);
-            expect(onRequestClose).toHaveBeenCalledTimes(4);
+            expect(onRequestClose).toHaveBeenCalledTimes(5);
         } finally {
             await screen.unmount();
             await standardCleanup();

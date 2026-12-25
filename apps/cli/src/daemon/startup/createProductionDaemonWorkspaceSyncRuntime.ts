@@ -972,7 +972,14 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (request.managedSourceOnController) {
           const sync = runtime?.managedWorkspaceSync;
           if (!sync) throw compositionError('workspace_sync_unavailable', 'Workspace sync runtime is unavailable');
-          return await sync.withAuthorizedSourceSeedExport({ ...request, targetMachineId: input.localMachineId },
+          // A copy admitted its guest source already; a link reads through the connection it keeps to that guest.
+          const link = executionRegistry()?.findManagedByEndpoint(request.operationId, request.sourceWorkspaceRefId)?.execution.managedTarget;
+          const linkReader = link ? (await link.open()).native : undefined;
+          const linkRoot = link && linkReader ? await linkReader.acquireLocalRoot({ ownerId: request.operationId,
+            canonicalRoot: link.workspace.rootPath, operation: 'handoff', ...(request.signal ? { signal: request.signal } : {}) }) : undefined;
+          if (linkRoot && 'kind' in linkRoot) throw compositionError('workspace_root_in_use', 'Workspace sync source root overlaps an active operation');
+          return await sync.withAuthorizedSourceSeedExport({ ...request, targetMachineId: input.localMachineId,
+            ...(link && linkReader && linkRoot ? { managedSource: { workspace: link.workspace, ownership: linkRoot, reader: linkReader } } : {}) },
             async (sourcePath, managedSource) => {
               const reader = managedSource?.reader;
               if (!reader) throw compositionError('target_bootstrap_offline', 'The admitted guest seed is unavailable');
@@ -993,7 +1000,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               } finally {
                 await reader.releaseSourceSeedExport?.({ operationId: request.operationId }).catch(() => undefined);
               }
-            });
+            }).finally(() => linkRoot?.release());
         }
         if (!input.openMachineCarrierTunnel || !input.requestDirectTransferPayloadFile) {
           throw compositionError('target_bootstrap_offline', 'Workspace sync source seed is unavailable');
@@ -1423,6 +1430,31 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     executionRegistry()!.retain({ input: executionInput, execution: capture, phase: request.phase ?? 'relationship' });
     return executionRegistry()!.getByOperationId(request.operationId)!;
   };
+  /** A link with one end in a managed workspace of this controller keeps its connection to that guest, whichever end it is. */
+  const retainManagedRelationship = async (relationship: WorkspaceSyncRelationshipV1, snapshot: ActiveProjectAccountRowsSnapshot) => {
+    const registry = executionRegistry();
+    if (!registry || !input.openManagedWorkspaceTarget || !installedAccountId) return null;
+    const kept = registry.findByRelationshipId(relationship.relationshipId);
+    if (kept) return kept;
+    const alpha = resolveWorkspaceRefById(snapshot.workspaceRefs, relationship.alphaWorkspaceRefId, semanticServerId);
+    const beta = resolveWorkspaceRefById(snapshot.workspaceRefs, relationship.betaWorkspaceRefId, semanticServerId);
+    if (!alpha || !beta) return null;
+    const roles = resolveWorkspaceSyncRelationshipEndpointRoles({ mode: relationship.mode,
+      controllerMachineId: relationship.controllerMachineId, alphaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(alpha),
+      betaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(beta) });
+    if (!roles) return null;
+    const target = roles.targetEndpointRole === 'alpha' ? alpha : beta;
+    const source = roles.targetEndpointRole === 'alpha' ? beta : alpha;
+    const [managed, other] = isManagedWorkspaceRefV2(target) ? [target, source] : [source, target];
+    if (!isManagedWorkspaceRefV2(managed) || isManagedWorkspaceRefV2(other) || managed.controller.machineId !== input.localMachineId
+      // A guest source is read here, so only a folder of this controller can follow it.
+      || managed === source && resolveWorkspaceSyncExecutionMachineIdV1(target) !== input.localMachineId) return null;
+    const retained = retainManagedExecution({ operationId: relationship.relationshipId, source: other, target: managed, snapshot,
+      credentials: input.credentials, custody: { serverId: semanticServerId, accountId: installedAccountId,
+        serverHttpBaseUrl: readServerHttpBaseUrl(), isCurrent: input.isCurrent ?? (async () => true) } });
+    await registry.bindRelationship(retained.input.operationId, relationship.relationshipId);
+    return registry.findByRelationshipId(relationship.relationshipId);
+  };
   const recoverManagedRelationships = async (snapshot: ActiveProjectAccountRowsSnapshot) => {
     if (!input.openManagedWorkspaceTarget || !installedAccountId || !runtime) return;
     const registry = executionRegistry()!;
@@ -1442,20 +1474,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     }
     for (const relationship of snapshot.relationships) {
       if (!relationship.enabled || registry.findByRelationshipId(relationship.relationshipId)) continue;
-      const alpha = resolveWorkspaceRefById(snapshot.workspaceRefs, relationship.alphaWorkspaceRefId, semanticServerId);
-      const beta = resolveWorkspaceRefById(snapshot.workspaceRefs, relationship.betaWorkspaceRefId, semanticServerId);
-      if (!alpha || !beta) continue;
-      const roles = resolveWorkspaceSyncRelationshipEndpointRoles({ mode: relationship.mode,
-        controllerMachineId: relationship.controllerMachineId, alphaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(alpha),
-        betaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(beta) });
-      if (!roles) continue;
-      const target = roles.targetEndpointRole === 'alpha' ? alpha : beta;
-      const source = roles.targetEndpointRole === 'alpha' ? beta : alpha;
-      if (!isManagedWorkspaceRefV2(target) || target.controller.machineId !== input.localMachineId || isManagedWorkspaceRefV2(source)) continue;
-      const retained = retainManagedExecution({ operationId: relationship.relationshipId, source, target, snapshot,
-        credentials: input.credentials, custody: { serverId: semanticServerId, accountId: installedAccountId,
-          serverHttpBaseUrl: readServerHttpBaseUrl(), isCurrent: input.isCurrent ?? (async () => true) } });
-      await registry.bindRelationship(retained.input.operationId, relationship.relationshipId);
+      await retainManagedRelationship(relationship, snapshot);
     }
   };
 
@@ -2401,8 +2420,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   };
 
   const prepareRelationshipTarget: NonNullable<DaemonWorkspaceSyncRuntimeDependencies['prepareRelationshipTarget']> = async (relationship, signal, preparation, admitted) => {
-    const retained = executionRegistry()?.findByRelationshipId(relationship.relationshipId);
+    let retained = executionRegistry()?.findByRelationshipId(relationship.relationshipId);
     const target = resolveRelationshipBootstrapTarget(admitted ?? retained?.execution.getSnapshot?.() ?? factories.getProjectSnapshot(), relationship, semanticServerId);
+    const accountSnapshot = factories.getProjectSnapshot();
+    const source = resolveWorkspaceRefById(accountSnapshot?.workspaceRefs ?? [],
+      target.endpointRole === 'beta' ? relationship.alphaWorkspaceRefId : relationship.betaWorkspaceRefId, semanticServerId);
+    // A new link from a managed workspace reads its first files from that guest, before any reconciliation has kept it.
+    if (!retained && accountSnapshot && source && isManagedWorkspaceRefV2(source)) retained = await retainManagedRelationship(relationship, accountSnapshot);
     const requesterTarget = retained ? undefined : preparation?.requesterTarget;
     const prepare = {
       v: 1, bootstrapOperationId: relationship.relationshipId,

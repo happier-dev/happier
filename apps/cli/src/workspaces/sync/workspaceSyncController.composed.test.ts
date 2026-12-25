@@ -1976,6 +1976,64 @@ describe('WorkspaceSyncController', () => {
     }
   });
 
+  it.each(['keep_synced', 'keep_both_in_sync'] as const)('runs a lasting link whose first folder lives in a managed workspace (%s)', async mode => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-managed-link-'));
+    const root = join(fixture, 'project');
+    const guestDisk = join(fixture, 'guest');
+    const source = { id: 'a', v: 2 as const, kind: 'managed' as const, serverId: 'home-a', managedId: 'server',
+      controller: { machineId: 'm1', installationId: 'installation' }, rootPath: root, createdAtMs: 1 };
+    const link = { ...definition, mode, controllerMachineId: 'm1' };
+    const hostRoots = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'host-locks') });
+    const guestRoots = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'guest-locks') });
+    const opened: string[] = [];
+    let controller!: WorkspaceSyncController;
+    await Promise.all([mkdir(root), mkdir(guestDisk)]);
+    await Promise.all([writeFile(join(root, 'seed.txt'), 'controller bytes'), writeFile(join(guestDisk, 'seed.txt'), 'guest bytes')]);
+    let seeded: string | undefined;
+    controller = new WorkspaceSyncController({
+      adapter: { ...completeAdapter(), ensure: async () => {
+        for (const role of ['alpha', 'beta'] as const) {
+          const stream = await controller.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId(link.relationshipId, role) });
+          stream.destroy();
+        }
+        return { ...status, relationshipId: link.relationshipId };
+      } },
+      lifecycle: lifecycle(), localServerId: 'home-a', localMachineId: 'm1', rootOwnershipManager: hostRoots,
+      resolveWorkspaceRef: id => id === source.id ? source : { serverId: 'home-a', machineId: 'm1', rootPath: root },
+      prepareRelationshipTarget: async () => {
+        const request = { operationId: link.relationshipId, sourceWorkspaceRefId: source.id, targetMachineId: 'm1', contentPolicy: link.contentPolicy };
+        const read = (canonicalRoot: string) => readFile(join(canonicalRoot, 'seed.txt'), 'utf8');
+        // Without the guest's own custody the controller's folder at the same path must never be read instead.
+        await expect(controller.withAuthorizedSourceSeedExport(request, read)).rejects.toMatchObject({ code: 'workspace_machine_not_enrolled' });
+        const ownership = await guestRoots.tryAcquire({ ownerId: link.relationshipId, canonicalRoot: guestDisk, operation: 'handoff' });
+        if ('kind' in ownership) throw new Error('Guest fixture could not fence its root');
+        try {
+          seeded = await controller.withAuthorizedSourceSeedExport({ ...request, managedSource: { workspace: source, ownership } }, read);
+        } finally { await ownership.release(); }
+      },
+      openManagedWorkspaceAgentStream: async (request, endpoint) => {
+        expect(endpoint).toEqual(source);
+        opened.push(`managed:${request.role}`);
+        const stream = new PassThrough();
+        return ownedLocalAgent(stream, vi.fn(async () => { stream.destroy(); }));
+      },
+      openLocalWorkspaceAgentStream: async request => {
+        opened.push(`local:${request.role}`);
+        const stream = new PassThrough();
+        return ownedLocalAgent(stream, vi.fn(async () => { stream.destroy(); }));
+      },
+    });
+    try {
+      await controller.ensure(link, undefined, { transient: true, targetBootstrap: 'materialize_from_source_workspace' });
+      expect(seeded).toBe('guest bytes');
+      expect(opened).toEqual(['managed:alpha', 'local:beta']);
+      expect(await hostRoots.tryAcquire({ ownerId: 'contender', canonicalRoot: root, operation: 'sync' })).toMatchObject({ kind: 'overlap' });
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the managed copy source and a same-path controller target under their own root custody', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-managed-copy-'));
     const root = join(fixture, 'project');
