@@ -13,6 +13,8 @@ import {
 } from './build-cli-binaries.mjs';
 
 const linuxX64TargetKey = 'linux-x64';
+const optionalProducts = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed'];
+
 const inheritedLease = JSON.stringify({
   v: 1,
   path: '/tmp/cli-dist-build.lock',
@@ -101,6 +103,7 @@ test('programmatic CLI binary build stays in the caller output root and propagat
 
   const calls = {
     payload: [],
+    optionalPayload: [],
     finalize: [],
     package: [],
     checksums: [],
@@ -144,6 +147,10 @@ test('programmatic CLI binary build stays in the caller output root and propagat
           });
           await mkdir(params.payloadDir, { recursive: true });
           await writeFile(join(params.payloadDir, 'happier'), 'native-cli-payload\n');
+        },
+        buildCliOptionalComponentArtifactPayloadImpl: async (params) => {
+          calls.optionalPayload.push(params);
+          await mkdir(params.payloadDir, { recursive: true });
         },
         finalizeMacOSPayloadForArchiveImpl: (params) => {
           calls.finalize.push(params);
@@ -194,18 +201,23 @@ test('programmatic CLI binary build stays in the caller output root and propagat
       {
         target: linuxX64TargetKey,
         externals: ['optional-native-package'],
-        managedRuntime: fixture.managedRuntimeExecutablePath,
+        managedRuntime: undefined,
         requiredCliDistInputFingerprint: 'c'.repeat(64),
         observedLease: inheritedLease,
         observedMarker: 'same-basis',
       },
     );
-    assert.deepEqual(calls.package.map(({ product }) => product), ['happier', 'happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic']);
+    assert.equal(
+      calls.optionalPayload.find(({ componentId }) => componentId === 'happier-cliproxyapi-managed')
+        ?.cliProxyApiManagedRuntimeExecutablePath,
+      fixture.managedRuntimeExecutablePath,
+    );
+    assert.deepEqual(calls.package.map(({ product }) => product), ['happier', ...optionalProducts]);
     assert.equal(calls.package[0].version, '0.2.10-candidate.7');
     assert.equal(calls.package[0].outDir, fixture.outputRoot);
-    assert.deepEqual(calls.checksums.map(({ product }) => product), ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier']);
+    assert.deepEqual(calls.checksums.map(({ product }) => product), [...optionalProducts, 'happier']);
     assert.equal(calls.checksums[0].outDir, fixture.outputRoot);
-    assert.equal(calls.sign.length, 4);
+    assert.equal(calls.sign.length, optionalProducts.length + 1);
     assert.equal(
       await readFile(join(fixture.sharedOutputRoot, 'sentinel.txt'), 'utf8'),
       'shared-output-must-not-change\n',
@@ -215,12 +227,12 @@ test('programmatic CLI binary build stays in the caller output root and propagat
       channel: 'preview',
       version: '0.2.10-candidate.7',
       outDir: fixture.outputRoot,
-      artifacts: ['happier', 'happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'].map((product) => ({
+      artifacts: ['happier', ...optionalProducts].map((product) => ({
         name: `${product}-v0.2.10-candidate.7-linux-x64.tar.gz`,
         path: join(fixture.outputRoot, `${product}-v0.2.10-candidate.7-linux-x64.tar.gz`),
         os: 'linux',
         arch: 'x64',
-      })).concat(['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'].flatMap((product) => ['', '.minisig'].map((suffix) => ({
+      })).concat(optionalProducts.flatMap((product) => ['', '.minisig'].map((suffix) => ({
         name: `checksums-${product}-v0.2.10-candidate.7.txt${suffix}`,
         path: join(fixture.outputRoot, `checksums-${product}-v0.2.10-candidate.7.txt${suffix}`),
         os: 'manifest',
@@ -400,9 +412,7 @@ test('Darwin finalization refreshes managed-runtime integrity before payload evi
   );
 
   assert.deepEqual(events, ['payload', 'codesign', 'refresh', 'evidence', 'archive',
-    'component-codesign', 'component-archive',
-    'component-codesign', 'component-archive',
-    'component-codesign', 'component-archive']);
+    ...optionalProducts.flatMap(() => ['component-codesign', 'component-archive'])]);
 });
 
 test('programmatic CLI binary build requires an explicit exact managed-runtime input', async () => {

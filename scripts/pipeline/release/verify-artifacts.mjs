@@ -729,6 +729,7 @@ export async function smokeTestArchive({
     const serverBinary = isServerBinaryCandidate(candidate);
     const memoryRuntime = artifact.product === 'happier-memory-runtime';
     const voiceRuntime = artifact.product === 'happier-voice-runtime';
+    const managedGateway = artifact.product === 'happier-cliproxyapi-managed';
     const args = memoryRuntime ? ['--input-type=module', '-e', `
       const { Tensor, env } = await import(${JSON.stringify(pathToFileURL(binPath).href)});
       env.allowRemoteModels = false;
@@ -775,7 +776,11 @@ export async function smokeTestArchive({
       }
       throw new Error(`[release] smoke test timed out for ${archivePath}: ${output.trim()}`);
     }
-    if ((result.status ?? 1) !== 0) {
+    // The managed starter has no standalone version command. Its full launch
+    // conformance runs with the required environment in the native build job.
+    if (managedGateway && result.status === 2
+      && String(result.stderr ?? '').includes('usage: happier-cliproxyapi-managed')) return;
+    if (managedGateway || (result.status ?? 1) !== 0) {
       throw new Error(`[release] smoke test failed for ${archivePath}: ${formatSmokeOutput(result)}`);
     }
     if (serverBinary) {

@@ -84,7 +84,8 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-      errorMessage: `${displayName} hosting requires a supported ${displayName} installation on this machine.`,
+      errorMessage: (hostKind === 'zellij' ? inventory.zellijUnavailableMessage : undefined)
+        ?? `${displayName} hosting requires a supported ${displayName} installation on this machine.`,
       errorDetail: { kind: 'terminal_host_unavailable', host: hostKind, reason: 'installation_unavailable' },
     };
   }

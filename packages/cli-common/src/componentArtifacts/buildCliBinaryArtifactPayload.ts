@@ -564,6 +564,7 @@ export async function copyCliRuntimeTools(
   repoRoot: string,
   payloadDir: string,
   target: BinaryTarget,
+  includeDifftastic = false,
 ): Promise<void> {
   const sourceToolsDir = join(repoRoot, 'apps', 'cli', 'tools');
   const targetToolsDir = join(payloadDir, 'tools');
@@ -594,7 +595,7 @@ export async function copyCliRuntimeTools(
   await unpackToolsModule.unpackTools({
     platformDir: resolveCliToolsPlatformDir(target),
     toolsDir: targetToolsDir,
-    tools: ['ripgrep', 'zellij'],
+    tools: includeDifftastic ? ['ripgrep', 'zellij', 'difftastic'] : ['ripgrep', 'zellij'],
   });
   await rm(targetArchivesDir, { recursive: true, force: true });
 }
@@ -976,6 +977,7 @@ export async function buildCliBinaryArtifactSupportPayload({
   supportArtifactFingerprint,
   goVersion,
   preserveCompilePayloadAssets = false,
+  bundleDevelopmentTools = true,
   includeIrohNativeReleaseEvidence = false,
   dependencyRootDir = repoRoot,
   sourceTree = false,
@@ -990,6 +992,7 @@ export async function buildCliBinaryArtifactSupportPayload({
   supportArtifactFingerprint?: string;
   goVersion?: string;
   preserveCompilePayloadAssets?: boolean;
+  bundleDevelopmentTools?: boolean;
   includeIrohNativeReleaseEvidence?: boolean;
   /** Installed packages resolve under this root (default: repoRoot); a source revision tree mounts its checkout's installation. */
   dependencyRootDir?: string;
@@ -998,7 +1001,7 @@ export async function buildCliBinaryArtifactSupportPayload({
   Readonly<{
     entrypoint: string;
     workspaceRuntimeIdentity: string;
-    runtimeAssetRelativePath: string;
+    runtimeAssetRelativePath?: string;
   }>
 > {
   assertCliNativeRuntimeTargetMatchesHost(target, commandProbe);
@@ -1090,15 +1093,15 @@ export async function buildCliBinaryArtifactSupportPayload({
       commandProbe,
     });
   }
-  await copyCliRuntimeTools(repoRoot, payloadDir, target);
-  const cliProxyApiManagedRuntime = await stageCliProxyApiManagedRuntime({
+  await copyCliRuntimeTools(repoRoot, payloadDir, target, bundleDevelopmentTools);
+  const cliProxyApiManagedRuntime = bundleDevelopmentTools ? await stageCliProxyApiManagedRuntime({
     repoRoot,
     payloadDir,
     target,
     pnpm,
     runCommand,
     prebuiltExecutablePath: cliProxyApiManagedRuntimeExecutablePath,
-  });
+  }) : null;
   await stageProcessCustodyRuntime({
     repoRoot,
     payloadDir,
@@ -1156,14 +1159,9 @@ export async function buildCliBinaryArtifactSupportPayload({
   return {
     entrypoint: DAEMON_SUPPORT_ENTRYPOINT,
     workspaceRuntimeIdentity: supportHash.digest('hex'),
-    runtimeAssetRelativePath: relative(
-      payloadDir,
-      cliProxyApiManagedRuntime?.executablePath ??
-        join(
-          payloadDir,
-          `${CLIPROXYAPI_MANAGED_RUNTIME_RELATIVE_PATH}${target.exeExt}`,
-        ),
-    ).replaceAll('\\', '/'),
+    runtimeAssetRelativePath: cliProxyApiManagedRuntime
+      ? relative(payloadDir, cliProxyApiManagedRuntime.executablePath).replaceAll('\\', '/')
+      : undefined,
   };
 }
 
@@ -1180,6 +1178,7 @@ export async function buildCliBinaryArtifactPayload({
   runCommand = execOrThrow,
   commandProbe = commandExists,
   compileBinary = compileNodeSingleExecutable,
+  bundleDevelopmentTools = false,
   cliProxyApiManagedRuntimeExecutablePath,
   processCustodyRuntimeExecutablePath,
   includeIrohNativeReleaseEvidence = false,
@@ -1193,6 +1192,7 @@ export async function buildCliBinaryArtifactPayload({
   runCommand?: RunCommand;
   commandProbe?: (cmd: string) => boolean;
   compileBinary?: typeof compileNodeSingleExecutable;
+  bundleDevelopmentTools?: boolean;
   cliProxyApiManagedRuntimeExecutablePath?: string;
   processCustodyRuntimeExecutablePath?: string;
   includeIrohNativeReleaseEvidence?: boolean;
@@ -1211,6 +1211,7 @@ export async function buildCliBinaryArtifactPayload({
     target,
     runCommand,
     commandProbe,
+    bundleDevelopmentTools,
     cliProxyApiManagedRuntimeExecutablePath,
     processCustodyRuntimeExecutablePath,
     // The release payload keeps everything the code payload already wrote

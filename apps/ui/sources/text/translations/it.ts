@@ -9269,6 +9269,18 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             title: "Difftastic",
             description: "Installa Difftastic per confrontare il codice in base alla sintassi prima di passare offline.",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "Installa ripgrep per fare ricerche rapide nell’area di lavoro prima di passare offline.",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "Installa Zellij per ospitare sessioni del terminale prima di passare offline.",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "Installa il gateway CLIProxyAPI per avviare gateway gestiti prima di passare offline.",
+        },
       codexResume: {
         title: "Server di ripresa Codex",
       },

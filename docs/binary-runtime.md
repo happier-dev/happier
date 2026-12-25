@@ -2822,32 +2822,34 @@ as nothing waiting.
 
 ### Optional CLI payloads (0.3 development)
 
-The npm release stages a standalone process custody archive for each of the five
-CLI platforms alongside the separate CLIProxyAPI archives. Postinstall verifies
-and extracts each platform's archive independently. CLIProxyAPI retains its
-license files in its own archive. The per-system installer stages its own native
-process custody executable alongside other platform tools.
+The npm package carries one process custody archive for each of the five CLI
+platforms. Postinstall verifies and extracts the archive for the current system.
+The per-system installer carries the native custody executable, ripgrep, and
+Zellij. Source checkouts, development stacks, and Docker images keep using their
+bundled tools.
 
-Binary CLI packaging separates local semantic-memory inference, native voice
-inference, and difftastic into the signed `happier-memory-runtime`,
-`happier-voice-runtime`, and `happier-difftastic` components. The managed-installable
-catalog exposes them for explicit installation and the real memory, voice, and diff
-consumers acquire the packaged CLI's exact version on first use. Source CLI
-and retained source-bundle Voice inference instead use the CLI's installed,
-pinned Sherpa dependency through the same optional-runtime resolver, including
-capability detection and explicit installation. The source package version does
-not require a matching published CLI release. A validated
-installed version can be reused offline. First packaged-component acquisition
-needs the release service and Account settings that permit automatic installation.
-Difftastic writes `fetching difftastic` to standard error once per shared attempt.
-When acquisition fails, the next diff can retry or use a copy installed through
-machine settings. Local memory startup does not hold daemon readiness while downloading,
+Difftastic, ripgrep, Zellij, and the CLIProxyAPI gateway are available as signed
+components for the invoking CLI version. The CLI uses a bundled copy first and
+ripgrep can also use a system installation. Otherwise it uses the matching
+installed component or fetches it on first use. A retained Runner uses the
+version recorded in its own CLI snapshot. Each shared fetch writes one
+`fetching <tool>` line to standard error. These four tools can be acquired on a
+Machine before Account settings load. A known Machine preference can turn off
+automatic installation. If a download fails, retry when online or install the
+tool in machine settings before going offline.
+
+Local semantic-memory inference and native voice inference use the signed
+`happier-memory-runtime` and `happier-voice-runtime` components. Their first
+packaged acquisition requires the release service and Account settings that
+permit automatic installation. Source CLI and retained source-bundle voice
+inference use the CLI's installed Sherpa dependency through the same resolver.
+A validated installed version can be reused offline. Local memory startup does not hold daemon readiness while downloading,
 and disabling memory prevents late activation. When `deleteOnDisable` is enabled,
 it removes late-written model cache after pending initialization settles. The shared optional-runtime download is not
 aborted on behalf of other callers.
 
-The CLI host omits its direct Transformers and Sherpa dependencies and bundled
-difftastic tool. Dependencies declared by trusted plugins and SDK packages retain
+The base per-system CLI omits Transformers, Sherpa, Difftastic and the
+CLIProxyAPI gateway. Dependencies declared by trusted plugins and SDK packages retain
 their own closure. FFmpeg remains in the base CLI because both voice decoding and
 browser recording consume it; moving it would make the non-voice recording path
 depend on voice installation policy. Voice worker entrypoints, SDK declarations,

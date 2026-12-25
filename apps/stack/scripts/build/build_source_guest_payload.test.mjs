@@ -300,7 +300,7 @@ test('guest payload retains host and target holders and includes native support 
   await writeFile(custody, 'native support one');
   await writeFile(proxy, 'native proxy fixture');
   const payloadDir = fixture.path('identity-payload');
-  const producerOptions = { repoRoot: repoDir, payloadDir, target,
+  const producerOptions = { repoRoot: repoDir, payloadDir, target, bundleDevelopmentTools: true,
     processCustodyRuntimeExecutablePath: custody, cliProxyApiManagedRuntimeExecutablePath: proxy,
     commandProbe: () => true,
     runCommand: (command, args, options) => runCapture(command, args, { ...options, env: { ...env, ...options?.env, PATH: env.PATH } }),

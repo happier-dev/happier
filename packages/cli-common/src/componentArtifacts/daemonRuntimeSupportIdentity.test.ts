@@ -1542,6 +1542,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     await writeFixtureFile(prebuiltCustodyPath, 'prebuilt release custody\n');
 
     const build = () => buildCliBinaryArtifactPayload({
+      bundleDevelopmentTools: true,
       repoRoot: root,
       dependencyRootDir,
       payloadDir,

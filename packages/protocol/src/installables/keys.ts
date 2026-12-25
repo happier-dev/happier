@@ -7,6 +7,9 @@ export const INSTALLABLE_KEYS = {
   LOCAL_EMBEDDINGS: 'local-embeddings',
   LOCAL_VOICE_RUNTIME: 'local-voice-runtime',
   DIFFTASTIC: 'difftastic',
+  RIPGREP: 'ripgrep',
+  ZELLIJ: 'zellij',
+  CLIPROXYAPI_MANAGED: 'cliproxyapi-managed',
 } as const;
 
 export type InstallableKey = string;

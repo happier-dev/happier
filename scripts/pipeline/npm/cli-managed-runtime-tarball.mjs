@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 const requireFromScript = createRequire(import.meta.url);
 const {
   getCliRuntimeAssetArchiveManifest,
-  isCliRuntimeAssetArchiveName,
+  getNpmCliRuntimeAssetArchiveManifest,
   parseChecksumManifestContents,
   RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
 } = requireFromScript('../../../apps/cli/scripts/unpack-tools.cjs');
@@ -15,7 +15,7 @@ const {
 const TAR_PACKAGE_ROOT = 'package';
 function isRuntimeArchivePath(path) {
   const prefix = `${TAR_PACKAGE_ROOT}/tools/archives/`;
-  return path.startsWith(prefix) && isCliRuntimeAssetArchiveName(path.slice(prefix.length));
+  return path.startsWith(prefix);
 }
 
 function inspectCliManagedRuntimeTarball(tarballPath) {
@@ -166,7 +166,7 @@ function assertCompleteTarball(tarballPath, { entries, entryCount, metadata }, r
     throw new Error(`[npm-publish] CLI runtime archive checksum inventory contains unexpected entries: ${unexpectedChecksumNames.join(', ')}`);
   }
   const unexpectedRuntimeArchives = entries
-    .filter((entry) => isRuntimeArchivePath(entry) && !expectedArchiveNames.has(entry.slice(archivesPrefix.length + 1)))
+    .filter((entry) => isRuntimeArchivePath(entry) && entry !== checksumPath && !expectedArchiveNames.has(entry.slice(archivesPrefix.length + 1)))
     .sort();
   if (unexpectedRuntimeArchives.length > 0) {
     throw new Error(`[npm-publish] CLI tarball contains unexpected managed runtime archives: ${unexpectedRuntimeArchives.join(', ')}`);
@@ -209,14 +209,13 @@ export function assertCliManagedRuntimeTarballCoherence(tarballPath) {
     assertSourceOnlyTarball({ ...inspected, metadata }, runtimeAssets);
     return;
   }
-  assertCompleteTarball(tarballPath, { ...inspected, metadata }, runtimeAssets);
+  assertCompleteTarball(tarballPath, { ...inspected, metadata }, getNpmCliRuntimeAssetArchiveManifest());
 }
 
 /** Validates the exact complete npm-publication artifact. Ordinary developer packs use the coherence assertion. */
 export function assertCliManagedRuntimeTarballPublication(tarballPath) {
   const inspected = inspectCliManagedRuntimeTarball(tarballPath);
   const metadata = validatePublicationMetadata(inspected.metadata);
-  const runtimeAssets = getCliRuntimeAssetArchiveManifest();
   assertNoUnpackedRuntime(inspected.entries);
-  assertCompleteTarball(tarballPath, { ...inspected, metadata }, runtimeAssets);
+  assertCompleteTarball(tarballPath, { ...inspected, metadata }, getNpmCliRuntimeAssetArchiveManifest());
 }

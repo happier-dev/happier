@@ -120,6 +120,10 @@ function getManifestForPlatform(platformDir, tools) {
     return entries.filter((entry) => tools.includes(entry.tool));
 }
 
+function getNpmCliRuntimeAssetArchiveManifest() {
+    return getCliRuntimeAssetArchiveManifest().filter((entry) => entry.asset === 'process-custody');
+}
+
 function getCliRuntimeAssetArchiveManifest() {
     return CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST.map((entry) => ({ ...entry }));
 }
@@ -153,7 +157,7 @@ function readArchiveChecksums(archivesDir) {
  */
 function resolveUnpackEntries(archivesDir, platformDir, tools, checksums) {
     const platformTools = getManifestForPlatform(platformDir, tools);
-    const runtimeAssets = CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST.filter((entry) => (
+    const runtimeAssets = tools ? [] : CLI_RUNTIME_ASSET_ARCHIVE_MANIFEST.filter((entry) => (
         entry.platformDir === platformDir
         && (checksums.has(entry.archiveName) || fs.existsSync(path.join(archivesDir, entry.archiveName)))
     ));
@@ -471,6 +475,7 @@ module.exports = {
     areToolsUnpacked,
     getToolArchiveManifest,
     getCliRuntimeAssetArchiveManifest,
+    getNpmCliRuntimeAssetArchiveManifest,
     isCliRuntimeAssetArchiveName,
     unpackArchive,
     parseChecksumManifestContents,

@@ -8862,6 +8862,18 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                 title: "Difftastic",
                 description: "Installe Difftastic pour comparer le code selon sa syntaxe avant de passer hors ligne.",
             },
+            ripgrep: {
+                title: "ripgrep",
+                description: "Installe ripgrep pour chercher rapidement dans l’espace de travail avant de passer hors ligne.",
+            },
+            zellij: {
+                title: "Zellij",
+                description: "Installe Zellij pour héberger des sessions de terminal avant de passer hors ligne.",
+            },
+            cliproxyapiManaged: {
+                title: "CLIProxyAPI",
+                description: "Installe la passerelle CLIProxyAPI pour démarrer des passerelles gérées avant de passer hors ligne.",
+            },
       codexResume: {
         title: "Serveur de reprise Codex",
       },

@@ -8759,6 +8759,18 @@ export const zhHans: TranslationStructure = {
             title: "Difftastic",
             description: "在离线前安装 Difftastic，以查看基于语法的代码差异。",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "在离线前安装 ripgrep，以便快速搜索工作区。",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "在离线前安装 Zellij，以便托管终端会话。",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "在离线前安装 CLIProxyAPI 网关，以便启动托管网关。",
+        },
       codexResume: {
         title: "Codex 恢复服务器",
       },

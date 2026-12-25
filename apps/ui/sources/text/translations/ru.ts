@@ -8782,6 +8782,18 @@ export const ru: TranslationStructure = {
             title: "Difftastic",
             description: "Установите Difftastic для сравнения кода с учётом синтаксиса до перехода в автономный режим.",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "Установите ripgrep для быстрого поиска в рабочей области до перехода в автономный режим.",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "Установите Zellij для запуска сеансов терминала до перехода в автономный режим.",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "Установите шлюз CLIProxyAPI для запуска управляемых шлюзов до перехода в автономный режим.",
+        },
       codexResume: {
         title: "Сервер возобновления Codex",
       },

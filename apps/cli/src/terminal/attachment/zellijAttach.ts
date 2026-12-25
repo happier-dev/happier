@@ -33,9 +33,15 @@ export async function runZellijAttach(
     return 1;
   }
 
-  const zellijBinary = await (deps.resolveZellijBinaryFn ?? resolveZellijRuntimeBinary)();
+  let zellijBinary: string | null;
+  try {
+    zellijBinary = await (deps.resolveZellijBinaryFn ? deps.resolveZellijBinaryFn() : resolveZellijRuntimeBinary({ acquire: true }));
+  } catch (error) {
+    console.error(chalk.red('Error:'), error instanceof Error ? error.message : String(error));
+    return 1;
+  }
   if (!zellijBinary) {
-    console.error(chalk.red('Error:'), 'Bundled Zellij is unavailable; cannot attach to this terminal-hosted session.');
+    console.error(chalk.red('Error:'), 'Zellij is unavailable; cannot attach to this terminal-hosted session.');
     return 1;
   }
 

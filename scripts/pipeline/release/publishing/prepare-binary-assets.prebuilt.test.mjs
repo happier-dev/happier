@@ -29,7 +29,7 @@ const CLI_TARGETS = [
 test('CLI publication requires complete optional matrices and seals component envelopes', async () => {
   const artifactsDir = await mkdtemp(join(tmpdir(), 'happier-optional-publication-'));
   const version = '1.2.3-preview.4';
-  const products = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'];
+  const products = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed'];
   const writes = [];
   const finalize = () => finalizePreparedBinaryArtifacts({
     artifactsDir, version, channel: 'preview', productSpec: getCompleteBinaryPublishProductSpec('cli'),
@@ -54,9 +54,9 @@ test('CLI publication requires complete optional matrices and seals component en
       }
       await writeProductEvidence(artifactsDir, product);
     }
-    const missing = join(artifactsDir, `happier-difftastic-v${version}-windows-x64.tar.gz`);
+    const missing = join(artifactsDir, `happier-zellij-v${version}-windows-x64.tar.gz`);
     await rm(missing);
-    await assert.rejects(finalize(), /missing prepared artifact.*happier-difftastic/);
+    await assert.rejects(finalize(), /missing prepared artifact.*happier-zellij/);
     assert.equal(writes.length, 0);
     await writeFile(missing, 'component');
     const missingEvidence = join(artifactsDir, 'darwin-arm64.happier-memory-runtime.json');
@@ -71,7 +71,7 @@ test('CLI publication requires complete optional matrices and seals component en
         assert.ok(result.artifacts.some(({ name }) => name === `checksums-${product}-v${version}.txt${suffix}`));
       }
     }
-    assert.equal(result.artifacts.length, 34);
+    assert.equal(result.artifacts.length, 7 + products.length * 9);
   } finally {
     await rm(artifactsDir, { recursive: true, force: true });
   }

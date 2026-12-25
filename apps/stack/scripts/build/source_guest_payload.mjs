@@ -319,6 +319,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
       const started = performance.now();
       const payload = await buildCliBinaryArtifactPayload({
         repoRoot: repoDir, payloadDir: join(directory, 'guest-payload', relativeDir), target, runCommand,
+        bundleDevelopmentTools: true,
         ...(recordCodeInputs ? { recordCodeInputs } : {}),
       });
       reportTiming('guest-native-payload', target, started);

@@ -114,7 +114,7 @@ export function resolveTerminalHost(params: ResolveTerminalHostParams): Terminal
       return {
         status: 'disabled',
         reason: 'zellij_unavailable',
-        message: 'zellij is required for the selected terminal host.',
+        message: params.zellijUnavailableMessage ?? 'zellij is required for the selected terminal host.',
       };
     }
     return { status: 'resolved', adapter: adapters.zellij, reason: 'zellij_forced' };

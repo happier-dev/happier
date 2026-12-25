@@ -31,7 +31,7 @@ export function refreshCliBinaryArtifactClosureBuildManifest(
 export function writeCliBinaryArtifactRuntimeAssetBuildManifest(
   params: Readonly<{
     payloadDir: string;
-    relativePath: string;
+    relativePath?: string;
     workspaceRuntimeIdentity?: string;
   }>,
 ): void {
@@ -42,6 +42,7 @@ export function writeCliBinaryArtifactRuntimeAssetBuildManifest(
       workspaceRuntimeIdentity: params.workspaceRuntimeIdentity,
     });
   }
+  if (!params.relativePath) return;
   cliDistBuildManifest.writeCliRuntimeAssetBuildManifest({
     runtimeRoot: params.payloadDir,
     entrypoint: join(params.payloadDir, 'package-dist', 'index.mjs'),

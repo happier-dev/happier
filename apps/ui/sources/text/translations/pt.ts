@@ -9141,6 +9141,18 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
             title: "Difftastic",
             description: "Instale o Difftastic para comparar código com base na sintaxe antes de ficar offline.",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "Instale o ripgrep para pesquisar rapidamente no espaço de trabalho antes de ficar offline.",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "Instale o Zellij para hospedar sessões de terminal antes de ficar offline.",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "Instale o gateway CLIProxyAPI para iniciar gateways gerenciados antes de ficar offline.",
+        },
       codexResume: {
         title: "Servidor de retomada do Codex",
       },

@@ -9039,6 +9039,18 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             title: "Difftastic",
             description: "Instala Difftastic para comparar código según su sintaxis antes de desconectarte.",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "Instala ripgrep para realizar búsquedas rápidas en el espacio de trabajo antes de desconectarte.",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "Instala Zellij para alojar sesiones de terminal antes de desconectarte.",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "Instala la pasarela CLIProxyAPI para iniciar pasarelas administradas antes de desconectarte.",
+        },
       codexResume: {
         title: "Servidor de reanudación de Codex",
       },

@@ -75,4 +75,5 @@ export type ResolveTerminalHostParams = Readonly<{
   adapters: Readonly<Partial<Record<TerminalHostKind, TerminalHostAdapter>>>;
   tmuxAvailable: boolean;
   zellijAvailable: boolean;
+  zellijUnavailableMessage?: string;
 }>;

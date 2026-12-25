@@ -739,6 +739,7 @@ async function resolveDefaultTerminalHost(
         happyHomeDir: params.happyHomeDir,
         preference,
         platform,
+        arch: params.arch,
         ...(herdrContext ? { herdrSessionName: herdrContext.sessionName, herdrSocketPath: herdrContext.socketPath } : {}),
         ...(promptSubmitVerification ? { promptSubmitVerification } : {}),
     });
@@ -752,6 +753,7 @@ async function resolveDefaultTerminalHost(
         adapters: inventory.adapters,
         tmuxAvailable: inventory.tmuxAvailable,
         zellijAvailable: inventory.zellijAvailable,
+        zellijUnavailableMessage: inventory.zellijUnavailableMessage,
     });
 }
 

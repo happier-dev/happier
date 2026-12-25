@@ -5,9 +5,12 @@ import {
   win32 as win32Path,
 } from 'node:path';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 
 import {
+  getFirstPartyComponentCatalogEntry,
   resolveInstalledFirstPartyComponentPaths,
   resolveFirstPartyVersionInstallPath,
   resolveManagedCliReleaseChannel,
@@ -358,5 +361,30 @@ export async function resolveManagedProviderRuntimeExecutable(
     return verifiedExecutablePath;
   } catch {
     return null;
+  }
+}
+
+export async function resolveFirstPartyManagedProviderRuntimeExecutable(
+  executable: PackagedRuntimeBinaryExecutableRef,
+  dependencies: ResolveManagedProviderRuntimeLaunchDependencies = {},
+): Promise<string | null> {
+  const packaged = await resolveManagedProviderRuntimeExecutable(executable, dependencies);
+  if (packaged) return packaged;
+  const gateway = getFirstPartyComponentCatalogEntry('happier-cliproxyapi-managed');
+  const platform = dependencies.platform ?? process.platform;
+  const suffix = platform === 'win32' ? '.exe' : '';
+  if (resolvePackagedRuntimeBinaryRelativePath(executable, platform) !== `tools/unpacked/${gateway.binaryRelativePath}${suffix}`) {
+    return null;
+  }
+  // The Runner executes its retained CLI version. The installed component
+  // has its own signed release verification, outside the package integrity map.
+  try {
+    const { ensureOptionalRuntime } = await import('@/packagedRuntime/installables/optionalRuntimes');
+    return await ensureOptionalRuntime(INSTALLABLE_KEYS.CLIPROXYAPI_MANAGED);
+  } catch (error) {
+    throw new PluginError({
+      code: 'plugin_packaged_runtime_binary_unavailable',
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 }

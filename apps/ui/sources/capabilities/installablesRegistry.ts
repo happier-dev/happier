@@ -307,6 +307,24 @@ export function getInstallablesRegistryEntries(
             descriptionKey: 'deps.installable.difftastic.description',
             iconName: 'arrows-left-right',
         }),
+        [INSTALLABLE_KEYS.RIPGREP]: buildPinnedRuntimeUiEntry({
+            capabilityId: `dep.${INSTALLABLE_KEYS.RIPGREP}`,
+            titleKey: 'deps.installable.ripgrep.title',
+            descriptionKey: 'deps.installable.ripgrep.description',
+            iconName: 'magnifying-glass',
+        }),
+        [INSTALLABLE_KEYS.ZELLIJ]: buildPinnedRuntimeUiEntry({
+            capabilityId: `dep.${INSTALLABLE_KEYS.ZELLIJ}`,
+            titleKey: 'deps.installable.zellij.title',
+            descriptionKey: 'deps.installable.zellij.description',
+            iconName: 'terminal',
+        }),
+        [INSTALLABLE_KEYS.CLIPROXYAPI_MANAGED]: buildPinnedRuntimeUiEntry({
+            capabilityId: `dep.${INSTALLABLE_KEYS.CLIPROXYAPI_MANAGED}`,
+            titleKey: 'deps.installable.cliproxyapiManaged.title',
+            descriptionKey: 'deps.installable.cliproxyapiManaged.description',
+            iconName: 'plugs',
+        }),
         [INSTALLABLE_KEYS.GH]: {
             enabledWhen: () => true,
             title: t('deps.installable.gh.title'),

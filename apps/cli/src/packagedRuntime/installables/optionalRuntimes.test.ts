@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { accessSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -71,6 +72,7 @@ import { ensureInstalledFirstPartyComponent } from '@happier-dev/cli-common/firs
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol';
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
 import { createFeatureExtractionPipelineWithFallback } from '@/daemon/memory/deepIndex/embeddings/createLocalTransformersEmbeddingsProvider';
+import { resolveFirstPartyManagedProviderRuntimeExecutable } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { registerDifftasticHandler } from '@/rpc/handlers/difftastic';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol';
@@ -108,20 +110,27 @@ async function voiceCapability() {
   return capability!;
 }
 
-async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'difftastic' = 'memory') {
+const nativeFixtures = {
+  difftastic: { entry: 'difft', output: 'Difftastic acquired fixture' },
+  ripgrep: { entry: 'rg', output: 'ripgrep acquired fixture' },
+  zellij: { entry: 'zellij', output: 'zellij 0.44.3 acquired fixture' },
+  'cliproxyapi-managed': { entry: 'happier-cliproxyapi-managed', output: 'gateway acquired fixture' },
+} as const;
+
+async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | keyof typeof nativeFixtures = 'memory') {
   const root = join(boundary.home, 'fixture', kind);
   const entryName = kind === 'memory'
     ? 'node_modules/@huggingface/transformers/dist/transformers.node.mjs'
     : kind === 'voice'
       ? 'node_modules/sherpa-onnx-node/sherpa-onnx.js'
-      : 'difft';
+      : nativeFixtures[kind].entry + (process.platform === 'win32' ? '.exe' : '');
   const entry = join(root, entryName);
   await mkdir(dirname(entry), { recursive: true });
   await writeFile(entry, kind === 'memory'
     ? 'export const env = {}; export function pipeline() { return async () => ({ data: new Float32Array([1, 0]), dims: [1, 2] }); }\n'
     : kind === 'voice'
       ? 'module.exports = { OnlineRecognizer: class OnlineRecognizer {} };\n'
-      : '#!/bin/sh\nprintf "Difftastic acquired fixture\\n"\n');
+      : `#!/bin/sh\nprintf "${nativeFixtures[kind].output}\\n"\n`);
   await chmod(entry, 0o755);
   const chunks: Buffer[] = [];
   for await (const chunk of tar.c({ cwd: dirname(root), gzip: true }, [kind])) chunks.push(Buffer.from(chunk));
@@ -131,7 +140,7 @@ async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'difftast
     ? 'happier-memory-runtime'
     : kind === 'voice'
       ? 'happier-voice-runtime'
-      : 'happier-difftastic';
+      : `happier-${kind}`;
   const version = '0.2.13-dev.6';
   const archiveName = `${product}-v${version}-${os}-${process.arch}.tar.gz`;
   const checksumName = `checksums-${product}-v${version}.txt`;
@@ -226,34 +235,52 @@ describe('optional runtime installation through capabilities', () => {
     expect(boundary.requests).toEqual([]);
   });
 
-  it('announces one shared native-tool fetch, retries after failure, and reuses the installed tool offline', async () => {
-    await prepareSignedOptionalRelease('difftastic');
-    publishAccountSettings();
+  it.skipIf(process.platform === 'win32').each([
+    [INSTALLABLE_KEYS.DIFFTASTIC, () => ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC)],
+    [INSTALLABLE_KEYS.RIPGREP, () => ensureOptionalRuntime(INSTALLABLE_KEYS.RIPGREP)],
+    [INSTALLABLE_KEYS.ZELLIJ, () => ensureOptionalRuntime(INSTALLABLE_KEYS.ZELLIJ)],
+    [INSTALLABLE_KEYS.CLIPROXYAPI_MANAGED, () => resolveFirstPartyManagedProviderRuntimeExecutable({
+      kind: 'packaged-runtime-binary',
+      executableBaseName: 'happier-cliproxyapi-managed',
+      directorySegments: ['tools', 'unpacked'],
+    }, { resolveAssetPath: (...segments) => join(boundary.home, ...segments) })],
+  ] as const)('acquires %s without settings, shares fetches and retries after failure', async (key, launch) => {
+    await prepareSignedOptionalRelease(key);
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       boundary.offline = true;
       const failed = await Promise.allSettled([
-        ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC),
-        ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC),
+        launch(),
+        launch(),
       ]);
       for (const result of failed) {
         expect(result).toMatchObject({
           status: 'rejected',
-          reason: { message: expect.stringMatching(/difftastic.*Try again/i) },
+          reason: { message: expect.stringMatching(/unavailable.*Try again when online.*machine settings/i) },
         });
       }
       expect(boundary.requests).toHaveLength(1);
-      expect(stderr.mock.calls).toEqual([['fetching difftastic\n']]);
+      expect(stderr.mock.calls).toEqual([[`fetching ${key}\n`]]);
 
       boundary.offline = false;
-      const installed = await ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC);
+      const installed = await launch();
+      expect(installed).toBeTruthy();
+      expect(execFileSync(installed!, ['--version'], { encoding: 'utf8' }).trim()).toBe(nativeFixtures[key].output);
       boundary.offline = true;
-      expect(await ensureOptionalRuntime(INSTALLABLE_KEYS.DIFFTASTIC)).toBe(installed);
+      expect(await launch()).toBe(installed);
       expect(boundary.requests).toHaveLength(2);
-      expect(stderr.mock.calls).toEqual([['fetching difftastic\n'], ['fetching difftastic\n']]);
+      expect(stderr.mock.calls).toEqual([[`fetching ${key}\n`], [`fetching ${key}\n`]]);
     } finally {
       stderr.mockRestore();
     }
+  });
+
+  it('honors the Machine tool opt-out when Account settings are available', async () => {
+    publishAccountSettings(accountSettingsParse({
+      installablesPolicyByMachineId: { 'fixture-machine': { ripgrep: { autoInstallWhenNeeded: false } } },
+    }));
+    await expect(ensureOptionalRuntime(INSTALLABLE_KEYS.RIPGREP)).rejects.toThrow(/machine settings/);
+    expect(boundary.requests).toEqual([]);
   });
 
   it('rejects an invalid prepared runtime before publishing its version', async () => {

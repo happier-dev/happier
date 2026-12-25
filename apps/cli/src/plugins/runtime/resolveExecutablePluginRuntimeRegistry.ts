@@ -453,7 +453,7 @@ import type {
 import { getRuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import {
-    resolveManagedProviderRuntimeExecutable,
+    resolveFirstPartyManagedProviderRuntimeExecutable,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { resolveExecutableManagedDependenciesRegistry } from '../projection/registry/managedDependencyExecutables';
 import { resolvePluginStorePaths } from '../store/paths';
@@ -3326,7 +3326,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     });
                 }
             } else if (provider?.provenance === 'first_party') {
-                command = await resolveManagedProviderRuntimeExecutable(ref);
+                command = await resolveFirstPartyManagedProviderRuntimeExecutable(ref);
             }
             if (!command) {
                 throw new PluginError({

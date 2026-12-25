@@ -9012,6 +9012,18 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 title: "Difftastic",
                 description: "Installiere Difftastic für syntaxbasierte Vergleiche, bevor du offline gehst.",
             },
+            ripgrep: {
+                title: "ripgrep",
+                description: "Installiere ripgrep für die schnelle Suche im Arbeitsbereich, bevor du offline gehst.",
+            },
+            zellij: {
+                title: "Zellij",
+                description: "Installiere Zellij zum Hosten von Terminalsitzungen, bevor du offline gehst.",
+            },
+            cliproxyapiManaged: {
+                title: "CLIProxyAPI",
+                description: "Installiere das CLIProxyAPI-Gateway, um verwaltete Gateways zu starten, bevor du offline gehst.",
+            },
             codexResume: {
                 title: 'Codex-Resume-Server',
             },

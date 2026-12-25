@@ -8512,6 +8512,18 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 title: "Difftastic",
                 description: "Instal·la Difftastic per comparar codi segons la sintaxi abans de desconnectar-te.",
             },
+            ripgrep: {
+                title: "ripgrep",
+                description: "Instal·la ripgrep per fer cerques ràpides a l’espai de treball abans de desconnectar-te.",
+            },
+            zellij: {
+                title: "Zellij",
+                description: "Instal·la Zellij per allotjar sessions de terminal abans de desconnectar-te.",
+            },
+            cliproxyapiManaged: {
+                title: "CLIProxyAPI",
+                description: "Instal·la la passarel·la CLIProxyAPI per iniciar passarel·les gestionades abans de desconnectar-te.",
+            },
             codexResume: {
                 title: 'Servidor de represa de Codex',
             },

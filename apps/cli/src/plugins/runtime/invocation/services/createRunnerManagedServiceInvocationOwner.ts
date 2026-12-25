@@ -63,7 +63,7 @@ import type {
     AgentExecutionRunRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import {
-    resolveManagedProviderRuntimeExecutable,
+    resolveFirstPartyManagedProviderRuntimeExecutable,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from './factory';
 import {
@@ -1174,7 +1174,7 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
                     ? agentChildLaunchEnvironmentTransformer(environment)
                     : environment,
             resolveRunnerPackagedRuntimeExecutable: async (executable) =>
-                await resolveManagedProviderRuntimeExecutable(
+                await resolveFirstPartyManagedProviderRuntimeExecutable(
                     executable,
                     {
                         retainedRunnerRuntimeIdentity:

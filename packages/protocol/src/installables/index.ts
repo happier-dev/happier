@@ -3,7 +3,7 @@ import {
   INSTALLABLE_KEYS,
   type InstallableKey,
 } from './keys.js';
-import { LOCAL_EMBEDDINGS_INSTALLABLE_DESCRIPTOR, LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR, DIFFTASTIC_INSTALLABLE_DESCRIPTOR } from './definitions/optionalRuntimes.js';
+import { LOCAL_EMBEDDINGS_INSTALLABLE_DESCRIPTOR, LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR, DIFFTASTIC_INSTALLABLE_DESCRIPTOR, MACHINE_TOOL_INSTALLABLE_DESCRIPTORS } from './definitions/optionalRuntimes.js';
 import { AZ_BINARY_NAME, AZ_CLI_SETUP_URL, AZ_DEP_ID, AZ_INSTALLABLE_DESCRIPTOR, AZ_INSTALLABLE_KEY } from './definitions/az.js';
 import { GH_BINARY_NAME, GH_DEP_ID, GH_DIST_TAG, GH_GITHUB_REPO, GH_INSTALLABLE_DESCRIPTOR, GH_INSTALLABLE_KEY, GH_RUNTIME_INSTALLABLE_POLICY } from './definitions/gh.js';
 import { toInstallableCatalogEntry } from './descriptor.js';
@@ -76,7 +76,7 @@ export {
   projectInstallableContribution,
   type InstallableProjectionEntry,
 } from './projection.js';
-export { LOCAL_EMBEDDINGS_INSTALLABLE_DESCRIPTOR, LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR, DIFFTASTIC_INSTALLABLE_DESCRIPTOR } from './definitions/optionalRuntimes.js';
+export { LOCAL_EMBEDDINGS_INSTALLABLE_DESCRIPTOR, LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR, DIFFTASTIC_INSTALLABLE_DESCRIPTOR, MACHINE_TOOL_INSTALLABLE_DESCRIPTORS } from './definitions/optionalRuntimes.js';
 export { resolveGitHubCliReleaseAsset, type GitHubCliReleaseAsset, type GitHubCliReleaseRuntime } from './definitions/gh.js';
 export { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR, COMPUTER_CUA_DRIVER_INSTALLABLE_KEY, COMPUTER_CUA_DRIVER_DEP_ID } from './definitions/computerCuaDriver.js';
 export { COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR, COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY, COMPUTER_AGENT_DESKTOP_DEP_ID } from './definitions/computerAgentDesktop.js';
@@ -98,10 +98,10 @@ export const BUILT_IN_INSTALLABLE_CONTRIBUTIONS = Object.freeze([
     owner: { provenance: 'built_in', ownerId: 'happier.core' },
     descriptor: LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR,
   },
-  {
-    owner: { provenance: 'built_in', ownerId: 'happier.core' },
-    descriptor: DIFFTASTIC_INSTALLABLE_DESCRIPTOR,
-  },
+  ...MACHINE_TOOL_INSTALLABLE_DESCRIPTORS.map((descriptor) => ({
+    owner: { provenance: 'built_in' as const, ownerId: 'happier.core' },
+    descriptor,
+  })),
   {
     owner: {
       provenance: 'built_in',

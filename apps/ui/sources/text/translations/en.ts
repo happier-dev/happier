@@ -9430,6 +9430,18 @@ const enDeps = {
       description:
         'Install Difftastic for syntax-aware diffs before going offline.',
     },
+    ripgrep: {
+      title: 'ripgrep',
+      description: 'Install ripgrep for fast workspace search before going offline.',
+    },
+    zellij: {
+      title: 'Zellij',
+      description: 'Install Zellij to host terminal sessions before going offline.',
+    },
+    cliproxyapiManaged: {
+      title: 'CLIProxyAPI',
+      description: 'Install the CLIProxyAPI gateway to start managed gateways before going offline.',
+    },
     codexResume: {
       title: 'Codex resume server',
     },

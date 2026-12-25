@@ -28,7 +28,7 @@ import { withOptionalCliSharedDepsBuildLock } from './optionalWorkspaceBundleLoc
 import { resolveCliPackageRoot, syncPackageDist } from './syncPackageDist.mjs';
 
 const require = createRequire(import.meta.url);
-const { getCliRuntimeAssetArchiveManifest, isCliRuntimeAssetArchiveName, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME } = require('./unpack-tools.cjs');
+const { getCliRuntimeAssetArchiveManifest, getNpmCliRuntimeAssetArchiveManifest, isCliRuntimeAssetArchiveName, parseChecksumManifestContents, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME } = require('./unpack-tools.cjs');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -40,7 +40,7 @@ const IMPLICIT_NPM_PACKAGE_FILE_PATTERN = /^(?:changes|changelog|history|licen[c
 const MANAGED_RUNTIME_PUBLICATION_METADATA_VERSION = 1;
 
 /**
- * Classifies the managed CLIProxyAPI runtime staging this pack will ship, from the
+ * Classifies the process-custody runtime staging this pack will ship, from the
  * one runtime-asset manifest owner (`unpack-tools.cjs`). A complete-installable pack
  * binds the exact manifest set: every platform archive plus the runtime-asset
  * checksum manifest, with no unknown managed archive. Partial staging fails closed
@@ -50,7 +50,7 @@ const MANAGED_RUNTIME_PUBLICATION_METADATA_VERSION = 1;
  */
 export function resolveCliPackManagedRuntimeStaging({
   archivesDir,
-  archiveManifest = getCliRuntimeAssetArchiveManifest(),
+  archiveManifest = getNpmCliRuntimeAssetArchiveManifest(),
   checksumManifestName = RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
   exists = (candidatePath) => fs.existsSync(candidatePath),
   readdir = (candidatePath) => fs.readdirSync(candidatePath),
@@ -567,10 +567,34 @@ function removeBuildOnlyFiles(snapshotRoot) {
   }
 }
 
+function projectNpmCliRuntimeArchives(snapshotRoot) {
+  const archivesDir = resolve(snapshotRoot, 'tools', 'archives');
+  if (!fs.existsSync(archivesDir)) return;
+  const custodyArchives = new Set(getNpmCliRuntimeAssetArchiveManifest().map(({ archiveName }) => archiveName));
+  const stagedNames = fs.readdirSync(archivesDir);
+  const checksumName = RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME;
+  const checksumPath = resolve(archivesDir, checksumName);
+  for (const name of stagedNames) {
+    if (name !== checksumName && !custodyArchives.has(name)) {
+      rmSync(resolve(archivesDir, name), { recursive: true, force: true });
+    }
+  }
+  if (fs.existsSync(checksumPath)) {
+    const checksums = parseChecksumManifestContents(readFileSync(checksumPath, 'utf8'));
+    const custodyChecksums = [...checksums].filter(([name]) => custodyArchives.has(name));
+    if (custodyChecksums.length === 0 && !stagedNames.some((name) => custodyArchives.has(name))) {
+      rmSync(checksumPath);
+    } else {
+      fs.writeFileSync(checksumPath, custodyChecksums.map(([name, hash]) => `${hash}  ${name}\n`).join(''), 'utf8');
+    }
+  }
+}
+
 /** The package carries one copy of the build. `dist` is the checkout's own; every installed reader knows `package-dist`. */
 export async function projectNpmPackageContents(snapshotRoot) {
   const { projectCliRuntimeEntrypoints, projectRuntimePackageContents } = await import('@happier-dev/cli-common/componentArtifacts');
   removeBuildOnlyFiles(snapshotRoot);
+  projectNpmCliRuntimeArchives(snapshotRoot);
   rmSync(resolve(snapshotRoot, 'dist'), { recursive: true, force: true });
   const manifestPath = resolve(snapshotRoot, 'package.json');
   const { types: _types, ...manifest } = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -995,6 +1019,7 @@ export async function packTarball(options = {}) {
         loadCliCommonWorkspacesModuleImpl,
         ensureWorkspacePackagesBuiltByName: options.ensureWorkspacePackagesBuiltByName,
       });
+      await projectNpmPackageContents(snapshotRoot);
       const staging = resolveManagedRuntimeStaging({
         archivesDir: resolve(snapshotRoot, 'tools', 'archives'),
       });
@@ -1025,7 +1050,6 @@ export async function packTarball(options = {}) {
     setCanonicalEnvValue(env, NPM_CACHE_ENV_KEY, npmCacheDir);
     fs.mkdirSync(npmCacheDir, { recursive: true });
 
-    await projectNpmPackageContents(snapshotRoot);
     // `npm pack --json` includes the complete file inventory in stdout. The CLI artifact contains
     // tens of thousands of intentional bundled files, so spawnSync can hit its fixed capture limit
     // after npm has successfully written the tarball. Silent mode reports only the exact filename.

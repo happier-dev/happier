@@ -11,8 +11,13 @@ import * as artifacts from './index.js';
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 
-it.each(['linux', 'windows'])('builds only the requested %s difftastic executable and license through the real archive unpacker', async (os) => {
-  const root = await mkdtemp(join(tmpdir(), 'optional-difft-fixture-'));
+it.each([
+  { os: 'linux', componentId: 'happier-difftastic', archiveName: 'difftastic-x64-linux.tar.gz', binaryName: 'difft', licenseName: 'difftastic-LICENSE' },
+  { os: 'windows', componentId: 'happier-difftastic', archiveName: 'difftastic-x64-win32.tar.gz', binaryName: 'difft.exe', licenseName: 'difftastic-LICENSE' },
+  { os: 'linux', componentId: 'happier-ripgrep', archiveName: 'ripgrep-x64-linux.tar.gz', binaryName: 'rg', licenseName: 'ripgrep-LICENSE' },
+  { os: 'linux', componentId: 'happier-zellij', archiveName: 'zellij-no-web-x86_64-unknown-linux-musl.tar.gz', binaryName: 'zellij', licenseName: 'zellij-LICENSE' },
+] as const)('builds only the requested $os $componentId executable and license', async ({ os, componentId, archiveName, binaryName, licenseName }) => {
+  const root = await mkdtemp(join(tmpdir(), 'optional-tool-fixture-'));
   roots.push(root);
   const scripts = join(root, 'apps/cli/scripts');
   const archives = join(root, 'apps/cli/tools/archives');
@@ -22,23 +27,50 @@ it.each(['linux', 'windows'])('builds only the requested %s difftastic executabl
   await copyFile(join(repoRoot, 'apps/cli/scripts/unpack-tools.cjs'), join(scripts, 'unpack-tools.cjs'));
   await symlink(join(repoRoot, 'node_modules'), join(scripts, 'node_modules'), 'junction');
   const exeExt = os === 'windows' ? '.exe' : '';
-  const binaryName = `difft${exeExt}`;
-  await writeFile(join(staging, binaryName), `${os} difft fixture`);
-  const archiveName = `difftastic-x64-${os === 'windows' ? 'win32' : os}.tar.gz`;
+  await writeFile(join(staging, binaryName), `${os} ${binaryName} fixture`);
   const archivePath = join(archives, archiveName);
   execFileSync('tar', ['-czf', archivePath, '-C', staging, binaryName]);
   const sha = createHash('sha256').update(await readFile(archivePath)).digest('hex');
   await writeFile(join(archives, 'checksums.sha256'), `${sha}  ${archiveName}\n`);
-  await writeFile(join(archives, 'difftastic-LICENSE'), 'difftastic license');
+  await writeFile(join(archives, licenseName), 'tool license');
   const payloadDir = join(root, 'payload');
   await artifacts.buildCliOptionalComponentArtifactPayload({
-    repoRoot: root, payloadDir, componentId: 'happier-difftastic',
+    repoRoot: root, payloadDir, componentId,
     target: { os, arch: 'x64', bunTarget: `bun-${os}-x64`, exeExt },
   });
-  expect((await readdir(payloadDir)).sort()).toEqual([binaryName, 'difftastic-LICENSE'].sort());
-  expect(await readFile(join(payloadDir, binaryName), 'utf8')).toBe(`${os} difft fixture`);
-  expect(await readFile(join(payloadDir, 'difftastic-LICENSE'), 'utf8')).toBe('difftastic license');
+  expect((await readdir(payloadDir)).sort()).toEqual([binaryName, licenseName].sort());
+  expect(await readFile(join(payloadDir, binaryName), 'utf8')).toBe(`${os} ${binaryName} fixture`);
+  expect(await readFile(join(payloadDir, licenseName), 'utf8')).toBe('tool license');
   if (process.platform !== 'win32') expect((await stat(join(payloadDir, binaryName))).mode & 0o111).not.toBe(0);
+});
+
+it('packages the release-built managed gateway with its license and notices', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optional-gateway-fixture-'));
+  roots.push(root);
+  const licenseDir = join(root, 'packages/plugins/cliproxyapi/managed-runtime/licenses');
+  await mkdir(licenseDir, { recursive: true });
+  const executablePath = join(root, 'prebuilt-gateway');
+  await writeFile(executablePath, 'managed gateway fixture');
+  await writeFile(join(licenseDir, 'CLIProxyAPI-LICENSE'), 'gateway license');
+  await writeFile(join(licenseDir, 'THIRD-PARTY-NOTICES'), 'gateway notices');
+  const payloadDir = join(root, 'payload');
+  await artifacts.buildCliOptionalComponentArtifactPayload({
+    repoRoot: root, payloadDir, componentId: 'happier-cliproxyapi-managed',
+    target: { os: 'linux', arch: 'x64', bunTarget: 'bun-linux-x64', exeExt: '' },
+    cliProxyApiManagedRuntimeExecutablePath: executablePath,
+  });
+  const files = {
+    'happier-cliproxyapi-managed': 'managed gateway fixture',
+    'CLIProxyAPI-LICENSE': 'gateway license',
+    'CLIProxyAPI-THIRD-PARTY-NOTICES': 'gateway notices',
+  };
+  expect((await readdir(payloadDir)).sort()).toEqual(Object.keys(files).sort());
+  for (const [file, contents] of Object.entries(files)) {
+    expect(await readFile(join(payloadDir, file), 'utf8')).toBe(contents);
+  }
+  if (process.platform !== 'win32') {
+    expect((await stat(join(payloadDir, 'happier-cliproxyapi-managed'))).mode & 0o111).not.toBe(0);
+  }
 });
 
 it('produces an independently resolvable target-specific memory runtime, preserving licenses and shared libraries', async () => {

@@ -1,3 +1,4 @@
+import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 // Same specifiers as the leaves this source replaced, so OS-boundary test doubles keep applying.
 import { spawn } from 'child_process';
 import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, writeSync } from 'node:fs';
@@ -112,15 +113,15 @@ function windowsQuotedArgLength(arg: string): number {
 /**
  * Resolve a direct native rg invocation without spawning the Node launcher script
  * whenever the packaged/system rg binary is available and all operands fit in one
- * portable CreateProcessW command line. Multi-batch (>32,767 chars), empty-paths,
- * and missing-binary cases continue through ripgrep_launcher.cjs.
+ * portable CreateProcessW command line. Multi-batch and empty-path requests
+ * continue through ripgrep_launcher.cjs.
  */
 function tryResolveDirectLocalRipgrepLaunch(
   request: Readonly<{ args: readonly string[]; paths?: readonly string[] }>,
+  binaryPath: string | null,
 ): Readonly<{ command: string; args: readonly string[]; stdin?: string }> | null {
   if (!Array.isArray(request?.args)) return null;
   if (request.paths !== undefined && request.paths.length === 0) return null;
-  const binaryPath = resolveLocalRipgrepBinaryPath();
   if (!binaryPath) return null;
 
   // rg's pattern-file input accepts the same newline-separated regexes as -e.
@@ -246,13 +247,16 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
       // Loaded on use: the difftastic integration graph must not load with every workspace consumer.
       return { command: await (await import('@/integrations/difftastic/index')).resolveDifftasticBinaryPath(), args: request.args };
     }
-    const direct = tryResolveDirectLocalRipgrepLaunch(request);
+    const binaryPath = request.paths?.length === 0 ? null
+      : resolveLocalRipgrepBinaryPath() ?? await (await import('@/packagedRuntime/installables/optionalRuntimes'))
+        .ensureOptionalRuntime(INSTALLABLE_KEYS.RIPGREP);
+    const direct = tryResolveDirectLocalRipgrepLaunch(request, binaryPath);
     if (direct) return direct;
     return {
       command: await requireJavaScriptRuntimeExecutable({ isBunRuntime: isBun(), targetLabel: 'ripgrep launcher' }),
       args: [resolveCliRuntimeAssetPath('scripts', 'ripgrep_launcher.cjs'), '--stdin'],
       // Payload size is governed by the caller, never an OS argv limit.
-      stdin: JSON.stringify({ args: request.args, ...(request.paths ? { paths: request.paths } : {}) }),
+      stdin: JSON.stringify({ args: request.args, ...(request.paths ? { paths: request.paths } : {}), ...(binaryPath ? { binaryPath } : {}) }),
     };
   },
   watchTree: (targets, options) => startDirectoryTopologyWatchers(targets, options),

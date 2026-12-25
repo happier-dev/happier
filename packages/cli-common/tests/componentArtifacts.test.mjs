@@ -234,28 +234,6 @@ function materializeFixtureCliWorkspaceRuntime({ repoRoot, cliDistDir }) {
   writeFixtureCliDistWorkspaceRuntimeManifest({ repoRoot, cliDistDir });
 }
 
-function writeCliProxyApiManagedRuntimeFixture(repoRoot, target) {
-  const executablePath = join(
-    repoRoot,
-    '.test-fixtures',
-    `happier-cliproxyapi-managed${target.exeExt}`,
-  );
-  mkdirSync(join(executablePath, '..'), { recursive: true });
-  writeFileSync(executablePath, 'signed managed runtime fixture\n', 'utf8');
-  const licenseDir = join(
-    repoRoot,
-    'packages',
-    'plugins',
-    'cliproxyapi',
-    'managed-runtime',
-    'licenses',
-  );
-  mkdirSync(licenseDir, { recursive: true });
-  writeFileSync(join(licenseDir, 'CLIProxyAPI-LICENSE'), 'CLIProxyAPI license fixture\n', 'utf8');
-  writeFileSync(join(licenseDir, 'THIRD-PARTY-NOTICES'), 'CLIProxyAPI third-party notices fixture\n', 'utf8');
-  return executablePath;
-}
-
 function materializeProcessCustodyRuntimeFromGoBuild(cmd, args) {
   if (cmd !== 'go') return;
   const outputFlagIndex = args.indexOf('-o');
@@ -596,7 +574,6 @@ test('buildCliBinaryArtifactPayload compiles and finalizes a self-contained runt
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: (cmd, args) => {
@@ -655,18 +632,13 @@ test('buildCliBinaryArtifactPayload compiles and finalizes a self-contained runt
         `zellij 0.44.3 for ${target.arch}-${target.os}\n`,
       );
     }
-    assert.equal(
-      readFileSync(join(payloadDir, 'tools', 'unpacked', `happier-cliproxyapi-managed${target.exeExt}`), 'utf8'),
-      'signed managed runtime fixture\n',
-    );
-    assert.equal(
-      readFileSync(join(payloadDir, 'tools', 'unpacked', 'CLIProxyAPI-LICENSE'), 'utf8'),
-      'CLIProxyAPI license fixture\n',
-    );
-    assert.equal(
-      readFileSync(join(payloadDir, 'tools', 'unpacked', 'CLIProxyAPI-THIRD-PARTY-NOTICES'), 'utf8'),
-      'CLIProxyAPI third-party notices fixture\n',
-    );
+    for (const gatewayFile of [
+      `happier-cliproxyapi-managed${target.exeExt}`,
+      'CLIProxyAPI-LICENSE',
+      'CLIProxyAPI-THIRD-PARTY-NOTICES',
+    ]) {
+      assert.equal(existsSync(join(payloadDir, 'tools', 'unpacked', gatewayFile)), false);
+    }
     assert.deepEqual(
       JSON.parse(readFileSync(join(payloadDir, 'tools', 'unpacked', '.happier-tools-manifest.json'), 'utf8')),
       {
@@ -714,7 +686,6 @@ test('buildCliBinaryArtifactPayload compiles and finalizes a self-contained runt
             repoRoot,
             payloadDir,
             target,
-            cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
             processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
             commandProbe: () => true,
             runCommand: (cmd, args) => materializeProcessCustodyRuntimeFromGoBuild(cmd, args),
@@ -841,7 +812,6 @@ test('buildCliBinaryArtifactPayload removes compile-generated node_modules befor
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: (cmd, args) => {
@@ -957,7 +927,6 @@ test('buildCliBinaryArtifactPayload snapshots CLI dist before compile/copy so la
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: async (cmd, args) => {
@@ -1045,7 +1014,6 @@ test('buildCliBinaryArtifactPayload derives bundled workspace packages from apps
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: (cmd, args) => {
@@ -1130,7 +1098,6 @@ test('buildCliBinaryArtifactPayload restores runtime sidecars after compile rewr
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: (cmd, args) => {
@@ -1230,7 +1197,6 @@ test('buildCliBinaryArtifactPayload stages embeddings runtime packages and exter
       repoRoot,
       payloadDir,
       target,
-      cliProxyApiManagedRuntimeExecutablePath: writeCliProxyApiManagedRuntimeFixture(repoRoot, target),
       processCustodyRuntimeExecutablePath: writeProcessCustodyRuntimeFixture(repoRoot, target),
       commandProbe: () => true,
       runCommand: (cmd, args) => {

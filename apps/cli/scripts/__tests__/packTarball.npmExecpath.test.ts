@@ -245,7 +245,7 @@ describe('packTarball (npmExecpath)', () => {
     const packageRoot = createTempDirSync('happier-cli-pack-tarball-root-');
     mkdirSync(join(packageRoot, 'dist'), { recursive: true });
     mkdirSync(join(packageRoot, 'tools', 'archives'), { recursive: true });
-    writeFileSync(join(packageRoot, 'tools', 'archives', 'happier-cliproxyapi-managed-arm64-darwin.tar.gz'), 'partial', 'utf8');
+    writeFileSync(join(packageRoot, 'tools', 'archives', 'happier-process-custody-arm64-darwin.tar.gz'), 'partial', 'utf8');
     writeFileSync(join(packageRoot, 'package.json'), `${JSON.stringify({
       name: '@happier-dev/cli',
       version: '0.2.10',
@@ -271,10 +271,17 @@ describe('packTarball (npmExecpath)', () => {
     mkdirSync(join(packageRoot, 'tools', 'archives'), { recursive: true });
     for (const archiveName of [
       ...getCliRuntimeAssetArchiveManifest().map((entry: { archiveName: string }) => entry.archiveName),
-      'checksums.runtime-assets.sha256',
+      'ripgrep-x64-linux.tar.gz',
+      'zellij-x64-linux.tar.gz',
+      'difftastic-x64-linux.tar.gz',
+      'checksums.sha256',
     ]) {
       writeFileSync(join(packageRoot, 'tools', 'archives', archiveName), archiveName, 'utf8');
     }
+    const runtimeAssets: Array<{ archiveName: string; asset: string }> = getCliRuntimeAssetArchiveManifest();
+    writeFileSync(join(packageRoot, 'tools', 'archives', 'checksums.runtime-assets.sha256'),
+      runtimeAssets.map(({ archiveName }) => `${'a'.repeat(64)}  ${archiveName}\n`).join(''), 'utf8');
+    const custodyArchives = runtimeAssets.filter(({ asset }) => asset === 'process-custody').map(({ archiveName }) => archiveName);
     writeFileSync(join(packageRoot, 'package.json'), `${JSON.stringify({
       name: '@happier-dev/cli',
       version: '0.2.10',
@@ -282,7 +289,10 @@ describe('packTarball (npmExecpath)', () => {
     })}\n`, 'utf8');
     const publicationChecks = [];
     const spawn = vi.fn((_command: unknown, _args: unknown, options: { cwd: string }) => {
-      expect(existsSync(join(options.cwd, 'tools', 'archives', 'checksums.runtime-assets.sha256'))).toBe(true);
+      const archives = join(options.cwd, 'tools', 'archives');
+      expect(fs.readdirSync(archives).sort()).toEqual([...custodyArchives, 'checksums.runtime-assets.sha256'].sort());
+      expect(readFileSync(join(archives, 'checksums.runtime-assets.sha256'), 'utf8'))
+        .toBe(custodyArchives.map((archiveName) => `${'a'.repeat(64)}  ${archiveName}\n`).join(''));
       expect(JSON.parse(readFileSync(join(options.cwd, 'package.json'), 'utf8')))
         .toMatchObject({
           happier: {
@@ -1215,7 +1225,7 @@ describe('packTarball (npmExecpath)', () => {
     });
     const spawn = vi.fn((_command: unknown, _args: unknown, options: { cwd: string }) => {
       expect(existsSync(lockPath)).toBe(false);
-      expect(existsSync(join(options.cwd, 'tools', 'archives', 'runtime.tar.gz'))).toBe(true);
+      expect(existsSync(join(options.cwd, 'tools', 'archives', 'runtime.tar.gz'))).toBe(false);
       expect(existsSync(join(options.cwd, 'tools', 'unpacked', 'runtime'))).toBe(false);
       expect(existsSync(join(
         options.cwd,

@@ -182,7 +182,7 @@ export const ManualOnlyInstallableSourceSchema = lazyZodSchema(() => z.strictObj
 /** Host-owned optional runtimes use the verified release matching the running CLI. */
 export const FirstPartyRuntimeInstallableSourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('first_party_runtime'),
-  componentId: z.enum(['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic']),
+  componentId: z.enum(['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed']),
 }));
 
 export const InstallableSourceSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [

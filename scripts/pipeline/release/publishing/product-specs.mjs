@@ -27,7 +27,14 @@ import { getReleaseProductPublication } from '@happier-dev/release-runtime/relea
 /** @type {ReadonlyArray<BinaryPublishProductSpec['id']>} */
 export const BINARY_PUBLISH_PRODUCT_IDS = Object.freeze(['cli', 'hstack', 'server', 'runner']);
 
-export const CLI_OPTIONAL_COMPONENT_PRODUCTS = Object.freeze(['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic']);
+export const CLI_OPTIONAL_COMPONENT_PRODUCTS = Object.freeze([
+  'happier-memory-runtime',
+  'happier-voice-runtime',
+  'happier-difftastic',
+  'happier-ripgrep',
+  'happier-zellij',
+  'happier-cliproxyapi-managed',
+]);
 
 /** @type {Readonly<Record<BinaryPublishProductSpec['id'], Readonly<BinaryPublishProductSpec>>>} */
 const PRODUCT_SPECS = Object.freeze({

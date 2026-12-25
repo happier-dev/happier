@@ -733,6 +733,7 @@ function refreshCliRuntimeAssetBuildManifest(params = {}) {
     );
   }
   const parsed = parseCliRuntimeAssetManifestEntries(manifestResult.manifest);
+  if (!parsed.ok && parsed.reason === 'missing_runtime_asset_manifest') return;
   if (!parsed.ok) {
     throw new Error(
       `[cli-dist-manifest] cannot refresh runtime asset from invalid manifest entry: ${parsed.reason}`,

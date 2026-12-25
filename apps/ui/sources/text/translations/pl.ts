@@ -8889,6 +8889,18 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             title: "Difftastic",
             description: "Zainstaluj Difftastic do porównywania kodu na podstawie składni przed przejściem w tryb offline.",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "Zainstaluj ripgrep do szybkiego wyszukiwania w obszarze roboczym przed przejściem w tryb offline.",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "Zainstaluj Zellij do hostowania sesji terminala przed przejściem w tryb offline.",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "Zainstaluj bramę CLIProxyAPI do uruchamiania zarządzanych bram przed przejściem w tryb offline.",
+        },
       codexResume: {
         title: "Serwer wznawiania Codex",
       },

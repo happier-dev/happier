@@ -15,7 +15,7 @@ import {
   ensureInstalledFirstPartyComponent,
   resolveFirstPartyVersionInstallPath,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { BUILT_IN_INSTALLABLES_REGISTRY } from '@happier-dev/protocol/installables';
+import { BUILT_IN_INSTALLABLES_REGISTRY, MACHINE_TOOL_INSTALLABLE_DESCRIPTORS } from '@happier-dev/protocol/installables';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 import type { CliAcquisitionProgress, InstallableDependencyDescriptor } from '@happier-dev/protocol';
 
@@ -27,10 +27,16 @@ import { resolveAuthoritativePackagedRuntimeProjectRoot } from '@/packagedRuntim
 import { ensureRuntimeInstallablesForLaunch } from './ensureForLaunch';
 import type { RuntimeInstallableAdapter, RuntimeInstallableInstallResult } from './registry';
 
+type MachineToolInstallableKey = (typeof MACHINE_TOOL_INSTALLABLE_DESCRIPTORS)[number]['key'];
+
 export type OptionalRuntimeKey =
   | typeof INSTALLABLE_KEYS.LOCAL_EMBEDDINGS
   | typeof INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME
-  | typeof INSTALLABLE_KEYS.DIFFTASTIC;
+  | MachineToolInstallableKey;
+
+function isMachineTool(key: string): key is MachineToolInstallableKey {
+  return MACHINE_TOOL_INSTALLABLE_DESCRIPTORS.some((descriptor) => descriptor.key === key);
+}
 
 function componentIdFor(key: OptionalRuntimeKey) {
   const source = BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[key]?.descriptor.source;
@@ -81,7 +87,7 @@ async function resolveInstalledOptionalRuntimeLocation(key: OptionalRuntimeKey) 
   const installDir = resolveFirstPartyVersionInstallPath(installParameters(key));
   const path = resolveEntryPath(key, installDir);
   try {
-    await access(path, key === INSTALLABLE_KEYS.DIFFTASTIC && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
+    await access(path, isMachineTool(key) && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
     return { binPath: path, installDir };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') return null;
@@ -167,7 +173,7 @@ function installOptionalRuntimeInternal(
             }
           },
           validatePayload: async (root) => {
-            await access(resolveEntryPath(key, root), key === INSTALLABLE_KEYS.DIFFTASTIC && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
+            await access(resolveEntryPath(key, root), isMachineTool(key) && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
           },
         });
         installed = await resolveInstalledOptionalRuntime(key);
@@ -280,16 +286,15 @@ export async function ensureOptionalRuntime(
   const existing = await resolveInstalledOptionalRuntime(key);
   if (existing) return existing;
   options?.onNeedsInstall?.();
-  const invocation = requester && await readInvocationInstallSettings(requester);
-  const accountSettings = invocation ? invocation.accountSettings : getActiveAccountSettingsSnapshot();
-  if (!accountSettings || accountSettings.source === 'none') {
+  const machineTool = isMachineTool(key);
+  const invocation = !machineTool && requester ? await readInvocationInstallSettings(requester) : null;
+  const snapshot = invocation ? invocation.accountSettings : getActiveAccountSettingsSnapshot();
+  const accountSettings = snapshot?.source === 'none' ? null : snapshot;
+  if (!machineTool && !accountSettings) {
     if (requester) throw runtimeInstallForbidden();
-    if (key === INSTALLABLE_KEYS.DIFFTASTIC) {
-      throw new Error('Difftastic is unavailable until Account settings load. Try again after reconnecting, or install it in machine settings.');
-    }
     throw new Error(`${key} automatic installation is deferred until account settings are available`);
   }
-  const machineId = invocation?.machineId ?? await readActiveMachineId() ?? '';
+  const machineId = invocation?.machineId ?? (accountSettings ? await readActiveMachineId() : null) ?? '';
   signal?.throwIfAborted();
   // Forward the already-established missing state and verified post-install binPath within this single operation.
   let installedBinPath: string | null = null;
@@ -307,7 +312,7 @@ export async function ensureOptionalRuntime(
       const onProgress = options?.onProgress;
       const outcome = await installOptionalRuntimeInternal(key, {
         skipPrecheck: true,
-        announceFetch: key === INSTALLABLE_KEYS.DIFFTASTIC,
+        announceFetch: machineTool,
         ...(onProgress ? { onProgress: (progress) => { if (!signal?.aborted) onProgress(progress); } } : {}),
       });
       if (outcome.ok && outcome.binPath) installedBinPath = outcome.binPath;
@@ -316,16 +321,17 @@ export async function ensureOptionalRuntime(
   };
   const result = await ensureRuntimeInstallablesForLaunch({
     installableKeys: [key],
-    settings: accountSettings.settings,
+    settings: accountSettings?.settings,
     machineId,
   }, {
     getRuntimeInstallableAdapter: async () => operationAdapter,
   });
   if (!result.ok) {
-    if (requester && result.autoInstallRefused) throw runtimeInstallForbidden();
+    if (!machineTool && requester && result.autoInstallRefused) throw runtimeInstallForbidden();
     const detail = result.logPath ? `${result.errorMessage} (install log: ${result.logPath})` : result.errorMessage;
-    if (key === INSTALLABLE_KEYS.DIFFTASTIC && !result.autoInstallRefused) {
-      throw new Error(`Difftastic is unavailable. Try again when online, or install it in machine settings. ${detail}`);
+    if (machineTool && !result.autoInstallRefused) {
+      const name = BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[key]?.descriptor.display.name ?? key;
+      throw new Error(`${name} is unavailable. Try again when online, or install it in machine settings. ${detail}`);
     }
     throw new Error(detail);
   }
@@ -340,7 +346,7 @@ export function getOptionalRuntimeInstallableAdapter(descriptor: InstallableDepe
   if (
     key !== INSTALLABLE_KEYS.LOCAL_EMBEDDINGS
     && key !== INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME
-    && key !== INSTALLABLE_KEYS.DIFFTASTIC
+    && !isMachineTool(key)
   ) return null;
   if (descriptor.source.componentId !== componentIdFor(key)) return null;
   return createOptionalRuntimeInstallable(key);

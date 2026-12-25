@@ -179,6 +179,7 @@ function loadRipgrep() {
 function main(argv = process.argv.slice(2)) {
     let parsedArgs;
     let paths;
+    let binaryPath;
     try {
         if (!argv[0]) {
             console.error('Missing arguments: expected JSON-encoded argv as the first parameter.');
@@ -188,6 +189,10 @@ function main(argv = process.argv.slice(2)) {
         const payload = JSON.parse(argv[0] === '--stdin' ? fs.readFileSync(0, 'utf8') : argv[0]);
         parsedArgs = Array.isArray(payload) ? payload : payload.args;
         paths = Array.isArray(payload) ? undefined : payload.paths;
+        binaryPath = argv[0] === '--stdin' && !Array.isArray(payload) ? payload.binaryPath : undefined;
+        if (binaryPath !== undefined && (typeof binaryPath !== 'string' || !require('node:path').isAbsolute(binaryPath))) {
+            throw new TypeError('expected an absolute ripgrep binary path');
+        }
         if (!Array.isArray(parsedArgs) || !parsedArgs.every((arg) => typeof arg === 'string')) {
             throw new TypeError('expected an array of strings');
         }
@@ -201,7 +206,7 @@ function main(argv = process.argv.slice(2)) {
 
     try {
         if (paths && paths.length === 0) return 1;
-        return loadRipgrep().ripgrepMain(parsedArgs, paths);
+        return (binaryPath ? createRipgrepWrapper(binaryPath) : loadRipgrep()).ripgrepMain(parsedArgs, paths);
     } catch (error) {
         console.error('Ripgrep error:', error.message);
         return 2;

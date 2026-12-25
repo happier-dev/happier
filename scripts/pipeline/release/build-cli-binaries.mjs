@@ -272,7 +272,6 @@ export async function buildCliBinaryArtifacts(
           target,
           externals,
           includeIrohNativeReleaseEvidence: true,
-          cliProxyApiManagedRuntimeExecutablePath,
           requiredCliDistInputFingerprint,
         });
         finalizeMacOSPayload({
@@ -296,7 +295,13 @@ export async function buildCliBinaryArtifacts(
         }));
         for (const componentId of CLI_OPTIONAL_COMPONENT_PRODUCTS) {
           const componentStageDir = join(tempDir, `${componentId}-v${normalizedVersion}-${target.os}-${target.arch}`);
-          await buildOptionalPayload({ repoRoot: normalizedRepoRoot, payloadDir: componentStageDir, target, componentId });
+          await buildOptionalPayload({
+            repoRoot: normalizedRepoRoot,
+            payloadDir: componentStageDir,
+            target,
+            componentId,
+            ...(componentId === 'happier-cliproxyapi-managed' ? { cliProxyApiManagedRuntimeExecutablePath } : {}),
+          });
           finalizeMacOSPayload({
             target,
             stageDir: componentStageDir,

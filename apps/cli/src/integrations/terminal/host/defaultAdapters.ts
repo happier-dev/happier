@@ -35,6 +35,7 @@ export type DefaultTerminalHostAdapterInventory = Readonly<{
   adapters: Readonly<Partial<Record<TerminalHostAdapter['kind'], TerminalHostAdapter>>>;
   tmuxAvailable: boolean;
   zellijAvailable: boolean;
+  zellijUnavailableMessage?: string;
 }>;
 
 export async function createDefaultTerminalHostAdapterInventory(params: Readonly<{
@@ -44,6 +45,7 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
   herdrSessionName?: string;
   herdrSocketPath?: string;
   platform?: NodeJS.Platform;
+  arch?: string;
   environment?: NodeJS.ProcessEnv;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy;
   dependencies?: DefaultTerminalHostAdapterDependencies;
@@ -95,8 +97,15 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
   }
 
   const shouldConfigureZellij = platform !== 'win32' || params.preference === 'zellij';
+  const acquireZellij = params.preference === 'zellij' && !params.forExistingAttachments
+    && !(platform === 'win32' && (params.arch ?? process.arch) === 'arm64');
+  let zellijUnavailableMessage: string | undefined;
   const zellijBinary = shouldConfigureZellij
-    ? await dependencies.resolveZellijRuntimeBinary()
+    ? await dependencies.resolveZellijRuntimeBinary(acquireZellij ? { acquire: true } : undefined).catch((error: unknown) => {
+        if (!acquireZellij) throw error;
+        zellijUnavailableMessage = error instanceof Error ? error.message : String(error);
+        return null;
+      })
     : null;
   if (zellijBinary) {
     const socketDir = dependencies.resolveZellijSocketDir(params.happyHomeDir);
@@ -144,5 +153,6 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
     adapters: createTerminalHostRegistry(adapters),
     tmuxAvailable,
     zellijAvailable: zellijBinary !== null,
+    ...(zellijUnavailableMessage ? { zellijUnavailableMessage } : {}),
   };
 }

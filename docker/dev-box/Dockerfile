@@ -7,11 +7,12 @@ ARG HAPPIER_DEVBOX_CLI_RELEASE_TAG=""
 ARG HAPPIER_DEVBOX_CLI_VERSION=""
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl tar minisign \
+  && apt-get install -y --no-install-recommends ca-certificates curl tar minisign nodejs \
   && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/pipeline/docker/fetch-verified-release-artifact.sh /usr/local/bin/fetch-verified-release-artifact
 COPY scripts/release/installers/happier-release.pub /tmp/happier-release.pub
+COPY packages/cli-common/cliDistBuildManifest.cjs /tmp/cliDistBuildManifest.cjs
 RUN chmod +x /usr/local/bin/fetch-verified-release-artifact
 
 RUN set -eux; \
@@ -28,7 +29,30 @@ RUN set -eux; \
     --os linux \
     --arch "$artifact_arch" \
     --dest /opt/happier/cli \
-    --pubkey /tmp/happier-release.pub
+    --pubkey /tmp/happier-release.pub; \
+  tools=/opt/happier/cli/tools/unpacked; \
+  mkdir -p "$tools"; \
+  for product in happier-difftastic happier-cliproxyapi-managed; do \
+    case "$product" in \
+      happier-difftastic) binary=difft ;; \
+      *) binary="$product" ;; \
+    esac; \
+    if [ -x "$tools/$binary" ]; then continue; fi; \
+    fetch-verified-release-artifact \
+      --base-url "$HAPPIER_RELEASE_BASE_URL" \
+      --release-tag "$HAPPIER_DEVBOX_CLI_RELEASE_TAG" \
+      --product "$product" \
+      --version "$HAPPIER_DEVBOX_CLI_VERSION" \
+      --os linux \
+      --arch "$artifact_arch" \
+      --dest /tmp/cli-tool \
+      --pubkey /tmp/happier-release.pub; \
+    test -x "/tmp/cli-tool/$binary"; \
+    cp /tmp/cli-tool/* "$tools/"; \
+    if [ "$product" = happier-cliproxyapi-managed ]; then \
+      node -e 'require("/tmp/cliDistBuildManifest.cjs").writeCliRuntimeAssetBuildManifest({runtimeRoot:"/opt/happier/cli",entrypoint:"/opt/happier/cli/package-dist/index.mjs",relativePath:"tools/unpacked/happier-cliproxyapi-managed"})'; \
+    fi; \
+  done
 
 FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS devbox
 

@@ -364,9 +364,9 @@ jobs:
         if: inputs.publish_cli
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
+          go-version-file: apps/cli/native/processcustody/go.mod
           cache: true
-          cache-dependency-path: packages/plugins/cliproxyapi/managed-runtime/go.sum
+          cache-dependency-path: apps/cli/native/processcustody/go.sum
       - name: Install dependencies
         env:
           npm_config_production: "false"
@@ -469,7 +469,7 @@ jobs:
             --sdk-version "${INPUT_SDK_VERSION}" \
             --server-runner-dir "$SERVER_RUNNER_DIR" \
             --github-output "$GITHUB_OUTPUT"
-      - name: Stage CLIProxyAPI and process custody archives (cli)
+      - name: Stage process custody archives (cli)
         if: inputs.publish_cli
         run: node apps/cli/scripts/stageManagedRuntimeArchives.mjs
       - name: npm pack (pipeline)

@@ -9352,6 +9352,18 @@ localTailscale: {
             title: "Difftastic",
             description: "オフラインになる前に、構文を考慮した差分表示用の Difftastic をインストールしてください。",
         },
+        ripgrep: {
+            title: "ripgrep",
+            description: "オフラインになる前に、ワークスペースの高速検索用の ripgrep をインストールしてください。",
+        },
+        zellij: {
+            title: "Zellij",
+            description: "オフラインになる前に、ターミナルセッションをホストする Zellij をインストールしてください。",
+        },
+        cliproxyapiManaged: {
+            title: "CLIProxyAPI",
+            description: "オフラインになる前に、管理対象ゲートウェイを起動する CLIProxyAPI ゲートウェイをインストールしてください。",
+        },
       codexResume: {
         title: "Codex 再開サーバー",
       },

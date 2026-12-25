@@ -17,14 +17,12 @@ import * as tar from 'tar';
 import {
   CLI_BINARY_TARGETS,
   execOrThrow,
-  resolvePnpmCommand,
-  stageCliProxyApiManagedRuntime,
   stageProcessCustodyRuntime,
 } from '@happier-dev/cli-common/componentArtifacts';
 
 const require = createRequire(import.meta.url);
 const {
-  getCliRuntimeAssetArchiveManifest,
+  getNpmCliRuntimeAssetArchiveManifest,
   RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
 } = require('./unpack-tools.cjs');
 
@@ -61,13 +59,15 @@ async function sha256File(path) {
 async function updateChecksumManifest(archivesDir, stagedChecksums) {
   const manifestPath = join(archivesDir, RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME);
   const existing = existsSync(manifestPath) ? await readFile(manifestPath, 'utf8') : '';
+  const knownArchives = new Set(getNpmCliRuntimeAssetArchiveManifest().map(({ archiveName }) => archiveName));
   const retained = existing
     .split(/\r?\n/)
     .filter((line) => {
       const trimmed = line.trim();
       if (!trimmed) return false;
       const match = trimmed.match(/^[a-fA-F0-9]{64}\s+\*?(.+)$/);
-      return !match || !stagedChecksums.has(match[1].trim());
+      const archiveName = match?.[1].trim();
+      return archiveName && knownArchives.has(archiveName) && !stagedChecksums.has(archiveName);
     });
   const staged = [...stagedChecksums.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
@@ -81,11 +81,9 @@ export async function stageManagedRuntimeArchives({
   platformDirs,
   repoRoot = REPO_ROOT,
   runCommand = execOrThrow,
-  pnpm = resolvePnpmCommand({}),
-  stageManagedRuntime = stageCliProxyApiManagedRuntime,
   stageProcessCustody = stageProcessCustodyRuntime,
 } = {}) {
-  const manifest = getCliRuntimeAssetArchiveManifest();
+  const manifest = getNpmCliRuntimeAssetArchiveManifest();
   const selected = platformDirs && platformDirs.length > 0
     ? manifest.filter((entry) => platformDirs.includes(entry.platformDir))
     : manifest;
@@ -100,11 +98,7 @@ export async function stageManagedRuntimeArchives({
     for (const entry of selected) {
       const target = resolveBinaryTargetForPlatformDir(entry.platformDir);
       const payloadDir = join(stagingRoot, entry.platformDir);
-      if (entry.asset === 'process-custody') {
-        await stageProcessCustody({ repoRoot, payloadDir, target, runCommand });
-      } else {
-        await stageManagedRuntime({ repoRoot, payloadDir, target, pnpm, runCommand });
-      }
+      await stageProcessCustody({ repoRoot, payloadDir, target, runCommand });
 
       const sourceDir = join(payloadDir, 'tools', 'unpacked');
       const contents = (await readdir(sourceDir)).sort();

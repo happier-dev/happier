@@ -80,7 +80,7 @@ describe('getInstallablesRegistryEntries', () => {
         } finally { clock.mockRestore(); }
     });
 
-    it.each(['local-embeddings', 'local-voice-runtime', 'difftastic'] as const)('exposes %s for offline preinstallation without version polling', (key) => {
+    it.each(['local-embeddings', 'local-voice-runtime', 'difftastic', 'ripgrep', 'zellij', 'cliproxyapi-managed'] as const)('exposes %s for offline preinstallation without version polling', (key) => {
         const entry = getInstallablesRegistryEntries().find((candidate) => candidate.key === key);
         expect(entry).toBeDefined();
         if (!entry) throw new Error(`Missing installable: ${key}`);

@@ -8226,6 +8226,18 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: "Difftastic",
                 description: "在離線前安裝 Difftastic，以檢視基於語法的程式碼差異。",
             },
+            ripgrep: {
+                title: "ripgrep",
+                description: "在離線前安裝 ripgrep，以便快速搜尋工作區。",
+            },
+            zellij: {
+                title: "Zellij",
+                description: "在離線前安裝 Zellij，以便託管終端機工作階段。",
+            },
+            cliproxyapiManaged: {
+                title: "CLIProxyAPI",
+                description: "在離線前安裝 CLIProxyAPI 閘道，以便啟動受管理的閘道。",
+            },
             githubCli: {
                 title: 'GitHub CLI',
             },

@@ -19,6 +19,7 @@ const cliRoot = join(repoRoot, 'apps', 'cli');
 const requireFromTest = createRequire(import.meta.url);
 const {
   getCliRuntimeAssetArchiveManifest,
+  getNpmCliRuntimeAssetArchiveManifest,
   RUNTIME_ASSET_CHECKSUM_MANIFEST_NAME,
 } = requireFromTest('../../../apps/cli/scripts/unpack-tools.cjs');
 
@@ -91,7 +92,7 @@ async function createCliPackFixture({
     await writeFile(join(packageRoot, '.npmignore'), await readFile(join(cliRoot, '.npmignore'), 'utf8'), 'utf8');
     await mkdir(archivesDir, { recursive: true });
 
-    for (const runtimeAsset of getCliRuntimeAssetArchiveManifest()) {
+    for (const runtimeAsset of getNpmCliRuntimeAssetArchiveManifest()) {
       if (runtimeAsset.archiveName === omitArchiveName) continue;
       const bytes = Buffer.from(`fixture ${runtimeAsset.archiveName}\n`.padEnd(realSize ? 2 * 1024 * 1024 : 0), 'utf8');
       await writeFile(join(archivesDir, runtimeAsset.archiveName), bytes);
@@ -201,7 +202,7 @@ test('CLI publication validates the real npm packlist of every runtime archive a
   const fixture = await createCliPackFixture({ includeUnpacked: true });
   try {
     const entries = archiveEntries(fixture.tarballPath);
-    const expectedArchives = getCliRuntimeAssetArchiveManifest().map(
+    const expectedArchives = getNpmCliRuntimeAssetArchiveManifest().map(
       (runtimeAsset) => `package/tools/archives/${runtimeAsset.archiveName}`,
     );
     assert.deepEqual(
@@ -237,7 +238,7 @@ test('CLI publication reads a pack whose file list and archives are longer than 
 });
 
 test('CLI publication fails closed for an incomplete archive inventory or unpacked runtime bytes', async () => {
-  const [firstRuntimeAsset] = getCliRuntimeAssetArchiveManifest();
+  const [firstRuntimeAsset] = getNpmCliRuntimeAssetArchiveManifest();
   assert.ok(firstRuntimeAsset);
   const missingArchive = await createCliPackFixture({ omitArchiveName: firstRuntimeAsset.archiveName });
   const missingManifest = await createCliPackFixture({ omitChecksumManifest: true });
