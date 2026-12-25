@@ -725,6 +725,9 @@ export type WorkflowMachineAdmission = Exclude<MachineAdmission, { kind: 'admitt
     });
 type WorkflowMachineAdmissionInput = MachineActor & Pick<MachineAdmissionInput, 'requesterStart'> & Readonly<{ purpose: 'workflow' }>;
 export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
+export function resolveMachineAdmissionInTx(
+    tx: Tx, input: MachineAdmissionInput & Readonly<{ driveCallerMachineId?: undefined }>,
+): Promise<Exclude<RequesterStartAdmission, { kind: 'denied'; code: 'machine_reach_denied' }>>;
 export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<RequesterStartAdmission>;
 export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, { ...input, machineIds: [input.machineId] });

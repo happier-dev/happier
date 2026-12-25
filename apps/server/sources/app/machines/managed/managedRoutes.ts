@@ -920,7 +920,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     || !await hasFullControllerInTx(tx, request.userId, binding.machineId, binding.installationId)
                     || !await auth.isSignedCredentialCurrent(tx, {
                         accountId: request.userId, tokenEpoch: request.authTokenEpoch, signInId: approvingSignInId,
-                        terminal: request.authTerminalCredential, legacySignIn: request.authLegacySignIn,
+                        legacySignIn: request.authLegacySignIn,
                     })) throw new ManagedMachineError('permission_denied');
                 const access = await readManagedEnrollmentAccessInTx(tx, row);
                 if (!access.controllerPairingAllowed) {

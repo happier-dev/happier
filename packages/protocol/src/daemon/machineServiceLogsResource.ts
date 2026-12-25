@@ -26,7 +26,7 @@ type PluginUiDatabaseConnectionReadReferenceV1Input = Omit<PluginUiDatabaseConne
 };
 export const PluginUiDatabaseConnectionReadReferenceV1Schema: z.ZodMiniType<
   PluginUiDatabaseConnectionReadReferenceV1, PluginUiDatabaseConnectionReadReferenceV1Input
-> = lazyZodSchema(() => z.strictObject({
+> & Pick<z.ZodMiniObject<{ hostRead: z.ZodMiniLiteral<'database.connection'> }>, 'shape'> = lazyZodSchema(() => z.strictObject({
   hostRead: z.literal('database.connection'), input: ActionInvokeInputSchema,
   binding: PluginUiDeclaredResourceBindingV1Schema,
 }));

@@ -24,7 +24,7 @@ type Continuation = NonNullable<NonNullable<Parameters<ExternalActionDaemonDispa
 const refused = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 
 const nativeResourceActionIds = new Set<string>(PluginUiMachineServiceReadReferenceV1Schema.def.options
-    .map(schema => schema.def.shape.hostRead.def.values[0]!)
+    .map(schema => schema.shape.hostRead.def.values[0]!)
     .map(resolvePluginUiHostReadActionIdV1));
 
 /** The mint admitted the Action. Bind that proof to this Account's live socket and exact watch receiver. */
@@ -41,7 +41,9 @@ export async function forwardHostResourceWatch(input: Readonly<{
     const { executionAuthorization, envelope, machineId } = parsed.data;
     if (!executionAuthorization || machineId !== input.machineId) return refused(RPC_ERROR_CODES.FORBIDDEN);
     const credential = await readCurrentSocketCredential(input.actorAccountId, input.socket);
-    if (credential?.authTokenKind !== 'account') return refused(RPC_ERROR_CODES.FORBIDDEN);
+    if (credential?.authTokenKind !== 'account' || credential.authority === 'session_runtime') {
+        return refused(RPC_ERROR_CODES.FORBIDDEN);
+    }
     const root = await auth.verifyExternalActionExecutionAuthorization(executionAuthorization.token);
     if (!root || !('authentication' in root) || root.authentication.kind !== 'account'
         || root.authentication.tokenEpoch !== credential.tokenEpoch || root.accountId !== input.actorAccountId
