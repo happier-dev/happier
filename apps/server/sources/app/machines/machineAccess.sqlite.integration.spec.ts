@@ -1031,6 +1031,11 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
             rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST })).toMatchObject({ kind: 'admitted', role: 'use' });
         await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {} } });
+        // Stopped, its versions are not known: that computer is offline. Connected without them, it is outdated.
+        expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
+            actionId: 'session.open' })).toEqual({ kind: 'denied', code: 'machine_unavailable',
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
             actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'daemon_upgrade_required' });
         expect(await access.resolveMachineAdmission({ actorAccountId: f.owner.id, machineId: f.machine.id,
@@ -1185,7 +1190,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
             callerAuthority: 'present_user', machineAdmission: { actorAccountId: guest.id, custodianAccountId: f.owner.id, role: 'use' },
         });
-        await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {} } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilities: {} } });
         expect(await access.resolveMachineAdmission({ actorAccountId: guest.id, machineId: f.machine.id, rpcMethod }))
             .toEqual({ kind: 'denied', code: 'daemon_upgrade_required' });
     });
@@ -1419,7 +1424,7 @@ describe('Machine current access (real SQLite)', () => {
     it('withdraws only protected member operations and reads their enforcement capability in the existing admission query', async () => {
         const f = await fixture();
         const requester = await account();
-        await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {} } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilities: {} } });
         await grant(f.owner.id, f.machine.id, requester.id, 'admin');
         const actor = { actorAccountId: requester.id, machineId: f.machine.id };
         const methods = [
@@ -1559,7 +1564,7 @@ describe('Machine current access (real SQLite)', () => {
         const f = await fixture();
         const requester = await account();
         await grant(f.owner.id, f.machine.id, requester.id);
-        await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {} } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilities: {} } });
         const operation = { machineId: f.machine.id, requiredRole: 'use' as const };
         for (const operationRpcMethod of [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
             RPC_METHODS.SESSION_SPAWN_NEW, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
@@ -1668,7 +1673,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
             rpcMethod: RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE }))
             .toEqual({ kind: 'denied', code: 'custodian_only' });
-        await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {} } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilities: {} } });
         expect(await admit(requester.id)).toEqual({ kind: 'denied', code: 'daemon_upgrade_required' });
         expect(await admit(f.owner.id)).toMatchObject({ kind: 'admitted', role: 'manage' });
         await inTx(tx => access.removeMachineAccessGrantInTx(tx, { actorAccountId: f.owner.id,
