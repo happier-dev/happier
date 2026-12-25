@@ -38,13 +38,14 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
     return createReactNavigationNativeMock();
 });
 
+const routerPush = vi.fn();
 const rowRenders = createNativeViewRenderCounts('home-feature:workflows', 'home-feature:voice', 'home-feature:search');
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     reactNative: rowRenders.reactNative,
     router: async () => ({
-        useRouter: () => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn() }),
+        useRouter: () => ({ push: routerPush, back: vi.fn(), setParams: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -56,6 +57,7 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 // Collect the screen after installing its boundaries, so cold module loading is not part of a case's deadline.
 const { HomeAdministrationFeaturesScreen } = await import('./HomeAdministrationFeaturesScreen');
+const { homeAdministrationPoliciesPath } = await import('./homeAdministrationRoutes');
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
 const { resetHomeSettingsEngineForTests } = await import('@/sync/engine/home/governance/homeSettingsEngine');
 const { resetHomeSettingsSnapshotsForTests } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
@@ -311,6 +313,47 @@ describe('HomeAdministrationFeaturesScreen', () => {
         // The switch shows the saved value and stays switchable; the running decision does not override it.
         expect(screen.findByTestId('home-feature:search.switch')?.props.value).toBe(false);
         expect(screen.findByTestId('home-feature:search.switch')?.props.disabled).toBe(false);
+    });
+
+    it('finds a feature\'s setting in the section its owner files it: a switch here, or the way to Policies', async () => {
+        const home = await addHome();
+        const off = { state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' } as const;
+        const policy = (type: 'boolean' | 'enum', featureId: 'auth.mtls' | 'encryption.accountOptOut' | 'encryption.plaintextStorage') => (
+            { type, section: 'policies', family: featureId.split('.')[0], featureId } as const);
+        const base = featuresProjection();
+        harness.answer(home, SETTINGS_GET, { body: featuresProjection({
+            entries: [
+                ...base.entries,
+                homeSettingEntryFixture('HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT', { value: false, declaration: policy('boolean', 'encryption.accountOptOut') }),
+                homeSettingEntryFixture('HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE', { value: 'plain', declaration: policy('enum', 'encryption.plaintextStorage') }),
+                homeSettingEntryFixture('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', { value: 'optional', apply: 'restart', declaration: policy('enum', 'encryption.plaintextStorage') }),
+                homeSettingEntryFixture('HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION', { value: true, declaration: policy('boolean', 'auth.mtls') }),
+                homeSettingEntryFixture('HAPPIER_FEATURE_AUTH_MTLS__ENABLED', { value: false, declaration: policy('boolean', 'auth.mtls') }),
+            ],
+            featureDecisions: [
+                ...(base.featureDecisions ?? []),
+                featureDecisionFixture('encryption.accountOptOut', off),
+                featureDecisionFixture('encryption.plaintextStorage'),
+                featureDecisionFixture('auth.mtls', off),
+            ],
+        }) });
+        const screen = await renderFeatures(home);
+        await screen.pressByTestIdAsync('home-feature-family:encryption.header');
+        await screen.pressByTestIdAsync('home-feature-family:other.header');
+
+        const optOut = screen.findByTestId('home-feature:encryption.accountOptOut.switch');
+        expect(optOut?.props).toMatchObject({ value: false, disabled: false });
+        expect(textUnder(screen.findByTestId('home-feature:encryption.accountOptOut'))).not.toContain('unavailableByDeployment');
+
+        for (const [featureId, state] of [['encryption.plaintextStorage', 'common.on'], ['auth.mtls', 'common.off']] as const) {
+            const row = `home-feature:${featureId}`;
+            expect(screen.findByTestId(`${row}.switch`)).toBeNull();
+            expect(textUnder(screen.findByTestId(row))).toContain('homeGovernance.certificate.changeInPolicies');
+            expect(textUnder(screen.findByTestId(row))).toContain(state);
+            routerPush.mockClear();
+            await screen.pressByTestIdAsync(row);
+            expect(routerPush).toHaveBeenCalledWith(homeAdministrationPoliciesPath(home));
+        }
     });
 
     it('says why a feature with no Home switch cannot be changed here, and offers no control', async () => {

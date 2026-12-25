@@ -2,14 +2,16 @@ import { FEATURE_IDS, getCanonicalFeatureId, isFeatureServerRepresented, type Fe
 import { listFeatureDependents } from '@happier-dev/protocol/features/featureDecisionEngine';
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import type { HomeSettingEntryV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
 import { isHomeSettingWritable } from './homeSettingDeclaration';
 
 /**
  * The Features page's reading of a Home's settings (plan §3.8).
  *
- * Every server feature is a registry switch (`section: 'features'`, `featureId`, boolean
- * `…__ENABLED`); the same family's other `features` keys are its limits and modes. Why a feature is
+ * A server feature's switch is a registry key (`section: 'features'`, `featureId`, boolean
+ * `…__ENABLED`); the same family's other `features` keys are its limits and modes. A feature whose key
+ * is filed in another section has its switch there. Why a feature is
  * on or off is the Home's `featureDecisions` — build policy, the switch, then dependency closure with
  * a typed `blockingDependencyId` — read as given: the page never recomputes the closure (I9).
  */
@@ -53,6 +55,8 @@ export type HomeFeatureRowState =
      * deployment's setup can change it, and the row shows no control.
      */
     | Readonly<{ kind: 'unavailable'; switchable: boolean }>
+    /** Its key belongs to the Home's policy document, which only the Policies page writes. */
+    | Readonly<{ kind: 'inPolicies'; on: boolean }>
     /**
      * The Home projects no switch for it (no registry key): whether it is on is the build's and the
      * server's answer, and nothing on this page can change it.
@@ -103,21 +107,34 @@ function isFeatureSwitch(entry: HomeSettingEntryV1): boolean {
         && entry.key.endsWith('__ENABLED');
 }
 
+/** A key filed outside `features` that turns its feature on or off: a policy document key, or a boolean. */
+function decidesFeatureElsewhere(entry: HomeSettingEntryV1): boolean {
+    return isHomeGovernanceSettingKey(entry.key) || entry.declaration?.type === 'boolean';
+}
+
+/** The feature's own key, before a boolean that only sets how the feature works. */
+function isFeatureOwnKey(entry: HomeSettingEntryV1): boolean {
+    return isHomeGovernanceSettingKey(entry.key) || entry.key.endsWith('__ENABLED');
+}
+
 export function homeFeatureRowState(entry: HomeSettingEntryV1 | null, decision: FeatureDecision | null): HomeFeatureRowState {
     const switchOn = entry?.value === true;
     if (entry?.fixed) return { kind: 'fixed', key: entry.key, on: decision ? decision.state === 'enabled' : switchOn };
+    const inPolicies = entry !== null && isHomeGovernanceSettingKey(entry.key);
     if (decision) {
-        if (decision.state === 'enabled') return entry ? { kind: 'on' } : { kind: 'noHomeSwitch', on: true };
+        if (decision.state === 'enabled') return inPolicies ? { kind: 'inPolicies', on: true } : entry ? { kind: 'on' } : { kind: 'noHomeSwitch', on: true };
         if (decision.blockedBy === 'build_policy') return { kind: 'notInBuild' };
         if (decision.blockedBy === 'dependency' && decision.blockingDependencyId) {
             return { kind: 'needs', dependencyId: decision.blockingDependencyId };
         }
         if (!entry) return { kind: 'unavailable', switchable: false };
+        if (inPolicies) return { kind: 'inPolicies', on: false };
         if (!switchOn) return entry.source === 'home' ? { kind: 'offHome' } : { kind: 'off' };
         return { kind: 'unavailable', switchable: true };
     }
     // A Home that sends no decisions: its switch value is all there is to say.
     if (!entry) return { kind: 'noHomeSwitch', on: false };
+    if (inPolicies) return { kind: 'inPolicies', on: switchOn };
     if (switchOn) return { kind: 'on' };
     return entry.source === 'home' ? { kind: 'offHome' } : { kind: 'off' };
 }
@@ -129,7 +146,7 @@ export function homeFeatureRowState(entry: HomeSettingEntryV1 | null, decision: 
  */
 export function homeFeaturePendingRestartValue(row: HomeFeatureRowStatus): boolean | null {
     const entry = row.entry;
-    if (!entry || entry.fixed || entry.apply !== 'restart' || entry.applied?.pending !== true) return null;
+    if (!entry || entry.fixed || row.state.kind === 'inPolicies' || entry.apply !== 'restart' || entry.applied?.pending !== true) return null;
     return entry.value === true;
 }
 
@@ -147,16 +164,24 @@ export function isHomeFeatureShownOn(row: HomeFeatureRowStatus): boolean {
     if (pending !== null) return pending;
     if (row.state.kind === 'on') return true;
     if (row.state.kind === 'unavailable') return row.entry?.value === true;
-    if (row.state.kind === 'noHomeSwitch') return row.state.on;
+    if (row.state.kind === 'noHomeSwitch' || row.state.kind === 'inPolicies') return row.state.on;
     return false;
 }
 
 export function selectHomeFeatureRows(settings: HomeSettingsProjectionV1): HomeFeatureRows {
     const switches = new Map<FeatureId, HomeSettingEntryV1>();
+    const switchesElsewhere = new Map<FeatureId, HomeSettingEntryV1>();
     const limitsByFamily = new Map<string, HomeSettingEntryV1[]>();
     for (const entry of settings.entries) {
         const declaration = entry.declaration;
-        if (declaration?.section !== 'features') continue;
+        if (!declaration) continue;
+        if (declaration.section !== 'features') {
+            const featureId = declaration.featureId as FeatureId | undefined;
+            if (featureId && decidesFeatureElsewhere(entry) && (!switchesElsewhere.has(featureId) || isFeatureOwnKey(entry))) {
+                switchesElsewhere.set(featureId, entry);
+            }
+            continue;
+        }
         if (isFeatureSwitch(entry)) {
             const featureId = declaration.featureId as FeatureId;
             if (!switches.has(featureId)) {
@@ -178,7 +203,7 @@ export function selectHomeFeatureRows(settings: HomeSettingsProjectionV1): HomeF
     for (const featureId of FEATURE_IDS) {
         if (getCanonicalFeatureId(featureId) !== featureId) continue;
         if (!isFeatureServerRepresented(featureId)) continue;
-        const entry = switches.get(featureId) ?? null;
+        const entry = switches.get(featureId) ?? switchesElsewhere.get(featureId) ?? null;
         const decision = decisionsById.get(featureId) ?? null;
         if (!entry && !decision) continue;
         rows.push(Object.freeze({ featureId, entry, decision }));

@@ -55,6 +55,7 @@ import { HOME_FEATURE_SETTINGS } from './homeFeatureSettings';
 import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from './homeSettingDraft';
 import { HomeSettingFieldRow, type HomeSettingStage } from './HomeSettingFieldRow';
+import { homeAdministrationPoliciesPath } from './homeAdministrationRoutes';
 
 type StageValue = HomeSettingStage;
 
@@ -110,6 +111,8 @@ function stateLine(row: Parameters<typeof isHomeFeatureShownOn>[0], staged: bool
             return row.state.switchable ? t('homeGovernance.features.unavailable') : t('homeGovernance.features.unavailableByDeployment');
         case 'noHomeSwitch':
             return row.state.on ? t('homeGovernance.features.noHomeSwitchOn') : t('homeGovernance.features.noHomeSwitchOff');
+        case 'inPolicies':
+            return t('homeGovernance.certificate.changeInPolicies');
         case 'on':
         case 'off':
             return null;
@@ -161,7 +164,8 @@ const FeatureDependentsNotice = React.memo(function FeatureDependentsNotice(prop
 
 /**
  * One feature switch. A deployment-fixed key and a feature this build leaves out show their state in
- * words with no control; a feature waiting on another names it and opens that row. Flipping the
+ * words with no control; one the Home's policies decide opens Policies; a feature waiting on another names it
+ * and opens that row. Flipping the
  * switch hands the value to `onStage` (Features stages it for Save; the Happier Cloud page commits
  * it); turning a parent off names the enabled features that follow it.
  */
@@ -172,6 +176,7 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
     disabled: boolean;
     onStage: StageValue;
     onOpenFeature: (featureId: FeatureId) => void;
+    onOpenPolicies?: () => void;
     showDivider?: boolean;
     description?: string;
 }>) {
@@ -180,7 +185,8 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
     const title = homeFeatureTitle(featureId);
     const description = props.description ?? homeFeatureDescription(featureId);
     const line = stateLine(row, staged);
-    const restart = row.entry?.apply === 'restart' && !row.entry.fixed;
+    const inPolicies = row.state.kind === 'inPolicies';
+    const restart = row.entry?.apply === 'restart' && !row.entry.fixed && !inPolicies;
     const ignoredReason = row.entry?.applied?.ignoredReason;
     const subtitle = [
         description,
@@ -208,7 +214,7 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
 
     // Every row without a live control says why in its state line and who can change it.
     const locked = row.state.kind === 'fixed' || row.state.kind === 'notInBuild' || row.state.kind === 'noHomeSwitch'
-        || (row.state.kind === 'unavailable' && !row.state.switchable) || props.readOnly;
+        || inPolicies || (row.state.kind === 'unavailable' && !row.state.switchable) || props.readOnly;
     const item = locked ? (
         <Item
             testID={testID}
@@ -217,8 +223,7 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
             subtitleLines={0}
             subtitleAccessory={row.state.kind === 'fixed' ? <HomeDeploymentFixedNote keys={[row.state.key]} testID={testID} /> : undefined}
             detail={row.state.kind === 'notInBuild' ? undefined : (row.state.kind === 'fixed' || row.state.kind === 'noHomeSwitch' ? row.state.on : on) ? t('common.on') : t('common.off')}
-            mode="info"
-            showChevron={false}
+            {...(inPolicies && props.onOpenPolicies ? { onPress: props.onOpenPolicies } : { mode: 'info' as const, showChevron: false })}
             showDivider={props.showDivider}
         />
     ) : (
@@ -309,6 +314,7 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
     invalidKeys: ReadonlySet<string>;
     onStage: StageValue;
     onOpenFeature: (featureId: FeatureId) => void;
+    onOpenPolicies: () => void;
     showDivider?: boolean;
 }>) {
     const { family, draft } = props;
@@ -348,6 +354,7 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
                             disabled={props.disabled}
                             onStage={props.onStage}
                             onOpenFeature={props.onOpenFeature}
+                            onOpenPolicies={props.onOpenPolicies}
                         />
                     ))}
                     {family.limits.map((entry) => (
@@ -494,6 +501,8 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
         if (setting) router.setParams({ [SETTING_ANCHOR_QUERY_PARAM]: setting.anchor });
     });
 
+    const openPolicies = useEventCallback(() => { router.push(homeAdministrationPoliciesPath(context.scope.serverId)); });
+
     // Known from the Home's answer, so it stands above the Common section before the settings arrive.
     const readOnlyNote = readOnly ? (
         <AttentionBanner
@@ -546,6 +555,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
                         disabled={disabled}
                         onStage={stage}
                         onOpenFeature={openFeature}
+                        onOpenPolicies={openPolicies}
                     />
                 ))}
             </ItemGroup>
@@ -567,6 +577,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
                             invalidKeys={invalidKeys}
                             onStage={stage}
                             onOpenFeature={openFeature}
+                            onOpenPolicies={openPolicies}
                         />
                     ))}
                 </ItemGroup>
