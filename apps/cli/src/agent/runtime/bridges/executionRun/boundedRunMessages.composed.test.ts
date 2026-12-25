@@ -8,10 +8,14 @@ vi.mock('node:fs', async importOriginal => {
     return createBundledPluginPublicationFsFixture(actual);
 });
 
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
 import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
+import { configuration } from '@/configuration';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
@@ -26,6 +30,8 @@ async function withHandedOffTask(
     options: Readonly<{ steer?: true; kept?: boolean; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
         /** What a kept Run starts with; otherwise its first message is written into its conversation. */
         first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
+        /** The Provider connection and model the Run is started with, as the daemon prepares them. */
+        provider?: Readonly<{ connectionId: string; modelId: string }>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
         /** The Agent takes the message at once and answers the command only when this settles. */
         answerLate?: (text: string) => Promise<void> | undefined }>,
@@ -46,7 +52,12 @@ async function withHandedOffTask(
 ): Promise<void> {
     const published: ExecutionRunPublicState[] = [];
     const transcript: unknown[] = [];
+    const providerBinding = options.provider && AgentSessionProviderBindingV1Schema.parse({ connectionId: options.provider.connectionId,
+        model: { id: options.provider.modelId, name: options.provider.modelId },
+        upstream: { protocol: 'openai-chat', normalizedUrl: null, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true,
+        ...(providerBinding ? { providerLaunch: { prepareLaunch: async () => ({ environment: {}, unsetEnvKeys: [], providerBinding, additionalRedactionValues: [],
+            sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }) } } : {}),
         // A kept Run's own first message comes from this computer, not from a person at the App.
         verifiedRunPendingSender: options.first ? 'authenticatedMachine' : 'authenticatedAccount',
         observePublicRunState: state => published.push(state),
@@ -73,6 +84,8 @@ async function withHandedOffTask(
                 ...(options.kept ? { runClass: 'long_lived', retentionPolicy: 'resumable' } as const
                     : { runClass: 'bounded', retentionPolicy: 'ephemeral' } as const),
                 ioMode: options.kept ? 'request_response' : 'streaming', permissionMode: 'workspace_write',
+                ...(options.provider ? { modelSelection: { agentTargetKey: `agent:${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}`,
+                    providerConnectionId: ProviderConnectionIdSchema.parse(options.provider.connectionId), modelId: options.provider.modelId } } : {}),
                 ...(options.resultContract ? { resultContract: options.resultContract } : {}),
                 actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'srv_admitted_home', accountId: options.startedBy ?? 'alice' },
                     persona: { serverId: 'srv_admitted_home', sessionId: fixture.session.sessionId }, origin: null } });
@@ -248,6 +261,23 @@ it('refuses an explicit steer when the working turn belongs to somebody else', {
         await task.waitForEnd();
         expect(task.readRun()).toMatchObject({ status: 'succeeded' });
         expect(task.native.inputs).toHaveLength(1);
+    });
+});
+
+it.each([false, true])('says after the Provider\'s own reason that its loaded list lacks the model of a Session\'s Run (kept: %s)', { timeout: 90_000 }, async kept => {
+    const provider = { connectionId: 'pc_router', modelId: 'nope/nope-model' };
+    await withHandedOffTask({ kept, provider }, async task => {
+        const machineId = task.fixture.requesterWorkAttributionV1.machineId;
+        await createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId }).update(state => ({ ...state, catalogs: [{
+            key: { machineId, connectionId: ProviderConnectionIdSchema.parse(provider.connectionId), catalogFingerprint: 'catalog:v1:a',
+                observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+            state: { catalogObservationId: 'a', snapshot: { models: [{ id: 'real/model', name: 'Real' }], observedAt: 10, stale: false }, staleProbeModels: [] },
+            lastAccessedAt: 11 }] }));
+        task.native.fail({ code: 'fixture_provider_failed', severity: 'error', details: { failureCause: { phase: 'turn',
+            failureReason: 'unclassified_provider_error', httpStatus: 400, providerErrorMessage: 'nope/nope-model is not a valid model ID' } } });
+        await vi.waitFor(() => expect(kept ? task.readRun()?.inputTurns?.last?.error : task.readRun()?.error).toMatchObject({
+            message: expect.stringContaining('nope/nope-model is not a valid model ID. This Provider has no model "nope/nope-model" in its model list.') }),
+        { timeout: 10_000 });
     });
 });
 

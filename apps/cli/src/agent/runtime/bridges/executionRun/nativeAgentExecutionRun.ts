@@ -12,7 +12,7 @@ import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/session
 import { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { AccountSettings, ActionExecutorContext, SessionCapabilitySelectionV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { AccountSettings, ActionExecutorContext, SessionCapabilitySelectionV1 } from '@happier-dev/protocol';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
     AgentExecutionRunEvent,
@@ -803,6 +803,17 @@ function diagnosticMessage(
     return sanitize(diagnostic?.message ?? diagnostic?.code ?? 'Native Agent execution run failed');
 }
 
+/** The failed turn's diagnostic with what this computer knows about a refused model; undefined when nothing can explain it. */
+function explainProviderTurnFailure(
+    diagnostic: AgentRuntimeDiagnosticDataV1 | undefined,
+    explain: CreateCliExecutionRunBackendParams['explainProviderFailure'],
+): Promise<AgentRuntimeDiagnosticDataV1> | undefined {
+    const cause = explain && diagnostic ? readSessionRuntimeFailureCause(diagnostic) : undefined;
+    if (!explain || !diagnostic || !cause) return undefined;
+    return explain(cause).then(failureCause => failureCause
+        ? { ...diagnostic, details: { ...(diagnostic.details as object), failureCause } } : diagnostic, () => diagnostic);
+}
+
 function createDisposedError(): Error {
     const error = new Error('Native Agent execution run disposed');
     error.name = 'AbortError';
@@ -1383,14 +1394,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (!usesSharedConversation) turnInteraction.retire();
             terminal = true;
             const { diagnostic, emittedAtMs } = normalizedEvent;
-            const fail = (failureCause?: SessionRuntimeIssueV1['failureCause']) => rejectTurnCompletion(diagnostic ? createExecutionRunDiagnosticError({
-                ...diagnostic,
-                ...(failureCause ? { details: { ...(diagnostic.details as object), failureCause } } : {}),
-                message: diagnosticMessage(diagnostic, sanitizeProviderDiagnosticText),
+            const fail = (explained = diagnostic) => rejectTurnCompletion(explained ? createExecutionRunDiagnosticError({
+                ...explained,
+                message: diagnosticMessage(explained, sanitizeProviderDiagnosticText),
             }, emittedAtMs, params.lease.agentId) : createExecutionRunCodedError(
                 'agent_execution_run_failed', diagnosticMessage(undefined, sanitizeProviderDiagnosticText)));
-            const cause = params.options.explainProviderFailure && diagnostic ? readSessionRuntimeFailureCause(diagnostic) : undefined;
-            if (cause) void params.options.explainProviderFailure!(cause).then(fail, () => fail());
+            const explaining = explainProviderTurnFailure(diagnostic, params.options.explainProviderFailure);
+            if (explaining) void explaining.then(fail);
             else fail();
         }
     }
@@ -2357,6 +2367,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let disposed = false;
     let turnOrdinal = 0;
     let pendingTurnTerminalSettlement: Promise<void> | null = null;
+    let explainedTurnFailure: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }> | null = null;
     /** The last turn ended on a refused tool, until the next input is sent. */
     let refusedTurnFailure: Error | null = null;
     const readRefusedTurnEnd = createRefusedToolTurnEndReader({
@@ -2551,11 +2562,17 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         && sourceSession?.skillsDelivered !== false) {
                         void sessionContext.observeSkillUse?.(event).catch(() => undefined);
                     }
+                    const explaining = event.kind === 'turn-failed'
+                        ? explainProviderTurnFailure(event.diagnostic, params.options.explainProviderFailure) : undefined;
                     if (
-                        onTurnTerminal &&
+                        (onTurnTerminal || explaining) &&
                         (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
                     ) {
-                        const settlement = cleanUpSession(() => onTurnTerminal(event.turnId)).then(() => publish(event));
+                        const settlement = cleanUpSession(() => onTurnTerminal?.(event.turnId)).then(async () => {
+                            if (event.kind !== 'turn-failed' || !explaining) return publish(event);
+                            explainedTurnFailure = { ...event, diagnostic: await explaining };
+                            publish(explainedTurnFailure);
+                        });
                         pendingTurnTerminalSettlement = settlement;
                         // Publish after the owner retires pending interactions.
                         void settlement.catch(() => undefined);
@@ -2610,7 +2627,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             if (refusedTurnFailure) throw refusedTurnFailure;
             return;
         }
-        const event = readRuntimeTurnFailureAlreadySurfacedEvent(completionError);
+        const surfaced = readRuntimeTurnFailureAlreadySurfacedEvent(completionError);
+        const event = surfaced && explainedTurnFailure?.turnId === surfaced.turnId ? explainedTurnFailure : surfaced;
         if (event?.diagnostic.code !== WORKFLOW_INTERACTION_CAPACITY_EXCEEDED) {
             if (!event) throw sanitizeThrownError(completionError, sanitize, { runId });
             throw createRuntimeTurnFailureAlreadySurfacedError({
