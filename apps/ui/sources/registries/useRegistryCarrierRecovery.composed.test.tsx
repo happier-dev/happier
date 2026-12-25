@@ -45,6 +45,7 @@ const { createConnectedAccountDescriptorProjectionLoadingState } = await import(
 const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
 const { useRegistryItems } = await import('./useRegistryItems');
+const { useRegistryCarrierRecovery } = await import('./registryHostDeps');
 
 it('recovers a supplier catalog when its Machine arrives after another carrier, and retains an offline supplier on page reopen until explicit Retry', async () => {
     await homes.reset();
@@ -83,8 +84,10 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
     const previous = storage.getState();
     onTestFinished(() => storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
         machineListStatusByServerId: previous.machineListStatusByServerId }));
-    const general = createMachineFixture({ id: 'general-carrier', activeAt: Date.now() });
-    const supplier = createMachineFixture({ id: 'late-supplier', activeAt: Date.now() });
+    const access = { custodian: { accountId: lifetime.scope.accountId, displayName: 'Owner' }, role: 'manage' as const,
+        resourceMode: 'plain' as const, accessState: 'ready' as const };
+    const general = createMachineFixture({ id: 'general-carrier', activeAt: Date.now(), access });
+    const supplier = createMachineFixture({ id: 'late-supplier', activeAt: Date.now(), access });
     const publish = (machines: typeof supplier[]) => publishMachineInventoryForTest(lifetime.scope, machines);
     await publish([]);
     transport.calls.length = 0;
@@ -155,3 +158,77 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
 });
 
 
+
+it('tries a source again when an own computer arrives, never for somebody else\'s unless the person chose it', async () => {
+    await homes.reset();
+    const sourceId = 'private-skills';
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-own-recovery.test', {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [
+            { id: sourceId, title: 'Private skills', format: 'git', kinds: ['skill'], url: 'https://private.example.test/skills.git', enabled: true, addedAt: 1 },
+        ] },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_own_recovery');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const scope = account.accountLifetime.scope;
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+        machineListStatusByServerId: previous.machineListStatusByServerId }));
+    const computer = (id: string, accountId: string, createdAt: number) => createMachineFixture({ id, createdAt, activeAt: Date.now(),
+        access: { custodian: { accountId, displayName: accountId }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    const friend = computer('friend-computer', 'friend', 2);
+    const own = computer('own-computer', scope.accountId, 1);
+    await publishMachineInventoryForTest(scope, []);
+    const catalog = await renderHook(() => useRegistryItems({ kind: 'skill', sourceIds: [sourceId] }));
+    await waitForHomeGovernance(() => expect(catalog.getCurrent().sourceFailures.map(f => f.status.state)).toEqual(['needs_machine']));
+    await catalog.unmount();
+    const automatic: (readonly string[])[] = [], chosen: (readonly string[])[] = [];
+    const target = { kind: 'machine', machineId: friend.id } as const;
+    const hook = await renderHook(() => {
+        useRegistryCarrierRecovery(true, async ids => { automatic.push(ids); }, scope, [sourceId]);
+        useRegistryCarrierRecovery(true, async ids => { chosen.push(ids); }, scope, [sourceId], true, target);
+    });
+    await act(async () => { await publishMachineInventoryForTest(scope, [friend]); });
+    expect({ automatic, chosen }).toEqual({ automatic: [], chosen: [[sourceId]] });
+    await act(async () => { await publishMachineInventoryForTest(scope, [friend, own]); });
+    expect({ automatic, chosen }).toEqual({ automatic: [[sourceId]], chosen: [[sourceId]] });
+    await hook.unmount();
+});
+
+it('fills a built-in public catalog by itself when a shared computer comes online, and leaves an added source waiting', async () => {
+    await homes.reset();
+    const added = 'added-skills', builtIn = 'builtin:skills-sh';
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-shared-recovery.test', {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [
+            { id: added, title: 'Added skills', format: 'git', kinds: ['skill'], url: 'https://added.example.test/skills.git', enabled: true, addedAt: 1 },
+        ] },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_shared_recovery');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const scope = account.accountLifetime.scope;
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+        machineListStatusByServerId: previous.machineListStatusByServerId }));
+    await publishMachineInventoryForTest(scope, []);
+    transport.calls.length = 0;
+    const updateRetries: (readonly string[])[] = [];
+    const hook = await renderHook(() => {
+        // An update check carries the person's sign-in, so a shared computer never answers it.
+        useRegistryCarrierRecovery(true, async ids => { updateRetries.push(ids); }, scope, [builtIn]);
+        return useRegistryItems({ kind: 'skill', sourceIds: [builtIn, added] });
+    });
+    const failures = () => hook.getCurrent().sourceFailures.map(failure => [failure.sourceId, failure.status.state]);
+    await waitForHomeGovernance(() => expect(failures()).toEqual([[builtIn, 'needs_machine'], [added, 'needs_machine']]));
+    await act(async () => { await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'friend-computer', activeAt: Date.now(), isShared: true,
+        access: { custodian: { accountId: 'friend', displayName: 'Friend' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } })]); });
+    await waitForHomeGovernance(() => expect(failures()).toEqual([[added, 'needs_machine']]));
+    expect(hook.getCurrent().items.map(item => item.sourceId)).toEqual([builtIn]);
+    expect(transport.calls.map(call => [call.machineId, 'sourceId' in call.payload && call.payload.sourceId])).toEqual([['friend-computer', builtIn]]);
+    expect(updateRetries).toEqual([]);
+    await hook.unmount();
+});

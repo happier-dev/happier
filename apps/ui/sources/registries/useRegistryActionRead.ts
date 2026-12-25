@@ -40,8 +40,8 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     demand.current = enabled;
     const activeScope = useAccountSettingsScope();
     const scope = recovery?.scope ?? activeScope;
-    const externalActionTarget = useStoreActionTarget(recovery?.installMachineId,
-        actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 || actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1, recovery?.scope);
+    const itemRead = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 || actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1;
+    const externalActionTarget = useStoreActionTarget(recovery?.installMachineId, itemRead, recovery?.scope);
     const execution = useMountedActionExecution(scope);
     const scopeKey = JSON.stringify([scope?.serverId, scope?.accountId, externalActionTarget]);
     const inputKey = recovery?.cacheKey ?? JSON.stringify(input);
@@ -140,7 +140,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         ? state : { scopeKey, inputKey, revision, searchQuery, value: null, loading: enabled, error: null, status: null };
     const failedSources = recovery?.failures?.(current.value).filter(page => page.status.state === 'needs_machine').map(page => page.sourceId) ?? [];
     useRegistryCarrierRecovery(execution.ready && (current.status?.state === 'needs_machine' || failedSources.length > 0), recover, scope,
-        current.status?.state === 'needs_machine' ? recovery?.sourceIds : failedSources, enabled && !current.loading, externalActionTarget);
+        current.status?.state === 'needs_machine' ? recovery?.sourceIds : failedSources, enabled && !current.loading, externalActionTarget, itemRead);
     // Credential retirement precedes the Sync store's next Account projection.
     // Never disclose that previous projection through an unbound mounted caller.
     const stale = current.inputKey !== inputKey || !Object.is(current.revision, revision);

@@ -80,7 +80,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { THEME_MINIATURE_CARD_MIN_WIDTH } from '@/components/settings/appearance/ThemeModePreview';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { StoreMachineScopeContext, StoreMachineSelectionContext, useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { StoreMachineScopeContext, StoreMachineSelectionContext, useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import { accountPetRegistryKey, collectAddedRegistryPets, projectStorePetCard, type StorePetCardView, type StorePetItem } from './catalog/storePets';
 import { STORE_PET_CARD_MIN_WIDTH, STORE_PET_CARD_MIN_WIDTH_PHONE, useStorePetCardAnatomy } from './storePetCardAnatomy';
@@ -132,7 +132,7 @@ export function StoreKindPage(
   props: Readonly<{ kind: StoreDirectoryKind; presented: boolean }>,
 ): React.ReactNode {
   const demand = React.useMemo(() => ({ presented: props.presented }), [props.presented]);
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
   const machineSelection = React.useContext(StoreMachineSelectionContext);
   if (props.kind === 'browserExtension' && machineSelection && !machine) return <BrowserExtensionMachineRequired presented={props.presented} />;
   return <StoreDiscover demand={demand} project={null}>{({ curation, complete }) =>
@@ -871,7 +871,7 @@ export const StoreRegistryItemSelectContext = React.createContext<((item: Regist
 export function StoreRegistryItemPicker(props: Readonly<{
   presented: boolean;
   lifetime?: ServerAccountScopeLifetime;
-  machine?: ReturnType<typeof useStoreMachineScope>;
+  machine?: ReturnType<typeof useStoreChosenMachine>;
   initialFilters?: SettingsCollectionFilter;
   onSelect: (item: RegistryCatalogItemSummary) => void;
   testID: string;

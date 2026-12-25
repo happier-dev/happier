@@ -466,6 +466,8 @@ export function SessionMachineField(props: Readonly<{
   machineId: string | null;
   /** The host's eligible Machines (a deploy's linkable ones); absent: this Home's launch Machines. */
   machines?: readonly Machine[];
+  /** The host shows `machineId` as its own proposal: pressing that row is the person's choice, not a repeat of it. */
+  proposed?: boolean;
   /** The chosen Machine's name when no listed record names it (a Machine no longer known). */
   machineName?: string | null;
   /**
@@ -529,7 +531,7 @@ export function SessionMachineField(props: Readonly<{
   }], [hostMachines, props.serverId]);
   // Choosing the value already held is no change.
   const select = useEventCallback((next: Machine) => {
-    if (next.id !== props.machineId) props.onSelectMachine?.(next);
+    if (props.proposed || next.id !== props.machineId) props.onSelectMachine?.(next);
   });
   const defaultChoice = props.defaultChoice;
   const defaultSelected = props.machineId === null && defaultChoice?.selected !== false;

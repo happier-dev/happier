@@ -153,6 +153,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface ? Date.now() : 0,
         storageMode: 'plain',
         ...(collectorPreparation ? { installationId: 'collector-guest-installation' } : {}),
+        access: { custodian: { accountId, displayName: 'Test Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
     const shippedManifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);

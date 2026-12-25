@@ -145,6 +145,7 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
       createMachineFixture({
         id: 'machine-secondary',
         installationId: 'inst-secondary',
+        access: { custodian: { accountId: secondaryAccount.accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         activeAt: Date.now(),
         metadata: { displayName: 'Secondary Box', host: 'secondary-box.local', homeDir: '/home/secondary', platform: 'linux' },
       }),

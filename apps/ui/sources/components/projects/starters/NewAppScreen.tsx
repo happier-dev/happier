@@ -58,6 +58,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
+import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -590,8 +591,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     if (!item) return;
     startDeploy(catalogDeploySource(item));
   };
+  // The Store reads the person's sources through this one: the form's own proposal counts only when they hold it.
+  const storeMachineId = machineId ?? (scope && machine && isOwnMachine(scope, machine) ? machine.id : null);
   const storeMachine = scopedMachine
-    ?? (scope && effectiveMachineId ? { serverId: scope.serverId, machineId: effectiveMachineId } : null);
+    ?? (scope && storeMachineId ? { serverId: scope.serverId, machineId: storeMachineId } : null);
   // Every app, in the Store's own Add dialog in choose mode: the chosen app returns here selected (owner 11-28).
   const browseCatalog = async () => {
     if (!scope || !lifetime) return;
@@ -1322,6 +1325,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               serverId={scope?.serverId ?? ''}
               machines={machines}
               machineId={effectiveMachineId}
+              proposed={machineId === null}
               title={t('newApp.builtBy')}
               {...(homeDir && repositoryName
                 ? { subtitle: formatPathRelativeToHome(`${projectCheckoutParentPath(homeDir)}/${repositoryName}`, homeDir) }

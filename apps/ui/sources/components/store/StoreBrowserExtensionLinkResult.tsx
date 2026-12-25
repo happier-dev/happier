@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import {
   useStoreBrowserProfileScope,
-  useStoreMachineScope,
+  useStoreChosenMachine,
 } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -30,7 +30,7 @@ function LinkResult(
   const { extensionId } = props;
   const execution = useMountedActionExecution(useAccountSettingsScope());
   const { binding, execute, getSignal } = execution;
-  const seedMachineId = useStoreMachineScope()?.machineId ?? null;
+  const seedMachineId = useStoreChosenMachine()?.machineId ?? null;
   const seedProfileId = useStoreBrowserProfileScope();
   const title = t('capabilities.store.browserExtensionProfile.linkTitle');
   const open = React.useCallback(

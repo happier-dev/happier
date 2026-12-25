@@ -45,6 +45,7 @@ vi.mock('@/components/settings/plugins/model/useStoreMachineScope', async (impor
         ...actual,
         StoreMachineSelectionProvider: (props: Readonly<{ children: React.ReactNode }>) => <>{props.children}</>,
         useStoreMachineScope: () => null,
+        useStoreChosenMachine: () => null,
         useStoreBrowserProfileScope: () => null,
     };
 });

@@ -40,7 +40,7 @@ import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { StoreDirectoryUnavailable } from '../StoreDirectoryUnavailable';
 import { ContributedStoreKindSections, useContributedStoreKinds } from '../StoreKindSurface';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import {
   inventoryMachineKey,
@@ -243,7 +243,7 @@ function InstalledBody(
 ) {
   const { state, draft } = props;
   const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
   const phone = useDeviceType() === 'phone';
   const router = useRouter();
   const families = state.families.map((family) => family.result);

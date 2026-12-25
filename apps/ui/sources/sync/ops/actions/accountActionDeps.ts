@@ -2,7 +2,7 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
+import { isOwnMachine, readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
 import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -80,7 +80,7 @@ export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAcco
         ? candidates.find(machine => machine.id === target.machineId)?.id ?? null : null;
     const sections = receiverProjectionSections(options);
     const ownCandidates = candidates.filter(machine => {
-        if (machine.access?.custodian.accountId !== account.accountId) return false;
+        if (!isOwnMachine(account, machine)) return false;
         if (!options?.optionsRequest && !options?.action) return true;
         const cached = options.receiverProjections?.get(machine.id) ?? (() => {
             const entry = readObservedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,

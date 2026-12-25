@@ -181,7 +181,7 @@ it.each([false, true])('opens the cold database picker with bundled PostgreSQL a
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
-        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        storage.getState().applyMachines([{ ...machine, access: machineRow.access }], true, { sourceServerId: serverId });
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const scope = captureActiveServerAccountScopeLifetime()!.scope;

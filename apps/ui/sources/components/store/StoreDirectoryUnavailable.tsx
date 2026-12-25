@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -14,7 +14,7 @@ import { t } from '@/text';
 export function StoreDirectoryUnavailable(props: Readonly<{ view: 'search' | 'kind' | 'installed'; kind?: import('./StoreKindPage').StoreDirectoryKind | 'bot' }>) {
     const router = useRouter();
     const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
     const clear = React.useCallback(() => {
         const result = runGuardedNavigation(() => router.replace(buildPluginsHomeRoute('app', { view: props.view, kind: props.kind, project, machine })));
         if (result !== true) fireAndForget(result, { tag: 'StoreDirectoryUnavailable.clear' });

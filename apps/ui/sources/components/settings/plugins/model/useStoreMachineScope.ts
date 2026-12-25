@@ -7,6 +7,9 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
+import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
+import { useAccountSettingsScope, useServerScopedMachine } from '@/sync/store/hooks';
 
 const selectMachineParam = (params: Readonly<Record<string, unknown>>) => params.machine;
 const selectBrowserProfileParam = (params: Readonly<Record<string, unknown>>) => readStoreBrowserProfileRoute(params);
@@ -53,10 +56,27 @@ export function useStoreMachineScope(includeSelected = true) {
     return routed ?? (includeSelected ? chosen : null);
 }
 
+/**
+ * The Store's Machine when the person holds it or chose it: a route, an embedded page or the picker. Reads, links and
+ * install forms carry this one. Somebody else's Machine that the selection settled on by itself stays in
+ * `useStoreMachineScope`, where it only labels the page.
+ */
+export function useStoreChosenMachine(includeSelected = true) {
+    const machine = useStoreMachineScope(includeSelected);
+    const named = useStoreMachineScope(false);
+    const picked = useMachineAdministrationTargetPreferenceFromDevice(useAccountSettingsScope(), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
+    const account = useServerCredentialAccountScopeBinding(machine?.serverId).binding?.scope;
+    const own = useServerScopedMachine(machine?.serverId, machine?.machineId,
+        row => row !== null && account !== undefined && isOwnMachine(account, row));
+    const chosen = named?.serverId === machine?.serverId && named?.machineId === machine?.machineId
+        || picked?.serverIdentityId === machine?.serverId && picked?.machineId === machine?.machineId;
+    return own || chosen ? machine : null;
+}
+
 /** Carry the Store's existing subject scope; the Action owner decides execution placement. */
 export function useStoreActionTarget(installMachineId?: string | null, includeSelected = false,
     scope?: ServerAccountScope): ActionExecutorContext['externalActionTarget'] {
-    const machine = useStoreMachineScope(includeSelected);
+    const machine = useStoreChosenMachine(includeSelected);
     const candidateAccount = useServerCredentialAccountScopeBinding(scope && !installMachineId ? machine?.serverId : null);
     // An embedded author can belong to another Account than the surrounding Store's Machine choice.
     const ambient = scope === undefined || candidateAccount.binding && areServerAccountScopesEqual(scope, candidateAccount.binding.scope)

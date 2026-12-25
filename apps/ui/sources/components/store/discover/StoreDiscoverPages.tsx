@@ -46,7 +46,7 @@ import { StoreSearch } from '../StoreSearch';
 import { StoreCatalogShelves } from '../StoreSearchPage';
 import { useStoreFilterFields } from '../catalog/useStoreFilterFields';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
@@ -93,7 +93,7 @@ type ComposedKind = typeof KINDS[number];
 function useStoreNavigation() {
   const router = useRouter();
   const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
   const directory = useStoreDirectoryState().state;
   const openReference = useStoreOpenReference();
   const openCategory = useOpenStoreCategory();

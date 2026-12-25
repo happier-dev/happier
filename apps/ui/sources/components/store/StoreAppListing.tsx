@@ -6,7 +6,7 @@ import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appLi
 import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
-import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -133,7 +133,7 @@ export function StoreAppListing(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const { state, lifetime } = props;
-  const initialMachine = useStoreMachineScope();
+  const initialMachine = useStoreChosenMachine();
   const { item } = state;
   const summary = item.summary;
   const name = storeAppListingName(state);

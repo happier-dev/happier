@@ -32,7 +32,8 @@ it.each([
     accountId: 'alice', credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
   installHomeGovernanceBoundaries(homes);
   const account = await captureLazyActionAccountContext(serverId);
-  const machines = ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
+  const machines = ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, activeAt: Date.now(),
+    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } }));
   await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, machines);
   const plain = machines.map(machine => ({ ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice' }), installationId: `installation-${machine.id}` }));
   for (const machine of plain) homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });

@@ -23,7 +23,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { useStoreBrowserProfileScope, useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreBrowserProfileScope, useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -189,7 +189,7 @@ function StoreBrowserExtensionListing({ reference, children }: Readonly<{
     const execution = useMountedActionExecution(scope);
     const { binding, execute, getSignal } = execution;
     // A profile's Extensions section opened the Store for one Machine and profile: the form starts there.
-    const seedMachineId = useStoreMachineScope()?.machineId ?? null;
+    const seedMachineId = useStoreChosenMachine()?.machineId ?? null;
     const seedProfileId = useStoreBrowserProfileScope();
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         catalog: { itemKey: item => item.summary.itemId },

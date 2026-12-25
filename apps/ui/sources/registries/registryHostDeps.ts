@@ -32,6 +32,7 @@ import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPlugin
 import { invalidatePromptLibraryCatalogAfterAcknowledgedMutation } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getServerProfileById, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
 import { compareVisibleMachineOrder, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -44,6 +45,21 @@ import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } 
 
 function sourceSuppliers(source?: RegistrySourceDescriptorV1 | null) {
     return source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined;
+}
+
+/** Only a plugin source's suppliers carry it; among them, as for any source, the Machine the person chose or one of their own. */
+function mayCarryRegistrySource(scope: ServerAccountScope, machine: Machine, source: RegistrySourceDescriptorV1 | null | undefined,
+    explicit: ActionExecutorContext['externalActionTarget']): boolean {
+    return (sourceSuppliers(source)?.includes(machine.id) ?? true)
+        && (explicit !== undefined || isOwnMachine(scope, machine));
+}
+
+/** What a plain read asks: a built-in public catalog needs no sign-in, so a shared Machine may read it after the person's own. */
+function registryReadMachines(scope: ServerAccountScope, machines: readonly Machine[], source: RegistrySourceDescriptorV1 | null | undefined,
+    explicit: ActionExecutorContext['externalActionTarget'], plainRead: boolean | undefined): readonly Machine[] {
+    const carriers = machines.filter(machine => mayCarryRegistrySource(scope, machine, source, explicit));
+    return plainRead && !explicit && source?.origin.kind === 'built_in' && !source.token
+        ? [...carriers, ...machines.filter(machine => !carriers.includes(machine))] : carriers;
 }
 
 function resolveRegistryCarrier(scope: ServerAccountScope, machine: Machine, explicit?: ActionExecutorContext['externalActionTarget'],
@@ -60,12 +76,11 @@ function resolveRegistryCarrier(scope: ServerAccountScope, machine: Machine, exp
 
 /** Both invocation and recovery consume this exact source's live, supplier-qualified carriers. */
 function* registryCarriersForSource(scope: ServerAccountScope, source?: RegistrySourceDescriptorV1 | null,
-    options?: Readonly<{ retry?: boolean; target?: ActionExecutorContext['externalActionTarget'] }>) {
-    const suppliers = sourceSuppliers(source);
+    options?: Readonly<{ retry?: boolean; target?: ActionExecutorContext['externalActionTarget']; plainRead?: boolean }>) {
     const explicit = options?.target;
     if (explicit && explicit.kind !== 'machine') return;
-    const machines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope)
-        .filter(machine => suppliers === undefined || suppliers.includes(machine.id));
+    const machines = registryReadMachines(scope, resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope),
+        source, explicit, options?.plainRead);
     let hasCarrier = false;
     for (const machine of machines) {
         const carrier = resolveRegistryCarrier(scope, machine, explicit);
@@ -84,9 +99,9 @@ function* registryCarriersForSource(scope: ServerAccountScope, source?: Registry
     }
 }
 
-/** No polling: a held needs_machine result observes only the carrier owner's recovery inputs. */
+/** No polling: a held needs_machine result observes only the carrier owner's recovery inputs. `plainRead`: the held read is an item list or read. */
 export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sourceIds: readonly string[]) => Promise<void>,
-    scope: ServerAccountScope | null, sourceIds?: readonly string[], enabled = true, target?: ActionExecutorContext['externalActionTarget']): void {
+    scope: ServerAccountScope | null, sourceIds?: readonly string[], enabled = true, target?: ActionExecutorContext['externalActionTarget'], plainRead?: boolean): void {
     const idsKey = JSON.stringify(sourceIds);
     const ids = React.useMemo(() => idsKey === undefined ? undefined : JSON.parse(idsKey) as string[], [idsKey]);
     const recovering = enabled && needsMachine && !!scope && (!target || target.kind === 'machine');
@@ -97,23 +112,23 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sour
     const projectCarrier = React.useCallback((machine: Machine | null, previous: Machine | null | undefined) => {
         if (!scope || !machine || !resolveRegistryCarrier(scope, machine, target)) return null;
         return previous?.id === machine.id && previous.active === machine.active && previous.createdAt === machine.createdAt
+            && previous.access?.custodian.accountId === machine.access?.custodian.accountId
             ? previous : machine;
     }, [scope, target]);
     const carrierRows = useOrderedMachinePresence(readMachines, targets, projectCarrier);
     const carriers = React.useMemo(() => carrierRows.flatMap(row => row ? [row] : [])
-        .sort(compareVisibleMachineOrder).map(row => row.id), [carrierRows]);
+        .sort(compareVisibleMachineOrder), [carrierRows]);
     const read = React.useCallback(() => {
         if (!scope || !carriers.length) return '';
         const sources = listAppRegistrySources({ record: getPromptLibraryCatalogValue(scope, 'registry-sources').value
             ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: projectPluginRegistrySources(
                 readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })) });
         const ready = sources.filter(source => ids === undefined || ids.includes(source.id)).flatMap(source => {
-            const suppliers = sourceSuppliers(source);
-            const available = suppliers ? carriers.filter(machineId => suppliers.includes(machineId)) : carriers;
+            const available = registryReadMachines(scope, carriers, source, target, plainRead).map(machine => machine.id);
             return available.length ? [[source.id, available]] : [];
         });
         return ready.length ? JSON.stringify([scope.serverId, scope.accountId, ready]) : '';
-    }, [scope, ids, carriers]);
+    }, [scope, ids, carriers, target, plainRead]);
     const subscribe = React.useCallback((notify: () => void) => {
         if (!enabled || !needsMachine || !scope) return () => {};
         const stop = [subscribePromptLibraryCatalogSnapshots(notify), subscribeCommittedAppShellPluginUiProjection(notify),
@@ -243,10 +258,10 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         return listAppRegistrySources({ record: read.record.value, homeCommunitySource, pluginSources: projectPluginRegistrySources(
             readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
     };
-    const carriersForSource = (source?: RegistrySourceDescriptorV1 | null) => registryCarriersForSource(account, source,
-        { retry: source !== undefined && source !== null && options?.retrySourceIds?.includes(source.id),
+    const carriersForSource = (source?: RegistrySourceDescriptorV1 | null, plainRead?: true) => registryCarriersForSource(account, source,
+        { plainRead, retry: source !== undefined && source !== null && options?.retrySourceIds?.includes(source.id),
             target: context.externalActionTarget });
-    const carrierForSource = (source?: RegistrySourceDescriptorV1 | null) => carriersForSource(source).next().value ?? null;
+    const carrierForSource = (source?: RegistrySourceDescriptorV1 | null, plainRead?: true) => carriersForSource(source, plainRead).next().value ?? null;
     const jsonScope = options?.explicitRefresh ? undefined : memo;
     const buildRegistryHost = (readSignal: AbortSignal | undefined, admittedSources?: readonly RegistrySourceDescriptorV1[]) => {
         const readSources = admittedSources
@@ -378,7 +393,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     readSources(), import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc'),
                 ]);
                 const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
-                const machineId = carrierForSource(source);
+                // A built-in catalog has no token and is not the person's own source, so it never takes the Action path below.
+                const machineId = carrierForSource(source, true);
                 if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
                 if (source && ('packageContent' in source || source.token || isUserGitHubRegistrySourceV1(source)) && (request.op === 'list' || request.op === 'read')) {
                     // The Action carrier admits the requester's Account for private source reads.

@@ -43,7 +43,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
-import { useStoreBrowserProfileScope, useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreBrowserProfileScope, useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 
 import {
@@ -104,7 +104,7 @@ export function useOpenStoreListing(): (
   const { openStore } = usePluginsOpenItem();
   const router = useRouter();
   const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
   const browserProfile = useStoreBrowserProfileScope();
   const navigateWithFocusReturn = useNavigationFocusReturn();
   return React.useCallback(

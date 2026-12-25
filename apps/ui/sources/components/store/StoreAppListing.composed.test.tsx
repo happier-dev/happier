@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   act,
   changeTextTestInstance,
@@ -53,6 +53,11 @@ vi.mock('react-native', async () => {
   });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+// The computer picker's rows are a windowed list and this renderer has no layout.
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true }).module;
+});
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({ router: { push: routerPush } }).module;
@@ -70,6 +75,7 @@ const { preloadTranslations, t } = await import('@/text');
 await preloadTranslations('en');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { captureLazyActionAccountContext } =
   await import('@/sync/ops/actions/actionAccountContext');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -85,9 +91,11 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean }> = {}) {
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean;
+    /** The catalog needs the person's token, and `second-target` is a computer somebody else shared with them. */
+    privateSourceBesideFriend?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
-  const catalogUrl = `${serverUrl}/apps.json`;
+  const catalogUrl = options.privateSourceBesideFriend ? `https://private-apps-${sequence}.test/apps.json` : `${serverUrl}/apps.json`;
   const sourceId = deriveMarketplaceSourceId(catalogUrl);
   const editorialUrl = `${serverUrl}/editorial.json`;
   const editorialId = deriveMarketplaceSourceId(editorialUrl);
@@ -106,6 +114,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
               kinds: ['app'],
               enabled: true,
               addedAt: 1,
+              ...(options.privateSourceBesideFriend ? { token: { secretRef: 'happier:shared-secret:v1:catalog-token' } } : {}),
             },
             ...(options.editorialCategory ? [{
               id: editorialId, title: 'Editorial catalog', url: editorialUrl,
@@ -177,6 +186,8 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     const original = rpc.machineRpcWithServerScope;
+    // The next fixture reads the real transport again, not this one's.
+    onTestFinished(() => { vi.mocked(rpc.machineRpcWithServerScope).mockRestore(); });
     vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(createServerScopedMachineRpcBoundaryMock(async request => {
       if (request.method !== 'daemon.registries.fetch') return original(request);
       const { RegistryFetchRequestV1Schema } = await import('@happier-dev/protocol/registries');
@@ -240,6 +251,32 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     }); },
   });
   const failure = (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null;
+  const privateReads: string[] = [];
+  if (options.privateSourceBesideFriend) {
+    // The private catalog answers only inside a computer's network.
+    setRuntimeFetch((input, init) => {
+      if (String(input) === catalogUrl) throw new TypeError('Network request failed');
+      return homes.request(input, init);
+    });
+    homes.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [{ resourceId: 'catalog-token',
+      encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: { t: 'plain', v: { v: 1, name: 'Catalog token', kind: 'token', value: 'catalog-token-value' } },
+      entry: { ref: 'happier:shared-secret:v1:catalog-token', source: 'shared_resource', relationship: 'owner', ownerAccountId: 'owner',
+        name: 'Catalog token', kind: 'token', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
+    for (const actionId of ['registries.items.read', 'registries.items.list'] as const) await answerExternalActionAccountForHome(homes, serverId, {
+      actionId, machineId: 'target', installationId: 'installed', tokenEpoch: 0, failure, requesterInvocation: 'optional',
+      additionalMachines: [{ machineId: 'second-target', installationId: 'second-install' }],
+      execute: (_raw, transport) => {
+        if (transport.target?.kind !== 'machine') throw new Error('Expected a Machine read');
+        const { machineId } = transport.target;
+        privateReads.push(machineId);
+        const item = machineItems.get(machineId)!;
+        return actionId === 'registries.items.read' ? { item }
+          : { pages: [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [item.summary], nextCursor: null }] };
+      },
+    });
+  }
   await answerExternalActionAccountForHome(homes, serverId, {
     actionId: 'deployments.publish.prepare', machineId: 'target', installationId: 'installed', tokenEpoch: 0, failure,
     ...(options.machineCatalogs ? { additionalMachines: [{ machineId: 'second-target', installationId: 'second-install' }] } : {}),
@@ -426,12 +463,18 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
   const lifetime = captureActiveServerAccountScopeLifetime();
   if (!lifetime) throw new Error('active Account lifetime unavailable');
+  const access = { custodian: { accountId: lifetime.scope.accountId, displayName: 'Owner' }, role: 'manage' as const,
+    resourceMode: 'plain' as const, accessState: 'ready' as const };
+  // The Home reports presence itself, so a computer that goes offline is offline at once.
+  const presence = options.privateSourceBesideFriend ? { presenceProtocolVersion: 1 as const } : {};
   storage
     .getState()
     .applyMachines(
       [
         createMachineFixture({
           id: 'target',
+          access,
+          ...presence,
           installationId: 'installed',
           // Presence reads a recent heartbeat; the fixture default's activeAt reads as long offline.
           activeAt: Date.now(),
@@ -444,7 +487,8 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
             homeDir: '/home/a',
           },
         }),
-        ...(options.machineCatalogs ? [createMachineFixture({ id: 'second-target', installationId: 'second-install', activeAt: Date.now() })] : []),
+        ...(options.machineCatalogs ? [createMachineFixture({ id: 'second-target', installationId: 'second-install', activeAt: Date.now(), ...presence,
+          ...(options.privateSourceBesideFriend ? { isShared: true, access: { ...access, custodian: { accountId: 'friend', displayName: 'Friend' } } } : { access }) })] : []),
         // A Machine that went offline: listed with its offline reason, never choosable.
         createMachineFixture({
           id: 'parked',
@@ -478,6 +522,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     createMode,
     mode,
     machineItems,
+    privateReads,
     dispose: () => account.dispose(),
   };
 }
@@ -1573,6 +1618,131 @@ it('re-pins the App from each selected install Machine before preparing its revi
       ref: item.payload.kind === 'app' && item.payload.state === 'ready' ? item.payload.ref : null });
     expect(screen.findHostByTestId('store.app.prepare.confirm')).toBeTruthy();
   } finally { await screen.unmount(); await fixture.dispose(); }
+});
+
+it.each([
+  ['remembered beside an own one', 'friend'],
+  ['the only one online, and picked in the Store', 'picked'],
+  ['offline, and the own one is online', 'own'],
+] as const)('opens the install sheet of a private App while a shared computer is %s', async (situation, expected) => {
+  const { Modal } = await import('@/modal');
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const { StoreMachineSelectionProvider, StoreMachineSelectionContext, useStoreMachineScope } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+  const { rememberMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+  const fixture = await createFixture([], { machineCatalogs: true, privateSourceBesideFriend: true });
+  const { scope } = fixture.lifetime;
+  const setOnline = async (id: string, online: boolean) => { await act(async () => {
+    storage.getState().applyMachineActivityUpdates([{ id, active: online, activeAt: Date.now() + 1 }], { sourceServerId: scope.serverId });
+  }); };
+  if (situation === 'remembered beside an own one') rememberMachineAdministrationTargetObservation(scope, 'plugins.home',
+    { serverIdentityId: fixture.account.serverIdentityId!, machineId: 'second-target' });
+  else await setOnline('second-target', false);
+  const navigation = { push: () => {}, pushRetainingCurrent: () => {}, replace: () => {}, back: () => {} };
+  let shown: string | undefined;
+  let store: React.ContextType<typeof StoreMachineSelectionContext> = null;
+  function Shown() { shown = useStoreMachineScope()?.machineId; store = React.useContext(StoreMachineSelectionContext); return null; }
+  const show = vi.mocked(Modal.show);
+  show.mockClear();
+  const page = await renderScreen(<DestinationInstanceHost tabId="store" ref={{ kind: 'plugins', params: {} }} pathname="/plugins"
+    focused visible navigation={navigation}><StoreMachineSelectionProvider presented accountScope={scope}><Shown />
+      <StoreListingBody presentation="page" onClose={() => {}}
+        reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />
+  </StoreMachineSelectionProvider></DestinationInstanceHost>);
+  let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  try {
+    const primary = () => page.findHostByTestId('store.app.listing:primary');
+    await waitForHomeGovernance(() => expect(primary()).toBeTruthy());
+    if (expected === 'picked') {
+      const { machineAdministrationTargetObservationsState } = await import('@/sync/domains/state/machineAdministrationUiState');
+      const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+      await setOnline('target', false);
+      await act(async () => { machineAdministrationTargetObservationsState.remove(serverAccountScopedResourceKey(scope, 'plugins.home')); });
+      await setOnline('second-target', true);
+      await waitForHomeGovernance(() => expect(shown).toBe('second-target'));
+      // Nothing of the App is readable until the person names the shared computer.
+      await waitForHomeGovernance(() => expect(primary()).toBeNull());
+      expect(new Set(fixture.privateReads)).toEqual(new Set(['target']));
+      await act(async () => { await store!.selection.selectTarget({ serverIdentityId: fixture.account.serverIdentityId!, machineId: 'second-target' }); });
+      await waitForHomeGovernance(() => expect(primary()).toBeTruthy());
+      expect(fixture.privateReads).toContain('second-target');
+    }
+    await waitForHomeGovernance(() => expect(shown).toBe(expected === 'own' ? 'target' : 'second-target'));
+    await act(async () => { await primary()!.props.onPress?.(); });
+    const config = show.mock.calls.at(-1)![0];
+    const Sheet = config.component;
+    sheet = await renderScreen(<Sheet {...config.props} onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(machineField(sheet!)).toBeTruthy());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    // Only a computer the person holds or picked is chosen already.
+    expect(machineField(sheet)!.props.machineId).toBe({ own: 'target', picked: 'second-target', friend: null }[expected]);
+    if (expected !== 'friend') return;
+    expect(new Set(fixture.privateReads)).toEqual(new Set(['target']));
+    await chooseMachine(sheet, 'second-target');
+    await waitForHomeGovernance(() => expect(fixture.privateReads).toContain('second-target'));
+    await waitForHomeGovernance(() => expect(hasProjectChoice(sheet!, 'storefront')).toBe(true));
+    await chooseProject(sheet, 'storefront');
+    await nameIt(sheet);
+    await waitForHomeGovernance(() => expect(sheet!.findHostByTestId('store.app.prepare.review')?.props.disabled).toBe(false));
+    await sheet.pressByTestIdAsync('store.app.prepare.review');
+    await waitForHomeGovernance(() => expect(fixture.preparations.map(input => input.machineId)).toEqual(['second-target']));
+    await waitForHomeGovernance(() => expect(sheet!.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
+  } finally { await sheet?.unmount(); await page.unmount(); await fixture.dispose(); }
+});
+
+it.each(['shared', 'own'] as const)('opens the catalog and the starters from New app with only a(n) %s computer online', async holder => {
+  const { Modal } = await import('@/modal');
+  const { NewAppScreen } = await import('@/components/projects/starters/NewAppScreen');
+  const fixture = await createFixture([], { machineCatalogs: true, privateSourceBesideFriend: true });
+  const online = holder === 'shared' ? 'second-target' : 'target';
+  const offline = holder === 'shared' ? 'target' : 'second-target';
+  await act(async () => { storage.getState().applyMachineActivityUpdates([{ id: offline, active: false, activeAt: Date.now() + 1 }], { sourceServerId: fixture.lifetime.scope.serverId }); });
+  const show = vi.mocked(Modal.show);
+  const screen = await renderScreen(<NewAppScreen starter={{ itemId: 'website', sourceId: 'starters', version: '1.0.0' }} onClose={() => {}} />);
+  let chooser: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  const browse = async () => {
+    show.mockClear();
+    await screen.pressByTestIdAsync('newApp.fromCatalog');
+    await waitForHomeGovernance(() => expect(show).toHaveBeenCalled());
+    const config = show.mock.calls.at(-1)![0];
+    const Chooser = config.component;
+    chooser = await renderScreen(<Chooser {...config.props} onClose={() => {}} setChrome={() => {}} />);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+  };
+  const startersMachine = async () => {
+    routerPush.mockClear();
+    await screen.pressByTestIdAsync('newApp.allStarters');
+    const machine = new URL(routerPush.mock.calls.at(-1)![0], 'https://app.test').searchParams.get('machine');
+    return machine ? JSON.parse(machine).machineId : null;
+  };
+  try {
+    // At rest a Store without starters offers no link to them; a search does.
+    await act(async () => { screen.changeTextByTestId('newApp.code.address', 'website'); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.allStarters')).toBeTruthy());
+    fixture.privateReads.length = 0;
+    await browse();
+    if (holder === 'own') {
+      await waitForHomeGovernance(() => expect(new Set(fixture.privateReads)).toEqual(new Set(['target'])));
+      expect(await startersMachine()).toBe('target');
+      return;
+    }
+    expect(fixture.privateReads).toEqual([]);
+    expect(await startersMachine()).toBeNull();
+    await chooser!.unmount();
+    await screen.pressByTestIdAsync('newApp.continue');
+    await waitForHomeGovernance(() => expect(machineField(screen, 'newApp.machine')).toBeTruthy());
+    // The form still proposes the only computer that is online; pressing that same row is the person's choice.
+    expect(machineField(screen, 'newApp.machine')!.props.machineId).toBe(online);
+    await screen.pressByTestIdAsync('newApp.machine');
+    const { reportPopoverContentLayout } = await import('@/dev/testkit/harness/popoverHarness');
+    await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+    const row = 'newApp.machine-machine-option:second-target';
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+    await screen.pressByTestIdAsync('newApp.back');
+    await browse();
+    await waitForHomeGovernance(() => expect(new Set(fixture.privateReads)).toEqual(new Set(['second-target'])));
+    expect(await startersMachine()).toBe('second-target');
+  } finally { await chooser?.unmount(); await screen.unmount(); await fixture.dispose(); }
 });
 
 it.each(['target', 'parked', 'foreign-home'] as const)(

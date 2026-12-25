@@ -27,6 +27,7 @@ vi.mock('@/components/settings/plugins/model/useStoreProjectScope', () => ({
 }));
 vi.mock('@/components/settings/plugins/model/useStoreMachineScope', () => ({
   useStoreMachineScope: () => null,
+  useStoreChosenMachine: () => null,
   useStoreBrowserProfileScope: () => null,
 }));
 vi.mock('@/utils/navigation/useNavigationFocusReturn', () => ({

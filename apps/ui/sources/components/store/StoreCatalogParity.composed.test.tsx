@@ -1564,6 +1564,45 @@ it('opens the browser extension dependency form from a pasted link on an Account
     expect(presented.props.form.getInput()).toEqual({});
 });
 
+it.each(['somebody else', 'the person'] as const)('opens both extension forms on the only computer online when %s holds it', async holder => {
+    const { answer, sourceId, sourceUrl, fixture } = await setup(`extension-seed-${holder === 'the person' ? 'own' : 'shared'}`, 'browserExtension');
+    const extensionId = 'c'.repeat(32);
+    answer('/catalog.json', { body: { ...createRegistryPluginCatalogFixture({ sourceUrl, entries: [] }),
+        browserExtensions: [{ itemId: 'reader', title: 'Reader', extension: { kind: 'webStore', extensionId } }] } });
+    const { StoreBrowserExtensionLinkResult } = await import('./StoreBrowserExtensionLinkResult');
+    const { useStoreMachineScope } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    await fixture.hydrateAccountSettings();
+    const custodian = holder === 'the person' ? 'alice' : 'friend';
+    await publishMachineInventoryForTest(storage.getState().settingsScope!, [createMachineFixture({ id: 'only-online', activeAt: Date.now(),
+        presenceProtocolVersion: 1, isShared: custodian === 'friend',
+        access: { custodian: { accountId: custodian, displayName: custodian }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
+    let state: ListingState = { kind: 'unavailable' };
+    let shown: string | undefined;
+    function Doors() {
+        shown = useStoreMachineScope()?.machineId;
+        return <><StoreBrowserExtensionLinkResult query={extensionId} />
+            <StoreListingController reference={{ type: 'registryItem', kind: 'browserExtension', sourceId, itemId: 'reader' }} onClose={() => {}}>
+                {value => { state = value; return null; }}</StoreListingController></>;
+    }
+    const { screen } = await renderStoreRoute({ view: 'search' }, <Doors />);
+    await waitForHomeGovernance(() => expect(shown).toBe('only-online'));
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'browserExtension', item: { summary: { title: 'Reader' } } }));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.browserExtension.link.add')?.props.accessibilityState?.disabled).not.toBe(true));
+    // Opening the form asks its computer for the browser profiles there, so a shared one waits for the person's pick.
+    const presented = () => (dialogs.show.mock.calls.at(-1)?.[0] as unknown as { props: { form: ActionInputForm } }).props.form.getInput();
+    const expected = holder === 'the person' ? { machineId: 'only-online' } : {};
+    dialogs.show.mockClear();
+    await screen.pressByTestIdAsync('store.browserExtension.link.add');
+    expect(presented()).toEqual(expected);
+    dialogs.show.mockClear();
+    const selected = state as Extract<ListingState, { kind: 'browserExtension' }>;
+    await act(async () => { await selected.config.detailFooter!(selected.item!).primary.onPress(); });
+    expect(presented()).toEqual(expected);
+});
+
 it('a pasted Chrome Web Store link in Store search installs that extension through the same install form', async () => {
     dialogs.confirm.mockResolvedValue(true);
     const { serve, serverUrl, serverIdentityId } = await setup('extension-link', 'browserExtension');

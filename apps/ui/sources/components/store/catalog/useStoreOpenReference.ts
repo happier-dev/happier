@@ -15,7 +15,7 @@ import { useOpenStoreListing } from '../StoreListing';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
-import { useStoreMachineScope, useStoreBrowserProfileScope } from '@/components/settings/plugins/model/useStoreMachineScope';
+import { useStoreChosenMachine, useStoreMachineScope, useStoreBrowserProfileScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { getStoreKindBinding } from './storeKinds';
@@ -24,7 +24,7 @@ import { getStoreKindBinding } from './storeKinds';
 export function useOpenStoreCategory() {
   const router = useRouter();
   const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
+  const machine = useStoreChosenMachine();
   const browserProfile = useStoreBrowserProfileScope();
   const directory = useStoreDirectoryState().state;
   const navigateWithFocusReturn = useNavigationFocusReturn();

@@ -28,23 +28,31 @@ import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
-    ExternalActionResponseEnvelopeV1Schema, projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { checkRegistryAppUpdatesV1, checkRegistryUpstreamV1, createRegistryHostV1, type RegistryRemoteSourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { checkRegistryAppUpdatesV1, BUILT_IN_REGISTRY_SOURCES_V1, checkRegistryUpstreamV1, createRegistryHostV1, type RegistryRemoteSourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
 import { digest } from '@/platform/digest';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { DirectoryGroup } from '@/components/store/StoreKindPage';
 import type { StoreDirectorySectionInput } from '@/components/store/discover/StoreDirectorySection';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
+// The computer picker's rows are a windowed list and this renderer has no layout.
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true }).module;
+});
+
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
-    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>) }));
+    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Machine RPC leaves this process; source ownership, supplier selection and REACH stay real.
@@ -55,6 +63,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
         if ('kind' in input && input.kind === 'pet' && transport.petFetch) return transport.petFetch(input);
         if (input.op === 'link') return { op: 'error', status: { state: 'unreachable' } };
+        if (input.op === 'read' && input.kind === 'skill' && transport.skillRead) return { op: 'read', item: transport.skillRead };
         if (input.op === 'read' && input.kind === 'browserExtension') return { op: 'read', item: {
             summary: { sourceId: input.sourceId, kind: 'browserExtension', itemId: input.itemId, title: 'Dark Reader', version: `sha256:${'a'.repeat(64)}` },
             payload: { kind: 'browserExtension', extension: { kind: 'webStore', extensionId: input.itemId },
@@ -113,6 +122,9 @@ const requesterSecretMaterials = (ownerAccountId: string) => Response.json({ res
     entry: { ref: 'happier:shared-secret:v1:requester-secret', source: 'shared_resource', relationship: 'owner', ownerAccountId,
         name: 'Registry token', kind: 'token', revision: 1, materialStatus: 'ready',
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+/** What the Home says about a computer that `accountId` holds. */
+const heldBy = (accountId: string) => ({ access: { custodian: { accountId, displayName: accountId }, role: 'manage' as const,
+    resourceMode: 'plain' as const, accessState: 'ready' as const } });
 const SAVED_SECRET_MATERIALS_PATH = '/v1/account/saved-secrets/resources/materials';
 
 it.each(['public', 'private'] as const)('checks installed %s theme header provenance through the captured Account without reading face bodies', async visibility => {
@@ -169,7 +181,7 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
     const execute = createUiRegistryActionExecuteV1(account, port);
     const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
-    const machine = createMachineFixture({ id: 'inactive-theme-carrier', active: false, activeAt: 0 });
+    const machine = createMachineFixture({ id: 'inactive-theme-carrier', active: false, activeAt: 0, ...heldBy('theme-holder') });
     if (visibility === 'private') {
         await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
         checkedMachineIds.length = 0;
@@ -185,7 +197,8 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
         invalidateUiRegistryItemMemoV1(scope, input, true);
         // Retry reaches Home for this exact Machine. Retiring membership at that
         // real trust boundary refuses the read without falling back to custodian access.
-        await expect(execute({ actionId: 'registries.items.read', input, context })).rejects.toMatchObject({ code: 'access_denied' });
+        await expect(execute({ actionId: 'registries.items.read', input, context: { ...context,
+            externalActionTarget: { kind: 'machine', machineId: machine.id } } })).rejects.toMatchObject({ code: 'access_denied' });
         expect(checkedMachineIds).toEqual([machine.id]);
         // Once the App can reach the registry itself, no computer is needed and only the registry sees the token.
         registryReachable = true; checkedMachineIds.length = 0; fixture.network.httpRequests.length = 0;
@@ -226,8 +239,8 @@ it('reads the Environment database picker on its controller when another own Mac
     storage.getState().applySettingsForScope(account.accountLifetime.scope, storage.getState().settings, 1);
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const arbitrary = createMachineFixture({ id: 'c71-arbitrary-own-machine', createdAt: 2, activeAt: Date.now() });
-    const controller = createMachineFixture({ id: 'environment-controller', createdAt: 1, activeAt: Date.now() });
+    const arbitrary = createMachineFixture({ id: 'c71-arbitrary-own-machine', createdAt: 2, activeAt: Date.now(), ...heldBy(account.accountId) });
+    const controller = createMachineFixture({ id: 'environment-controller', createdAt: 1, activeAt: Date.now(), ...heldBy(account.accountId) });
     const inventory = [arbitrary, controller];
     await publishMachineInventoryForTest(account.accountLifetime.scope, inventory);
     transport.calls.length = 0;
@@ -289,13 +302,14 @@ it('Link preview skips active Machines without usable content and retains its ty
     await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_link_carrier');
     const retryAccount = await captureLazyActionAccountContext(fixture.home.id);
     onTestFinished(() => { retryAccount.dispose(); clearMachineRequestReachabilityForTest(); });
-    const older = createMachineFixture({ id: 'older-carrier', createdAt: 1, activeAt: Date.now() });
-    const newer = createMachineFixture({ id: 'newer-carrier', createdAt: 2, activeAt: Date.now() });
-    const unopened = createMachineFixture({ id: 'newest-unopened-carrier', createdAt: 4, activeAt: Date.now(), metadata: null });
+    const held = heldBy(retryAccount.accountId);
+    const older = createMachineFixture({ id: 'older-carrier', createdAt: 1, activeAt: Date.now(), ...held });
+    const newer = createMachineFixture({ id: 'newer-carrier', createdAt: 2, activeAt: Date.now(), ...held });
+    const unopened = createMachineFixture({ id: 'newest-unopened-carrier', createdAt: 4, activeAt: Date.now(), metadata: null, ...held });
     const presenceOnly = Array.from({ length: 128 }, (_, index) => createMachineFixture({
-        id: `presence-only-${index}`, createdAt: 5 + index, activeAt: Date.now(), metadata: null,
+        id: `presence-only-${index}`, createdAt: 5 + index, activeAt: Date.now(), metadata: null, ...held,
     }));
-    const locked = createMachineFixture({ id: 'locked-carrier', createdAt: 3, activeAt: Date.now(),
+    const locked = createMachineFixture({ id: 'locked-carrier', createdAt: 3, activeAt: Date.now(), ...held,
         availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
     const inventory = [older, newer, unopened, locked, ...presenceOnly];
     // Keep the deliberately unopened/locked hydration projections while answering live presence.
@@ -592,10 +606,11 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
     onTestFinished(() => account.dispose());
     await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId: account.accountId });
     storage.getState().applySettingsForScope({ serverId: account.serverId, accountId: account.accountId }, storage.getState().settings, 1);
-    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now(), access: machineRow.access })]);
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
     transport.calls.length = 0;
-    const host = await createUiRegistryHostV1(account, port, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    const host = await createUiRegistryHostV1(account, port, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        externalActionTarget: { kind: 'machine', machineId } });
     expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await host.execute('registries.items.read',
         { kind: 'theme', sourceId: themeSource.id, itemId: 'sample/palette' })).item.payload).toMatchObject({ kind: 'theme', state: 'listing' });
     expect(themeReads).toHaveLength(2);
@@ -606,6 +621,126 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
     } } });
     expect(themeReads).toHaveLength(4);
     expect(transport.calls).toEqual([]);
+});
+
+it.each([
+    { name: 'the own computer and a newer shared one', own: true, role: 'use' as const },
+    { name: 'only a shared computer', own: false, role: 'use' as const },
+    { name: 'only a shared computer the person manages', own: false, role: 'manage' as const },
+])('sends private registry work to nobody else\'s computer without a choice: $name', async ({ own, role }) => {
+    const homeIdentityId = 'srv_registry_own_computers', accountId = 'registry-own-requester';
+    const friendInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const token = { secretRef: 'happier:shared-secret:v1:requester-secret' as const };
+    const sources: RegistrySourceV1[] = [
+        { id: 'own-private-git', title: 'Private Git', format: 'git', kinds: ['skill'], url: 'https://git.own.example.test/a/b.git', enabled: true, addedAt: 0, token },
+        { id: 'own-public-git', title: 'Other Git', format: 'git', kinds: ['skill'], url: 'https://git.own.example.test/a/c.git', enabled: true, addedAt: 0 },
+        { id: 'own-themes', title: 'Private themes', format: 'open-vsx', kinds: ['theme'], url: 'https://themes.own.example.test/api', enabled: true, addedAt: 0, token },
+    ];
+    const ownRow = createPlainMachineRowFixture({ id: 'own-computer', accountId,
+        machine: createMachineFixture({ id: 'own-computer', createdAt: 1, activeAt: Date.now() }) });
+    const friendRow = { ...createPlainMachineRowFixture({ id: 'friend-computer', accountId: 'friend',
+        machine: createMachineFixture({ id: 'friend-computer', createdAt: 2, activeAt: Date.now(), installationId: 'friend-installation',
+            access: { custodian: { accountId: 'friend', displayName: 'Friend' }, role, resourceMode: 'plain', accessState: 'ready' } }) }),
+        installationPublicKey: encodeBase64(friendInstallation.publicKey) };
+    const rows = own ? [friendRow, ownRow] : [friendRow];
+    const asked: { machineId: string; actionId: string }[] = [];
+    let friendGotSignIn = false;
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2, sources, disabledSourceIds: [] } }] });
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://registry-own-computers.example.test',
+        accountId, serverIdentityId: homeIdentityId, currentAccount: true }], route: async request => {
+        const catalogResponse = await catalog.handle(request.path, { method: request.method, headers: request.headers,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+        if (catalogResponse) return catalogResponse;
+        if (request.path.startsWith(SAVED_SECRET_MATERIALS_PATH)) return requesterSecretMaterials(accountId);
+        if (request.path === '/v1/machines') return Response.json(rows);
+        if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body, id => rows.find(row => row.id === id) ?? null);
+        if (!request.path.startsWith('/v1/actions/')) return undefined;
+        // Another person's computer gets the envelope beside the sealed sign-in; an own one gets the envelope alone.
+        const body = request.body as Readonly<{ envelope?: unknown; executionAuthorization?: unknown }>;
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope ?? body);
+        const actionId = request.path.split('/')[3]!;
+        const machineId = envelope.target.kind === 'machine' ? envelope.target.machineId : 'none';
+        if (request.path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'home-signed-own-computers', binding: { accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                serverIdentityId: homeIdentityId, machineId, installationId: 'friend-installation', custodianAccountId: 'friend', accountEncryptionMode: 'plain',
+                ...(role === 'manage' ? { admittedMachineRole: role } : {}),
+                actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+        }));
+        asked.push({ machineId, actionId });
+        if (machineId === 'friend-computer') {
+            friendGotSignIn ||= Boolean(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
+                purpose: { kind: 'external_action' }, machineId, installationId: 'friend-installation', serverIdentityId: homeIdentityId,
+                installationPrivateKey: friendInstallation.secretKey })?.token);
+        }
+        const execution = actionId === 'registries.items.list' ? { ok: true, result: { pages: [{ sourceId: 'own-private-git',
+            status: { state: 'ok', fetchedAt: 1 }, items: [], nextCursor: null }] } }
+            : actionId === 'registries.updates.check' ? { ok: true, result: { checkedAt: 1, results: [] } }
+                : { ok: false, errorCode: 'fixture_answer', error: 'fixture_answer' };
+        return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId, execution }));
+    } });
+    onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+    setRuntimeFetch(async (input, init) => {
+        if (String(input) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
+        if (new URL(String(input)).hostname.endsWith('own.example.test')) throw new TypeError('Network request failed');
+        return homes.fetch(input, init);
+    });
+    await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, homeIdentityId);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(homes.homes.home!.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId: account.accountId });
+    storage.getState().applySettingsForScope({ serverId: account.serverId, accountId: account.accountId }, storage.getState().settings, 1);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, rows.map(row => createMachineFixture({
+        id: row.id, createdAt: row.createdAt, activeAt: Date.now(), access: row.access, isShared: row.id === 'friend-computer' })));
+    const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
+    transport.calls.length = 0;
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const host = await createUiRegistryHostV1(account, port, context);
+    const settle = async (work: Promise<unknown>) => { await work.catch(() => undefined); };
+    const list = async (from: typeof host) => REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await from.execute('registries.items.list',
+        { kind: 'skill', sourceIds: ['own-private-git', 'own-public-git'], refresh: true })).pages.map(page => page.status.state);
+    const reached = () => [...new Set([...asked.map(call => call.machineId), ...transport.calls.map(call => call.machineId)])];
+
+    const states = await list(host);
+    await settle(host.readRegistryTheme({ sourceId: 'own-themes', itemId: 'sample/palette' }));
+    await settle(host.execute('registries.updates.check', {}));
+    await settle(host.execute('registries.updates.check', { kind: 'plugin' }));
+    await settle(host.execute('registries.sources.create', { url: 'https://github.com/requester/new-private', token }));
+    expect({ reached: reached(), friendGotSignIn, states }).toEqual(own
+        ? { reached: ['own-computer'], friendGotSignIn: false, states: ['ok', 'ok'] }
+        : { reached: [], friendGotSignIn: false, states: ['needs_machine', 'needs_machine'] });
+    if (own) expect(new Set(asked.map(call => call.actionId))).toEqual(new Set(
+        ['registries.items.list', 'registries.items.read', 'registries.updates.check', 'registries.sources.create']));
+
+    // A built-in public catalog the browser cannot read itself needs no sign-in: a shared computer reads it when no own one can.
+    asked.length = 0; transport.calls.length = 0;
+    const extensionId = 'eimadpbcbfnmbkopoojfekhnkhdbieeh';
+    const publicPages = [];
+    for (const [kind, sourceIds] of [['skill', ['builtin:skills-sh']], ['pet', ['builtin:codex-pets', 'builtin:petdex']]] as const) {
+        publicPages.push(...REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',
+            { kind, sourceIds: [...sourceIds], refresh: true })).pages);
+    }
+    expect(publicPages.map(page => [page.sourceId, page.status.state])).toEqual(
+        [['builtin:skills-sh', 'ok'], ['builtin:codex-pets', 'ok'], ['builtin:petdex', 'ok']]);
+    const extension = { kind: 'browserExtension', sourceId: 'builtin:chrome-web-store', itemId: extensionId };
+    // The cases of this test share one Account, and with it the items already read.
+    invalidateUiRegistryItemMemoV1(account.accountLifetime.scope, extension, true);
+    expect(await host.execute('registries.items.read', extension))
+        .toMatchObject({ item: { summary: { title: 'Dark Reader' } } });
+    const reader = own ? 'own-computer' : 'friend-computer';
+    expect({ asked, friendGotSignIn }).toEqual({ asked: [], friendGotSignIn: false });
+    expect(transport.calls.map(({ machineId, method, payload, authorization }) => ({ machineId, method, payload, authorization }))).toEqual([
+        { op: 'list', kind: 'skill', sourceId: 'builtin:skills-sh' }, { op: 'list', kind: 'pet', sourceId: 'builtin:codex-pets' },
+        { op: 'list', kind: 'pet', sourceId: 'builtin:petdex' },
+        { op: 'read', ...extension },
+    ].map(payload => ({ machineId: reader, method: 'daemon.registries.fetch', payload, authorization: undefined })));
+
+    // A computer the person names is their yes, also when somebody else holds it.
+    const chosen = await createUiRegistryHostV1(account, port, { ...context, externalActionTarget: { kind: 'machine', machineId: 'friend-computer' } });
+    asked.length = 0; transport.calls.length = 0;
+    expect(await list(chosen)).toEqual(['ok', 'ok']);
+    expect(reached()).toEqual(['friend-computer']);
+    expect(friendGotSignIn).toBe(true);
 });
 
 it.each(['anonymous refusal', 'browser transport failure'])('previews a requester-only GitHub Skill through the installed Action carrier after %s', async failure => {
@@ -816,7 +951,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     const homeIdentityId = `srv_registry_requester_home_${variant}`;
     const machineRow = { ...ExternalActionMachineBootstrapV1Schema.parse({ id: machineId, kind: 'persistent', active: true,
         installationId, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        access: { custodian: { accountId: 'registry-custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }),
+        ...heldBy(requesterAccountId) }),
         installationPublicKey: encodeBase64(installation.publicKey) };
     const unrelatedMachineRow = { ...machineRow, id: unrelatedId, installationId: unrelatedInstallationId,
         installationPublicKey: encodeBase64(unrelatedInstallation.publicKey) };
@@ -886,29 +1021,17 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
             const { runnerClaim: _bootstrapOnly, ...publishedFields } = machineRow;
             const { runnerClaim: _unrelatedBootstrapOnly, ...unrelatedPublishedFields } = unrelatedMachineRow;
             return createMachineReadBatchResponseFixture(request.body, id => id === machineId
-                ? { ...createPlainMachineRowFixture({ id: machineId, accountId: 'registry-custodian' }), ...publishedFields }
+                ? { ...createPlainMachineRowFixture({ id: machineId, accountId: requesterAccountId }), ...publishedFields }
                 : id === unrelatedId && unrelatedVisible
-                    ? { ...createPlainMachineRowFixture({ id: unrelatedId, accountId: 'registry-custodian', machine: unrelatedMachineForRead }), ...unrelatedPublishedFields } : null);
+                    ? { ...createPlainMachineRowFixture({ id: unrelatedId, accountId: requesterAccountId, machine: unrelatedMachineForRead }), ...unrelatedPublishedFields } : null);
         }
         if (!request.path.startsWith('/v1/actions/')) return undefined;
         expect(request.accountId).toBe(requesterAccountId);
-        const body = request.body as Readonly<{ envelope: unknown; executionAuthorization?: unknown }>;
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+        // The requester's own computer has its Account already: the envelope travels alone, without a sealed sign-in.
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
         const actionId = request.path.split('/')[3]!;
         if (envelope.target.kind !== 'machine') throw new Error('Registry fixture addresses a Machine');
         const addressedMachineId = envelope.target.machineId;
-        const addressedInstallationId = addressedMachineId === unrelatedId ? unrelatedInstallationId : installationId;
-        const addressedInstallation = addressedMachineId === unrelatedId ? unrelatedInstallation : installation;
-        if (request.path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-            v: 1, token: 'home-signed-requester', binding: { accountId: request.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-                serverIdentityId: homeIdentityId, machineId: addressedMachineId, installationId: addressedInstallationId, custodianAccountId: 'registry-custodian', accountEncryptionMode: 'plain',
-                actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId, envelope })
-                    ? { registryAppUpdateAdmission: projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId, envelope }) } : {}) },
-        }));
-        expect(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
-            purpose: { kind: 'external_action' }, machineId: addressedMachineId, installationId: addressedInstallationId, serverIdentityId: homeIdentityId,
-            installationPrivateKey: addressedInstallation.secretKey })).toMatchObject({ token: expect.any(String) });
         actionCalls.push(actionId);
         if (actionId === 'registries.updates.check') updateCarriers.push(addressedMachineId);
         if (actionId === 'template.preview') {
@@ -983,7 +1106,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     onTestFinished(() => account.dispose());
     const previous = storage.getState().machineListByServerId;
     const machines = storage.getState().machines;
-    const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+    const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), ...heldBy(requesterAccountId) });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
     onTestFinished(() => storage.setState({ machines, machineListByServerId: previous }));
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization;
@@ -1090,7 +1213,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     if (checkCopyUpdates) {
         try {
             phase = 'copy summary uses supplier B after unrelated eligible A, with original requester';
-            const unrelated = createMachineFixture({ id: unrelatedId, activeAt: Date.now(), createdAt: machine.createdAt + 1 });
+            const unrelated = createMachineFixture({ id: unrelatedId, activeAt: Date.now(), createdAt: machine.createdAt + 1, ...heldBy(requesterAccountId) });
             unrelatedMachineForRead = unrelated;
             unrelatedVisible = true;
             await publishMachineInventoryForTest(account.accountLifetime.scope, [unrelated, machine]);
@@ -1389,7 +1512,7 @@ it('routes native non-GitHub Git through the captured Account Machine transport 
     const previousMachines = storage.getState().machineListByServerId;
     const previousActiveMachines = storage.getState().machines;
     const previousStatuses = storage.getState().machineListStatusByServerId;
-    const machine = createMachineFixture({ id: 'native-git-machine', activeAt: Date.now() });
+    const machine = createMachineFixture({ id: 'native-git-machine', activeAt: Date.now(), ...heldBy(account.accountId) });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
     transport.calls.length = 0;
@@ -1489,8 +1612,13 @@ it.each([
     expect(transport.calls).toHaveLength(0);
     expect(healthyRequests.length).toBeGreaterThan(0);
     const coldHealthyRequests = [...healthyRequests];
-    const machine = createMachineFixture({ id: 'carrier-arrives-machine', activeAt: Date.now() });
-    await act(async () => { await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]); });
+    // Somebody else's computer cannot help here: nothing is sent to it.
+    const friend = createMachineFixture({ id: 'friend-machine', createdAt: 9, activeAt: Date.now(), ...heldBy('friend') });
+    await act(async () => { await publishMachineInventoryForTest(account.accountLifetime.scope, [friend]); });
+    expect(hook.getCurrent().sourceFailures.map(failure => failure.status.state)).toEqual(['needs_machine']);
+    expect(transport.calls).toHaveLength(0);
+    const machine = createMachineFixture({ id: 'carrier-arrives-machine', activeAt: Date.now(), ...heldBy(account.accountId) });
+    await act(async () => { await publishMachineInventoryForTest(account.accountLifetime.scope, [friend, machine]); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().sourceFailures).toEqual([]));
     expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(['review']);
     expect(transport.calls.map(call => call.machineId)).toEqual([machine.id]);
@@ -1554,7 +1682,8 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
     const previousActiveMachines = storage.getState().machines;
     const previousStatuses = storage.getState().machineListStatusByServerId;
     const machines = [
-        createMachineFixture({ id: 'supplier-a', activeAt: Date.now() }), createMachineFixture({ id: 'general-b', activeAt: Date.now(), createdAt: 10 }),
+        createMachineFixture({ id: 'supplier-a', activeAt: Date.now(), ...heldBy(account.accountId) }),
+        createMachineFixture({ id: 'general-b', activeAt: Date.now(), createdAt: 10, ...heldBy(account.accountId) }),
     ];
     await publishMachineInventoryForTest(account.accountLifetime.scope, machines);
     const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!;
@@ -1569,6 +1698,18 @@ it('reads same-Account offline declarations, routes only to suppliers, retries u
         expect(page.pages[0]?.machineId).toBe('supplier-a');
         expect(transport.calls[0]?.machineId).toBe('supplier-a');
         expect(transport.calls[0]?.payload).toEqual({ op: 'list', kind: 'skill', sourceId: entry.id });
+        phase = 'a supplier that is somebody else\'s computer';
+        await publishMachineInventoryForTest(account.accountLifetime.scope, [
+            createMachineFixture({ id: 'supplier-a', activeAt: Date.now(), isShared: true, ...heldBy('friend') }), machines[1]!]);
+        const callsBeforeFriend = transport.calls.length;
+        expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', input)).pages[0]?.status)
+            .toEqual({ state: 'needs_machine' });
+        expect(transport.calls).toHaveLength(callsBeforeFriend);
+        const chosenSupplier = await createUiRegistryActionExecuteV1(account, port)({ actionId: 'registries.items.list', input,
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, externalActionTarget: { kind: 'machine', machineId: 'supplier-a' } } });
+        expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(chosenSupplier).pages[0]?.machineId).toBe('supplier-a');
+        expect(transport.calls.slice(callsBeforeFriend).map(call => call.machineId)).toEqual(['supplier-a']);
+        await publishMachineInventoryForTest(account.accountLifetime.scope, machines);
         recordMachineRequestFailed({ serverId: account.serverId, accountId: account.accountId, machineId: 'supplier-a' });
         phase = 'unreachable supplier and explicit retry';
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list', input)).pages[0]?.status)
@@ -1630,7 +1771,7 @@ it('uses the Store Machine choice for search and detail instead of the first liv
         ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': { serverIdentityId: identity, machineId: 'store-selected' } })}, 1);
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const inventory = [createMachineFixture({ id: 'first-live', createdAt: 2, activeAt: Date.now() }),
+    const inventory = [createMachineFixture({ id: 'first-live', createdAt: 2, activeAt: Date.now(), ...heldBy(account.accountId) }),
         createMachineFixture({ id: 'store-selected', createdAt: 1, activeAt: Date.now() })];
     await publishMachineInventoryForTest(account.accountLifetime.scope, inventory);
     transport.calls.length = 0;
@@ -1656,6 +1797,134 @@ it('uses the Store Machine choice for search and detail instead of the first liv
         && call.payload.sourceId === 'builtin:chrome-web-store').map(call => call.machineId)).toEqual(['first-live']);
 });
 
+it('reads through a shared computer in the Store only after the person chose it, and never puts it in a link before', async () => {
+    const source: RegistrySourceV1 = { id: 'store-private-git', title: 'Private Git', format: 'git', kinds: ['skill'],
+        url: 'https://git.store.example.test/a/b.git', enabled: true, addedAt: 0 };
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-store-shared-only.test', {
+        key: 'registry-sources', value: { v: 2, sources: [source], disabledSourceIds: [] },
+    });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_store_shared_only');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope(account.accountLifetime.scope);
+    storage.getState().applySettingsForScope(account.accountLifetime.scope, { ...storage.getState().settings,
+        ...machineAdministrationTargetPreferencesFixture({})}, 1);
+    storage.getState().activateProfileScope(account.accountLifetime.scope);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'friend-only', activeAt: Date.now(),
+        presenceProtocolVersion: 1, isShared: true, ...heldBy('friend') })]);
+    transport.calls.length = 0;
+    const { StoreMachineSelectionContext, StoreMachineSelectionProvider, useStoreMachineScope } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+    const { useOpenStoreCategory } = await import('@/components/store/catalog/useStoreOpenReference');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const navigate = vi.fn();
+    const navigation = { push: navigate, pushRetainingCurrent: navigate, replace: () => {}, back: () => {}, setParams: () => {} };
+    const hook = await renderHook(() => ({ registry: useRegistryItems({ kind: 'skill', sourceIds: [source.id] }),
+        openCategory: useOpenStoreCategory(), shown: useStoreMachineScope(), store: React.useContext(StoreMachineSelectionContext) }), {
+        wrapper: ({ children }: React.PropsWithChildren) => <DestinationInstanceHost tabId="shared-only" ref={{ kind: 'plugins', params: {} }}
+            pathname="/plugins" focused visible navigation={navigation}><StoreMachineSelectionProvider presented
+            accountScope={account.accountLifetime.scope}>{children}</StoreMachineSelectionProvider></DestinationInstanceHost> });
+    const linkedMachine = async () => {
+        await act(async () => { hook.getCurrent().openCategory('featured', source.id); });
+        return new URL(navigate.mock.calls.at(-1)![0], 'https://app.test').searchParams.get('machine');
+    };
+    const friend = { serverId: 'srv_registry_store_shared_only', machineId: 'friend-only' };
+    // The page still settles on the only online computer: it labels the page.
+    await waitForHomeGovernance(() => expect(hook.getCurrent().shown).toEqual(friend));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().registry.loading).toBe(false));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect({ failures: hook.getCurrent().registry.sourceFailures.map(failure => failure.status.state),
+        reached: transport.calls.map(call => call.machineId) }).toEqual({ failures: ['needs_machine'], reached: [] });
+    expect(await linkedMachine()).toBeNull();
+
+    await act(async () => { await hook.getCurrent().store!.selection.selectTarget({ serverIdentityId: friend.serverId, machineId: friend.machineId }); });
+    await waitForHomeGovernance(() => expect(new Set(transport.calls.map(call => call.machineId))).toEqual(new Set(['friend-only'])));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().registry).toMatchObject({ loading: false, sourceFailures: [] }));
+    expect(JSON.parse((await linkedMachine())!)).toEqual(friend);
+});
+
+it('fetches a built-in catalog skill kept outside GitHub through a shared computer with a request that names only the skill', async () => {
+    const picks = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)!;
+    const repo = 'https://git.picks.example.test/team/skills.git';
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'machines.transfer', true)) throw new Error('Missing transfer feature');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-shared-files.test', {
+        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+    }, 'updated', { serverFeatures: features, handleExternalRequest: async url => url === picks.url ? Response.json({
+        source: { id: picks.id, sourceUrl: picks.url, title: picks.title, kind: 'curated' }, freshness: { state: 'fresh', fetchedAtMs: 1 },
+        entries: [], diagnostics: [], picks: [{ kind: 'skill', format: 'git', sourceUrl: repo, itemId: 'review' }] }) : null });
+    onTestFinished(async () => { transport.skillRead = undefined; await standardCleanup(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_shared_files');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'friend-only', activeAt: Date.now(),
+        kind: 'persistent', isShared: true, ...heldBy('friend'), daemonState: { status: 'running', transfer: { supported: { import: true, export: true },
+            listenerClasses: { loopback_http: { enabled: true, configured: true, active: true },
+                tailscale_serve_https: { enabled: false, configured: false, active: false } }, lifecycle: { mode: 'lazy_idle_shutdown', version: 1 } } } })]);
+    const host = await createUiRegistryHostV1(account, createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!, {});
+    const listed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',
+        { kind: 'skill', sourceIds: [picks.id] })).pages[0]!.items[0]!;
+    const skill = createPromptRegistrySkillFixture({ sourceId: picks.id, itemId: listed.itemId, title: 'Review',
+        files: [{ path: 'SKILL.md', content: '---\nname: review\ndescription: Review\n---\n' }] }).item;
+    transport.skillRead = { ...skill, payload: { ...skill.payload, skill: { ...skill.payload.skill, ref: { ...skill.payload.skill.ref, repo } } } };
+    transport.calls.length = 0;
+    const pointer = { sourceId: picks.id, itemId: listed.itemId, version: skill.summary.version! };
+    // The fixture computer has no files to give; what matters is whom the App asks, and with what.
+    await host.filesForPointer(pointer).catch(() => undefined);
+    expect(transport.calls.map(({ machineId, method, payload, authorization }) => ({ machineId, method, payload, authorization }))).toEqual([
+        { machineId: 'friend-only', method: 'daemon.registries.fetch', authorization: undefined, payload: { op: 'read', kind: 'skill', ...pointer } },
+        { machineId: 'friend-only', method: 'daemon.directTransfer.export.prepare', authorization: undefined,
+            payload: { t: 'prompt_registry_download_v1', kind: 'skill', ...pointer } },
+    ]);
+});
+
+it('asks for a computer on the browser extension page while only a shared one is online, and loads once it is chosen', async () => {
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-store-shared-page.test', {
+        key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+    }, 'updated', { handleExternalRequest: async () => new Response(null, { status: 503 }) });
+    const restorePopoverGlobals = withPopoverWebGlobals();
+    onTestFinished(async () => { await standardCleanup(); restorePopoverGlobals(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_shared_page');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope(account.accountLifetime.scope);
+    storage.getState().applySettingsForScope(account.accountLifetime.scope, { ...storage.getState().settings,
+        ...machineAdministrationTargetPreferencesFixture({})}, 1);
+    storage.getState().activateProfileScope(account.accountLifetime.scope);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    transport.calls.length = 0;
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'friend-only', activeAt: Date.now(),
+        presenceProtocolVersion: 1, isShared: true, ...heldBy('friend') })]);
+    const { Directory } = await import('@/components/store/StoreKindPage');
+    const { StoreScreen } = await import('@/components/store/StoreScreen');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
+    const navigation = { push: () => {}, pushRetainingCurrent: () => {}, replace: () => {}, back: () => {}, setParams: () => {} };
+    const page = await renderScreen(<DestinationInstanceHost tabId="shared-page" ref={{ kind: 'plugins',
+        params: { view: 'kind', kind: 'browserExtension' } }} pathname="/plugins" focused visible navigation={navigation}>
+        <AppPaneProvider><StoreScreen /></AppPaneProvider>
+    </DestinationInstanceHost>);
+    const card = () => page.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'store.kind.browserExtension.needsMachine');
+    const selector = () => page.findAllByType(MachineAdministrationTargetSelector)[0]!.props;
+    await waitForHomeGovernance(() => expect(selector().selection.state.kind).toBe('online'));
+    expect(card()).toBeTruthy();
+    await act(async () => { card()!.props.action.onPress(); });
+    expect(selector().chipOpen).toBe(true);
+    expect(transport.calls).toEqual([]);
+    // The shared computer is already the selected row: pressing that row is the person's choice.
+    expect(selector().selection.selectedTarget?.machineId).toBe('friend-only');
+    const { reportPopoverContentLayout } = await import('@/dev/testkit/harness/popoverHarness');
+    await act(async () => { reportPopoverContentLayout(page.tree, { width: 320, height: 400 }); });
+    const row = 'store.browserExtension.machine.picker-option:friend-only';
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row)).not.toBeNull());
+    await page.pressByTestIdAsync(row);
+    await waitForHomeGovernance(() => expect(page.findAllByType(Directory).flatMap(node => node.props.rows).map(row => row.title)).toContain('Dark Reader'));
+    expect(new Set(transport.calls.map(call => call.machineId))).toEqual(new Set(['friend-only']));
+});
+
 it('opens a native catalog category with the only online Store Machine and one catalog indicator', async () => {
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-store-native-category.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
@@ -1670,7 +1939,7 @@ it('opens a native catalog category with the only online Store Machine and one c
         ...machineAdministrationTargetPreferencesFixture({})}, 1);
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const machine = createMachineFixture({ id: 'category-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });
+    const machine = createMachineFixture({ id: 'category-machine', activeAt: Date.now(), presenceProtocolVersion: 1, ...heldBy(account.accountId) });
     transport.calls.length = 0;
     const alternative = createMachineFixture({ id: 'another-category-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine, alternative]);
