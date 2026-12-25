@@ -370,7 +370,9 @@ async function mountDetail(
         // An admitted Review's proposals and bound round arrive as host Resources, not Actions.
         readResource: async ({ resource }) => {
           const hostRead = typeof resource !== 'string' && 'hostRead' in resource ? resource.hostRead : undefined;
-          if (hostRead === 'reviews.comments.list') recorded.push({ action: hostRead, input: resource.input });
+          if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'reviews.comments.list') {
+            recorded.push({ action: resource.hostRead, input: resource.input });
+          }
           else if (hostRead !== 'review.get' || nextRoundRevision === undefined) {
             throw new PluginError({ code: 'unsupported_method', message: 'This fixture answers only the admitted Review reads.' });
           }
