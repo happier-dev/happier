@@ -55,6 +55,15 @@ export const createCopilotAgentRuntime = ((_context: Parameters<AgentRuntimeFact
   sessions: { open: createAcpConversationOpener(prepareCopilot) },
 })) satisfies AgentRuntimeFactory;
 
+// COPILOT_ALLOW_ALL answers for the person in Ask. A limit chosen for this Session or Run is narrower, so it goes first.
+function limitCopilotEnvironment({ configuration, launchEnvironment }: Pick<AgentSessionOpenRequest, 'configuration' | 'launchEnvironment'>) {
+  const permission = configuration?.permissionIntent.value;
+  const limited = permission === 'read-only' || permission === 'plan'
+    || (configuration?.unlistedTools === 'deny' && Boolean(configuration.allowedTools?.length));
+  return limited ? { values: { ...launchEnvironment?.values, COPILOT_ALLOW_ALL: 'false' },
+    unset: (launchEnvironment?.unset ?? []).filter(name => name !== 'COPILOT_ALLOW_ALL') } : launchEnvironment;
+}
+
 async function prepareCopilot(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
@@ -84,6 +93,6 @@ async function prepareCopilot(
         args: [...options.transport.args, '--additional-mcp-config', `@${configPath}`],
       }, requiredFiles: [configPath] };
     }
-    return { options, request: { launchEnvironment: prepared.request.launchEnvironment }, dispose };
+    return { options, request: { launchEnvironment: limitCopilotEnvironment({ ...request, launchEnvironment: prepared.request.launchEnvironment }) }, dispose };
   } catch (error) { dispose(); throw error; }
 }

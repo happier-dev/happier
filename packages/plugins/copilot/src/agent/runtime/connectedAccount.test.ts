@@ -159,7 +159,8 @@ describe('Copilot ChatGPT static native launch', () => {
       models: [{ id: 'subscription-only-model', provider: 'happier-chatgpt', maxOutputTokens: 0 }] });
     expect(serialized).not.toContain('never-export-refresh');
     expect(request).not.toHaveProperty('providerBinding');
-    expect(request.launchEnvironment!.values).toEqual({ PATH: '/bin', COPILOT_PROVIDERS_CONFIG: path, COPILOT_MODEL: 'happier-chatgpt/subscription-only-model' });
+    expect(request.launchEnvironment!.values).toEqual({ PATH: '/bin', COPILOT_PROVIDERS_CONFIG: path, COPILOT_MODEL: 'happier-chatgpt/subscription-only-model',
+      COPILOT_ALLOW_ALL: 'false' });
     expect(request.launchEnvironment!.unset).toContain('COPILOT_PROVIDER_BEARER_TOKEN');
     if (process.platform !== 'win32') expect((await stat(path)).mode & 0o077).toBe(0);
     const models = options.definition!.models!;

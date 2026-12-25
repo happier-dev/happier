@@ -181,7 +181,7 @@ describe('Copilot selected native GitHub account', () => {
     expect(materialize).toHaveBeenCalledTimes(4);
     expect(open).toHaveBeenCalledTimes(4);
     for (const [prepared] of open.mock.calls as unknown as Array<[typeof request]>) {
-      expect(prepared.launchEnvironment.values).toEqual({ PATH: '/bin', COPILOT_GITHUB_TOKEN: 'gho_selected-fake-token' });
+      expect(prepared.launchEnvironment.values).toEqual({ PATH: '/bin', COPILOT_GITHUB_TOKEN: 'gho_selected-fake-token', COPILOT_ALLOW_ALL: 'false' });
     }
   });
 });
