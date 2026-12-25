@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { lightTheme } from '@/theme';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { NewSessionAutomationStatusLine } from './NewSessionAutomationStatusLine';
 
@@ -40,6 +41,23 @@ describe('New session automation status', () => {
         expect(screen.findByTestId('new-session-automation-choose-machine')).toBeNull();
         await screen.pressByTestIdAsync('new-session-automation-open-preset');
         expect(open).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
+
+    it('says in full what a cloud schedule still needs, with the step that gives it', async () => {
+        const allow = vi.fn();
+        const custody = { value: 'Off', description: 'This Home can run this if you allow it.\nCouldn’t save that.',
+            action: { id: 'allow' as const, title: 'Allow', loading: false, onPress: allow } };
+        const screen = await renderScreen(<NewSessionAutomationStatusLine status={{ kind: 'unattended', custody }} onRetry={vi.fn()} />);
+        expect(screen.findByTestId('new-session-automation-status')!.props.accessibilityRole).not.toBe('alert');
+        const text = screen.findAllByType(Text).find(node => String(node.props.children).includes(custody.description))!;
+        expect(text.props.numberOfLines).toBeUndefined();
+        await screen.pressByTestIdAsync('new-session-automation-custody-allow');
+        expect(allow).toHaveBeenCalledOnce();
+        // A step that can never run there has no button, only the reason.
+        await screen.update(<NewSessionAutomationStatusLine status={{ kind: 'unattended', custody: { ...custody, cannotStart: true, action: null } }} />);
+        expect(screen.getTextContent()).toContain(custody.description);
+        expect(screen.findByTestId('new-session-automation-custody-allow')).toBeNull();
         await screen.unmount();
     });
 });

@@ -8,9 +8,11 @@ import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/w
 
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { useTriggerPresetCustody } from '@/components/workflows/triggers/TriggerArmCustodyRow';
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, type NewSessionAutomationDraft, type NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -25,6 +27,7 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { listWorkflowTriggerSets, saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
 import { createWorkflowDefinition, getWorkflowDefinition, isWorkflowDefinitionConflictError, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { toWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -146,6 +149,12 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;
     const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft), preset) : null,
         [buildAuthoringDraft, composerAutomation, draft, preset]);
+    // Who would start it while the person is away, read as the trigger page reads it, so what is missing is said before the press.
+    const unsaved = React.useMemo(() => composerAutomation && preset && missing === null ? buildSeed(draft, null) : null,
+        [buildSeed, composerAutomation, draft, missing, preset]);
+    const custody = useTriggerPresetCustody({ accountLifetime, target: unsaved?.kind === 'ready' ? unsaved.project : null,
+        ...(unsaved?.kind === 'ready' ? { definition: unsaved.draft } : {}) });
+    const unattended = custody?.action || custody?.cannotStart ? custody : null;
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
     const [savedWithoutSchedule, setSavedWithoutSchedule] = React.useState<Readonly<{
         definitionId: WorkflowDefinitionCreateResultV1['definitionId'];
@@ -158,7 +167,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const ownUpdate = React.useRef<SavedRevision | null>(null);
     const submit = React.useCallback<NewSessionAutomationSubmit['submit']>(async (input) => {
         const definitionId = draft.pendingAutomationId;
-        if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId || missing !== null
+        if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId || missing !== null || unattended !== null
             || availability !== 'available' || !accountLifetime?.isCurrent() || !isComposerCurrent()) return;
         setCreated(null);
         setFailure(null);
@@ -205,6 +214,19 @@ export function useNewSessionAutomationCreation(params: Readonly<{
                 accountLifetime,
                 signal: scopeSignal,
             }, ownUpdate);
+            // Creating a schedule doesn't have its start held; the trigger save does.
+            if (preset?.record?.contentEncryptionMode === 'e2ee') {
+                try {
+                    const sets = await listWorkflowTriggerSets({ workflow: receipt.definitionId }, { accountLifetime, signal: scopeSignal });
+                    await Promise.all(sets.map(async set => {
+                        const written = await saveUnheldTriggerSet(set, accountLifetime);
+                        if (written) publishWorkflowTriggerPostWriteFailure(written);
+                    }));
+                } catch (error) {
+                    if (accountLifetime.isCurrent() && isComposerCurrent()) setSavedWithoutSchedule({ definitionId: receipt.definitionId, lifetime: accountLifetime });
+                    throw error;
+                }
+            }
             lastAcceptedId.current = receipt.definitionId;
             if (!accountLifetime.isCurrent() || !isComposerCurrent()) return;
             clearAcceptedSnapshot(snapshot);
@@ -223,9 +245,9 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             inFlight.current = false;
             setPending(false);
         }
-    }, [accountLifetime, availability, buildSeed, captureSubmissionSnapshot, clearAcceptedSnapshot, draft, isComposerCurrent, missing, scopeSignal, setDraft]);
+    }, [accountLifetime, availability, buildSeed, captureSubmissionSnapshot, clearAcceptedSnapshot, draft, isComposerCurrent, missing, preset, scopeSignal, setDraft, unattended]);
     const submitLabel = composerAutomation ? t('workflows.triggers.composerSentence.createAutomation') : '';
-    const submitDisabled = missing !== null || availability !== 'available' || !accountLifetime?.isCurrent();
+    const submitDisabled = missing !== null || unattended !== null || availability !== 'available' || !accountLifetime?.isCurrent();
     const automationSubmit = React.useMemo<NewSessionAutomationSubmit | undefined>(() => composerAutomation
         ? { label: submitLabel, disabled: submitDisabled, pending, submit } : undefined,
     [composerAutomation, submitLabel, submitDisabled, pending, submit]);
@@ -257,9 +279,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
             : composerAutomation && missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
+                : unattended ? { kind: 'unattended' as const, custody: unattended }
                 : composerAutomation && failure ? { kind: 'failed' as const, message: failure }
                     : composerAutomation && !missing && startsFromYourDevices ? { kind: 'startsFromYourDevices' as const } : null,
-    [composerAutomation, confirmation, failure, missing, recovery, startsFromYourDevices]);
+    [composerAutomation, confirmation, failure, missing, recovery, startsFromYourDevices, unattended]);
     const dismissStatus = React.useCallback(() => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); }, []);
     return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: pendingRunId !== null && isPending(pendingRunId),
         runRejoin: retainedRequest?.unresolved === true,

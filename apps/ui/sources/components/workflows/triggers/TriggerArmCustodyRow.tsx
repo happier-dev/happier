@@ -9,6 +9,7 @@ import {
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { readHeldWorkflowSetupRefusalV1, readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -21,6 +22,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
@@ -30,6 +32,8 @@ import { t } from '@/text';
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { useWorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
+import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
+import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { readHeldWorkflowSteps, useHeldWorkflowSignIns } from './useHeldWorkflowSignIns';
 
@@ -95,11 +99,11 @@ export type TriggerCustody = Readonly<{
   description: string;
   /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
-  action: Readonly<{ id: 'allow' | 'retry'; title: string; loading: boolean; onPress: () => void }> | null;
+  action: Readonly<{ id: 'allow' | 'retry' | 'save'; title: string; loading: boolean; onPress: () => void }> | null;
 }>;
 
 /** While the Account has not let its Home hold encrypted Workflows: what it would mean, and the choice. */
-function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl: string, onAllowed: () => void): TriggerCustody {
+export function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl: string, onAllowed: () => void): TriggerCustody {
   const { choice, saving, saveFailed, change, retry } = custody;
   const happier = isHappierCloudServerUrl(homeServerUrl);
   const unreadable = choice === 'unreadable';
@@ -127,7 +131,7 @@ function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | nul
   if (kind === null) return null;
   // Turning the set off withdraws its arm, so nothing keeps access and nothing runs on its own.
   if (off) return { value: t('workflows.triggers.custody.offState'), description: t('workflows.triggers.custody.offStateDescription'), action: null };
-  if (kind === 'hosted-unavailable') return { value: t(HOSTED_UNAVAILABLE.value), description: t(HOSTED_UNAVAILABLE.description), action: null };
+  if (kind === 'hosted-unavailable') return { value: t(HOSTED_UNAVAILABLE.value), description: t(HOSTED_UNAVAILABLE.description), cannotStart: true, action: null };
   const asks = kind === 'hosted-workflow' && !saved;
   if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl, () => setAllowedHere(true));
   const copy = readCustodyCopy(kind, homeServerUrl);
@@ -137,6 +141,34 @@ function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | nul
     description: `${t(copy.description)}\n${t(asks && allowedHere ? 'workflows.triggers.custody.optIn.allowed' : 'workflows.triggers.custody.armedState')}`,
     action: null,
   };
+}
+
+/** A saved trigger that is on while nothing holds its start: it says so, and can be saved here as it is. */
+export function readUnheldTriggerCustody({ saving, problem, save }: Readonly<{ saving: boolean; problem: string | null; save: () => Promise<void> }>,
+  /** Who would keep the access once it is saved. */ holder: string): TriggerCustody {
+  return {
+    value: t('workflows.triggers.custody.optIn.off'),
+    // Who keeps it comes first, so that what is wrong now and the Save stand together.
+    description: [holder, t('workflows.triggers.custody.refusals.rearmRequired'), ...(problem ? [problem] : [])].join('\n'),
+    action: { id: 'save', title: t('common.save'), loading: saving, onPress: () => { void save(); } },
+  };
+}
+
+/** Saves a set that is on while nothing holds its start. The write publishes what holds it now. */
+function useSaveUnheldTrigger(set: WorkflowTriggerSetV1 | undefined, accountLifetime: ServerAccountScopeLifetime | null | undefined) {
+  const activeLifetime = useActiveServerAccountScopeLifetime(set !== undefined && !accountLifetime);
+  const lifetime = accountLifetime ?? activeLifetime;
+  const [state, setState] = React.useState<Readonly<{ saving: boolean; problem: string | null }>>({ saving: false, problem: null });
+  const save = React.useCallback(async () => {
+    if (!set || !lifetime) return;
+    setState({ saving: true, problem: null });
+    const problem = await saveUnheldTriggerSet(set, lifetime).then(written => {
+      if (written) publishWorkflowTriggerPostWriteFailure(written);
+      return null;
+    }, formatWorkflowProblemMessage);
+    setState({ saving: false, problem });
+  }, [lifetime, set]);
+  return { ...state, save };
 }
 
 type TriggerStartDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>;
@@ -223,6 +255,8 @@ export function useTriggerPresetCustody(props: Readonly<{
   outdated?: boolean;
   /** The saved set, whose copy on another person's computer may hold older AI accounts than the person has now. */
   kept?: Parameters<typeof readKeptAccountsStateV1>[0];
+  /** The saved set while nothing about it is being edited: when nothing holds its start, it can be saved here as it is. */
+  unchangedSet?: WorkflowTriggerSetV1;
   /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
   off?: boolean;
   /** The steps the trigger starts: a draft source while they are being edited, else the saved ones. */
@@ -250,6 +284,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   const homeServerUrl = profile?.serverUrl ?? '';
   const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
+  const unheldSet = custody && !props.off && props.unchangedSet?.enabled && !props.unchangedSet.arming
+    && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
+  const unheld = useSaveUnheldTrigger(unheldSet, accountLifetime);
   const keptAccounts = useProfile(profile => props.kept && requester && !props.off && profile.id === scope?.accountId
     ? readKeptAccountsStateV1(props.kept, profile.connectedAccountsV4) : null, ['id', 'connectedAccountsV4']);
   // Another person's computer starts an encrypted Account's Workflow without the Account's keys, as one that Happier starts does.
@@ -282,6 +319,7 @@ export function useTriggerPresetCustody(props: Readonly<{
       return { value: custody.value, description: t('workflows.triggers.custody.accountAsk', { home, account }),
         action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
     }
+    if (unheldSet && kind) return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));
     return signIns?.stepWithoutAccount
       ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
   }

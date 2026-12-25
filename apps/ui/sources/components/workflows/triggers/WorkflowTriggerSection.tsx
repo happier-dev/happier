@@ -75,6 +75,7 @@ import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
     isSameWorkflowTriggerPlace,
+    isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
     type WorkflowTriggerDraft,
     type WorkflowTriggerRowModel,
@@ -344,6 +345,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
         outdated: props.set?.armedWorkflowOutdated,
         kept: props.set ?? undefined,
+        unchangedSet: isWorkflowTriggerDraftDirty(props.draft) ? undefined : props.set ?? undefined,
         definition: props.definition,
         definitionSource: props.definitionSource,
     });

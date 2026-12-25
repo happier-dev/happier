@@ -5,12 +5,15 @@ import { AutomationV3HostedEscrowSettingSchema } from '@happier-dev/protocol/aut
 
 import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { listWorkflowTriggerSets, saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readHostedWorkflowCustody, type HostedWorkflowCustodyChoice } from '@/sync/ops/settings/hostedWorkflowCustody';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 /** `unreadable` is its own answer. It never shows as off or on. */
 type StoredChoice = 'loading' | 'unreadable' | HostedWorkflowCustodyChoice;
@@ -43,6 +46,26 @@ async function readStoredChoice(binding: ServerCredentialAccountScopeBinding, si
     const account = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
     try {
         return await readHostedWorkflowCustody(account, signal);
+    } finally {
+        account.dispose();
+    }
+}
+
+/**
+ * The person's Allow covers the triggers they saved before it, so those are saved again as they are. One that can't be
+ * saved is named here, and says so on its own page, with a Save.
+ */
+async function holdTriggersSavedBefore(scope: ServerAccountScope): Promise<void> {
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const { accountLifetime } = account;
+        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+        const failed = (await Promise.all(sets.map(set => saveUnheldTriggerSet(set, accountLifetime, 'hosted').then(written => {
+            if (written) publishWorkflowTriggerPostWriteFailure(written);
+            return [];
+        }, () => [set.name ?? t('workflows.page.untitled')])))).flat();
+        if (failed.length > 0) Modal.alert(t('workflows.triggers.custody.refusals.keyChangedTitle'),
+            t('workflows.triggers.custody.refusals.allowedNotAll', { workflows: joinList(failed) }));
     } finally {
         account.dispose();
     }
@@ -95,6 +118,12 @@ export function useHostedWorkflowCustody(scope: ServerAccountScope | null, homeS
             : await readStoredChoice(binding, signal).catch(() => 'unreadable' as const);
         if (signal.aborted) return false;
         const changed = choice === (enabled ? 'on' : 'off');
+        if (changed && enabled) {
+            await holdTriggersSavedBefore(binding.scope).catch(() => {
+                Modal.alert(t('workflows.triggers.custody.refusals.keyChangedTitle'), t('workflows.triggers.custody.refusals.allowedUnread'));
+            });
+        }
+        if (signal.aborted) return changed;
         setStored({ binding, choice });
         setSave(changed ? 'idle' : 'failed');
         return changed;

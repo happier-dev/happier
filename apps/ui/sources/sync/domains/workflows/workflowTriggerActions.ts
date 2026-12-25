@@ -248,12 +248,12 @@ type TriggerWriteRequest = Readonly<{ armingCustody?: 'device' | 'hosted' }>;
 async function writeTrigger<TRequest extends TriggerWriteRequest>(
     actionId: 'workflow.trigger.add' | 'workflow.trigger.update',
     input: TRequest,
-    arming: Readonly<{ project: WorkflowRunsOnTargetV1 | undefined; enabled: boolean }>,
+    arming: Readonly<{ project: WorkflowRunsOnTargetV1 | undefined; enabled: boolean; preset?: Awaited<ReturnType<typeof readWorkflowTriggerArmingPreset>> }>,
     options: CallOptions,
 ): Promise<WorkflowTriggerWriteResult> {
     const accountLifetime = options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
-    const observedPreset = arming.enabled && input.armingCustody === undefined
-        ? await readWorkflowTriggerArmingPreset(arming.project, accountLifetime?.scope ?? null, options.signal) : undefined;
+    const observedPreset = arming.preset ?? (arming.enabled && input.armingCustody === undefined
+        ? await readWorkflowTriggerArmingPreset(arming.project, accountLifetime?.scope ?? null, options.signal) : undefined);
     const request: TRequest = observedPreset ? { ...input, armingCustody: observedPreset.custody } : input;
     return callTriggerAction(
         actionId,
@@ -309,6 +309,22 @@ export async function updateWorkflowTrigger(request: z.input<typeof WorkflowTrig
         project: input.patch.project ?? saved?.project,
         enabled: input.patch.enabled ?? saved?.enabled ?? true,
     }, options);
+}
+
+/**
+ * A schedule can be on while nothing holds what its start needs, so its Run would fail when it is due. This saves such
+ * a set as it is through the ordinary trigger save, which has its start held. The person's own press leads here, so
+ * nothing more is asked. A set that needs no holding is left alone.
+ */
+export async function saveUnheldTriggerSet(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime,
+    only?: 'hosted'): Promise<WorkflowTriggerWriteResult | null> {
+    // With every trigger off nothing may keep the access, also while the set itself still reads as on.
+    if (!set.enabled || !set.triggers.some(trigger => trigger.enabled) || set.arming || set.project?.sessionPlacement?.kind !== 'preset') return null;
+    const preset = await readWorkflowTriggerArmingPreset(set.project, accountLifetime.scope);
+    if (!preset || only && preset.custody !== only) return null;
+    return writeTrigger('workflow.trigger.update', WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: set.automationId,
+        expectedRevision: set.revision, patch: { enabled: true } }),
+    { project: set.project, enabled: true, preset }, { accountLifetime, confirmed: true });
 }
 
 export function writeAccountTriggerEnabled(set: Pick<WorkflowTriggerSetV1, 'automationId' | 'revision'>,

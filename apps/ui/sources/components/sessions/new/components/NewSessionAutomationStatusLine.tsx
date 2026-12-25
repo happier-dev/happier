@@ -7,6 +7,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { TriggerCustodyAction, type TriggerCustody } from '@/components/workflows/triggers/TriggerArmCustodyRow';
 import type { NewSessionAutomationPrerequisite } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { t } from '@/text';
 
@@ -16,6 +17,8 @@ export type NewSessionAutomationStatus =
     | Readonly<{ kind: 'failed'; message: string; savedDefinition?: boolean }>
     /** Create automation can't start yet: names the missing choice before the press. */
     | Readonly<{ kind: 'needs'; missing: NewSessionAutomationPrerequisite }>
+    /** A cloud schedule couldn't start while the person is away: says why, with the step that changes it. */
+    | Readonly<{ kind: 'unattended'; custody: TriggerCustody }>
     /** Create works; a Run just can't start this machine while it's paused. */
     | Readonly<{ kind: 'startsFromYourDevices' }>
     | Readonly<{ kind: 'offline' }>;
@@ -50,15 +53,16 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
             : status.kind === 'needs' ? t(status.missing === 'agent_required' ? 'workflows.triggers.composerSentence.needsAgent'
                 : status.missing === 'cloud_runs_required' ? 'workflows.triggers.composerSentence.needsCloudRuns'
                 : 'workflows.triggers.composerSentence.needsMachine')
+                : status.kind === 'unattended' ? status.custody.description
                 : t(status.kind === 'startsFromYourDevices' ? 'workflows.triggers.composerSentence.startsFromYourDevices'
                     : 'workflows.triggers.composerSentence.offline');
-    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' || status.kind === 'startsFromYourDevices' ? 'info' : 'cloud-slash';
+    const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' || status.kind === 'unattended' || status.kind === 'startsFromYourDevices' ? 'info' : 'cloud-slash';
     return <ComposerAuxiliaryFrame>
         <RoundButtonSizeScope size="small" presentation="uniform">
             <View testID="new-session-automation-status" style={styles.line}
                 accessibilityRole={failed ? 'alert' : undefined} accessibilityLiveRegion="polite">
                 <Icon name={glyph} size={ICON_SIZE.xs} color={failed ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />
-                <Text variant="body" style={styles.text} numberOfLines={2}>{text}</Text>
+                <Text variant="body" style={styles.text} numberOfLines={status.kind === 'unattended' ? undefined : 2}>{text}</Text>
                 {openLabel && props.onOpen ? <RoundButton size="small" display="inverted"
                     testID="new-session-automation-open" title={t(openLabel)} onPress={props.onOpen} /> : null}
                 {status.kind === 'created' && props.onRunNow ? <RoundButton size="small" display="secondary"
@@ -72,6 +76,8 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
                 {status.kind === 'needs' && status.missing === 'cloud_runs_required' && props.onOpenPreset ? <RoundButton size="small"
                     display="secondary" testID="new-session-automation-open-preset" title={t('machinePresets.cloudRuns')}
                     onPress={props.onOpenPreset} /> : null}
+                {status.kind === 'unattended' && status.custody.action ? <TriggerCustodyAction
+                    testID="new-session-automation-custody" action={status.custody.action} /> : null}
                 {status.kind === 'created' && props.onDismiss ? <IconButton testID="new-session-automation-dismiss" iconName="x"
                     variant="plain" accessibilityLabel={t('common.close')} onPress={props.onDismiss} /> : null}
             </View>

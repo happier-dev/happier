@@ -52,6 +52,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { TranslationKeyNoParams } from '@/text/i18n';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 const harness = createHomeGovernanceHarness();
 const { prompt } = vi.hoisted(() => ({ prompt: vi.fn<() => Promise<string | null>>() }));
@@ -87,6 +88,7 @@ const { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier } = await imp
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
 const { WorkflowSentenceView } = await import('@/components/workflows/sentence/WorkflowSentenceView');
 const { useControlledWorkflowEditorDraftStore } = await import('@/components/workflows/editor/workflowEditorDraftStore');
 const { t } = await import('@/text');
@@ -608,6 +610,127 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 expectNoMaterialSent();
             }
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    const agentWorkflow = () => createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent',
+        identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+        const triggerSection = (set: WorkflowTriggerSetV1) =>
+        <WorkflowTriggerSection testIDPrefix="editor" set={set} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} status="ready" onChangeDraft={vi.fn()} onRetry={vi.fn()}
+            whereTarget={project} whereSummary={null} inputs={[]} definition={agentWorkflow()} />;
+    /** The Home answers each saved trigger with who holds its start, as it does after a write that carried one. */
+    const readHeld = (home: Awaited<ReturnType<typeof createArmingHome>>) => {
+        const write = home.persistUpdate;
+        return (id: string) => harness.answer(home.serverId, `PUT /v3/automations/${id}`, { select: async (input, request) => {
+            const answer = await write(input, request);
+            if (!(input as { restrictedArmingGrant?: unknown }).restrictedArmingGrant) return answer;
+            const held = { ...home.rows.get(id)!, arming: { kind: 'hosted' as const, scope: 'own' as const } };
+            home.rows.set(id, held);
+            return { ...answer, body: held };
+        } });
+    };
+
+    it('lets the Home hold the schedules saved before the Allow, and keeps saying which one it could not', async () => {
+        const home = await createArmingHome();
+        serveSavedWorkflows(home.serverId);
+        const stored = storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const [first, second, off] = [randomUUID(), randomUUID(), randomUUID()];
+        try {
+            for (const [definitionId, title] of [[first, 'Nightly check'], [second, 'Weekly check'], [off, 'Old check']] as const) {
+                await createWorkflowDefinition({ definitionId, definition: agentWorkflow(), metadata: { title },
+                    schedule: { project, triggers: [{ triggerId: randomUUID(), trigger: schedule }] } });
+            }
+            // The person turned this one's only trigger off by its own switch, so its set still reads as on.
+            const [offSet] = await listWorkflowTriggerSets({ workflow: off });
+            await updateWorkflowTrigger({ automationId: off, expectedRevision: offSet!.revision, triggerId: offSet!.triggers[0]!.id, patch: { enabled: false } });
+            expect(home.rows.get(off)).toMatchObject({ enabled: true, triggers: [{ enabled: false }] });
+            const revisionOff = home.rows.get(off)!.templateVersion;
+            const answerHeld = readHeld(home);
+            answerHeld(first);
+            harness.answer(home.serverId, `PUT /v3/automations/${second}`, { status: 503, body: { error: 'unavailable' } });
+            const read = async (id: string) => (await listWorkflowTriggerSets({ workflow: id }))[0]!;
+            expect((await read(first)).arming).toBeUndefined();
+
+            const page = await renderScreen(triggerSection(await read(second)));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(optIn('offDescriptionHome')));
+            await page.pressByTestIdAsync('editor-trigger-custody-allow');
+            await vi.waitFor(() => expect(home.settings.readAllow()).toBe(true));
+            await vi.waitFor(() => expect(home.rows.get(first)?.arming).toEqual({ kind: 'hosted', scope: 'own' }));
+            expect(stored.writes).toEqual(['PUT']);
+            // Where the person pressed Allow, the one that failed is named. The one that is off was sent nowhere.
+            await vi.waitFor(() => expect(alert).toHaveBeenCalledExactlyOnceWith(t('workflows.triggers.custody.refusals.keyChangedTitle'),
+                t('workflows.triggers.custody.refusals.allowedNotAll', { workflows: 'Weekly check' })));
+            expect(home.rows.get(off)).toMatchObject({ templateVersion: revisionOff, triggers: [{ enabled: false }] });
+
+            // The one that failed says so on its own page, and its button saves it with nothing else changed.
+            const missing = t('workflows.triggers.custody.refusals.rearmRequired');
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(missing));
+            // It names who would keep the access before the person presses Save.
+            expect(page.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHomeDescription'));
+            expect(page.getTextContent()).not.toContain(t('workflows.triggers.custody.armedState'));
+            answerHeld(second);
+            await page.pressByTestIdAsync('editor-trigger-custody-save');
+            await vi.waitFor(() => expect(home.rows.get(second)?.arming).toEqual({ kind: 'hosted', scope: 'own' }));
+            await page.update(triggerSection(await read(second)));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHome')));
+            expect(page.getTextContent()).not.toContain(missing);
+            expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('creates a schedule from New Session only once the Home may hold it, and then has it held', async () => {
+        const home = await createArmingHome();
+        serveSavedWorkflows(home.serverId);
+        storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const [draftId, triggerId] = [randomUUID(), randomUUID()];
+        const composed = { text: 'Check the build', references: [], attachments: [], selection: null };
+        const { useNewSessionAutomationCreation } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAutomationCreation');
+        const { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT } = await import('@/sync/domains/automations/automationDraft');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const answerHeld = readHeld(home);
+        harness.answer(home.serverId, 'POST /v3/automations', { select: async (input, request) => {
+            const answer = await home.persistCreate(input, request);
+            answerHeld(draftId);
+            return answer;
+        } });
+        const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const authoring = buildNewSessionAuthoringDraftFromTempData({ prompt: '', directory: '/repo',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+        const params = {
+            availability: 'available', accountLifetime: lifetime, router: { push: vi.fn() },
+            draft: { ...DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, enabled: true, creationMode: 'composer', pendingAutomationId: draftId,
+                triggers: [{ clientId: triggerId, definition: schedule }] },
+            setDraft: vi.fn(), preset: { placement: project.sessionPlacement, record: { ...home.preset, ...home.content } },
+            buildAuthoringDraft: () => authoring,
+            readComposer: () => composed,
+            composerDocument: { isCurrent: () => true, captureSubmissionSnapshot: () => composed, clearAcceptedSnapshot: vi.fn(),
+                scopeSignal: new AbortController().signal },
+        } as unknown as Parameters<typeof useNewSessionAutomationCreation>[0];
+        const hook = await renderHook(() => useNewSessionAutomationCreation(params));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toMatchObject({ kind: 'unattended',
+                custody: { description: optIn('offDescriptionHome'), action: { id: 'allow' } } }));
+            expect(hook.getCurrent().automationSubmit?.disabled).toBe(true);
+            await act(async () => { await hook.getCurrent().automationSubmit?.submit(); });
+            expect(home.writes).toEqual([]);
+
+            const { status } = hook.getCurrent();
+            await act(async () => { if (status?.kind === 'unattended') status.custody.action?.onPress(); });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: null, automationSubmit: { disabled: false } }));
+            await act(async () => { await hook.getCurrent().automationSubmit?.submit(); });
+            await vi.waitFor(() => expect(hook.getCurrent().status).toMatchObject({ kind: 'created' }));
+            expect(home.rows.get(draftId)?.arming).toEqual({ kind: 'hosted', scope: 'own' });
+        } finally {
+            await hook.unmount();
             home.encryption.retireAccountMaterial();
         }
     });
@@ -1302,14 +1425,14 @@ describe('saving an unattended trigger held by Happier', () => {
             const openEditor = async (draft: Draft = unchanged) => renderScreen(<WorkflowTriggerSection testIDPrefix="editor"
                 set={(await listWorkflowTriggerSets({ automationId: added.set.automationId }))[0]!} draft={draft} status="ready"
                 onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />);
-            const states = async (draft: Draft, copy: 'presetComputer' | 'ownComputers' | 'teamComputer') => {
+            const states = async (draft: Draft, copy: 'presetComputer' | 'ownComputers' | 'teamComputer' | 'refusals.rearmRequired') => {
                 const editor = await openEditor(draft);
                 await waitForTestEvent(editor.subscribe, () =>
                     expect(editor.getTextContent()).toContain(t(`workflows.triggers.custody.${copy}`)));
                 await editor.unmount();
             };
-            // A Home that names no arm leaves the line that holds before a save.
-            await states(unchanged, 'presetComputer');
+            // A Home that names no arm holds nothing for it, whatever computer the preset uses.
+            await states(unchanged, 'refusals.rearmRequired');
             home.rows.set(saved.id, { ...saved, arming: { kind: 'device', scope: 'own' } });
             await states(unchanged, 'ownComputers');
             home.rows.set(saved.id, { ...saved, arming: { kind: 'device', scope: 'team' } });
