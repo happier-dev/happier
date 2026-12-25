@@ -1297,6 +1297,7 @@ export function createCodexAppServerRuntime(params: Readonly<{
         provider: 'codex',
         createSessionForStream: () => params.transcriptSession ?? params.session,
         initialCheckpointDelayMs: CODEX_TRANSCRIPT_INITIAL_CHECKPOINT_DELAY_MS,
+        commitThroughOutbox: true,
     });
     const assistantTextByItemId = new Map<string, string>();
     const reasoningTextByItemId = new Map<string, string>();

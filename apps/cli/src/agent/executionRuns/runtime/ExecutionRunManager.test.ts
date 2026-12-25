@@ -1505,7 +1505,9 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       body: unknown;
       localId: string;
       meta?: Record<string, unknown>;
+      provenance?: unknown;
     }> = [];
+    const direct: string[] = [];
 
     let handler: AgentMessageHandler | null = null;
     const backend: AgentBackend = {
@@ -1543,7 +1545,11 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       },
       streamedTranscriptSession: {
         sendAgentMessageCommitted: async (provider, body, opts) => {
-          commits.push({ provider, body, localId: opts.localId, meta: opts.meta });
+          direct.push(opts.localId);
+        },
+        enqueueAgentMessageCommitted: async (provider, body, opts) => {
+          commits.push({ provider, body, localId: opts.localId, meta: opts.meta, provenance: opts.provenance });
+          return { persisted: true, delivered: false };
         },
       },
       getNowMs: () => 1_700_000_000_000,
@@ -1567,6 +1573,10 @@ describe('ExecutionRunManager (streaming sidechain)', () => {
       (row) => (row.body as any)?.type === 'message' && (row.body as any)?.sidechainId === started.sidechainId,
     );
     expect(sidechainCommits.length).toBeGreaterThanOrEqual(1);
+    expect(direct).toEqual([]);
+    expect(new Set(sidechainCommits.map((row) => JSON.stringify(row.provenance)))).toEqual(
+      new Set([JSON.stringify({ kind: 'non_dependent', source: 'sidechain' })]),
+    );
     const concatenatedStreamingText = sidechainCommits.map((row) => String((row.body as any)?.message ?? '')).join('');
     expect(concatenatedStreamingText).toContain('Plan in progress');
     expect((sidechainCommits[0]?.meta as any)?.happierStreamSegmentV1?.segmentState).toBe('streaming');

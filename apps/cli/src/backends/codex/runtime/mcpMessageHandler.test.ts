@@ -278,6 +278,7 @@ describe('createCodexMcpMessageHandler', () => {
         { type: 'message', message: 'Hello from Codex' },
         expect.objectContaining({
           localId: expect.any(String),
+          provenance: { kind: 'non_dependent', source: 'external' },
           meta: expect.objectContaining({
             happierStreamSegmentV1: expect.objectContaining({
               v: 1,

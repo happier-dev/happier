@@ -85,6 +85,7 @@ export class CodexRolloutMirror {
             createSessionForStream: () => this.opts.session,
             checkpointIntervalMs: 0,
             checkpointMinChars: 1,
+            commitThroughOutbox: true,
         });
         this.syntheticSubagentTracker = createCodexSyntheticSubagentTracker({
             session: this.opts.session,

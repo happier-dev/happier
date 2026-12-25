@@ -33,6 +33,8 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
   liveSnapshotIntervalMs?: number | null;
   liveSnapshotMinChars?: number | null;
   durableCommitsRequireExplicitEnable?: boolean | ((args: TArgs) => boolean);
+  /** Keep text the Home has not taken on disk. Omit it for an Agent that restores text from its own history. */
+  commitThroughOutbox?: boolean;
 }>) {
   const writerByStreamKey = new Map<string, KeyedStreamWriterEntry<TArgs>>();
 
@@ -59,6 +61,9 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       liveSnapshotMinChars: params.liveSnapshotMinChars,
       durableCommitsRequireExplicitEnable,
     });
+    if (params.commitThroughOutbox) {
+      writer.setCommitProvenance({ kind: 'non_dependent', source: args.sidechainId ? 'sidechain' : 'external' });
+    }
     writerByStreamKey.set(args.streamKey, { args, writer });
     return writer;
   };

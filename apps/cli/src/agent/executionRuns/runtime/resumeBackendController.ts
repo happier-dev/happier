@@ -160,6 +160,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     terminalPromise,
     resolveTerminal,
   };
+  resumeCtrl.streamWriter?.setCommitProvenance({ kind: 'non_dependent', source: 'sidechain' });
 
   if (args.isSessionClosing?.() || !canResume) {
     await disposeExecutionRunBackendController(resumeCtrl).catch(() => {});
