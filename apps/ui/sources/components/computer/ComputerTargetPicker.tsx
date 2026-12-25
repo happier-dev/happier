@@ -619,7 +619,7 @@ function ComputerTargetAccessChoice(props: Readonly<{
     })), { foregroundOverlay: true });
     return <ItemGroup><SegmentedChoiceItem
         title={props.agentless ? t('computerUse.picker.accessMachine') : t('computerUse.picker.access', { agent: props.agentName })}
-        value={props.access} onChange={props.onAccessChange} options={options} disabled={props.sharing}
+        value={props.access} onChange={props.onAccessChange} options={options} disabled={props.sharing} subtitleLines={0}
         testID={`${props.testID}-access`} testIDPrefix={`${props.testID}-access`} />
     </ItemGroup>;
 }

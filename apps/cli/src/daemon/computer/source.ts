@@ -359,7 +359,9 @@ function clickedTarget(capture: Readonly<{ geometry: ComputerCaptureGeometryV1;
     const normalized = normalizeBrowserActiveTargetRect(rect, { width: geometry.captureWidth, height: geometry.captureHeight });
     if (!normalized) return [];
     // A native name identical to its field value is not independent presentation evidence.
-    const name = node.name && node.name !== node.value ? node.name : undefined;
+    // Icons and embedded objects arrive as U+FFFC; a name made only of them says nothing to a person.
+    const readable = node.name?.replaceAll('\uFFFC', '').trim();
+    const name = readable && node.name !== node.value ? readable : undefined;
     const target = BrowserActiveTargetV1Schema.safeParse({ ...normalized, ...(name ? { label: name } : {}) });
     return [{ area: rect.width * rect.height, target: target.success ? target.data : normalized }];
   });

@@ -11,6 +11,11 @@ function observation() {
     elements: [{ element_index: 0, role: 'button', label: 'Sign in', frame: { x: 20, y: 10, w: 40, h: 20 } }],
   } };
 }
+function observationNamed(label: string) {
+  const result = observation();
+  return { ...result, structuredContent: { ...result.structuredContent,
+    elements: result.structuredContent.elements.map(element => ({ ...element, label })) } };
+}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(settle => { resolve = settle; });
@@ -358,6 +363,28 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       expect(physicalInputs).toBe(kind === 'unknown' ? 1 : 0);
     } finally {
       await stream.session.stop();
+      await source.close();
+    }
+  });
+  it.each([['\uFFFC\uFFFC', undefined], ['\uFFFC Save', 'Save']])('names a clicked target only by the text a person can read', async (label, expected) => {
+    const inputEntered = deferred<void>();
+    const release = deferred<void>();
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observationNamed(label);
+      if (name === 'click') { inputEntered.resolve(undefined); await release.promise; return { content: [] }; }
+      throw new Error(`Unexpected native method ${name}`);
+    });
+    const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
+    try {
+      await source.observe();
+      const input = source.input('capture-1', { kind: 'click', x: 30, y: 15 }, 'agent').catch(() => undefined);
+      await inputEntered.promise;
+      expect(source.status().activeTarget).toBeDefined();
+      expect(source.status().activeTarget?.label).toBe(expected);
+      release.resolve(undefined);
+      await input;
+    } finally {
+      release.resolve(undefined);
       await source.close();
     }
   });
