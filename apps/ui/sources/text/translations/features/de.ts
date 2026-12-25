@@ -12551,7 +12551,7 @@ const machineDetailPageTranslations = { de: translated({
             },
             machine: {
                 calmLead: "Ruhig.",
-                idle: "Keine Session arbeitet gerade.",
+                idle: "Keine Session arbeitet.",
                 working: ({ count }) => count === 1 ? '1 Session arbeitet.' : `${count} Sessions arbeiten.`,
                 calmWithMemory: ({ work, memory }) => `${work} ${memory}.`,
                 lead: ({ word }) => `${word}.`,
