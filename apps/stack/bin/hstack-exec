@@ -263,12 +263,6 @@ probe_worker() { # caller size places
   done
 }
 
-# Removes the files that a list names, and the folders that are empty then.
-remove_files() { # folder list
-  [ -s "$2" ] || return 0
-  (cd "$1" && tr '\n' '\0' <"$2" | xargs -0 rm -f; find . -mindepth 1 -type d -empty -delete)
-}
-
 # The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
@@ -312,12 +306,12 @@ serve() { # checkout-id folder wait size places command...
   names <"$mirror/files" >"$mirror/names"
   { LC_ALL=C comm -13 "$mirror/sent" "$mirror/files"; LC_ALL=C comm -3 "$mirror/kept" "$mirror/have" | tr -d '\t'; } \
     | names | LC_ALL=C comm -12 - "$mirror/names" >"$mirror/send"
-  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" >"$mirror/gone"; remove_files "$mirror/src" "$mirror/gone"
+  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f)
   wc -l <"$mirror/send"; cat "$mirror/send"; read -r go bytes deleted; [ "$go" = go ] || exit 1
   # Files edited while they were copied: their mark no longer tells the content.
   # One block, because head on a Mac takes more from its input than it prints. The first lines are the deleted files.
   head -c "$bytes" >"$mirror/late"; awk -v count="$deleted" 'NR <= count' "$mirror/late" >"$mirror/gone"
-  remove_files "$mirror/src" "$mirror/gone"
+  (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f)
   LC_ALL=C comm -23 "$mirror/names" "$mirror/gone" >"$mirror/names.new"; mv "$mirror/names.new" "$mirror/names"
   awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
   list_mirror "$mirror" >"$mirror/kept"
@@ -340,7 +334,7 @@ serve() { # checkout-id folder wait size places command...
     grep -F '[hstack-exec]' "$mirror/install.log" >&2
     # Only what the installation added stays.
     mv "$installed/files/node_modules" "$installed/"
-    remove_files "$installed/files" "$mirror/names"
+    (cd "$installed/files" && tr '\n' '\0' <"$mirror/names" | xargs -0 rm -f)
     touch "$installed.ok"
   fi
   touch -c "$installed.ok"
@@ -355,6 +349,8 @@ serve() { # checkout-id folder wait size places command...
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
   $link "$mirror/src/." "$run/" || exit 1
   grep -iE 'generated|(^|/)package\.json$' "$mirror/names" | tar -C "$mirror/src" -cf - -T - | tar -C "$run" -xf -
+  # Deleted files leave their folders behind in both copies. The checkout has none that are empty: Git keeps only files.
+  find "$run" -type d -empty -delete
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   ln -s "$installed" "$run/node_modules/.installed"
   # Generating the database clients writes into this one.
@@ -409,7 +405,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard link_modules remove_files lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard link_modules lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
   if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
   while :; do
     name=$target

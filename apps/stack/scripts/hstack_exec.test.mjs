@@ -407,7 +407,7 @@ exec ${rsync} "$@"\n`, { mode: 0o755 });
 });
 
 test('a folder whose files are gone here is gone in the next run too, whichever copy it is in', { skip }, t => {
-  const { run, write, repo } = checkout(t);
+  const { run, write, repo, worker } = checkout(t);
   const folders = () => run('--target=w', '--', 'sh', '-c', 'ls packages/a').stdout.split('\n').filter(Boolean);
   write('packages/a/first/deep/file.sql', '1');
   // The copy of the installed packages is made now, and the second folder arrives after it.
@@ -416,5 +416,9 @@ test('a folder whose files are gone here is gone in the next run too, whichever 
   assert.deepEqual(folders(), ['first', 'package.json', 'second', 'src']);
   rmSync(join(repo, 'packages/a/first'), { recursive: true });
   rmSync(join(repo, 'packages/a/second'), { recursive: true });
+  assert.deepEqual(folders(), ['package.json', 'src']);
+  // An older launcher in another checkout leaves such folders in the shared copy, and nothing is deleted after it.
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  mkdirSync(join(mirrors, readdirSync(mirrors)[0], 'src/packages/a/third/deep'), { recursive: true });
   assert.deepEqual(folders(), ['package.json', 'src']);
 });
