@@ -17970,8 +17970,6 @@ settingsSession: {
     connectDeclined: "Connessione rifiutata",
     connectDeclinedBody: "Il computer non è stato connesso e questo link non funziona più. Per connetterlo comunque, esegui di nuovo il comando lì.",
     connectDeclinedLinkOpen: "Il computer non è stato connesso, ma non è stato possibile avvisare la sua Home. Questo link funziona fino alla scadenza: non condividerlo.",
-    nativeDirectTitle: "Scansiona il codice del terminale",
-    nativeDirectBody: "Apri lo scanner e scansiona il codice mostrato nel terminale.",
     scanCode: "Scansiona il codice",
     goToHome: "Vai alla home",
     howItWorks: "Come funziona",

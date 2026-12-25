@@ -106,7 +106,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
             const handoff = attempt === 0 && allowRetained && !initialPresentation ? takeTerminalConnectRouteHandoff() : null;
             if (handoff) handoffRequest.current = handoff.request;
             const resumed = attempt === 0
-                ? initialPresentation ?? handoff?.presentation ?? (allowRetained && request ? readTerminalConnectPresentation(request) : null)
+                ? initialPresentation ?? handoff?.presentation ?? (allowRetained ? readTerminalConnectPresentation(request) : null)
                 : null;
             const source = request ?? handoffRequest.current;
             const selected = certificateRetry?.request === source ? certificateRetry : undefined;

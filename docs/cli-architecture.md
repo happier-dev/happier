@@ -10048,7 +10048,8 @@ Terminal links reach `/terminal/connect` with pairing material in the fragment, 
 terminal URL reader accepts the bundled webview's `tauri://localhost` route carrier while
 server addresses remain HTTP(S)-only. Router-provided fragments are resolved against the canonical
 terminal route even when browser history still shows the previous page. Existing confirmation,
-sign-in recovery, and URL clearing apply. This adds no automatic pairing approval. Channel-specific schemes allow installed channels
+sign-in recovery, and URL clearing apply. This adds no automatic pairing approval. On phones,
+`redirectNativeSystemPath` sends both link forms to `/terminal`, which asks the same question. Channel-specific schemes allow installed channels
 to coexist; the CLI's default
 `happier://` link targets stable. Registration and cold/running/tray-only launches require live
 OS validation; macOS registration must be checked in the installed application bundle.

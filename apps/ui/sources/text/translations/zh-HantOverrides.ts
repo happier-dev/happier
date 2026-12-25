@@ -14780,8 +14780,6 @@ settingsSession: {
         connectDeclined: "連線已拒絕",
         connectDeclinedBody: "電腦沒有連線，此連結也不再有效。如果仍想連線，請在那台電腦上重新執行命令。",
         connectDeclinedLinkOpen: "電腦沒有連線，但無法通知它的 Home。此連結在過期前仍然有效，請不要轉傳。",
-        nativeDirectTitle: "掃描終端機中的代碼",
-        nativeDirectBody: "開啟掃描器，掃描終端機中顯示的代碼。",
         scanCode: "掃描代碼",
         goToHome: "前往首頁",
         howItWorks: "運作方式",

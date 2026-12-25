@@ -18032,8 +18032,6 @@ settingsSession: {
     connectDeclined: "接続が拒否されました",
     connectDeclinedBody: "コンピューターは接続されず、このリンクは使えなくなりました。やはり接続する場合は、そのコンピューターでコマンドをもう一度実行してください。",
     connectDeclinedLinkOpen: "コンピューターは接続されませんでしたが、Home に伝えられませんでした。このリンクは期限が切れるまで使えるため、ほかの人に渡さないでください。",
-    nativeDirectTitle: "ターミナルのコードをスキャン",
-    nativeDirectBody: "スキャナーを開き、ターミナルに表示されたコードをスキャンしてください。",
     scanCode: "コードをスキャン",
     goToHome: "ホームへ",
     howItWorks: "しくみ",

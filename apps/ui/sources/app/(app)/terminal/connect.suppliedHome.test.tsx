@@ -252,6 +252,10 @@ it('opens terminal sign-in at the address in the link with its certificate, with
     try {
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
         expect(runtimeFetchSpy.mock.calls.filter(([input]) => new URL(String(input)).origin === suggested)).toEqual([]);
+        expect(getPendingTerminalConnect()).toBeNull();
+        expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId)).toBeUndefined();
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
+        await vi.waitFor(() => expect(getPendingTerminalConnect()).not.toBeNull());
         expect(getPendingTerminalConnect()).toMatchObject({
             serverUrl: suggested, serverIdentityId, publicKeyB64Url: request.publicKeyB64Url, pairing: request.pairing,
         });

@@ -86,7 +86,8 @@ it.each(['valid', 'expired'] as const)('opens Terminal for a %s pasted link with
             kind: 'ready',
             request: { homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId },
         });
-        expect(getPendingTerminalConnect()).toMatchObject({ homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId });
+        // Nothing is stored for that Home before the person chooses to sign in there.
+        expect(getPendingTerminalConnect()).toBeNull();
         expect(authRequests).toEqual([{
             origin: new URL(descriptor.canonicalServerUrl).origin,
             path: '/v1/auth/request/status',

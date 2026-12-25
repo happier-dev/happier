@@ -10,7 +10,7 @@ export const RESTORE_LINK_ENTRY_HREF = '/restore?view=link';
 const SCAN_TERMINAL_HREF = '/scan/terminal';
 
 export function terminalLinkProblemMessage(params: Readonly<{
-    linkState: TerminalConnectLinkState | 'native_direct' | 'refused';
+    linkState: TerminalConnectLinkState | 'refused';
     homeFailure?: TerminalConnectHomeFailure | null;
     serverUrl?: string;
     code?: string;
@@ -67,8 +67,6 @@ export function terminalLinkProblemMessage(params: Readonly<{
                 return { title: t('terminal.linkUsed'), description: t('modals.terminalConnectionAlreadyUsedDescription') };
             case 'gone':
                 return { title: t('terminal.linkGone'), description: t('modals.authRequestExpiredDescription') };
-            case 'native_direct':
-                return { title: t('terminal.nativeDirectTitle'), description: t('terminal.nativeDirectBody') };
             case 'refused':
                 return {
                     title: t('modals.failedToConnectTerminal'),
@@ -91,7 +89,6 @@ export function terminalLinkProblemMessage(params: Readonly<{
         action: {
             testID: 'terminal-connect-next',
             label: retry ? t('common.retry') : openMachines ? t('terminal.openMachines')
-                : params.linkState === 'native_direct' ? t('terminal.scanCode')
                 : !params.signedIn ? t('connect.pasteTheLink')
                 : params.linkState === 'expired' || params.linkState === 'gone' ? t('terminal.useNewLink')
                 : params.linkState === 'invalid' ? t('terminal.scanCode') : t('connect.scanNewQr'),

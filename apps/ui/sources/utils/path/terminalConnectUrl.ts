@@ -397,6 +397,9 @@ function readFirstRouteParam(value: string | string[] | undefined): string {
 export function parseTerminalConnectRouteParams(
     searchParams: TerminalConnectRouteParams,
 ): ParsedTerminalConnectUrl | null {
+    // The Router hands over a web link's fragment as the parameter '#'.
+    const fragment = readFirstRouteParam(searchParams['#']);
+    if (fragment) return parseTerminalConnectUrl(`${resolveAppUrlScheme()}://terminal?${fragment}`);
     const params = new URLSearchParams();
     for (const name of TERMINAL_CONNECT_ROUTE_PARAM_NAMES) {
         const value = readFirstRouteParam(searchParams[name]);

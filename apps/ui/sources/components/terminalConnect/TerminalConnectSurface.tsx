@@ -199,8 +199,7 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
                 : t('terminal.signInToConnectTerminal')}
             subtitle={`${linkNameHint}${t('terminal.signInStep.subtitle')}`}
             primary={props.state.action}
-            // Signed in at another Home, the person can refuse and stay there.
-            secondary={signedIn ? { testID: 'terminal-connect-reject', label: t('terminal.reject'), onPress: props.state.onReject } : undefined}
+            secondary={{ testID: 'terminal-connect-reject', label: t('terminal.reject'), onPress: props.state.onReject }}
         >
             <View style={styles.how}><TerminalConnectHomeFact homeUrl={props.state.homeUrl} /></View>
         </TerminalConnectFrame>;

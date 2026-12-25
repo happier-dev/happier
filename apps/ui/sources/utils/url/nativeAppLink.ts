@@ -2,7 +2,7 @@ import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildAccountConnectRoutePath } from '@/auth/pairing/accountConnectUrl';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PATH } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
-import { resolveTerminalConnectWebHref } from '@/utils/path/terminalConnectUrl';
+import { resolveTerminalConnectWebHref, TERMINAL_CONNECT_WEB_PATH } from '@/utils/path/terminalConnectUrl';
 import { isAcceptedHappierUrlProtocol } from './appScheme';
 import { captureNativeArtifactSignedInLinkSecret } from './artifactSignedInLinkSecret';
 
@@ -30,6 +30,9 @@ export function redirectNativeSystemPath({ path }: Readonly<{ path: string; init
     }
     const systemPath = resolvePairingSystemPath(path);
     if (systemPath !== path) return systemPath;
+    // Phones ask at `/terminal`; both link forms arrive there with their values still encoded.
+    const terminalHref = resolveTerminalConnectWebHref(path);
+    if (terminalHref) return `/terminal?${terminalHref.slice(TERMINAL_CONNECT_WEB_PATH.length + 1)}`;
     const href = readNativeAppLinkLocation(path);
     if (href && captureNativeArtifactSignedInLinkSecret(path, href)) return href;
     return path;

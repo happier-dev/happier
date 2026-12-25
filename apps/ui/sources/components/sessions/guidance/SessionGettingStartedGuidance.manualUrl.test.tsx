@@ -38,6 +38,7 @@ installHomeGovernanceBoundaries(home);
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
+const { takeTerminalConnectRouteHandoff } = await import('@/auth/terminal/terminalConnectContinuation');
 const { clearTerminalConnectPresentation } = await import('@/auth/terminal/terminalConnectContinuation');
 const initialStorageState = getStorage().getState();
 
@@ -112,13 +113,14 @@ describe('SessionGettingStartedGuidance manual URL action', () => {
                 placeholder: 'connect.terminalUrlPlaceholder' }),
         );
         await vi.waitFor(() => {
-            expect(pending.getPendingTerminalConnect()).toMatchObject({
-                publicKeyB64Url, pairing, serverUrl: HOME_URL, serverIdentityId: HOME_IDENTITY,
+            expect(takeTerminalConnectRouteHandoff()?.request).toMatchObject({
+                publicKeyB64Url, pairing, serverIdentityId: HOME_IDENTITY,
                 supportsTokenOnly: true, homeConnectionDescriptor: descriptor,
             });
-            // The approval page itself asks a signed-out person to sign in.
-            expect(pushSpy).toHaveBeenCalledExactlyOnceWith('/terminal/connect');
         });
+        // The approval page itself asks a signed-out person to sign in.
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith('/terminal/connect');
+        expect(pending.getPendingTerminalConnect()).toBeNull();
         expect(alertSpy).not.toHaveBeenCalled();
         expect(home.requestsFor('POST /v1/auth/response')).toHaveLength(0);
     });

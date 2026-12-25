@@ -228,7 +228,7 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
         : null;
     const stackRuntimeServerUrl = platformOs === 'web' ? readStackRuntimeServerUrl() : null;
 
-    // A computer's link chooses no Home here: its mounted page asks first, and moves by itself when nobody is signed in.
+    // A computer's link chooses no Home here: its mounted page asks first, and moves only when the person answers.
     const destinationServerId = target?.serverId ?? (platformOs === 'web' && !webServerOverride
         ? readWebDestinationServerIdFromLocation()
         : null);

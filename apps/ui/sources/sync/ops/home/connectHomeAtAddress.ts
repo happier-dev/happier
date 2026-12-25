@@ -67,6 +67,10 @@ export type ConnectHomeAtAddressResult =
     }>
     | Readonly<{ kind: 'connected'; profile: ServerProfile }>;
 
+/** `prepared`: the address answered as the Home and every question is answered; `save` makes it a saved Home. */
+type PreparedHomeConnection = Exclude<ConnectHomeAtAddressResult, { kind: 'connected' }>
+    | Readonly<{ kind: 'prepared'; save: (signal?: AbortSignal) => Promise<ServerProfile> }>;
+
 function throwIfAborted(signal: AbortSignal | undefined): void {
     if (!signal?.aborted) return;
     const error = new Error('Home connection cancelled');
@@ -80,6 +84,14 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
  * successful native binding write, settle its captured profile even if the caller has left.
  */
 export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<ConnectHomeAtAddressResult> {
+    const prepared = await prepareHomeAtAddress(input);
+    if (prepared.kind !== 'prepared') return prepared;
+    // Once the certificate is saved, its Home is settled even if the caller has left.
+    return { kind: 'connected', profile: await prepared.save(input.certificateAttempt ? undefined : input.signal) };
+}
+
+/** The same checks and questions for a caller whose person hasn't chosen the Home yet: nothing is saved until `save`. */
+export async function prepareHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<PreparedHomeConnection> {
     throwIfAborted(input.signal);
     const enteredUrl = canonicalizeServerUrl(input.serverUrl);
     if (!enteredUrl) return { kind: 'invalid_address' };
@@ -153,7 +165,7 @@ async function connectAtPreparedAddress(
     input: ConnectHomeAtAddressInput,
     enteredUrl: string,
     certificateEndpoint: PreparedHomeCertificateEndpoint | null,
-): Promise<ConnectHomeAtAddressResult> {
+): Promise<PreparedHomeConnection> {
     const { readiness, snapshot } = await observeHomeAddressReadiness(
         enteredUrl, input.signal, certificateEndpoint, input.advisoryDescriptor ? 'error' : undefined,
     );
@@ -312,8 +324,6 @@ async function connectAtPreparedAddress(
             throw new HomeClientCertificateTransportError(failure.code);
         }
     }
-    // Once the certificate is saved, its Home is settled even if the caller has left.
-    const signal = input.certificateAttempt ? undefined : input.signal;
     // A linked Home can establish its exact HTTPS address without establishing
     // the link's descriptor. Retain the verified address as the device's choice.
     const exactLinkedHttpsAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
@@ -326,35 +336,38 @@ async function connectAtPreparedAddress(
         && (exactLinkedHttpsAddress || differsFromMain || returnsToMain)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
-    if (migration) {
-        const profile = await adoptHomeProfileWithCredentials({
-            ...migration,
-            source: existing?.source ?? input.source ?? 'manual',
+    const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+        if (migration) {
+            const profile = await adoptHomeProfileWithCredentials({
+                ...migration,
+                source: existing?.source ?? input.source ?? 'manual',
+                preserveUserLabel: true,
+                ...(addressSelection ? { addressSelection } : {}),
+                descriptorAuthority: 'current_connection_observation',
+                ...(signal ? { shouldCancel: () => signal.aborted } : {}),
+            });
+            return profile;
+        }
+        const saved = await adoptHomeProfile({
+            descriptor: (followsNewLink ? advisoryDescriptor : existing?.homeConnectionDescriptor) ?? advisoryDescriptor ?? {
+                serverUrl: canonicalServerUrl,
+                canonicalServerUrl,
+                displayName: input.displayName?.trim() || defaultHomeNameForAddress(enteredUrl),
+                ...(learnedIdentity ? { homeServerIdentityId: learnedIdentity } : {}),
+            },
+            source: (followsNewLink || typedLinkedHome ? undefined : existing?.source) ?? input.source ?? 'manual',
             preserveUserLabel: true,
+            ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
             ...(addressSelection ? { addressSelection } : {}),
-            descriptorAuthority: 'current_connection_observation',
-            ...(signal ? { shouldCancel: () => signal.aborted } : {}),
-        });
-        return { kind: 'connected', profile };
-    }
-    const saved = await adoptHomeProfile({
-        descriptor: (followsNewLink ? advisoryDescriptor : existing?.homeConnectionDescriptor) ?? advisoryDescriptor ?? {
-            serverUrl: canonicalServerUrl,
-            canonicalServerUrl,
-            displayName: input.displayName?.trim() || defaultHomeNameForAddress(enteredUrl),
-            ...(learnedIdentity ? { homeServerIdentityId: learnedIdentity } : {}),
-        },
-        source: (followsNewLink || typedLinkedHome ? undefined : existing?.source) ?? input.source ?? 'manual',
-        preserveUserLabel: true,
-        ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
-        ...(addressSelection ? { addressSelection } : {}),
-    }, signal);
-    // The admitted endpoint already returned a public feature snapshot. Share it with
-    // the profile's consumers only when they will use that same endpoint.
-    if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
-        primeServerFeaturesSnapshot({ serverId: saved.id, snapshot });
-    }
-    return { kind: 'connected', profile: saved };
+        }, signal);
+        // The admitted endpoint already returned a public feature snapshot. Share it with
+        // the profile's consumers only when they will use that same endpoint.
+        if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
+            primeServerFeaturesSnapshot({ serverId: saved.id, snapshot });
+        }
+        return saved;
+    };
+    return { kind: 'prepared', save };
 }
 
 /** The main address must answer as this Home, with the certificate saved for it if there is one. */

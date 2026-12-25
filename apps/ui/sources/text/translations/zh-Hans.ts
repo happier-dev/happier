@@ -17264,8 +17264,6 @@ settingsSession: {
     connectDeclined: "连接已拒绝",
     connectDeclinedBody: "电脑没有连接，此链接也不再有效。如果仍想连接，请在那台电脑上重新运行命令。",
     connectDeclinedLinkOpen: "电脑没有连接，但无法通知它的 Home。此链接在过期前仍然有效，请不要转发。",
-    nativeDirectTitle: "扫描终端中的码",
-    nativeDirectBody: "打开扫描器，扫描终端中显示的码。",
     scanCode: "扫码",
     goToHome: "前往主页",
     howItWorks: "工作原理",

@@ -15,17 +15,6 @@ import { terminalLinkProblemMessage } from './terminalLinkProblem';
 
 const testID = 'terminal-connect-surface';
 
-export function TerminalConnectNativeOpenRecovery() {
-    const router = useDestinationRouter();
-    const revealHome = useConnectFamilyGoHome();
-    return <TerminalConnectSurface testID={testID} state={terminalLinkProblemMessage({
-        linkState: 'native_direct',
-        signedIn: true,
-        navigate: router.replace,
-        onHome: revealHome,
-    })} />;
-}
-
 export function TerminalConnectRouteBody(props: Readonly<{
     request: ParsedTerminalConnectUrl | null;
     inputReady?: boolean;

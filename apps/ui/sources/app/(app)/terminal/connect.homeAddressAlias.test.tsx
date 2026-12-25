@@ -455,11 +455,14 @@ describe('a computer link that carries another address', () => {
         await screen.unmount();
     });
 
-    it('opens the link\'s Home for somebody signed in only there', async () => {
+    it('opens the link\'s Home for somebody signed in only there once they press', async () => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
         await saveOtherHome({ signedIn: true });
         await signOutHere();
         const screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve'), JSON.stringify(state(screen))).not.toBeNull());
         await settle();
         expect(profiles.getActiveServerSnapshot().serverUrl).toBe(LINK);
@@ -472,10 +475,24 @@ describe('a computer link that carries another address', () => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
         if (saved) await saveOtherHome({ signedIn: false });
         await signOutHere();
-        const screen = await openApp(printedLink(LINK, OTHER));
+        const savedHomes = profiles.listServerProfiles().map(home => home.id);
+        let screen = await openApp(printedLink(LINK, OTHER));
+        for (const visit of ['opened', 'reloaded']) {
+            await settle();
+            expect(screen.findByTestId('terminal-connect-sign-in'), `${visit} ${JSON.stringify(state(screen))}`).not.toBeNull();
+            expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+            expect(screen.getTextContent()).toContain(LINK);
+            // Nothing is answered yet: leaving now signs in at the own Home, not at the link sender's.
+            expect(profiles.getActiveServerSnapshot().serverUrl, visit).toBe(TRUSTED);
+            expect(profiles.listServerProfiles().map(home => home.id)).toEqual(savedHomes);
+            if (visit === 'reloaded') break;
+            const href = window.location.pathname;
+            await screen.unmount();
+            screen = await openApp(href);
+        }
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
         await settle();
         expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(LINK);
-        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
         await act(async () => { await signIn!(otherCredentials); });
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve'), JSON.stringify(state(screen))).not.toBeNull());
         await settle();

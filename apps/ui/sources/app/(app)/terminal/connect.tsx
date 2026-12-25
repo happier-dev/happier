@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { TerminalConnectNativeOpenRecovery, TerminalConnectRouteBody } from '@/components/terminalConnect/TerminalConnectRouteBody';
+import { TerminalConnectRouteBody } from '@/components/terminalConnect/TerminalConnectRouteBody';
 import { useTerminalConnectWebRequest } from '@/hooks/session/useTerminalConnectWebRequest';
+import TerminalScreen from './index';
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 
 function WebTerminalConnectScreen() {
@@ -16,5 +17,5 @@ function WebTerminalConnectScreen() {
 }
 
 export default function TerminalConnectScreen() {
-    return Platform.OS === 'web' ? <WebTerminalConnectScreen /> : <TerminalConnectNativeOpenRecovery />;
+    return Platform.OS === 'web' ? <WebTerminalConnectScreen /> : <TerminalScreen />;
 }

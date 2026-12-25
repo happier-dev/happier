@@ -166,13 +166,13 @@ describe('TerminalConnectScreen safe navigation', () => {
     it.each([
         ['terminal/connect', () => import('@/app/(app)/terminal/connect')],
         ['terminal', () => import('@/app/(app)/terminal/index')],
-    ] as const)('opens phone Home from native %s recovery without admitting a link', async (_route, loadScreen) => {
+    ] as const)('opens phone Home from native %s opened without a link', async (_route, loadScreen) => {
         const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         platform = 'ios';
         try {
             const { default: Screen } = await loadScreen();
             const screen = await renderTerminalRoute(Screen, credentials);
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain('terminal.nativeDirectTitle'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('terminal.invalidConnectionLink'));
             await screen.pressByTestIdAsync('terminal-connect-go-home');
             expect(replaceMock).toHaveBeenCalledExactlyOnceWith('/home');
             expect(statusReads).toBe(0);

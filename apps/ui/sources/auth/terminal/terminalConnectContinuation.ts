@@ -20,7 +20,7 @@ import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/ser
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
+import { connectHomeAtAddress, prepareHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { homeAddressQuestions } from '@/components/homes/add/homeConnectPresentation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { clearTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
@@ -42,6 +42,8 @@ export type AdmittedTerminalConnect = Readonly<{
     request: UsableTerminalConnectRequest;
     admittedRequest: AdmittedTerminalAuthRequest;
     admittedProfile?: ServerProfile;
+    /** The checked Home of a link this device hasn't saved; it is saved when the person goes there. */
+    saveHome?: () => Promise<ServerProfile>;
     serverUrl: string;
     /** The HTTPS address that answered for this link; absent for a Home reached directly. */
     contactedUrl?: string;
@@ -142,28 +144,32 @@ export async function resolveTerminalConnectLinkState(
         }
 
         let descriptor = request.homeConnectionDescriptor;
+        let saveHome: AdmittedTerminalConnect['saveHome'];
         if (!descriptor) {
             profile ??= resolveUniqueServerProfileByUrl(serverUrl);
             if (profile?.serverIdentityId && profile.serverIdentityId !== usable.serverIdentityId) {
                 return { ...unavailable, homeFailure: { kind: 'identity_mismatch', home: profile.name } };
             }
             if (!profile?.serverIdentityId) {
-                const connected = await connectHomeAtAddress({
-                    serverUrl, source: 'url', expectedServerIdentityId: usable.serverIdentityId,
+                const home = {
+                    serverUrl, source: 'url' as const, expectedServerIdentityId: usable.serverIdentityId,
                     ...homeAddressQuestions(signal),
                     certificateAttempt, signal,
-                });
+                };
+                // Somebody's link must not save a Home before the person goes there; a saved one only learns its identity.
+                const connected = profile ? await connectHomeAtAddress(home) : await prepareHomeAtAddress(home);
                 if (connected.kind === 'declined') return { kind: connected.kind };
-                if (connected.kind !== 'connected') return {
+                if (connected.kind !== 'connected' && connected.kind !== 'prepared') return {
                     ...unavailable, homeFailure: connected,
                     ...(connected.kind === 'unreachable' && connected.certificateFailure && resolveHomeClientCertificateOrigin(serverUrl)
                         ? { certificateRepair: { address: serverUrl, failure: connected.certificateFailure } } : {}),
                 };
                 certificateAttempt = undefined;
-                profile = connected.profile;
+                if (connected.kind === 'connected') profile = connected.profile;
+                else saveHome = () => connected.save();
             }
-            descriptor = buildHomeConnectionDescriptorForProfile(profile) ?? buildEstablishedHomeTransportDescriptor({
-                canonicalServerUrl: profile.serverUrl, homeServerIdentityId: usable.serverIdentityId,
+            descriptor = (profile && buildHomeConnectionDescriptorForProfile(profile)) ?? buildEstablishedHomeTransportDescriptor({
+                canonicalServerUrl: profile?.serverUrl ?? serverUrl, homeServerIdentityId: usable.serverIdentityId,
             }) ?? undefined;
         }
         if (!status) {
@@ -196,11 +202,12 @@ export async function resolveTerminalConnectLinkState(
             request: { ...usable, serverUrl: targetHomeUrl },
             admittedRequest: { installationBindingCandidate: status.installationBindingCandidate },
             ...(profile ? { admittedProfile: profile } : {}),
+            ...(saveHome ? { saveHome } : {}),
             serverUrl: targetHomeUrl,
             ...(contactedUrl ? { contactedUrl } : {}),
         };
-        // Signed in, the App stays at its Home until the person has answered for the other one.
-        if (changingHome && options.isAuthenticated) return admitted;
+        // The App keeps its Home and saves none until the person has answered; signed out, that is the sign-in button.
+        if (changingHome || !options.isAuthenticated) return admitted;
         return await openAdmittedTerminalConnectHome(admitted, options) ?? unavailable;
     } catch (error) {
         const failure = readHomeClientCertificateFailure(error);
@@ -219,8 +226,10 @@ export async function openAdmittedTerminalConnectHome(
     admitted: AdmittedTerminalConnect,
     options: Pick<TerminalConnectEntryOptions, 'refreshAuth' | 'isAuthenticated' | 'onCaptured'>,
 ): Promise<AdmittedTerminalConnect | null> {
-    const { request, admittedProfile: profile } = admitted;
-    let { serverUrl } = admitted;
+    const { request } = admitted;
+    // The Home can have been saved since the link was opened; then it is opened at its saved address.
+    const profile = admitted.admittedProfile ?? resolveSavedHomeForTerminalLink(request) ?? await admitted.saveHome?.();
+    let serverUrl = admitted.admittedProfile ? admitted.serverUrl : profile?.serverUrl ?? admitted.serverUrl;
     const changingHome = shouldSwitchToServerUrl({ targetServerUrl: serverUrl, activeServerUrl: getActiveServerUrl() });
     if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
         const focused = await focusTerminalConnectHome({
@@ -238,7 +247,7 @@ export async function openAdmittedTerminalConnectHome(
         }) === 'blocked') return null;
     }
     options.onCaptured?.();
-    return { ...admitted, request: { ...request, serverUrl }, serverUrl };
+    return { ...admitted, ...(profile ? { admittedProfile: profile } : {}), request: { ...request, serverUrl }, serverUrl };
 }
 
 /** Runtime custody follows the one pending presentation across scanner navigation and in-app sign-in. */
@@ -249,7 +258,9 @@ export function retainTerminalConnectPresentation(presentation: AdmittedTerminal
     pendingPresentation = presentation;
 }
 
-export function readTerminalConnectPresentation(request: ParsedTerminalConnectUrl): AdmittedTerminalConnect | null {
+export function readTerminalConnectPresentation(request: ParsedTerminalConnectUrl | null): AdmittedTerminalConnect | null {
+    // A page mounted again without its link continues the unanswered one.
+    if (!request) return pendingPresentation;
     return pendingPresentation?.request.publicKeyB64Url === request.publicKeyB64Url
         && pendingPresentation.request.serverIdentityId === request.serverIdentityId
         && pendingPresentation.request.pairing.secretB64Url === request.pairing?.secretB64Url
@@ -260,10 +271,6 @@ export function takeTerminalConnectRouteHandoff(): typeof routeHandoff {
     const handoff = routeHandoff;
     routeHandoff = null;
     return handoff;
-}
-
-export function hasTerminalConnectRouteHandoff(): boolean {
-    return routeHandoff !== null;
 }
 
 export function clearTerminalConnectPresentation(): void {
