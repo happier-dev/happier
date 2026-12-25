@@ -171,13 +171,22 @@ function failedPluginChange(
 
 const REMOVING_CHANGE_KINDS: ReadonlySet<PluginChangeRequest['kind']> = new Set(['disable', 'uninstall', 'uninstallAndDeleteData', 'forgetTrust']);
 
+function requestedPluginIdBeforeAcquisition(request: PluginChangeRequest): string | undefined {
+  switch (request.kind) {
+    case 'installMarketplace': return request.pluginId.trim();
+    case 'installNpm': return request.expectedMarketplaceListing?.pluginId;
+    case 'update':
+    case 'development': return request.pluginId;
+    default: return undefined;
+  }
+}
+
 function organizationPolicyRefusal(
   policy: OrganizationPolicyLoadResult,
-  prepared: PreparedDaemonPluginChange,
-  kind: PluginChangeRequest['kind'],
+  pluginId: string,
+  change: Parameters<typeof evaluateOrganizationPolicyPluginChange>[2],
 ): Extract<PluginChangeApplyResult, { kind: 'failed' }> | null {
-  const decision = evaluateOrganizationPolicyPluginChange(policy, prepared.pluginId,
-    REMOVING_CHANGE_KINDS.has(kind) ? 'remove' : prepared.alreadyInstalled ? 'use' : 'add');
+  const decision = evaluateOrganizationPolicyPluginChange(policy, pluginId, change);
   if (decision.ok) return null;
   if (decision.code === 'organization_policy_invalid') return { kind: 'failed', code: decision.code,
     message: "Happier can't read this Machine's organization policy (policy.json), and it may block this plugin, so new plugins wait. "
@@ -427,6 +436,15 @@ export function createDaemonPluginChangeService(params: Readonly<{
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<Readonly<{ prepared: PreparedDaemonPluginChange }>
     | Extract<PluginInstallPreviewResult, Readonly<{ kind: 'failed' | 'cancelled' | 'registryProfileRequired' }>>> {
+    const policy = params.organizationPolicy ?? configuration.organizationPolicy;
+    // A readable policy treats add and use alike. An unreadable policy needs
+    // the preparer's installed-state evidence to tell a new plugin from an existing one.
+    const knownPluginId = policy.status === 'invalid' ? undefined : requestedPluginIdBeforeAcquisition(request);
+    if (knownPluginId) {
+      const refusal = organizationPolicyRefusal(policy, knownPluginId, 'use');
+      if (refusal) return refusal;
+    }
+
     let prepared: PreparedDaemonPluginChange;
     try {
       prepared = await params.prepare(request, options?.signal);
@@ -437,7 +455,9 @@ export function createDaemonPluginChangeService(params: Readonly<{
       }
       return failedPluginChange('plugin_change_preparation_failed', error, sourceRootPath, 'plugins.change.prepare');
     }
-    const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared, request.kind);
+    if (prepared.pluginId === knownPluginId) return { prepared };
+    const refusal = organizationPolicyRefusal(policy, prepared.pluginId,
+      REMOVING_CHANGE_KINDS.has(request.kind) ? 'remove' : prepared.alreadyInstalled ? 'use' : 'add');
     if (!refusal) return { prepared };
     await cleanupPrepared(prepared);
     return refusal;

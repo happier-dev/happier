@@ -14,7 +14,8 @@ import {
   type MarketplaceIndexSourceSnapshotV1,
 } from '@happier-dev/protocol';
 
-import { NpmRegistryHttpError, type NpmRegistryArtifactClient } from '@/plugins/distribution/npm/httpsClient';
+import { createNpmRegistryHttpsClient, NpmRegistryHttpError, type NpmRegistryArtifactClient } from '@/plugins/distribution/npm/httpsClient';
+import { npmHttpRequestBoundary, npmHttpResponse } from '@/plugins/distribution/testkit/npmHttp';
 import { createTestNpmTarball, sriSha512 } from '@/plugins/distribution/testkit/npmTarball';
 import {
   createPluginRegistryStateStore,
@@ -481,6 +482,65 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(sources).toHaveBeenCalledTimes(2);
     } finally { await app.close(); await service.shutdown(); }
   });
+  it('refuses a blocked marketplace plugin before contacting the catalog or npm registry', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-marketplace-blocked-'));
+    roots.push(happyHomeDir);
+    const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
+    const source = curatedMarketplaceSourceFixture();
+    const pluginId = 'acme.npm-candidate';
+    exactMarketplaceIndexService(happyHomeDir, { fixture, source });
+    const npmRequests: Parameters<typeof npmHttpRequestBoundary>[0]['seen'] = [];
+    const prepare = createDaemonNpmPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+      createClient: (options) => createNpmRegistryHttpsClient({
+        ...options,
+        request: npmHttpRequestBoundary({
+          seen: npmRequests,
+          responses: [npmHttpResponse('', { statusCode: 401 }), npmHttpResponse('', { statusCode: 401 })],
+        }),
+      }),
+    });
+    const allowed = createDaemonPluginChangeService({
+      organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 4, organization: 'Example' })),
+      prepare,
+    });
+    const blocked = createDaemonPluginChangeService({
+      organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 4, organization: 'Example', plugins: { blocked: [pluginId] },
+      })),
+      prepare,
+    });
+    const request = { kind: 'installMarketplace' as const, sourceId: source.id, pluginId };
+    const catalogFetch = vi.mocked(undici.fetch);
+    const app = fastify();
+    registerDaemonPluginChangeRoutes(app, { service: blocked, requireAuth: async () => undefined });
+    try {
+      catalogFetch.mockClear();
+      await expect(allowed.requestPluginChange(request)).resolves.toMatchObject({ kind: 'registryProfileRequired' });
+      expect(catalogFetch).toHaveBeenCalled();
+      expect(npmRequests.length).toBeGreaterThan(0);
+      catalogFetch.mockClear();
+      npmRequests.length = 0;
+
+      const response = await app.inject({ method: 'POST', url: PLUGIN_CHANGE_REQUEST_PATH, payload: request });
+      expect(response.statusCode).toBe(200);
+      expect({
+        result: response.json(),
+        catalogRequests: catalogFetch.mock.calls.map(([url, init]) => [String(url), init?.method]),
+        npmRequests: npmRequests.map(({ method, path }) => [method, path]),
+      }).toEqual({
+        result: { kind: 'failed', code: 'organization_policy_plugin_blocked', message: expect.stringContaining('Example') },
+        catalogRequests: [],
+        npmRequests: [],
+      });
+    } finally {
+      await app.close();
+      await allowed.shutdown();
+      await blocked.shutdown();
+    }
+  });
+
   it("lets only new plugins wait while the company's policy file can't be read", async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-unreadable-policy-'));
     roots.push(happyHomeDir);

@@ -153,7 +153,7 @@ describe('createDaemonPluginChangeService', () => {
       ? { kind, sourceId: 'marketplace:example', pluginId } : { kind, pluginId });
     if (refusal) {
       expect(result).toMatchObject({ kind: 'failed', code: refusal, message: expect.stringContaining('Example') });
-      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(cleanup).toHaveBeenCalledTimes(kind === 'installMarketplace' || kind === 'update' ? 0 : 1);
     } else expect(result).toMatchObject({ kind: 'committed', pluginId });
     expect(apply).toHaveBeenCalledTimes(refusal ? 0 : 1);
   });
