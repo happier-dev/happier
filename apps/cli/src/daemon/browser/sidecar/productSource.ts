@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
@@ -193,7 +194,8 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 || requester.actorAccountId && requester.actorAccountId === requester.custodianAccountId) return true;
             // Mounted UI records belong to their adapter, outside the native profile store.
             if (existingProfile && !isBrowserDaemonControlAdapterKind(existingProfile.adapterKind)) return true;
-            if (!shared && (!requester.actorAccountId || params.readSessionAccountId?.(sessionId) !== requester.actorAccountId)) return false;
+            const ownerAccountId = params.readSessionAccountId?.(sessionId) ?? readBrowserSurfaceSessionAccountIdV1(sessionId);
+            if (!shared && (!requester.actorAccountId || ownerAccountId !== requester.actorAccountId)) return false;
             if (existingProfile && !existingProfile.profileId) return false;
             const existing = sessions.get(sessionId);
             // Admission reuses only a running/starting engine. Terminal discovery

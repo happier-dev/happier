@@ -289,6 +289,23 @@ describe('browser-view details surface renderer — single view', () => {
         expect(host?.props.keepAliveAboveRouter).toBe(true);
     });
 
+    it('opens a page outside any Session in the Browser of the person looking, and keeps the tab as it was stored', async () => {
+        const replaceTab = vi.fn();
+        const scope = { serverId: 'home', accountId: 'guest' };
+        const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web',
+            pluginAccountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } });
+        const tab = createBrowserViewDetailsTab({ target: externalTarget,
+            browserSessionId: 'browser_surface:account:someone_else:details:docs' });
+        const screen = await renderScreen(<>{renderer.render({ ...browserViewInput(),
+            tab: { ...tab, isPinned: false, isPreview: false }, callbacks: { replaceTab } })}</>);
+        const host = screen.findByTestId('browser-view-details-surface');
+        expect(host?.props.browserSessionId).toBe('browser_surface:account:guest:details:docs');
+        host?.props.onViewStateChange({ browserSessionId: 'browser_surface:account:guest:details:docs',
+            viewId: 'browser_view:external_docs', target: externalTarget, currentUrl: 'https://docs.happier.test/next', title: 'Next' });
+        expect(replaceTab).toHaveBeenCalledWith(tab.key, expect.objectContaining({ title: 'Next',
+            resource: expect.objectContaining({ currentUrl: 'https://docs.happier.test/next' }) }), expect.anything());
+    });
+
     it('seeds remounted browser content under the resource viewId when the resource target changes', async () => {
         const renderer = createBrowserViewDetailsSurfaceRenderer({
             platform: 'web',

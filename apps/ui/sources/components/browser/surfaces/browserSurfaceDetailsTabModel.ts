@@ -1,4 +1,5 @@
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
 
@@ -29,8 +30,13 @@ function normalizeBrowserSurfaceSessionIdPart(value: string): string {
     return normalized || 'unknown';
 }
 
+/** An id sent with an encrypted Action holds 256 characters, the person's Account id included: a long address ends in its digest. */
+const BROWSER_SURFACE_NAME_MAX_LENGTH = 160;
+
 export function createBrowserSurfaceSessionId(parts: readonly string[]): string {
-    return `browser_surface:${parts.map(normalizeBrowserSurfaceSessionIdPart).join(':')}`;
+    const name = parts.map(normalizeBrowserSurfaceSessionIdPart).join(':');
+    return `browser_surface:${name.length <= BROWSER_SURFACE_NAME_MAX_LENGTH ? name
+        : `${name.slice(0, BROWSER_SURFACE_NAME_MAX_LENGTH - 65)}_${computeSha256HexDigest(name)}`}`;
 }
 
 function browserTargetSessionPart(target: BrowserViewTargetV1): string | null {

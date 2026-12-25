@@ -8,6 +8,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
@@ -104,6 +105,11 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
             expect((await issue(guest.id, actionId, ownerSession.id)).statusCode,
                 `unshared owner Session: ${actionId}`).toBe(409);
         }
+        // Outside any Session a guest opens a Browser that names them, never the owner's or an unnamed one.
+        const surface = 'browser_surface:details:browser_launchpad';
+        expect((await issue(guest.id, 'browser.view.open', bindBrowserSurfaceSessionIdToAccountV1(surface, guest.id))).statusCode).toBe(200);
+        expect((await issue(guest.id, 'browser.view.open', bindBrowserSurfaceSessionIdToAccountV1(surface, owner.id))).statusCode).toBe(409);
+        expect((await issue(guest.id, 'browser.view.open', surface)).statusCode).toBe(409);
         const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: ownerSession.id,
             createdByAccountId: owner.id, accountId: guest.id, accessLevel: 'view' } });
         expect((await issue(guest.id, 'browser.view.open', ownerSession.id)).statusCode).toBe(200);

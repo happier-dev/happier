@@ -1,8 +1,10 @@
+import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { describe, expect, it } from 'vitest';
 
 import {
     BROWSER_VIEW_DETAILS_TAB_KIND,
     createBrowserLaunchpadDetailsTab,
+    createBrowserSurfaceSessionId,
     createBrowserViewDetailsTab,
     readBrowserViewDetailsResource,
     readBrowserViewLaunchpadResource,
@@ -74,6 +76,14 @@ describe('browser surface details tab model', () => {
             viewId: 'browser_view:preview_1',
             target,
         });
+    });
+
+    it('names a long address within what an encrypted Action can carry, and keeps two of them apart', () => {
+        const name = (tail: string) => bindBrowserSurfaceSessionIdToAccountV1(createBrowserSurfaceSessionId(
+            ['workspace', 'externalUrl', `https://docs.test/${'a'.repeat(300)}${tail}`]), 'c'.repeat(25));
+        expect(name('one').length).toBeLessThanOrEqual(256);
+        expect(name('one')).toBe(name('one'));
+        expect(name('one')).not.toBe(name('two'));
     });
 
     it('derives a stable key per target+session so reopening focuses the existing workspace tab', () => {

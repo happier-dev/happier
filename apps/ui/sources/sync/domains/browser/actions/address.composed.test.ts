@@ -109,7 +109,7 @@ it.each(['sessionDetails', 'workspaceDetails'] as const)('opens a managed page f
     const sessionId = scope === 'sessionDetails' ? service.sessionId : undefined;
     const facts = { scope, platform: 'web' as const, browserFeatureDecision, localServiceTargets: [],
         localServiceAddressScope: { machineId: service.machineId, ...(sessionId ? { sessionId } : {}) } };
-    const resolved = resolveBrowserViewTargetOpen(facts, target);
+    const resolved = resolveBrowserViewTargetOpen({ ...facts, accountId: lifetime.scope.accountId }, target);
     const dispatches: unknown[] = [];
     machineRpc.mockImplementation(async ({ payload }) => {
         const dispatch = dispatches.at(-1);
@@ -196,7 +196,7 @@ it('carries an initial embedded choice through the workspace resource and its re
         expect(await fixture.open(target, { engineOverride: 'embedded' })).toMatchObject({ ok: true });
         const resource = openDetailsTab.mock.calls[0]?.[0].resource;
         expect(resource).toMatchObject({ target, engineOverride: 'embedded' });
-        const seeded = resolveBrowserViewTargetOpen(facts, resource.target, { engineOverride: resource.engineOverride });
+        const seeded = resolveBrowserViewTargetOpen({ ...facts, accountId: lifetime.scope.accountId }, resource.target, { engineOverride: resource.engineOverride });
         expect(seeded.seededState.viewsById[resource.viewId]).toMatchObject({ target, engineKind: 'nativeWebView' });
     } finally { fixture.dispose(); }
 });
@@ -206,7 +206,7 @@ it.each(['https://example.com/docs', 'http://localhost:42514/'])('opens the init
     const target = { ...external, url };
     const facts = { scope: 'sessionDetails' as const, platform: 'web' as const, browserFeatureDecision, localServiceTargets: [],
         localServiceAddressScope: { machineId: service.machineId, sessionId: service.sessionId } };
-    const resolved = resolveBrowserViewTargetOpen(facts, target);
+    const resolved = resolveBrowserViewTargetOpen({ ...facts, accountId: lifetime.scope.accountId }, target);
     const daemonView = { browserSessionId: service.sessionId, viewId: resolved.viewId, sourceId: 'browser_capture',
         target, platform: 'web', adapterKind: 'chromiumSidecar', events: [], captureSource: {
             v: 1, sourceKind: 'browser', sourceId: 'browser_capture', supportedCodecs: ['image.mjpeg'],
@@ -237,7 +237,7 @@ it('switches an already open managed view to embedded even when its URL has not 
     const target = { ...external, url: 'https://example.com/docs' };
     const facts = { scope: 'sessionDetails' as const, platform: 'ios' as const, browserFeatureDecision,
         localServiceAddressScope: { machineId: service.machineId, sessionId: service.sessionId } };
-    const seeded = resolveBrowserViewTargetOpen(facts, target);
+    const seeded = resolveBrowserViewTargetOpen({ ...facts, accountId: lifetime.scope.accountId }, target);
     let state = applyBrowserControlEvent(seeded.seededState, { kind: 'viewOpened', eventId: 'managed',
         browserSessionId: seeded.browserSessionId, viewId: seeded.viewId, target, platform: 'ios',
         currentUrl: target.url, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', occurredAt: 1,

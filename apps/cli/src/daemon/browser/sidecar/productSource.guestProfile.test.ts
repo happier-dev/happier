@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { expect, it } from 'vitest';
 import { FeaturesResponseSchema, type ExternalActionExecutionAuthorizationV1, type RuntimeActionIdV1 } from '@happier-dev/protocol';
 import { DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListResponseV1Schema, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -330,6 +331,16 @@ it.each([
             const permitted = role === 'manage' || role === 'owner';
             expect(selected).toMatchObject({ status: permitted ? 'dispatched' : 'failed' });
             expect(popup).toMatchObject({ status: permitted ? 'dispatched' : 'failed' });
+            // Outside any Session a guest has a Browser of their own; the owner's and an unnamed one stay closed to them.
+            const surface = 'browser_surface:details:browser_launchpad';
+            for (const [browserSessionId, allowed] of [
+                [bindBrowserSurfaceSessionIdToAccountV1(surface, 'guest'), true],
+                [bindBrowserSurfaceSessionIdToAccountV1(surface, 'owner'), permitted], [surface, permitted],
+            ] as const) {
+                expect(await dispatch({ kind: 'openView', commandId: `sessionless:${browserSessionId}`, browserSessionId, viewId: 'sessionless',
+                    platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test/' } }))
+                    .toMatchObject({ status: allowed ? 'dispatched' : 'failed' });
+            }
             const persistentDirectory = `--user-data-dir=${profiles.resolveProfileDirectory(persistent.profileId)}`;
             expect(launches.some(args => args.includes(persistentDirectory))).toBe(permitted);
             if (ingress === 'raw Machine RPC' && role === 'use') {
@@ -504,8 +515,9 @@ it.each([
                 expect.soft(await execute({ actionId: 'browser.recording.status', input: { recordingId: ownRecordingId }, context: {
                     authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, ...machineContext(role) } }))
                     .toMatchObject({ recordingId: ownRecordingId, status: 'finalized' });
-                expect(launches).toHaveLength(3);
-                expect(launches[1]).not.toContain(persistentDirectory);
+                expect(launches).toHaveLength(4);
+                // Only the owner's own open above used it.
+                expect(launches.filter(args => args.includes(persistentDirectory))).toHaveLength(1);
             } else if (ingress === 'raw Machine RPC') {
                 expect(await dispatch({ kind: 'navigate', commandId: 'manager-navigate', browserSessionId: 'machine-session',
                     viewId: 'view', url: 'https://example.test/owner' })).toMatchObject({ status: 'dispatched' });

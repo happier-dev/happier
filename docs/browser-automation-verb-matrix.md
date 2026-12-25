@@ -48,7 +48,9 @@ Session key, and plaintext Sessions remain keyless. View cannot
 send native commands or streamed input. Persistent profiles remain excluded for
 nonowners on this Session-share path. Without a Session share, a Use guest can
 access an ephemeral Browser only when the Session's existing requester attribution
-belongs to that Account; missing attribution denies access (N14). Persistent-profile
+belongs to that Account; missing attribution denies access (N14). A Browser opened
+outside any Session names its person in its id (`browser_surface:account:<id>:…`), and
+a Use guest can access only the one that names them. Persistent-profile
 views remain unavailable to Use guests. The Machine custodian and Manage requesters
 retain their existing Machine-scoped access.
 
@@ -505,7 +507,8 @@ Managed Chromium runs as the Machine custodian. Protocol's browser Action role r
 consumed by server admission and by Session control with the Session's private custody
 role. Extension install/update/enable/disable/remove require Manage on both paths.
 For Use guests, the shared execution-authorization mint admits Browser Session
-operands only when the requester owns that Session or has effective shared access.
+operands only when the requester owns that Session, has effective shared access, or the
+sessionless Browser id names them.
 HTTP issuance and direct dispatch consume this same admission. Encrypted Action
 envelopes project the non-content `browserSessionId`; the receiver binds it to the
 sealed command before execution. Issued commands do not repeat Session authorization.

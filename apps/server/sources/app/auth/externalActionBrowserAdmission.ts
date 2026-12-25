@@ -1,4 +1,5 @@
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
+import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -18,9 +19,10 @@ export async function admitExternalActionBrowserSessionInTx(reader: Tx, input: R
     // Encrypted routing must match the actual operands before the receiver executes.
     if (!sessionId) return {};
     const browserSessionPolicy = await readAdmittedSessionBrowserPolicyInTx(reader, sessionId);
-    // Browser launchpads can have an ephemeral Browser id with no Happier Session.
+    // Browser launchpads can have an ephemeral Browser id with no Happier Session. A guest's own names them.
     const needsSessionAccess = browserSessionPolicy !== null
-        || binding.accountId !== binding.custodianAccountId && binding.admittedMachineRole !== 'manage';
+        || binding.accountId !== binding.custodianAccountId && binding.admittedMachineRole !== 'manage'
+            && readBrowserSurfaceSessionAccountIdV1(sessionId) !== binding.accountId;
     if (needsSessionAccess && !await resolveEffectiveSessionAccess(reader, {
         accountId: binding.accountId, sessionId, authentication: input.authentication,
     })) return null;

@@ -279,7 +279,9 @@ describe('BrowserSurfaceHost runtime control registration', () => {
                     originMode: 'host' },
             }],
         });
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
         const resolved = resolveBrowserViewTargetOpenTab({ scope: 'sessionDetails', platform: 'web',
+            accountId: accountLifetime?.scope.accountId,
             localServicePreviewState: previewState }, target);
         const initialBrowserState = openViewState({ ...resolved, target, currentUrl: 'https://example.com/elsewhere',
             capabilities: buildBrowserAdapterCapabilities({ adapterKind: 'localPreview',
@@ -289,7 +291,6 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
                 contextEnabled: false, automationEnabled: false, recordingEnabled: false }} />);
         await flushHookEffects();
-        const accountLifetime = captureActiveServerAccountScopeLifetime();
         expect(accountLifetime?.isCurrent()).toBe(true);
         // Two connected Homes may retain the same Home-local Session/target ids.
         // The most recently mounted controller must not capture another Home's open.

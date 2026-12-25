@@ -1,4 +1,5 @@
 import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
+import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
@@ -32,7 +33,9 @@ import type { LocalServiceLauncherState } from '@/sync/domains/local/services/la
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/actions';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 
 import {
@@ -252,8 +255,19 @@ export function BrowserDetailsSurface(props: Readonly<{
     const localServicePreviewState = props.launchpadRows === undefined
         ? liveFeed.localServicePreviewState
         : props.localServicePreviewState;
-    const browserSessionId = readOptionalString(props.resource.browserSessionId)
+    const surfaceSessionId = readOptionalString(props.resource.browserSessionId)
         ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
+    const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
+    const accountId = (props.pluginAccountLifetime ?? borrowedAccountLifetime ?? captureActiveServerAccountScopeLifetime())?.scope.accountId;
+    const browserSessionId = bindBrowserSurfaceSessionIdToAccountV1(surfaceSessionId, accountId);
+    const { onViewStateChange: reportViewState, onViewTargetChange: reportViewTarget } = props;
+    // The tab keeps the id it was opened with.
+    const onViewStateChange = React.useMemo(() => reportViewState && ((change: BrowserSurfaceViewStateChange) => reportViewState(
+        change.browserSessionId === browserSessionId ? { ...change, browserSessionId: surfaceSessionId } : change)),
+    [reportViewState, browserSessionId, surfaceSessionId]);
+    const onViewTargetChange = React.useMemo(() => reportViewTarget && ((change: BrowserDetailsSurfaceViewTargetChange) => reportViewTarget(
+        change.browserSessionId === browserSessionId ? { ...change, browserSessionId: surfaceSessionId } : change)),
+    [reportViewTarget, browserSessionId, surfaceSessionId]);
     const viewId = readOptionalString(props.resource.viewId);
     const currentUrl = readOptionalString(props.resource.currentUrl);
     const currentUrlExpiresAt = readOptionalNumber(props.resource.currentUrlExpiresAt);
@@ -371,8 +385,8 @@ export function BrowserDetailsSurface(props: Readonly<{
             targetSwitcher={resolvedTargetSwitcher}
             applyTargetSwitcherToView={props.targetSwitcher === undefined}
             subscribeBrowserEvents={productModels?.browserContext?.daemonControl?.subscribeBrowserEvents}
-            onViewTargetChange={props.onViewTargetChange}
-            onViewStateChange={props.onViewStateChange}
+            onViewTargetChange={onViewTargetChange}
+            onViewStateChange={onViewStateChange}
             reportsShownView={props.resource.mode === 'launchpad'}
             nowMs={props.nowMs}
             testID={props.testID ?? 'browser-details-surface'}

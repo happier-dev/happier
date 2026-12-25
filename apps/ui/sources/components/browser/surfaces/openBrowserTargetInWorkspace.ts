@@ -16,6 +16,7 @@ import type {
 import type {
     ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
+import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserCommandDispatchResultV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
@@ -77,6 +78,8 @@ type OpenDetailsTab = (
  */
 export type ResolveBrowserViewTargetOpenInput = Readonly<{
     scope: OpenBrowserTargetScope;
+    /** The person opening it: a Browser outside any Session is theirs alone. */
+    accountId?: string;
     platform: BrowserPlatformV1;
     localServicePreviewState?: LocalServicePreviewState | null;
     browserFeatureDecision?: FeatureDecision | null;
@@ -317,15 +320,16 @@ export function resolveBrowserViewTargetOpenTab(
     target: BrowserViewTargetV1,
     options?: BrowserLaunchpadOpenTargetOptions,
 ): ResolvedBrowserViewTargetOpenTab {
-    const browserSessionId = resolveBrowserTargetSurfaceSessionId(SCOPE_SESSION_ID_PART[input.scope], target);
+    const surfaceSessionId = resolveBrowserTargetSurfaceSessionId(SCOPE_SESSION_ID_PART[input.scope], target);
+    const browserSessionId = bindBrowserSurfaceSessionIdToAccountV1(surfaceSessionId, input.accountId);
     const viewId = resolveBrowserViewIdForTarget(target);
     const openOptions = resolveOpenOptions(input, target, options, browserSessionId);
     const resolvedUrl = readResolvedCurrentUrl(target, openOptions);
     // The canonical `browser-view` workspace tab — a CONSUMER of the one details-workspace engine.
-    // It carries the same `browserSessionId`/`viewId` the renderer derives the content record under,
+    // Its `browserSessionId` names no Account; the renderer and this opener both add the person looking,
     // so the tab the host later mounts and the live record agree on identity. The tab seam is
     // URL-free: the live URL/expiry live on the resolver-derived record, not on the resource.
-    const tab = createBrowserViewDetailsTab({ target, browserSessionId, viewId,
+    const tab = createBrowserViewDetailsTab({ target, browserSessionId: surfaceSessionId, viewId,
         ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}) });
     return {
         tab,
@@ -382,7 +386,7 @@ export function createOpenBrowserTargetInWorkspace(
                     machineId: target.machineId, serverId: deps.accountLifetime?.scope.serverId,
                     accountId: deps.accountLifetime?.scope.accountId,
                 }) } : workspaceFacts;
-            const resolved = resolveBrowserViewTargetOpenTab(facts, target, { engineOverride: request.engineOverride, platform: facts.platform });
+            const resolved = resolveBrowserViewTargetOpenTab({ ...facts, accountId: deps.accountLifetime?.scope.accountId }, target, { engineOverride: request.engineOverride, platform: facts.platform });
             // Launchpad policy/URL options are presentation hints, not authority. UI and Agent
             // resolve the same current workspace facts after approval, at this one selector.
             const openOptions = resolveOpenOptions(facts, target, undefined, resolved.browserSessionId);
