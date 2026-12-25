@@ -233,7 +233,7 @@ describe('SubAgentRunView', () => {
         expect(text).toContain('Delegated output.');
     });
 
-    it('says a failed Run with an untranslated code in the Run\'s words', async () => {
+    it('says a failed Run without a cause in the Run\'s words', async () => {
         let tree!: renderer.ReactTestRenderer;
         tree = (await renderScreen(<SubAgentRunView
                     tool={{
@@ -246,7 +246,9 @@ describe('SubAgentRunView', () => {
                 />)).tree;
 
         // A failed Run says its cause in the Run's words; the executor's raw text is not the page.
-        expect(collectHostText(tree).join(' ')).toContain('errors.errorWithCode');
+        // This code only says "it failed", so it isn't printed behind the sentence that says the same.
+        expect(collectHostText(tree).join(' ')).toContain('runs.runDetails.failedWithoutCause');
+        expect(collectHostText(tree).join(' ')).not.toContain('errors.errorWithCode');
         expect(collectHostText(tree).join(' ')).not.toContain('Execution failed while reviewing');
     });
 

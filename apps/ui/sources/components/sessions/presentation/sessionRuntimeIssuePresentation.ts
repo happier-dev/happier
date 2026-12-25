@@ -388,7 +388,8 @@ export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFail
 
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
- * error code names, else a plain "stopped with an error" with that code. A failed Run never shows nothing.
+ * error code names, else a plain "stopped with an error" with that code, unless the code only says it failed.
+ * A failed Run never shows nothing.
  */
 export function presentExecutionRunFailure(error: ExecutionRunFailureInput | null | undefined): Readonly<{
     message: string;
@@ -408,7 +409,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     }
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
-            ?? t('errors.errorWithCode', { message: t('runs.runDetails.failedWithoutCause'), code: error.code }),
+            ?? (error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')
+                : t('errors.errorWithCode', { message: t('runs.runDetails.failedWithoutCause'), code: error.code })),
         reset: null,
         recovery: null,
     };
