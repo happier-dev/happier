@@ -98,13 +98,15 @@ it('consumes the admitted Run source without rereading Account selection, and wi
     expect(await issuedOpened.revalidate()).toBe(true);
     const catalog = fixture.snapshot.providerConnectionsCatalog;
     if (catalog?.status !== 'ready') throw new Error('Expected the admitted source catalog');
-    // A pushed source withdrawal refreshes the issued snapshot before comparing
-    // its source with the captured selection, without waiting for another turn.
+    // A source withdrawal applies to the next admission. The current Run
+    // already holds its source and stops when the admitted Run ends.
     issuedSnapshot = { ...fixture.snapshot, scopeKey: issuedScope, providerConnectionsCatalog: {
       ...catalog, revision: Number(catalog.revision) + 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     } };
-    await custody.revalidateRetainedClaims();
-    expect(await issuedOpened.revalidate()).toBe(false);
+    expect(await issuedOpened.revalidate()).toBe(true);
+    await expect(open({ ...issuedContext, request: { ...issuedContext.request,
+      consumer: { kind: 'execution_run', executionRunId: 'new-run-after-withdrawal' },
+      executionRunOccurrenceId: 'new-occurrence-after-withdrawal' } })).resolves.toBeNull();
     issuedCurrent = false;
     expect(await opened.revalidate()).toBe(false);
     expect(await issuedOpened.revalidate()).toBe(false);

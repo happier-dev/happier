@@ -1,11 +1,10 @@
 import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
-import { createAccountConnectionManagedConsumerSourceOpen, type AccountConnectionManagedConsumerRequest } from '@/providers/broker/accountConnectionSource';
+import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
 import type { OpenAccountConnectionProviderBrokerAccess } from '@/providers/broker/accountConnectionClient';
 import { unwrapTrustedManagedBrokerResponse } from '@/providers/broker/providerBrokerApplicationFailure';
 import type { ProviderConnectionRegistryReader } from '@/providers/broker/providerConnectionSource';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 /** Adapt the actual admitted Run and its issued Account context to the same
  * source owner used by the signed broker. No ambient Account data is read. */
@@ -26,18 +25,9 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
       && input.machineId() === machineId
       && context.accountId === input.accountId
       && await context.isCurrent(signal);
-    let ownedSnapshot: ActiveAccountSettingsSnapshot | null = null;
-    const admitConsumer = async (_request?: AccountConnectionManagedConsumerRequest, signal?: AbortSignal) => {
-      if (!await isCurrent(signal)) return false;
-      const snapshot = await context.readAccountSettingsSnapshot();
-      if (!snapshot || snapshot.scopeKey !== context.expectedAccountSettingsScopeKey || !await isCurrent(signal)) {
-        ownedSnapshot = null;
-        return false;
-      }
-      ownedSnapshot = snapshot;
-      return true;
-    };
-    if (!await admitConsumer()) return null;
+    if (!await isCurrent()) return null;
+    const ownedSnapshot = await context.readAccountSettingsSnapshot();
+    if (!ownedSnapshot || ownedSnapshot.scopeKey !== context.expectedAccountSettingsScopeKey || !await isCurrent()) return null;
     if (context.targetMachineId !== machineId) {
       const opened = await input.openRemote({
         connectionId: context.request.source.connectionId,
@@ -46,9 +36,9 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
         targetMachineId: context.targetMachineId, consumer: context.request.consumer,
         ...(context.request.executionRunOccurrenceId ? { executionRunOccurrenceId: context.request.executionRunOccurrenceId } : {}),
         application: context.request.application, signal: context.signal,
-      }, signal => admitConsumer(undefined, signal ?? context.signal));
+      }, isCurrent);
       if (!opened) return null;
-      if (!await admitConsumer()) { await opened.cleanup(); return null; }
+      if (!await isCurrent()) { await opened.cleanup(); return null; }
       const cleanup = async () => { await opened.cleanup(); };
       return {
         access: {
@@ -60,12 +50,12 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
         retire: cleanup,
       };
     }
-    const opened = await createAccountConnectionManagedConsumerSourceOpen({
+    return await createAccountConnectionManagedConsumerSourceOpen({
       homeId: input.homeId, accountId: input.accountId, machineId,
       expectedAccountSettingsScopeKey: context.expectedAccountSettingsScopeKey,
       getAccountSettingsSnapshot: () => ownedSnapshot,
       resolveBindingIntent: context.resolveManagedPurposeBindingIntent,
-      admitConsumer,
+      admitConsumer: async (_request, signal) => await isCurrent(signal),
       custody: input.custody(machineId),
       withRegistry: input.withRegistry,
       projectModels: request => input.projectModelsForAccount(request, {
@@ -74,8 +64,5 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
         signal: context.signal, isCurrent,
       }),
     })({ ...context.request, signal: context.signal });
-    return opened ? { ...opened,
-      revalidate: async (signal?: AbortSignal) => await isCurrent(signal) && await opened.revalidate(signal),
-    } : null;
   };
 }
