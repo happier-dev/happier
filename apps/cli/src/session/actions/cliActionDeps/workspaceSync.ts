@@ -55,6 +55,7 @@ export function createCliWorkspaceSyncActionDeps(
       | 'workspace.sync.relationship.disable'
       | 'workspace.sync.relationship.enable'
       | 'workspace.sync.relationship.flush'
+      | 'workspace.sync.conflict.resolve'
       | typeof WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1,
     input: Readonly<{ controllerMachineId: string }>,
     outputSchema: Readonly<{ parse: (value: unknown) => T }>,
@@ -244,6 +245,10 @@ export function createCliWorkspaceSyncActionDeps(
       if (!params.credentials) {
         throw Object.assign(new Error('Workspace sync resolution requires an authenticated Account'), { code: 'not_authenticated' });
       }
+      const dispatched = await dispatchOriginalControllerAction('workspace.sync.conflict.resolve', input,
+        WorkspaceSyncConflictResolutionResultV1Schema, context, signal);
+      if (dispatched && 'ok' in dispatched) throw createActionExecuteFailureError(dispatched);
+      if (dispatched) return dispatched;
       return WorkspaceSyncConflictResolutionResultV1Schema.parse(await callMachineAction({
         machineId: input.controllerMachineId,
         context, effectActionId: 'workspace.sync.conflict.resolve',

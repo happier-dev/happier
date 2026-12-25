@@ -104,15 +104,12 @@ it('requests CLI conflict resolution and applies the reviewed input only after a
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   let approval: ApprovalRequest | null = null;
   const resolved = { endpoints: [{ workspaceRefId: 'spoke', status: 'applied' as const }] };
-  const dispatch = vi.fn((event: string, request: unknown) => {
-    expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
-    expect(request).toMatchObject({
-      method: `controller:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE}`,
-      params: { actionReceiptId: artifactId, actionInput: input },
-    });
-    return { ok: true, result: resolved };
+  // The executor below runs on the controller computer itself, so the approved settlement stays there.
+  const dispatch = vi.fn(async (method: string, request: unknown) => {
+    expect(method).toBe(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE);
+    expect(request).toMatchObject({ actionReceiptId: artifactId, actionInput: input });
+    return resolved;
   });
-  io.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: dispatch }));
 
   const received: unknown[] = [];
   let endpoint = '';
@@ -186,6 +183,7 @@ it('requests CLI conflict resolution and applies the reviewed input only after a
   endpoint = `http://127.0.0.1:${address.port}`;
   executor = createCliActionExecutorHarness({ ...credentials, credentials, sessionId: 'cli-global',
     serverId: 'home', serverIdentityId: 'srv_conflict-home', runtimeActionMachineId: 'controller',
+    machineActionDirectTargetTransport: { machineId: 'controller', invoke: dispatch },
     serverHttpBaseUrl: endpoint, mode: 'plain', ctx: null }, {
     readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
     approvalsCreate: async ({ request }) => { approval = request; return { artifactId }; },

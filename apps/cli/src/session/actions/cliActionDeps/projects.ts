@@ -32,7 +32,7 @@ import type { ProjectWorkspaceUpdateInputV1, ProjectWorkspaceUpdateOutputV1, Pro
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
-import { dispatchOriginalAccountAction, readReviewedServiceMoveInput, isReviewedServiceMoveChild } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, readReviewedServiceMoveInput, isReviewedServiceMoveChild, requiresOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
 import { isAdmittedProjectServiceMoveChildInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -517,11 +517,15 @@ export function createCliProjectActionDeps(
         ...(signal ? { signal } : {}) });
       // A standalone caller has no installed requester custody. Use the same
       // Home admission as original CLI work before the daemon reads private rows.
-      const originalRead = spec.sideEffectClass === 'read' && params.credentials && !params.machineActionDirectTargetTransport
+      const originalRequest = requiresOriginalAccountMachineActionProof(actionId, request, context) && params.credentials && !params.machineActionDirectTargetTransport
         && !context.externalActionCredential && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization
         && !context.causalPermissionAuthority && (!context.actionCaller || context.actionCaller.kind === 'host')
         && (context.surface === undefined || context.surface === 'cli' || context.surface === 'mcp');
-      const execution = originalRead ? await dispatchOriginalAccountAction({ actionId, input: request,
+      // A write also carries the yes that the person already gave.
+      const execution = originalRequest && spec.sideEffectClass !== 'read' ? await dispatchOriginalAccountMachineAction({
+        actionId, input: request, machineId, context: { ...context, actionRequestId: context.actionRequestId ?? randomUUID() },
+        ...(signal ? { signal } : {}) })
+        : originalRequest ? await dispatchOriginalAccountAction({ actionId, input: request,
         requestId: context.actionRequestId ?? randomUUID(), target: { kind: 'machine', machineId },
         credentials: params.credentials!, authority: context.authority,
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

@@ -10,6 +10,8 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios, { AxiosHeaders } from 'axios';
+import nacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -23,7 +25,8 @@ const installedSettings = { getActionsSettings: () => normalizeActionsSettingsV1
   approvalWaivedSurfaces: { 'projects.worker.copy.retire': ['cli', 'agent', 'mcp'] } }), getAccountSettings: () => null };
 afterEach(() => vi.restoreAllMocks());
 
-type WorkerRead = Readonly<{ actionId: 'projects.worker.status' | 'projects.worker.copy.inspect'; input: unknown; machineId: string }>;
+type WorkerRead = Readonly<{ actionId: 'projects.worker.status' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire'
+  | 'workspace.sync.conflict.resolve'; input: unknown; machineId: string }>;
 const statusRead: WorkerRead = { actionId: 'projects.worker.status', input, machineId: 'worker' };
 
 function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead]) {
@@ -44,8 +47,9 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
     if (url === 'https://home.test/v1/machines') return reply(machines);
     const machine = machines.find(candidate => url === `https://home.test/v1/machines/${candidate.id}`);
     expect(machine, url).toBeDefined();
-    return reply({ machine });
+    return reply({ machine: { ...machine, installationPublicKey } });
   });
+  const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey);
   const receive = vi.fn<() => ActionExecuteResult>();
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
@@ -65,7 +69,7 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
       return reply(authorization);
     }
     expect(url).toBe(`https://home.test/v1/actions/${read.actionId}`);
-    expect(request.executionAuthorization).toEqual(authorization);
+    expect(request.executionAuthorization).toMatchObject(authorization);
     return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: read.actionId,
       requestId: envelope.requestId, execution: receive() }));
   });
@@ -172,21 +176,44 @@ describe('worker Actions through requester CLI composition', () => {
     expect(receive).toHaveBeenCalledTimes(3);
   });
 
-  it('does not replay an unobserved retirement or discard a confirmed retirement when cancellation arrives with its receipt', async () => {
+  it.each(['cli', 'mcp'] as const)('does not replay an unobserved retirement or discard a confirmed retirement when cancellation arrives with its receipt (%s)', async surface => {
     const request = ProjectWorkerActionInputSchemasV1['projects.worker.copy.retire'].parse(
       JSON.parse(getActionSpec('projects.worker.copy.retire').examples!.voice!.argsExample!),
     );
-    const transport = vi.spyOn(machineTransport, 'callExactMachineRpc');
-    const owner = createCliActionDeps(params).projectWorkerAction!;
+    // The computer may belong to somebody else, so the removal goes out as the asking person's signed request, never as a plain call.
+    const { admittedParams, receive } = mockOriginalWorkerReadHome([
+      { actionId: 'projects.worker.copy.retire', input: request, machineId: request.machineId }]);
+    const transport = vi.spyOn(machineTransport, 'callExactMachineRpc').mockRejectedValue(new Error('Unsigned call'));
+    const owner = createCliActionDeps(admittedParams).projectWorkerAction!;
     const controller = new AbortController();
     const args = { actionId: 'projects.worker.copy.retire' as const, input: request,
-      context: { surface: 'cli' as const, authority: 'account_automation' as const }, signal: controller.signal };
-    transport.mockResolvedValueOnce({ status: 'possibly_retired' });
+      context: { surface, authority: 'account_automation' as const }, signal: controller.signal };
+    receive.mockReturnValueOnce({ ok: true, result: { status: 'possibly_retired' } });
     expect(await owner(args)).toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
-    expect(transport).toHaveBeenCalledTimes(1);
-    transport.mockImplementationOnce(async () => { controller.abort(); return { status: 'retired' }; });
+    expect(receive).toHaveBeenCalledTimes(1);
+    receive.mockImplementationOnce(() => { controller.abort(); return { ok: true, result: { status: 'retired' } }; });
     expect(await owner(args)).toEqual({ status: 'retired' });
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(receive).toHaveBeenCalledTimes(2);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("settles a Sync conflict on another person's computer as the asking person's signed request", async () => {
+    const request = { controllerMachineId: 'worker', hubWorkspaceRefId: 'hub', path: 'conflicted.txt', strategy: 'use_source' as const,
+      source: { workspaceRefId: 'hub', expected: { kind: 'missing' as const } },
+      targets: [{ workspaceRefId: 'spoke', expected: { kind: 'missing' as const } }], relationshipIds: ['copy-link'] };
+    const { admittedParams, receive } = mockOriginalWorkerReadHome([
+      { actionId: 'workspace.sync.conflict.resolve', input: request, machineId: 'worker' }]);
+    const transport = vi.spyOn(machineTransport, 'callMachineRpc').mockRejectedValue(new Error('Unsigned call'));
+    const settle = createCliActionDeps({ ...admittedParams,
+      credentials: { ...admittedParams.credentials, credentialProvenance: 'stored_session' } }).workspaceSyncConflictResolve!;
+    const args = { actionReceiptId: 'settle-1', input: request,
+      context: { surface: 'mcp' as const, authority: 'account_automation' as const, actionRequestId: 'settle-1' } };
+    const settled = { endpoints: [{ workspaceRefId: 'spoke', status: 'applied' as const }] };
+    receive.mockReturnValueOnce({ ok: true, result: settled });
+    expect(await settle(args)).toEqual(settled);
+    receive.mockReturnValueOnce({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+    await expect(settle(args)).rejects.toMatchObject({ errorCode: 'approval_stale' });
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it('still withdraws a cancelled status read after the receiving Machine responds', async () => {
