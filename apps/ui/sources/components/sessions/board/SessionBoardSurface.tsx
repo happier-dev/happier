@@ -24,6 +24,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Typography } from '@/constants/Typography';
 import type { FocusReturnRef, FocusReturnTarget } from '@/keyboard/focusReturn';
@@ -618,6 +619,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const [renamingViewId, setRenamingViewId] = React.useState<string | null>(null);
     const [mobileQuery, setMobileQuery] = React.useState('');
     const [placementRects] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
+    // An item opened large names its own tab, as every other presented detail does.
+    const setDetailTitle = useNavigationTitleChromePublisher()?.setDetailTitle;
     // The title each mounted card shows, published by the card itself; drag descriptions read it, never a stored title or id.
     const [displayTitles] = React.useState(() => ({ current: new Map<string, string>() }));
     // Recovered rows live in their own section below the grid, so their rects are measured
@@ -1119,6 +1122,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             <SessionWidgetHost
                 {...(entityDrag ? { entityDrag } : {})}
                 onDisplayTitle={(title, previous) => {
+                    if (expanded && (title === null || projected.state.kind === 'ready')) setDetailTitle?.(title);
                     if (title !== null) displayTitles.current.set(itemId, title);
                     else if (displayTitles.current.get(itemId) === previous) displayTitles.current.delete(itemId);
                 }}

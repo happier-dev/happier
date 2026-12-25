@@ -10,6 +10,7 @@ import {
     type SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
 
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { renderScreen } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -931,6 +932,25 @@ describe('SessionBoardSurface', () => {
         expect(screen.findHostByTestId('session-board-focused')).not.toBeNull();
         expect(screen.findByTestId('session-board-focused-back')).not.toBeNull();
         expect(screen.getTextContent()).toContain('Plan');
+    });
+
+    it('names the tab an item is opened large in after the item', async () => {
+        const setDetailTitle = vi.fn();
+        function FocusedHarness(): React.ReactElement {
+            const controller = useSessionBoardController({
+                sessionId: 'session-1', serverId: 'home-1', actions: OK_ACTIONS,
+                binding: { status: 'ready', snapshot: snapshot({ layout: POPULATED, items: [{ itemId: 'note-1', item: note('Plan') }] }) },
+            });
+            return (
+                <NavigationTitleChromeProvider showsTitle={false} publisher={{ setDetailTitle }}>
+                    <SessionBoardSurface sessionId="session-1" controller={controller} host="details" density="full" layout="grid" focusedItemId="note-1" />
+                </NavigationTitleChromeProvider>
+            );
+        }
+        const screen = await renderScreen(<FocusedHarness />);
+        expect(setDetailTitle).toHaveBeenLastCalledWith('Plan');
+        await screen.unmount();
+        expect(setDetailTitle).toHaveBeenLastCalledWith(null);
     });
 
     it('keeps an exact removed item route in its focused shell instead of falling back to the Board', async () => {
