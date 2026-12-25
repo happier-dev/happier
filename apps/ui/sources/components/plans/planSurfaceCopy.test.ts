@@ -300,4 +300,10 @@ describe('yearly plans', () => {
         expect(withdrawn).toContain('2027');
         expect(withdrawn).not.toContain('$');
     });
+
+    it('states the renewal date of a Team seat without the price of a personal plan', () => {
+        const seat = formatPlanPeriod({ ...member, via: 'team', source: 'team' }, [month, year])!;
+        expect(seat).toBe(formatPlanPeriod(member, []));
+        expect(seat).not.toContain('$');
+    });
 });

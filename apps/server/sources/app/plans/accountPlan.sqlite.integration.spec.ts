@@ -158,6 +158,21 @@ describe("Account plan state on a real database", () => {
         });
     });
 
+    it('tells a member whether the Team plan behind the seat renews or ends', async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const readSeat = async (plan: { planEndsAt: Date; planCancellationScheduled?: boolean }) => {
+            const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+            const team = await db.team.create({ data: { name: 'Seat Team', paidSeats: 1, ...plan } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+            return AccountPlanResponseV1Schema.parse((await getPlan(member.id)).json()).plan;
+        };
+        const later = new Date(Date.now() + 20 * DAY_MS);
+        expect(await readSeat({ planEndsAt: later })).toMatchObject({ via: 'team', renews: true, overdue: false });
+        expect(await readSeat({ planEndsAt: later, planCancellationScheduled: true })).toMatchObject({ via: 'team', renews: false });
+        // A plan ended at once carries no scheduled end: the passed date alone says it is over.
+        expect(await readSeat({ planEndsAt: new Date(Date.now() - 1000) })).toMatchObject({ via: 'team', renews: false, overdue: false });
+    });
+
     it("projects the next remaining Voice pack expiration in the quota meter", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const now = new Date();

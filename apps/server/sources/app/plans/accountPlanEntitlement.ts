@@ -174,6 +174,7 @@ function resolveWinningAccountEntitlement(
     const teamResolved = resolveTeamPlanLimits(table, row.teamPlanEndsAt, now);
     if (!teamResolved) return personal;
     const team = { id: row.teamId, paidSeats: row.teamPaidSeats, planEndsAt: row.teamPlanEndsAt,
+        planCancellationScheduled: row.teamPlanCancellationScheduled ?? false,
         ...(options.includeVoiceBilling === false ? {} : {
             planVoiceBillingBlocked: row.teamPlanVoiceBillingBlocked ?? false,
         }) };

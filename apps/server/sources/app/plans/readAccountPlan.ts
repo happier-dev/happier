@@ -114,7 +114,10 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     if (!entitlement) return null;
     const { account, resolved, team } = entitlement;
     const endsAt = (team ? team.planEndsAt : account.planEndsAt)?.getTime() ?? null;
-    const renews = !team && account.planRenews;
+    // A Team records only a scheduled end. A plan ended at once shows by its passed date.
+    const renews = team
+        ? !team.planCancellationScheduled && endsAt !== null && endsAt > now.getTime()
+        : account.planRenews;
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);

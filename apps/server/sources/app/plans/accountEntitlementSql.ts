@@ -143,6 +143,7 @@ export type AccountEntitlementSqlRow = Readonly<{
     teamPaidSeats: number | null;
     teamPlanEndsAt: Date | null;
     teamPlanVoiceBillingBlocked: boolean | null;
+    teamPlanCancellationScheduled: boolean | null;
     effectivePlanId: string | null;
     effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
@@ -238,6 +239,8 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
             ${hasTeam ? sql.sql`candidate.${id('planEndsAt')}` : sql.sql`NULL`} AS ${id('teamPlanEndsAt')},
             ${hasTeam ? sql.sql`candidate.${id('planVoiceBillingBlocked')}` : sql.sql`NULL`}
                 AS ${id('teamPlanVoiceBillingBlocked')},
+            ${hasTeam ? sql.sql`candidate.${id('planCancellationScheduled')}` : sql.sql`NULL`}
+                AS ${id('teamPlanCancellationScheduled')},
             ${effective?.planId ?? sql.sql`NULL`} AS ${id('effectivePlanId')},
             ${effective?.source ?? sql.sql`NULL`} AS ${id('effectivePlanSource')},
             ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')},
@@ -253,6 +256,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
         teamId: string | null; teamPaidSeats: number | bigint | null;
         teamPlanEndsAt: Date | bigint | number | string | null;
         teamPlanVoiceBillingBlocked: boolean | number | bigint | null;
+        teamPlanCancellationScheduled: boolean | number | bigint | null;
         effectivePlanId: string | null; effectivePlanSource: string | null;
         effectivePlanEndsAt: Date | bigint | number | string | null;
         nearLimit: boolean | number | bigint | null;
@@ -270,6 +274,8 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
         teamPlanEndsAt: row.teamPlanEndsAt === null ? null : new Date(storedDateTimestamp(row.teamPlanEndsAt)),
         teamPlanVoiceBillingBlocked: row.teamPlanVoiceBillingBlocked === null
             ? null : Boolean(row.teamPlanVoiceBillingBlocked),
+        teamPlanCancellationScheduled: row.teamPlanCancellationScheduled === null
+            ? null : Boolean(row.teamPlanCancellationScheduled),
         effectivePlanId: row.effectivePlanId,
         effectivePlanSource: row.effectivePlanSource,
         nearLimit: Boolean(row.nearLimit),

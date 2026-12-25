@@ -379,7 +379,8 @@ export function formatPlanPeriod(
     if (!plan.renews) return t('planSurface.planEndsLine', { date });
     const interval = plan.interval ?? 'month';
     const next = plan.nextInterval ?? interval;
-    const offered = prices.find((price) => price.interval === next);
+    // A seat's holder doesn't pay the personal price of the plan it gives.
+    const offered = plan.via === 'team' ? undefined : prices.find((price) => price.interval === next);
     const price = offered ? shownPlanPrice(offered)?.amount : undefined;
     if (price === undefined) return t('planSurface.planRenewsOn', { date });
     if (next === 'year') return t('planInterval.renewsLine', { date, price });
