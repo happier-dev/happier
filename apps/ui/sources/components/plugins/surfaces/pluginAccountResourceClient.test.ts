@@ -3,6 +3,8 @@ import { PluginProjectedResourceV2Schema } from '@happier-dev/protocol/daemon/co
 import { widgetProjectionOf, widgetExecutionOrigin } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 
 const byteBoundary = vi.hoisted(() => {
@@ -24,8 +26,11 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
     const { PluginUiArtifactsManifestEntryV2Schema } = await import('@happier-dev/protocol/plugins/ui');
     const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
     const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: 'acme.genretire4',
-        version: '1.0.0', displayName: 'Cold Account Resource', runtime: { apiVersion: 1 }, contributes: {
-            resources: [{ id: 'session-pull-request-status-v1', source: 'dynamic', scope: 'session', kind: 'config',
+        version: '1.0.0', displayName: 'Cold Account Resource', runtime: { apiVersion: 1 },
+        hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep the pull requests of a Session',
+            scope: { enabled: true } }], optional: [] }, contributes: {
+            // Only a Resource that uses host access needs the full manifest before it runs.
+            resources: [{ id: 'session-pull-request-status-v1', source: 'dynamic', scope: 'session', kind: 'config', hostAccess: ['account-storage'],
                 contentType: 'application/json', execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } }],
         } });
     const digest = `sha256:${'a'.repeat(64)}`;
@@ -108,6 +113,8 @@ it('selects committed Account Resource custody from a targeted daemon declaratio
             moduleReference: target.moduleReference, backend: createPluginUiCommonJsLoaderBackend() })));
         expect(attempts).toMatchObject([{ result: { ok: true } }]);
         const machineId = 'machine-optional';
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: lifetime.scope.accountId,
+            machine: { active: true, activeAt: Date.now() } })]);
         const origin = widgetExecutionOrigin(pluginId, machineId);
         // Real daemon wire admission and UI normalization omit host Account stamps.
         const daemonResource = PluginProjectedResourceV2Schema.parse({ id: resourceId, pluginId,
