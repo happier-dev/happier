@@ -15,6 +15,7 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -54,7 +55,7 @@ it('lists and validates saved Analytics Views from the bundled Board picker on a
         new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
     ));
     const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), 'web',
-        widgetInstalledPackage(pluginId, manifest.displayName));
+        widgetInstalledPackage(pluginId, resolvePluginLocalizedStringV2Text(manifest.displayName)));
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
     const disposeExecutor = await installRealActionExecutorModuleLoader();
     try {

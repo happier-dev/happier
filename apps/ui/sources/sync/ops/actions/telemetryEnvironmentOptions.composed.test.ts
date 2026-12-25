@@ -9,6 +9,7 @@ import { publishCommittedAppShellPluginUiProjection } from '@/components/appShel
 import type { InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -36,7 +37,7 @@ it('distinguishes Production and Preview in the mounted Telemetry Environment pi
         files: [{ relativePath: entry, digest, byteSize: 1 }], executable: { exports: ['renderSurface'] },
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, hostUiApiRange: '^1.0.0' });
     const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest, [rendererGraph]), 'web',
-        widgetInstalledPackage(manifest.id, manifest.displayName));
+        widgetInstalledPackage(manifest.id, resolvePluginLocalizedStringV2Text(manifest.displayName)));
     const viewer = 'telemetry-viewer';
     const projectSourceId = 'billing-source';
     const environments = [
