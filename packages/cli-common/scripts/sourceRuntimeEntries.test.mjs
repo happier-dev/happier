@@ -555,8 +555,8 @@ syncBuiltinESMExports();
 const { tmpdir } = await import('node:os');
 console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, temp: tmpdir() }));`);
       await writeFile(value, 'export enum Value { answer = 42 }');
-      const run = async (args = ['actions', 'invoke', 'inbox.get']) => {
-        const { stdout } = await promisify(execFile)(process.execPath, ['--import', observer, entry, ...args], {
+      const run = async (args = ['actions', 'invoke', 'inbox.get'], main = entry) => {
+        const { stdout } = await promisify(execFile)(process.execPath, ['--import', observer, main, ...args], {
           env: { ...process.env, NODE_OPTIONS: '', TSX_DISABLE_CACHE: '1', TMPDIR: fixture, TEMP: fixture, TMP: fixture },
         });
         const result = JSON.parse(stdout);
@@ -576,6 +576,14 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
         expect(await run(args)).toBe('43');
         expect(dirname(await readFile(indexed, 'utf8'))).toBe(join(fixture, '.happier', 'tsx-cache'));
       }
+      // A reload starts the checkout's Server anew; it must not transform every file again.
+      const server = join(fixture, 'apps/server/sources/main.light.ts');
+      await mkdir(dirname(server), { recursive: true });
+      await writeFile(server, (await readFile(entry, 'utf8')).replace('./value.mts', pathToFileURL(value).href));
+      await rm(indexed, { force: true });
+      expect(await run([], server)).toBe('43');
+      expect(existsSync(indexed), 'the Server must reuse transforms').toBe(true);
+      expect(dirname(await readFile(indexed, 'utf8'))).toBe(join(fixture, '.happier', 'tsx-cache'));
 
       await writeFile(join(fixture, '.happier-revision-tree-ref.json'), JSON.stringify({ revision: 'a'.repeat(40) }));
       await rm(indexed, { force: true });
