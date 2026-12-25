@@ -85,6 +85,15 @@ describe('the live address (FIRST-DEPLOY-URL-1112, DEPLOY-ACCEPT-143 A1/A2)', ()
     expect(deploymentAddressExpected(receipt, [telemetry], true)).toBe(false);
   });
 
+  it("leads with the primary service's Domain and uses another service's when the primary has none", () => {
+    const receipt = serving('succeeded');
+    const primary = domain(receipt.deployment.targetLinkId, 'active');
+    const admin = { ...primary, content: { hostname: 'admin.example.test', target: { service: 'admin', containerPort: 8080 } } };
+    expect(resolveDeploymentLiveAddress(receipt, [admin, primary], true)?.url).toBe('https://shop.example.test/');
+    expect(resolveDeploymentLiveAddress(receipt, [admin], true)?.url).toBe('https://admin.example.test/');
+    expect(deploymentAddressExpected(receipt, [admin], true)).toBe(true);
+  });
+
   it.each(['succeeded', 'running_unverified'] as const)(
     'reads one serving %s receipt as live for every surface',
     (state) => {

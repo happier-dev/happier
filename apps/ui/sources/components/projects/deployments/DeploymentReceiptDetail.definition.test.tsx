@@ -165,7 +165,8 @@ describe('retained stored deployment source', () => {
           readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
           review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
         await waitForReceipt(screen);
-        const hasUrl = scenario === 'current' || scenario === 'no-share' || platform;
+        // Another service's Domain is the address while the primary service has none, as the page's header says.
+        const hasUrl = scenario === 'current' || scenario === 'other-service' || scenario === 'no-share' || platform;
         const expectedUrl = platform ? 'https://platform.example.test/' : 'https://app.example.test/welcome';
         if (hasUrl) {
           await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.receipt.outcome.open')).not.toBeNull());

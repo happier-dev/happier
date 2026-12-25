@@ -22,7 +22,9 @@ export type DeploymentLiveAddress = Readonly<{
   url: string;
   attention: DomainAttention | null;
   /** The Domain behind an address, for its own recovery (Check again); a provider's observed URL has none. */
-  domain: Readonly<{ id: string; targetLinkId: string; preferCertificate: boolean }> | null;
+  domain: Readonly<{ id: string; targetLinkId: string; preferCertificate: boolean;
+    /** Another service than the named primary answers here: it is reachable, but it is not where the app signs in. */
+    otherService: boolean }> | null;
 }>;
 
 /** A version that runs: verified healthy, or running without a health check (the receipt's own notice says so). */
@@ -36,9 +38,9 @@ export function deploymentLiveAddressDemand(receipt: LiveReceipt | null, serving
 }
 
 /**
- * The address a serving receipt is live at: a platform's observed URL, else the current Domain that routes its
- * runtime link and, for native targets, its primary service. A definition that names none (a pasted Compose file)
- * is reached at any service's Domain. Both pages read it here, once.
+ * The address a serving receipt is live at: a platform's observed URL, else a current Domain that routes its
+ * runtime link. A native app's primary service leads; without a Domain for it, or when the definition names none
+ * (a pasted Compose file), another service's Domain is the address. Both pages read it here, once.
  */
 export function resolveDeploymentLiveAddress(
   receipt: LiveReceipt,
@@ -49,20 +51,24 @@ export function resolveDeploymentLiveAddress(
   if (!serving || !servesLive(receipt)) return null;
   const observed = receipt.facts.urls?.[0];
   if (observed) return { url: observed, attention: null, domain: null };
-  const domain = domains.find(
+  const routed = domains.filter(
     (item) => routesReceipt(receipt, item) && (item.domain.state === 'active' || item.domain.state === 'warning'),
   );
+  const primaryService = primaryServiceOf(receipt);
+  const isOther = (item: LiveDomain) => primaryService !== undefined && item.content.target.kind !== 'provider'
+    && item.content.target.service !== primaryService;
+  const domain = routed.find((item) => !isOther(item)) ?? routed[0];
   const url = domain ? readDeploymentDomainServingUrlV1(domain.content) : null;
   if (!domain || !url) return null;
   // A Domain that needs a look is still the address, but it is not plainly live: the Domains row's own line travels with it.
   return { url, attention: deploymentDomainAttention(domain, domain.domain.state, true),
     domain: { id: domain.domain.id, targetLinkId: domain.domain.targetLinkId,
-      preferCertificate: domain.health?.needsYou?.cause === 'certificate' } };
+      preferCertificate: domain.health?.needsYou?.cause === 'certificate', otherService: isOther(domain) } };
 }
 
 /**
  * Whether a serving receipt has an address to wait for while it has none: a platform reports one, and a native
- * release is reached only through a Domain routed to the service it is reached at. Without either (a database on a Machine)
+ * release is reached only through a Domain routed to one of its services. Without either (a database on a Machine)
  * there is no address coming, so no surface says "not available yet".
  */
 export function deploymentAddressExpected(receipt: LiveReceipt, domains: readonly LiveDomain[], serving: boolean): boolean {
@@ -77,12 +83,11 @@ function primaryServiceOf(receipt: LiveReceipt): string | undefined {
   return intent?.kind === 'repository' ? intent.compose?.primaryService : intent?.primaryService;
 }
 
-/** A Domain attached to this receipt's runtime link that routes the platform, or its primary service (any service when none is named), in any state. */
+/** A Domain attached to this receipt's runtime link that routes the platform, or one of its services, in any state. */
 function routesReceipt(receipt: LiveReceipt, item: LiveDomain): boolean {
   if (!isDeploymentDomainAttachedV1(item.domain, { runtimeTargetLinkId: receipt.deployment.targetLinkId })) return false;
   if (receipt.content.platform) return item.content.target.kind === 'provider';
-  const { service } = item.content.target;
-  return service !== undefined && service === (primaryServiceOf(receipt) ?? service);
+  return item.content.target.service !== undefined;
 }
 
 /** The address as people say it: no scheme, no trailing slash. */

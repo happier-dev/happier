@@ -1819,7 +1819,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     bindings={detail.content.bindings}
                     scope={props.lifetime.scope}
                     active={props.demand.mounted && props.demand.visible}
-                    servingUrl={liveAddress?.domain && activeReceipt?.deployment.targetLinkId === detail.environment.runtimeTargetLinkId ? liveUrl : null}
+                    servingUrl={liveAddress?.domain && !liveAddress.domain.otherService && activeReceipt?.deployment.targetLinkId === detail.environment.runtimeTargetLinkId ? liveUrl : null}
                     onOpenDomains={() => openTab('domains')}
                     onOpenServing={openAdminAddress}
                   />

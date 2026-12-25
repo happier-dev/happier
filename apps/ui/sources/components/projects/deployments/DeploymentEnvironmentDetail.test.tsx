@@ -64,6 +64,9 @@ afterEach(async () => {
   const { Modal } = await import('@/modal');
   await act(async () => { Modal.hideAll(); });
   await standardCleanup();
+  // Machines stay in the store, and the newest presence wins: an online row left here outlives a later test's offline one.
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
 });
 
 // Navigation now uses the real mounted Action front door and its captured Home binding.
@@ -1304,7 +1307,7 @@ beforeEach(async () => {
   scope.serverId = resolution.scope.serverId;
 });
 
-it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)('uses the serving receipt address for first sign-in (%s)', async selection => {
+it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary', 'other-service'] as const)('uses the serving receipt address for first sign-in (%s)', async selection => {
   const base = environmentDetailForHome();
   const detail = { ...base, environment: { ...base.environment,
     runtimeTargetLinkId: selection === 'unlinked' ? undefined : base.environment.runtimeTargetLinkId },
@@ -1324,7 +1327,8 @@ it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)(
   const serves = selection === 'current' || selection === 'edited-primary';
   const runtimeLinkId = base.environment.runtimeTargetLinkId!;
   const items = [address('previous', 'previous-link', 'previous.example.test'),
-    ...(selection === 'edited-primary' ? [address('draft', runtimeLinkId, 'draft.example.test', 'draft')] : []),
+    // The app's sign-in is at its primary service, never at another service's Domain.
+    ...(selection === 'edited-primary' || selection === 'other-service' ? [address('draft', runtimeLinkId, 'draft.example.test', 'draft')] : []),
     ...(serves ? [address('current', runtimeLinkId, 'current.example.test')] : [])];
   const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true, value: { items, nextCursor: null } }) });
   const observedDomains = controller.acquireDomains(detail.environment.id, {}, { mounted: false, visible: false, focused: false });
