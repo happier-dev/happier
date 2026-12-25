@@ -573,6 +573,8 @@ describe('action operation observation RPC handlers', () => {
           workspace: { serverId: 'home', machineId: scope.machineId, workspaceId: 'workspace', rootPath: '/project' },
           declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } },
         } });
+        // A Move's outcome is unknown only once the new computer was asked to start the service.
+        context.updateProgress({ phase: 'starting', label: 'Starting service' });
         return { ok: false, errorCode: 'outcome_uncertain', error: 'Native outcome is not confirmed' };
       } });
       const held = store.get(scope, 'project-1')!;
