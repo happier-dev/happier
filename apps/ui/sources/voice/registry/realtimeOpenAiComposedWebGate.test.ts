@@ -480,7 +480,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
-  const voiceRequest = vi.fn<(path: string) => Response | undefined>();
+  const voiceRequest = vi.fn<(path: string) => Response | undefined | Promise<undefined>>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
@@ -1263,6 +1263,70 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       capture.mockRestore();
       browser.restore();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('answers something else while long tools run, then tells all their results in one reply', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    const answersSessions = createDeferred<undefined>();
+    try {
+      const lifecycle = getVoiceSessionLifecycleController();
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      // The Home takes its time to list the Sessions.
+      const answersAtOnce = voiceRequest.getMockImplementation()!;
+      voiceRequest.mockImplementation(path => path === '/v2/sessions' ? answersSessions.promise : answersAtOnce(path));
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      const asked = () => sent().filter(event => event.type === 'response.create' || event.type === 'response.cancel').map(event => event.type);
+      const results = () => sent().flatMap(event => event.item?.type === 'function_call_output' ? [event.item.call_id] : []);
+      const before = asked().length;
+      const says = async (item: string) => {
+        const requests = asked().length;
+        emit({ type: 'input_audio_buffer.speech_started', item_id: item, event_id: `${item}_start` });
+        emit({ type: 'input_audio_buffer.speech_stopped', item_id: item, event_id: `${item}_end` });
+        emit({ type: 'input_audio_buffer.committed', item_id: item, event_id: `${item}_commit` });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: item, event_id: `${item}_text`, transcript: item });
+        await vi.waitFor(() => expect(asked().slice(requests)).toEqual(['response.create']));
+        emit({ type: 'response.created', event_id: `${item}_created`, response: { id: item, status: 'in_progress' } });
+      };
+      const ends = (id: string, output: readonly unknown[] = []) =>
+        emit({ type: 'response.done', event_id: `${id}_done`, response: { id, status: 'completed', output } });
+      const listsSessions = (id: string) => ends(id, [{ type: 'function_call', call_id: `${id}_call`, name: 'action_execute',
+        arguments: JSON.stringify({ actionId: 'session.list', input: {} }) }]);
+      await says('first');
+      listsSessions('first');
+      await says('second');
+      listsSessions('second');
+      await says('something else');
+      answersSessions.resolve(undefined);
+      await vi.waitFor(() => expect([...results()].sort()).toEqual(['first_call', 'second_call']), { timeout: 20_000 });
+      // Everything a result sets off has run: the reply about something else is still open and is left alone.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(asked().slice(before)).toEqual(['response.create', 'response.create', 'response.create']);
+      ends('something else');
+      await vi.waitFor(() => expect(asked().slice(before)).toHaveLength(4));
+      expect(asked().at(-1)).toBe('response.create');
+      emit({ type: 'response.created', event_id: 'told_created', response: { id: 'told', status: 'in_progress' } });
+      ends('told');
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' }));
+      expect(asked().slice(before)).toHaveLength(4);
+    } finally {
+      answersSessions.resolve(undefined);
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
     }
   });
 

@@ -3038,6 +3038,86 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it('keeps a late tool result in its own turn once the person\'s newer words got their reply', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const turns: unknown[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      clientRequestsResponses: true,
+      createToolBarrier: () => ({
+        run: async ({ turnOrigin, personTurnSeq }) => { turns.push({ turnOrigin, personTurnSeq }); return { status: 'submitted' as const }; },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'late-result' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    const says = async (itemId: string) => {
+      controller.noteResponseRequested();
+      await emit({ type: 'input_audio_committed', itemId });
+      await emit({ type: 'input_transcript_finished', itemId });
+    };
+    await says('start it');
+    await emit({ type: 'response_created', responseId: 'r1' });
+    await emit({ type: 'tool_calls', responseId: 'r1', calls: [] });
+    await emit({ type: 'response_finished', responseId: 'r1' });
+    await says('yes, and something else');
+    await emit({ type: 'response_created', responseId: 'r2' });
+    await emit({ type: 'response_finished', responseId: 'r2' });
+    await controller.sendClientControl({}, { turnOrigin: 'person', continuation: true, personTurnSeq: 1 });
+    await emit({ type: 'response_created', responseId: 'r3' });
+    await emit({ type: 'tool_calls', responseId: 'r3', calls: [] });
+    expect(turns.at(-1)).toEqual({ turnOrigin: 'person', personTurnSeq: 1 });
+    await controller.stop();
+  });
+
+  it('asks for a reply to a tool result when the open reply ended, unless something settled it since', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      clientRequestsResponses: true,
+    });
+    await controller.start({ controlSessionId: 'waiting-result' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await emit({ type: 'response_created', responseId: 'r1' });
+    // The reply that used the tool is not one to wait for.
+    expect(controller.isTurnQuiet(false, 'r1')).toBe(true);
+    controller.noteResponseRequested();
+    expect(controller.isTurnQuiet(false, 'r1')).toBe(false);
+    await emit({ type: 'response_created', responseId: 'r2' });
+    const isDue = controller.captureFollowUp();
+    expect(controller.isTurnQuiet(false, 'r1')).toBe(false);
+    await emit({ type: 'response_finished', responseId: 'r2' });
+    expect(controller.isTurnQuiet(false, 'r1')).toBe(true);
+    // A note of the host's own does not tell the result.
+    await controller.sendClientControl({}, { turnOrigin: 'synthetic' });
+    expect(isDue()).toBe(true);
+    // A reply asked for after the result entered the conversation has it.
+    controller.noteResponseRequested();
+    expect(isDue()).toBe(false);
+    const stopped = controller.captureFollowUp();
+    expect(stopped()).toBe(true);
+    controller.stopActiveResponse();
+    expect(stopped()).toBe(false);
+    const ended = controller.captureFollowUp();
+    await controller.stop();
+    expect(ended()).toBe(false);
+  });
+
   it('lets work a reply has begun finish when the person speaks on', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const work = deferred<unknown>();

@@ -219,9 +219,15 @@ export type VoiceConversationController = Readonly<{
   getActiveControlSessionId(): string | null;
   /**
    * Nobody is taking a turn: the person isn't talking and no reply is asked for, being made or waiting on a tool.
+   * With `followUpTo` only another reply counts: that one's tools have ended, and other tools may still run.
    * With `inputClosed` no more audio reaches the provider, so it can't report the end of speech it already heard.
    */
-  isTurnQuiet(inputClosed?: boolean): boolean;
+  isTurnQuiet(inputClosed?: boolean, followUpTo?: string): boolean;
+  /**
+   * A tool result has just entered the conversation. The returned check stays true while it still needs a reply of
+   * its own: not once a reply that has heard it is asked for, the person said Stop, or the connection is a new one.
+   */
+  captureFollowUp(): () => boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
   /** The reply whose tool work began before Voice said a word in it, until Voice speaks or the person does. */
@@ -301,6 +307,8 @@ type Attempt = {
   responseInputs: Map<string, ResponseInput>;
   /** A reply was asked for and the provider has not begun it yet. */
   replyAwaited: boolean;
+  /** Rises when tool results handed over so far need no reply of their own anymore. */
+  followUpsSettled: number;
   /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
   replySign: 'response' | 'sound' | null;
   personSpeaking: boolean;
@@ -354,6 +362,7 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.outputResponseId = null;
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
+  attempt.followUpsSettled += 1;
   attempt.personSpeaking = false;
   attempt.silentWorkId = null;
 }
@@ -363,10 +372,11 @@ function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthe
 }
 
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
-  // A reply that goes on after a step has also heard what the person asked since, so it acts for that request.
+  // A reply that goes on after a step has also heard what the person asked since, so it acts for that request
+  // unless another reply already took it.
   const newest = attempt.currentTurnInput;
   if (continuation && (input.origin === 'person' || input.personTurnSeq !== undefined) && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
-    && newest.personTurnSeq !== input.personTurnSeq) input = newest;
+    && newest === attempt.pendingResponseInput && newest.personTurnSeq !== input.personTurnSeq) input = newest;
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
   // An unanswered backchannel and a cancelled request leave no pending input
@@ -1182,6 +1192,7 @@ export function createVoiceConversationController(
       currentTurnInput: null,
       responseInputs: new Map(),
       replyAwaited: false,
+      followUpsSettled: 0,
       replySign: null,
       personSpeaking: false,
       replySounded: false,
@@ -1469,8 +1480,7 @@ export function createVoiceConversationController(
         && attempt.connection === connection && connection.state() === 'open';
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
       if (!await deps.onInputCommitted?.(connection, attempt.abortController.signal)) {
-        attempt.responseRequested = true;
-        attempt.replyAwaited = true;
+        noteResponseRequested();
         for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
           if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
           await connection.sendControl(event);
@@ -1505,6 +1515,7 @@ export function createVoiceConversationController(
         ? input.personTurnSeq ?? (fromPerson ? attempt.currentTurnInput?.personTurnSeq : undefined)
         : fromPerson ? attempt.decisionLedger.beginPersonTurn() : undefined);
       if (personTurnSeq !== undefined && !input.continuation) deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
+      if (input.opensResponse !== false && (fromPerson || input.continuation)) attempt.followUpsSettled += 1;
       recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
         input.opensResponse !== false, input.continuation);
     }
@@ -1522,6 +1533,13 @@ export function createVoiceConversationController(
     if (!current || !owns(current)) return;
     current.responseRequested = true;
     current.replyAwaited = true;
+    current.followUpsSettled += 1;
+  };
+
+  const captureFollowUp = (): (() => boolean) => {
+    const attempt = current;
+    const settled = attempt?.followUpsSettled;
+    return () => !!attempt && owns(attempt) && attempt.followUpsSettled === settled;
   };
 
   const takeBackOpenReply = (): boolean => {
@@ -1541,6 +1559,7 @@ export function createVoiceConversationController(
   const stopActiveResponse = (): void => {
     const attempt = current;
     if (!attempt || !owns(attempt)) return;
+    attempt.followUpsSettled += 1;
     for (const id of attempt.responseInputs.keys()) readResponseStop(attempt, id).abort();
     for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
     if (attempt.outputResponseId) readResponseStop(attempt, attempt.outputResponseId).abort();
@@ -1572,11 +1591,12 @@ export function createVoiceConversationController(
       || [...attempt.responseInputs.keys(), ...attempt.activeToolResponseIds].some(id => !isStopped(attempt, id));
   };
 
-  const isTurnQuiet = (inputClosed = false): boolean => {
+  const isTurnQuiet = (inputClosed = false, followUpTo?: string): boolean => {
     const attempt = current;
     return !!attempt && getActiveControlSessionId() !== null && !attempt.reconnecting && !attempt.heldInput
       && (inputClosed || !attempt.personSpeaking) && !(attempt.replyAwaited && attempt.replySign)
-      && attempt.responseInputs.size === 0 && attempt.activeToolResponseIds.size === 0;
+      && [...attempt.responseInputs.keys()].every(id => id === followUpTo)
+      && (followUpTo !== undefined || attempt.activeToolResponseIds.size === 0);
   };
 
   const canCommitInput = (): boolean => {
@@ -1723,6 +1743,7 @@ export function createVoiceConversationController(
     takeBackOpenReply,
     getActiveControlSessionId,
     isTurnQuiet,
+    captureFollowUp,
     isAnswering,
     silentWorkId: () => current?.silentWorkId ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,

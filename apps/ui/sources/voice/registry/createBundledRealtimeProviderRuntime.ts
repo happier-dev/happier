@@ -1551,7 +1551,7 @@ export function createBundledRealtimeProviderRuntime(
     },
     onTurnActivity: () => {
       publishAnswering();
-      sendWaitingHostText();
+      sendWaitingRequest();
     },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
     onPersonTurnAdmitted: (ledger, seq) => {
@@ -1650,13 +1650,13 @@ export function createBundledRealtimeProviderRuntime(
       },
       async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText) {
         abortIfRequested(signal);
+        const isDue = runtime!.captureFollowUp();
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
         // A provider that can't speak exact words lets the model put them.
         if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') return;
-        const sent = await runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq });
-        if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
+        requestFollowUp({ responseId, turnOrigin, personTurnSeq }, isDue);
       },
     }),
     sessionLifecycle: { connected: async () => {}, ended: async () => {} },
@@ -2086,27 +2086,55 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
-  // Host text that asks for a reply never talks over the person or Voice: it waits for a quiet
-  // moment, goes out one at a time, and ends with its call.
-  let waitingHostText: { attemptId: number; text: string | VoiceHostTextNow; context?: string; admit?: () => boolean }[] = [];
+  // What asks for a reply while another may be open waits here, goes out one at a time, and ends with its call.
+  // Host text never talks over the person or Voice. The reply to a tool's result only waits for the open reply's end.
+  type FollowUp = Readonly<{ responseId: string; turnOrigin: SpokenActionTurnOrigin; personTurnSeq?: number }>;
+  let waitingRequests: ({ attemptId: number; admit?: () => boolean } & (
+    | { followUp: FollowUp }
+    | { followUp?: undefined; text: string | VoiceHostTextNow; context?: string }
+  ))[] = [];
+  function requestFollowUp(followUp: FollowUp, admit: () => boolean): void {
+    const attemptId = runtime!.getOwnedAttemptId();
+    if (attemptId === null) return;
+    waitingRequests = waitingRequests.filter(waiting => !waiting.followUp || waiting.admit?.() !== false);
+    const same = waitingRequests.find(waiting => waiting.attemptId === attemptId && waiting.followUp);
+    if (!same?.followUp) waitingRequests.push({ attemptId, followUp, admit });
+    // One reply tells every result. Results of different turns speak for none of them.
+    else if (same.followUp.personTurnSeq !== followUp.personTurnSeq || same.followUp.turnOrigin !== followUp.turnOrigin) {
+      same.followUp = { responseId: followUp.responseId, turnOrigin: 'synthetic' };
+    }
+    sendWaitingRequest();
+  }
   const sendHostText = (text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void => {
     const attemptId = runtime!.getOwnedAttemptId();
     if (attemptId === null) return;
     // A part that keeps changing still has one thing to say.
-    const same = waitingHostText.find(waiting => waiting.attemptId === attemptId && waiting.text === text);
+    const same = waitingRequests.find(waiting => waiting.attemptId === attemptId && !waiting.followUp && waiting.text === text);
     if (same) same.admit = admit;
-    else waitingHostText.push({ attemptId, text, context, admit });
-    sendWaitingHostText();
+    else waitingRequests.push({ attemptId, text, context, admit });
+    sendWaitingRequest();
   };
-  function sendWaitingHostText(): void {
-    if (waitingHostText.length === 0) return;
+  function sendWaitingRequest(): void {
+    if (waitingRequests.length === 0) return;
     const attemptId = runtime!.getOwnedAttemptId();
-    waitingHostText = waitingHostText.filter(waiting => waiting.attemptId === attemptId);
+    waitingRequests = waitingRequests.filter(waiting => waiting.attemptId === attemptId);
     // A muted PCM microphone sends nothing, not even the silence that ends a sound.
     const inputClosed = attemptId !== null && resourceAttempts.get(attemptId)?.microphoneMode === 'host_pcm' && mic.isMuted();
-    if (spokenObservation || !runtime!.isTurnQuiet(inputClosed) || projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking') return;
-    for (let next = waitingHostText.shift(); next; next = waitingHostText.shift()) {
+    if (spokenObservation) return;
+    const speaking = projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking';
+    const isReady = ({ followUp }: typeof waitingRequests[number]) => followUp
+      // Some providers need their last sound to end before a tool's reply begins.
+      ? !(speaking && config.beforeToolContinuation) && runtime!.isTurnQuiet(inputClosed, followUp.responseId)
+      : !speaking && runtime!.isTurnQuiet(inputClosed);
+    for (let next = waitingRequests.find(isReady); next; next = waitingRequests.find(isReady)) {
+      waitingRequests.splice(waitingRequests.indexOf(next), 1);
       if (next.admit?.() === false) continue;
+      if (next.followUp) {
+        const { responseId, turnOrigin, personTurnSeq } = next.followUp;
+        void runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq })
+          .catch(async () => { await runtime!.fail('voice_tool_result_delivery_unrecoverable').catch(() => {}); });
+        return;
+      }
       const { text, continuesPersonTurn } = readVoiceHostText(next.text);
       const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
       if (events.length === 0) continue;
@@ -2114,7 +2142,7 @@ export function createBundledRealtimeProviderRuntime(
       return;
     }
   }
-  const unsubscribeWaitingHostText = host.machine.subscribe(sendWaitingHostText);
+  const unsubscribeWaitingRequests = host.machine.subscribe(sendWaitingRequest);
 
   const adapter: VoiceAdapterController = Object.freeze({
     id: providerId,
@@ -2443,7 +2471,7 @@ export function createBundledRealtimeProviderRuntime(
       disposePromise ??= (async () => {
         disposed = true;
         unsubscribePrivateEntry();
-        unsubscribeWaitingHostText();
+        unsubscribeWaitingRequests();
         retireTypedTurnQueue();
         activeStartAttempt = null;
         clearHostedLeaseNotices();
