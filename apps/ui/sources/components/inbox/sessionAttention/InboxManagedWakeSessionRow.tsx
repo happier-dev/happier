@@ -150,7 +150,9 @@ function ActiveHomeManagedWakeRow(props: Readonly<{
     }, [actionExecutor, approval.requestApproval, busy, lifetime, presentation?.row, session.id]);
     return props.render({
         sentence,
-        retry: deliveryFailure?.recovery === 'new_session' ? (
+        // These steps are the Session's own; trying again here can't answer them.
+        retry: deliveryFailure?.recovery === 'new_session' || deliveryFailure?.recovery === 'review_connection'
+            || deliveryFailure?.recovery === 'choose_model' ? (
             <View style={styles.actions}>
                 <RoundButton testID={`inbox.session.${session.id}.wake_open`} size="small" display="secondary"
                     title={t('common.open')} action={open} />

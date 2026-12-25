@@ -940,6 +940,42 @@ describe('shared Provider Account Action producer', () => {
     expect(row.catalog.accountGrants).toEqual([]);
   });
 
+  it('stays on where it was on after the person themselves changes the address, headers or key placement', async () => {
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_custom', source: { kind: 'custom', template: customTemplate },
+      role: 'named', displayName: 'Custom', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
+    const other = { v: 1 as const, connectionId: connection.id, machineId: 'machine_never_valid', endpointSetFingerprint: 'other',
+      connectionSecurityFingerprint: 'other', confirmedAt: 1 };
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection], machineGrants: [other] });
+    const state = async () => describeAccountProviderConnectionsV1(row.catalog, []).connections[0]?.grants;
+    const save = (template: typeof customTemplate, context: Parameters<typeof row.execute>[1]) => row.execute(parseProviderActionRequestV1('providers.connections.update',
+      { action: 'update', connectionId: connection.id, expectedRevision: row.catalog.connections[0]!.revision, template }), context);
+    const moved = (baseUrl: string) => CustomProviderTemplateV1Schema.parse({ ...customTemplate,
+      endpointTemplates: [{ ...customTemplate.endpointTemplates[0], baseUrl, publicHeaders: { 'x-tenant': 'blue' } }],
+      credential: { ...customTemplate.credential, transports: [{ ...customTemplate.credential!.transports[0],
+        destination: { kind: 'httpHeader', name: 'X-Api-Key', format: 'raw' } }] } });
+
+    // Off stays off, and a consent that never matched is not revived.
+    expect(await save(moved('https://first.example/v1'), person)).toMatchObject({ ok: true });
+    expect(row.catalog).toMatchObject({ accountGrants: [], machineGrants: [] });
+
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
+      { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+    expect(await save(moved('https://second.example/v1'), person)).toMatchObject({ ok: true });
+    expect(await state()).toMatchObject({ accountState: 'valid' });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account',
+      connectionId: connection.id, expectedRevision: row.catalog.connections[0]!.revision, endpointTemplateId: 'chat', baseUrl: 'https://third.example/v1' }), person))
+      .toMatchObject({ ok: true, result: { connection: { endpoints: [{ baseUrl: 'https://third.example/v1' }], grants: { accountState: 'valid' } } } });
+
+    // Not the person themselves: turning it on again is theirs.
+    for (const [index, somebodyElse] of [{}, { ...person, actionCaller: { kind: 'plugin', pluginId: 'example.plugin' } } as const].entries()) {
+      expect(await save(index ? moved('https://other.example/v1') : customTemplate, somebodyElse)).toMatchObject({ ok: true });
+      expect(await state()).toMatchObject({ accountState: 'absent' });
+      expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
+        { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+    }
+  });
+
   it('rejects stale custom edits and template replacement on built-in connections before catalog writes', async () => {
     const custom = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_custom', source: { kind: 'custom', template: customTemplate },
       role: 'named', displayName: 'Custom', displayNameMode: 'custom', revision: 2, createdAt: 1, updatedAt: 1 });

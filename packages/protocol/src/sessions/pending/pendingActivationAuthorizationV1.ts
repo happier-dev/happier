@@ -24,6 +24,8 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
   'malformed_response', 'rpc_method_unavailable', 'rpc_failed', 'no_eligible_member',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',
+  'provider_connection_disabled', 'provider_account_grant_stale', 'provider_not_enabled_on_machine', 'provider_machine_grant_stale',
+  'provider_connection_not_found', 'provider_model_not_found',
   'provider_binding_changed', 'codex_continuation_unreachable', 'agent_isolation_unavailable', 'plugin_disabled',
 ]));
 

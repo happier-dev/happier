@@ -6,7 +6,7 @@ import { Redirect, useNavigation, useRouter } from '@/components/appShell/worksp
 import { useUnistyles } from 'react-native-unistyles';
 import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { parseProviderIpAddress } from '@happier-dev/protocol/providers/safety/locality';
+import { findLocalProviderAddress, turnOnWhereLocalAddressCounts } from '@/providers/connection/enableMutation';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
 import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
@@ -106,22 +106,13 @@ function buildAuthoringStateKey(input: Readonly<{
 }
 
 function localEndpointHint(draft: CustomProviderDraft): string | null {
-    const candidates = draft.advanced
+    return findLocalProviderAddress(draftAddresses(draft));
+}
+
+function draftAddresses(draft: CustomProviderDraft): readonly string[] {
+    return draft.advanced
         ? draft.endpoints.filter((endpoint) => endpoint.enabled).map((endpoint) => endpoint.baseUrl)
         : [draft.baseUrl];
-    for (const candidate of candidates) {
-        try {
-            const url = new URL(candidate);
-            const hostname = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
-            const locality = parseProviderIpAddress(hostname)?.locality;
-            if (hostname === 'localhost' || hostname.endsWith('.localhost') || locality === 'loopback' || locality === 'private') {
-                return candidate.trim();
-            }
-        } catch {
-            // An incomplete form value does not have a locality hint yet.
-        }
-    }
-    return null;
 }
 
 function draftProbeObservationFacts(draft: CustomProviderDraft): Readonly<Record<string, unknown>> {
@@ -165,6 +156,8 @@ type ProviderCustomConnectionEdit = Readonly<{
     /** The connection revision the draft was read from; a newer write refuses the save instead of overwriting it. */
     expectedRevision: number;
     initialDraft: CustomProviderDraft;
+    /** It is on for all Machines; a local address then needs one Machine to count on. */
+    onForAllMachines: boolean;
 }>;
 
 export type ProviderConnectionAuthoringScreenProps = Readonly<{
@@ -677,7 +670,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     expectedRevision: props.edit.expectedRevision,
                     template: template!,
                 }, 'save');
-                if (!accountStillCurrent() || signal.aborted || result?.status !== 'success') return false;
+                if (!accountStillCurrent() || signal.aborted || result?.status !== 'success' || result.action !== 'update') return false;
+                await turnOnWhereLocalAddressCounts({ run: mutation.run, machineId, saved: result.connection,
+                    previousAddresses: draftAddresses(props.edit.initialDraft) });
+                if (!accountStillCurrent() || signal.aborted) return false;
                 openSavedConnection(connectionId);
                 return true;
             }
@@ -1002,8 +998,8 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
 
     return (
         <CustomProviderAuthoringView
-            // Editing changes the Account's connection; no computer is involved (D11).
-            contextBar={props.edit ? undefined : contextBar}
+            // Editing changes the Account's connection; a computer matters only when its address becomes local (D11).
+            contextBar={!props.edit || props.edit.onForAllMachines && localEndpoint && !localEndpointHint(props.edit.initialDraft) ? contextBar : undefined}
             model={{
                 machineId,
                 currentMachineName,
@@ -1096,7 +1092,8 @@ export function ProviderCustomConnectionEditScreen(props: Readonly<{ connectionI
     if (editRef.current === null && saved) {
         const initialDraft = saved.source.kind === 'custom' ? createCustomProviderDraftFromTemplate(saved.source.template) : null;
         editRef.current = initialDraft
-            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft }
+            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft,
+                onForAllMachines: catalog?.data?.accountGrants.some((grant) => grant.connectionId === saved.id) === true }
             : 'unsupported';
     }
     const edit = editRef.current;

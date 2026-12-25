@@ -2,7 +2,9 @@ import axios from 'axios';
 import { createServer } from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, formatSharedSavedSecretRefV1, ProviderConnectionIdSchema, ProviderSettingsV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
-import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { composeProviderSettingsV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -78,7 +80,19 @@ it('continues a stopped Session at the address its connection has now, with the 
         endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: revision }] });
     };
     const before = connectionAt(oldAddress.baseUrl, 1);
-    const after = connectionAt(newAddress.baseUrl, 2);
+    /** The new address, saved through the Account's own owner by whoever `context` names. */
+    const saveNewAddress = async (context: Parameters<ReturnType<typeof createAccountProviderActionExecuteV1>>[1]) => {
+      let catalog = splitProviderSettingsV1(before).catalog;
+      const saved = await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 2, readDefinitions: async () => [],
+        readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+        writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; } })(
+        parseProviderActionRequestV1('providers.connections.update', { action: 'update', connectionId, expectedRevision: 1,
+          template: normalizeCustomProviderTemplateV1({ name: 'Local', protocol: 'openai-responses', baseUrl: newAddress.baseUrl,
+            credentialStyle: 'bearer', catalog: 'manual' }) }), context);
+      expect(saved).toMatchObject({ ok: true });
+      return composeProviderSettingsV1(catalog, {});
+    };
+    const after = await saveNewAddress({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
     const snapshot = (settings: typeof before): ActiveAccountSettingsSnapshot => ({ source: 'network',
       settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
@@ -108,9 +122,9 @@ it('continues a stopped Session at the address its connection has now, with the 
     }) => prepareDaemonProviderLaunch({ ...common, options, normalizedExistingSessionId: '', ...reopened,
       persistedProviderBinding: stopped, ...account(settings) });
 
-    // Not turned on for the new address: the start stops there, before any key is read.
-    expect(await continueStopped(ProviderSettingsV1Schema.parse({ ...after, machineGrants: before.machineGrants }))).toMatchObject({
-      ok: false, result: { errorDetail: { providerError: { code: 'provider_machine_grant_stale' } } } });
+    // Somebody else's change: the start stops there, before any key is read, until the person turns it on.
+    expect(await continueStopped(await saveNewAddress({}))).toMatchObject({
+      ok: false, result: { errorDetail: { providerError: { code: 'provider_not_enabled_on_machine' } } } });
 
     // Another person's stopped Session names itself only in its reopening.
     expect(await continueStopped(after, { options: { ...options,

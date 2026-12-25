@@ -109,6 +109,16 @@ export function CustomProviderAuthoringView(props: Readonly<{
             onPress={actions.onTest}
         />
     ) : undefined;
+    const localAddress = model.localEndpoint ? (
+        <Item
+            mode="info"
+            title={t('settingsProviders.authoring.localAddressTitle')}
+            subtitle={model.machineId
+                ? t('settingsProviders.authoring.localAddressDescription', { machine: model.currentMachineName, endpoint: model.localEndpoint })
+                : t('settingsProvidersCollection.localNoComputer')}
+            subtitleLines={0}
+        />
+    ) : null;
     return (
         // In Add a provider → Custom endpoint the dialog is the header: Test and Save move to its footer.
         <AddDialogEditorPage
@@ -319,18 +329,10 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 ) : null}
             </ItemGroup>
 
+            {model.editing && props.contextBar && localAddress ? <ItemGroup>{localAddress}</ItemGroup> : null}
             {!model.editing ? (
                 <ItemGroup title={t('settingsProvidersCollection.afterSavingTitle')}>
-                    {model.localEndpoint ? (
-                        <Item
-                            mode="info"
-                            title={t('settingsProviders.authoring.localAddressTitle')}
-                            subtitle={model.machineId
-                                ? t('settingsProviders.authoring.localAddressDescription', { machine: model.currentMachineName, endpoint: model.localEndpoint })
-                                : t('settingsProvidersCollection.localNoComputer')}
-                            subtitleLines={0}
-                        />
-                    ) : null}
+                    {localAddress}
                     <Item
                         title={t('settingsProviders.authoring.enableAfterSaving')}
                         subtitle={t('settingsProviders.authoring.enableAccountWide')}

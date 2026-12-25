@@ -179,6 +179,33 @@ describe('useProviderConnectionMutation', () => {
         });
     });
 
+    it.each([
+        ['stays on', 'valid', true], ['stays off', 'absent', false],
+    ] as const)('%s on the Machine whose address the person saved', async (_name, effectiveState, enabledAgain) => {
+        const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
+        const view = (state: 'valid' | 'stale' | 'absent', revision: number) => createProviderConnectionViewFixture({ connectionId: 'pc_a', revision,
+            grants: { accountEnabled: false, enabledMachineIds: state === 'valid' ? ['machine-a'] : [], accountState: 'absent',
+                machineState: state, effectiveState: state } });
+        const refresh = async () => {};
+        const connection = view(effectiveState, 1);
+        const hook = await renderHook(() => {
+            const mutation = useProviderConnectionMutation({ resolveTarget, serverId, refresh });
+            return { ...useProviderEndpointConfiguration({ connection, machineId: 'machine-a', mutation, onChange: () => {} }),
+                ready: useProviderActionClient(serverId).ready };
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, { status: 'success', action: 'setEndpointOverride',
+            connection: view(effectiveState === 'valid' ? 'stale' : 'absent', 2) });
+        if (enabledAgain) providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, { status: 'success', action: 'setEnabled',
+            connection: view('valid', 2) });
+        await act(async () => { expect(await hook.getCurrent().patch({ endpointTemplateId, scope: 'machine',
+            baseUrl: 'http://127.0.0.1:8000/v1' })).toBe(true); });
+        expect(providerHarness.state.requests.map(request => request.payload)).toEqual([
+            expect.objectContaining({ action: 'setEndpointOverride', scope: 'machine', machineId: 'machine-a' }),
+            ...(enabledAgain ? [expect.objectContaining({ action: 'setEnabled', scope: 'machine', machineId: 'machine-a', enabled: true })] : []),
+        ]);
+    });
+
     it('edits and resets policy independently through the same Account Action without pinning an inherited address', async () => {
         const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
         const connection = createProviderConnectionViewFixture({ connectionId: 'pc_a' });

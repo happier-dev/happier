@@ -132,6 +132,21 @@ describe('Inbox row for a failed managed wake', () => {
         expect(opens[0]![1]).toEqual({ sessionId: 's1', serverId: 'home-a' });
         expect(execute.mock.calls.filter(([actionId]) => actionId === 'machines.managed.get')).toHaveLength(0);
     });
+    it('offers Open, where the connection is turned on, for a message its Provider refused to start', async () => {
+        const { managedWakeTargetV1: _wake, ...authorization } = session.pendingActivationAuthorization as never as Record<string, unknown>;
+        disposeScope = (await activateStorageAccountScope(scope)).dispose;
+        storage.setState(state => ({
+            sessions: { ...state.sessions, s1: { ...session, pendingActivationAuthorization: authorization, pendingBlockedCount: 1,
+                pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' } } },
+            sessionPending: { ...state.sessionPending, s1: { messages: [{ ...queued, pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'runtime_config_blocked' }], discarded: [], isLoaded: true } },
+        }) as never);
+        const screen = await renderScreen(<InboxManagedWakeSessionRow session={storage.getState().sessions.s1!} serverId="home-a"
+            render={wake => <>{wake.sentence}{wake.retry}</>} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_open')).toBeTruthy());
+        expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeFalsy();
+        expect(screen.getTextContent()).not.toBe('');
+    });
     it('offers one Retry that resumes the Session once through the shared wake recovery', async () => {
         const screen = await renderRow(null);
         await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());

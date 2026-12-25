@@ -8,7 +8,7 @@ export type SessionProviderBindingBanner = Readonly<{
     providerName: string;
     connectionName: string;
 } & (
-    | { kind: 'changed' | 'unavailable' | 'disabled' | 'incompatible'; action: 'restart' | 'choose-model' }
+    | { kind: 'changed' | 'unavailable' | 'disabled' | 'incompatible'; action: 'restart' | 'choose-model' | 'review-connection' }
     | { kind: 'status-error'; action: 'retry'; errorPresentation: Pick<ProviderErrorPresentation, 'titleKey' | 'descriptionKey'> }
 )>;
 
@@ -53,7 +53,7 @@ export function presentSessionProviderBinding(input: Readonly<{
             return { launchLabel, banner: { kind: 'unavailable', action: 'choose-model', ...common } };
         case 'disabled':
         case 'grant_stale':
-            return { launchLabel, banner: { kind: 'disabled', action: 'choose-model', ...common } };
+            return { launchLabel, banner: { kind: 'disabled', action: 'review-connection', ...common } };
         case 'incompatible':
             return { launchLabel, banner: { kind: 'incompatible', action: 'choose-model', ...common } };
     }

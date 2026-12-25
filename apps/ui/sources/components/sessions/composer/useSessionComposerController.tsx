@@ -86,6 +86,8 @@ import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { presentSessionCredentialReconnectFailure } from "@/sync/ops/actions/sessionSpawnFailurePresentation";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
+import { dispatchProviderRecoveryAction } from "@/providers/connection/recovery";
+import { readMachineAdministrationTargetRouteParams } from "@/sync/domains/machines/administration/targetSelection";
 import { resolvePortableServerIdentityForRoutingId } from "@/sync/domains/server/resolvePortableServerIdentityForRoutingId";
 import { alertActionFailure, showActionFailureDetails } from "@/utils/errors/alertActionFailure";
 import { readSessionAutoResumeRefusalV1 } from "@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1";
@@ -6142,7 +6144,7 @@ export function useSessionComposerController({
                         ...banner,
                         title: t('session.providerBinding.disabledTitle'),
                         body: t('session.providerBinding.disabledBody', params),
-                        actionLabel: t('session.providerBinding.chooseModelAction'),
+                        actionLabel: t('settingsProviders.errors.actions.reviewConnection'),
                     };
                 case 'incompatible':
                     return {
@@ -6209,7 +6211,9 @@ export function useSessionComposerController({
                     wrapAction: true,
                     ...(sessionDeliveryFailure.detail ? { detail: sessionDeliveryFailure.detail } : {}),
                     action: !hasWriteAccess ? null
-                        : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
+                        : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again'
+                            || sessionDeliveryFailure.recovery === 'review_connection' && providerLaunchBinding
+                            || sessionDeliveryFailure.recovery === 'choose_model' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
                     color: theme.colors.state.attention.textForeground,
                 };
             }
@@ -6234,7 +6238,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);
+        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, providerLaunchBinding, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // The main transcript's queue size, said once on the line instead of a header over the queue.
@@ -6285,6 +6289,13 @@ export function useSessionComposerController({
             };
             await stop();
         });
+        /** Where the connection this Session runs through is turned on, for the computer it runs on. */
+        const openSessionProviderConnection = React.useCallback(async () => {
+            if (!providerLaunchBinding) return;
+            await dispatchProviderRecoveryAction({ router, recovery: { action: 'review_connection', connectionId: providerLaunchBinding.connectionId,
+                machine: readMachineAdministrationTargetRouteParams({ machineId: ownerMetadata?.machineId,
+                    serverIdentityId: resolvePortableServerIdentityForRoutingId(session.serverId) ?? undefined }) ?? undefined } });
+        }, [ownerMetadata?.machineId, providerLaunchBinding, router, session.serverId]);
         const handlePendingQueueAction = React.useCallback(async (action: SessionViewPendingQueueAction) => {
             if (action === 'review_start') openSessionStartApproval();
             else if (action === 'resume' || action === 'retry') await handleResumeSession();
@@ -6297,6 +6308,8 @@ export function useSessionComposerController({
                         ...(invocation?.signal ? { signal: invocation.signal } : {}) }) });
             }
             else if (action === 'choose_account') openSessionAccountChooser();
+            else if (action === 'review_connection') await openSessionProviderConnection();
+            else if (action === 'choose_model') openSessionModelPicker();
             // Signing a refused account in again is the existing Connected services recovery.
             else if (action === 'sign_in_again') router.push('/(app)/settings/connected-services');
             else {
@@ -6306,7 +6319,7 @@ export function useSessionComposerController({
                 if (await handlePendingActivationRequest(action) && startMayBeRunning && mayKeepSessionStopped) await keepSessionStopped();
             }
         }, [actionExecutor, handlePendingActivationRequest, handleResumeSession, isMachineReachable, keepSessionStopped, mayKeepSessionStopped,
-            openSessionAccountChooser, openSessionStartApproval, pendingActivationPresentation, router,
+            openSessionAccountChooser, openSessionModelPicker, openSessionProviderConnection, openSessionStartApproval, pendingActivationPresentation, router,
             sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
@@ -6609,6 +6622,10 @@ export function useSessionComposerController({
                 openSessionModelPicker();
                 return;
             }
+            if (providerBindingBanner.action === 'review-connection') {
+                await openSessionProviderConnection();
+                return;
+            }
             if (!hasWriteAccess) {
                 Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
                 return;
@@ -6627,6 +6644,7 @@ export function useSessionComposerController({
             actionExecutor,
             hasWriteAccess,
             openSessionModelPicker,
+            openSessionProviderConnection,
             pendingMessages,
             providerBindingBanner,
             providerBindingStatus.refresh,
@@ -6655,6 +6673,8 @@ export function useSessionComposerController({
                                 label: connectionStatus.pendingQueueAction === 'review_start' ? t('approvals.review')
                                     : connectionStatus.pendingQueueAction === 'sign_in_again' ? t('connectionStatus.summary.signInAgain')
                                     : connectionStatus.pendingQueueAction === 'new_session' ? t('sessionInfo.newSessionSameSetup')
+                                    : connectionStatus.pendingQueueAction === 'review_connection' ? t('settingsProviders.errors.actions.reviewConnection')
+                                    : connectionStatus.pendingQueueAction === 'choose_model' ? t('session.providerBinding.chooseModelAction')
                                     : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction === 'choose_account' ? 'chooseAccount' : connectionStatus.pendingQueueAction}`),
                                 onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
                             } }

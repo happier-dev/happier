@@ -19,6 +19,7 @@ import {
   ConnectedServiceQuotaSnapshotV1Schema} from '@happier-dev/protocol/connect/connected-service-schemas';
 import {
   ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import {
   SESSION_RUNNER_RUNTIME_METADATA_KEY,
   type SessionRunnerRuntimeStateV1} from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
@@ -6996,6 +6997,31 @@ describe('SessionView (direct sessions)', () => {
     expect(findProviderBindingLine(screen)).toBeNull();
     expect(findAgentInput(screen).props.connectionStatus?.action?.label)
       .not.toBe('settingsProviders.errors.actions.reviewAndRestart');
+  });
+
+  it.each(['stopped Session', 'queued message'] as const)('leads a %s whose Provider is off to where it is turned on', async kind => {
+    const connectionId = installBlockedProviderBindingFixture('failed');
+    const queued = kind === 'queued message';
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: false, lastRuntimeIssue: null, ...(queued ? {
+      pendingActivationAuthorization: { status: 'failed', requestId: 'blocked-input', requestedAt: 2, failureCode: 'runtime_start_failed' },
+      pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' },
+    } : { pendingCount: 0, pendingBlockedCount: 0 }) };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    providerBindingStatusReply = queued ? { status: 'current' }
+      : { status: 'grant_stale', error: createProviderErrorV1('provider_machine_grant_stale', { connectionId, machineId: 'machine-1' }) };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: queued ? [{
+      localId: 'blocked-input', messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
+      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' }, position: 0, createdAt: 1, updatedAt: 2,
+    }] : [] } });
+    if (queued) await act(async () => { await sync.fetchPendingMessages('s1'); });
+    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.connectionStatus?.action?.label)
+      .toBe('settingsProviders.errors.actions.reviewConnection'));
+    const { router } = await import('expo-router');
+    vi.mocked(router.push).mockClear();
+    await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
+    await waitForHomeGovernance(() => expect(vi.mocked(router.push).mock.calls.map(([href]) => String(href)))
+      .toEqual([expect.stringContaining(`/settings/providers/${connectionId}`)]));
   });
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {

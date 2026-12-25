@@ -52,6 +52,11 @@ describe('resolveSessionStartFailureNotice', () => {
         });
     });
 
+    it('leads from a connection that is off to the connection', () => {
+        expect(resolveSessionStartFailureNotice({ issue: issue({ code: 'provider_machine_grant_stale' }), sessionActive: false, appliedProviderBinding }))
+            .toMatchObject({ title: 'Gateway · Work', providerRecovery: { action: 'review_connection', connectionId: 'pc_work' } });
+    });
+
     it('keeps unknown and native sign-in failures distinct from connection credential recovery', () => {
         expect(resolveSessionStartFailureNotice({ issue: issue({ code: 'vendor_unknown',
             failureCause: { phase: 'turn_start', failureReason: 'unknown' } }), sessionActive: false, appliedProviderBinding })).toBeNull();

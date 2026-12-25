@@ -1,5 +1,6 @@
 import { parseActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.js';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
@@ -10,7 +11,7 @@ import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 
 import { failProviderActionV1 } from '../refusalTextV1.js';
 import { canonicalizeFingerprintValue, createProviderFingerprintV1, isProviderDestinationGrantFingerprintV2 } from '../fingerprints.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1, type ProviderActionInputByIdV1 } from '../providerActionsV1.js';
-import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
+import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, createProviderEndpointSetFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
   createProviderProbeRequestFingerprintV1, resolveProviderUsageRequestTargetV1 } from '../securityFingerprintsV1.js';
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
@@ -165,6 +166,19 @@ function resolveAccountConnectionGrant(connection: ProviderConnectionV1,
     ...(!isProviderDestinationGrantFingerprintV2(accountGrant.connectionSecurityFingerprint)
       ? { legacyGrantFingerprints: { connectionSecurityFingerprint: securityFingerprint(connection, source, undefined, true), endpointSetFingerprint: '' } } : {}),
   });
+}
+
+/** One Machine's consent for the address the connection has there. */
+function machineGrantFor(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, machineId: string, confirmedAt: number): ProviderMachineGrantV1 {
+  return { v: 1, connectionId: connection.id, machineId, confirmedAt,
+    connectionSecurityFingerprint: securityFingerprint(connection, source, machineId),
+    endpointSetFingerprint: createProviderEndpointSetFingerprintV2({ endpoints: accountEndpoints(connection, source, machineId).flatMap(endpoint =>
+      endpoint.ready && endpoint.baseUrl ? [{ endpointTemplateId: endpoint.endpointTemplateId, endpoint: { normalizedUrl: endpoint.baseUrl } }] : []) }) };
+}
+
+function machineGrantCovers(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, grant: ProviderMachineGrantV1) {
+  return grant.connectionSecurityFingerprint === securityFingerprint(connection, source, grant.machineId,
+    !isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
 }
 
 /** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */
@@ -342,6 +356,23 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       settings = { ...settings, accountGrants: enabled ? [...remaining, { v: 1, connectionId: connection.id,
         connectionSecurityFingerprint: securityFingerprint(connection, requireSource(connection)), confirmedAt: now }] : remaining };
     };
+    /** What a person saves in their own form is their yes: the connection stays on where it was on. Everybody else's change asks again. */
+    const keepOnAfterOwnChange = (previous: ProviderConnectionV1, previousSource: NonNullable<ReturnType<typeof sourceFor>>,
+      grants: Pick<ProviderSettingsV1, 'accountGrants' | 'machineGrants'>, connection: ProviderConnectionV1) => {
+      if (!isPresentUserHostInvocation(context)) return;
+      const source = requireSource(connection);
+      if (securityFingerprint(previous, previousSource) !== securityFingerprint(connection, source) && accountEndpointsAreReady(connection, source)
+        && resolveAccountConnectionGrant(previous, previousSource, grants.accountGrants.find(grant => grant.connectionId === previous.id)).state === 'valid') {
+        enable(connection, true);
+      }
+      const renewed = grants.machineGrants.flatMap(grant => {
+        if (grant.connectionId !== previous.id || !machineGrantCovers(previous, previousSource, grant)
+          || securityFingerprint(previous, previousSource, grant.machineId) === securityFingerprint(connection, source, grant.machineId)) return [];
+        return [machineGrantFor(connection, source, grant.machineId, now)];
+      });
+      settings = { ...settings, machineGrants: [...settings.machineGrants.filter(grant => grant.connectionId !== connection.id
+        || !renewed.some(next => next.machineId === grant.machineId)), ...renewed] };
+    };
     const validateManagedPurposeBindings = (connection: Pick<ProviderConnectionV1, 'id' | 'source' | 'purposeBindingDefaults'>,
       source: ReturnType<typeof sourceFor>, requireBound: boolean) => {
       const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
@@ -394,11 +425,13 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       }
       const connection = ProviderConnectionV1Schema.parse(candidate); replace(connection);
       if (input.template && source) {
+        const grants = settings;
         const nextSource = requireSource(connection);
         const securityChanged = (machineId?: string) => securityFingerprint(previous, source, machineId) !== securityFingerprint(connection, nextSource, machineId);
         settings = { ...settings,
           accountGrants: securityChanged() ? settings.accountGrants.filter(grant => grant.connectionId !== connection.id) : settings.accountGrants,
           machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id || !securityChanged(grant.machineId)) };
+        if (!changedMode) keepOnAfterOwnChange(previous, source, grants, connection);
       }
       if (changedMode) { const bindings = { ...settings.secretBindingsByConnectionId }; delete bindings[connection.id];
         settings = { ...settings, secretBindingsByConnectionId: bindings, accountGrants: settings.accountGrants.filter(grant => grant.connectionId !== connection.id),
@@ -667,7 +700,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           }
           const connection = ProviderConnectionV1Schema.parse({ ...previous, endpointOverrides: overrides, revision: previous.revision + 1, updatedAt: now });
           resolveEffectiveProviderEndpointV1({ connection, template });
-          replace(connection); output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
+          replace(connection); keepOnAfterOwnChange(previous, source, settings, connection);
+          output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.duplicate': {
           const input = request.input; const previous = find(input.connectionId); const source = requireSource(previous);

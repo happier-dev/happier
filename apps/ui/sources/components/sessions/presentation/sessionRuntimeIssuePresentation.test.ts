@@ -824,6 +824,20 @@ describe('a Session whose Agent account refused queued input: one message and on
             .toMatchObject({ recovery: null });
     });
 
+    it.each([
+        ['provider_machine_grant_stale', 'review_connection'], ['provider_account_grant_stale', 'review_connection'],
+        ['provider_not_enabled_on_machine', 'review_connection'], ['provider_connection_disabled', 'review_connection'],
+        ['provider_model_not_found', 'choose_model'], ['provider_connection_not_found', 'choose_model'],
+    ] as const)('says why %s holds a message and leads to the step that answers it', async (runtimeReason, recovery) => {
+        await useLanguage('en');
+        const presented = presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason });
+        expect(presented.recovery).toBe(recovery);
+        expect(presented.message).not.toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: { ...reconnect, runtimeReason } };
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toEqual(presented);
+    });
+
     it('says why a refused model change holds a message, never its raw code', async () => {
         await useLanguage('en');
         const code = formatSessionModelTransitionFailureCode('reconciliation_required');

@@ -519,7 +519,7 @@ export function createProviderEndpointSetFingerprintV1(
 }
 
 export function createProviderEndpointSetFingerprintV2(
-  input: Parameters<typeof canonicalAssessedGrantEndpoints>[0],
+  input: Readonly<{ endpoints: readonly Readonly<{ endpointTemplateId: string; endpoint: Pick<AssessedProviderEndpoint, 'normalizedUrl'> }>[] }>,
 ): string {
   // No DNS or claimed assessment fields participate in destination-only consent.
   const endpoints = input.endpoints.map(({ endpointTemplateId, endpoint }) => ({

@@ -31,7 +31,8 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult';
-import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { activatePendingInactiveSession, classifyPendingActivationSpawnResult, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createActivityLog } from '../guard/activityLog';
 import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
@@ -313,6 +314,13 @@ describe('activatePendingInactiveSession', () => {
     expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith(expect.objectContaining({ failureDetails }));
     expect(onActivationRejected).toHaveBeenCalledWith({ sessionId: row.id, reason: 'spawn-rejected', failureDetails });
   });
+
+  it.each(['provider_machine_grant_stale', 'provider_account_grant_stale', 'provider_model_not_found', 'provider_connection_not_found'] as const)(
+    'tells the person whose message waits that the start was refused with %s', code => {
+      expect(classifyPendingActivationSpawnResult({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'private',
+        errorDetail: { kind: 'provider_error', providerError: createProviderErrorV1(code, { connectionId: 'pc_local' }) } }, 'session-1'))
+        .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
+    });
 
   it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));

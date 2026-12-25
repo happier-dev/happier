@@ -455,8 +455,18 @@ export function presentExecutionRunResultFailure(result: unknown): string | null
     return presented ? [presented.message, presented.reset].filter(Boolean).join(' · ') : null;
 }
 
-/** The one next step for queued input whose Session's Agent account refused it; both reuse existing recovery owners. */
-export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session';
+/** The one next step for queued input whose Session's Agent account or Provider refused it; all reuse existing recovery owners. */
+export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'review_connection' | 'choose_model';
+
+/** Refusals the person answers by turning the connection on, or by picking a model where the connection or model is gone. */
+const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_connection' | 'choose_model'>>> = {
+    provider_connection_disabled: 'review_connection',
+    provider_account_grant_stale: 'review_connection',
+    provider_not_enabled_on_machine: 'review_connection',
+    provider_machine_grant_stale: 'review_connection',
+    provider_connection_not_found: 'choose_model',
+    provider_model_not_found: 'choose_model',
+} satisfies Partial<Record<ProviderErrorCodeV1, 'review_connection' | 'choose_model'>>;
 
 export type SessionActivationFailurePresentation = Readonly<{
     message: string;
@@ -522,7 +532,7 @@ export function presentSessionActivationFailure(
     return {
         message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
             ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),
-        recovery: null,
+        recovery: (reason ? PROVIDER_REFUSAL_RECOVERIES[reason] : undefined) ?? null,
     };
 }
 
@@ -644,6 +654,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const modelReconciliationReason = issue?.code === 'agent_startup_model_reconciliation_failed'
         ? issue.failureCause?.failureReason : null;
     const recoveryAction = providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+        || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
         || issue?.teamCredential?.reasonCode === 'access_removed'
@@ -684,8 +695,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const rawText = context?.failureText ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
-    const providerFailure = binding && issue?.failureCause?.failureReason === 'authentication_required'
-        && !presentSessionAgentAuthRequired(issue)
+    const providerFailure = binding && issue && (PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection'
+        || issue.failureCause?.failureReason === 'authentication_required' && !presentSessionAgentAuthRequired(issue))
         ? {
             sourceLabel: presentProviderConnectionIdentity({ providerName: binding.displaySnapshot.providerName,
                 displayName: binding.displaySnapshot.connectionName, role: binding.displaySnapshot.connectionRole,

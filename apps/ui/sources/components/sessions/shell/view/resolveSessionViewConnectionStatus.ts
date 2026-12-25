@@ -38,7 +38,7 @@ export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_o
     /** The machine's Start waits for the person: open that exact approval. */
     | 'review_start'
     /** A refused account's recoveries (`presentSessionActivationFailure`). */
-    | 'choose_account' | 'sign_in_again' | 'new_session';
+    | 'choose_account' | 'sign_in_again' | 'new_session' | 'review_connection' | 'choose_model';
 
 /**
  * Queued input waiting on this Session to start (`resolvePendingActivationBanner` keeps the fact; the
@@ -55,7 +55,7 @@ export type SessionViewPendingQueueLine = Readonly<{
     color: string;
 }>;
 
-export type SessionViewProviderBindingAction = 'restart' | 'choose-model' | 'retry';
+export type SessionViewProviderBindingAction = 'restart' | 'choose-model' | 'review-connection' | 'retry';
 
 /** The session's Provider binding no longer matches what it runs on (changed, unavailable, refused, unreachable). */
 export type SessionViewProviderBindingLine = Readonly<{
