@@ -58,7 +58,9 @@ it.each([
 
 it('keeps the owner\'s own computers on after their move and asks again on a friend\'s', async () => {
   const saved = await gateway({ enable: false, machines: ['own-laptop', 'friends-computer'], own: ['own-laptop'] });
-  expect(await saved.execute(parseProviderActionRequestV1(update, saved.move), person)).toMatchObject({ ok: true });
+  // The answer names only the computers it is still on for.
+  expect(await saved.execute(parseProviderActionRequestV1(update, saved.move), person))
+    .toMatchObject({ ok: true, result: { connection: { grants: { enabledMachineIds: ['own-laptop'] } } } });
   const fingerprint = (machineId: string) => saved.catalog.machineGrants.find(grant => grant.machineId === machineId)?.connectionSecurityFingerprint;
   expect(fingerprint('own-laptop')).not.toBe(saved.before);
   // The friend agreed to reach the gateway at its old place; it would now run there with the owner's sign-ins.

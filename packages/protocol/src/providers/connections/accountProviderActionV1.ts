@@ -322,7 +322,10 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     displayNameMode: connection.displayNameMode, sourceStatus,
     probeCapability: catalogProbeAvailable ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
     manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
-    grants: { accountEnabled: accountState === 'valid', accountState, enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id).map(grant => grant.machineId),
+    grants: { accountEnabled: accountState === 'valid', accountState,
+      // A consent for a former address or place counts no more. Without the declaration nobody can tell.
+      enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id
+        && (!source || machineGrantCovers(connection, source, grant))).map(grant => grant.machineId),
       machineState: 'absent', effectiveState: 'absent' },
     credential: credential ? projectProviderCredentialBindingViewV1(credential, bindings) : null,
     deployment: connection.deployment.kind === 'managedLocal' ? { kind: 'managedLocal', targetMachineId: connection.gatewayPlacement?.kind === 'machine' ? connection.gatewayPlacement.machineId : null,
