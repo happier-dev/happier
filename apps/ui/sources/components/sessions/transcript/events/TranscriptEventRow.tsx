@@ -856,7 +856,8 @@ export function TranscriptFailureNotice(props: Readonly<{
 }>) {
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
     const agentText = props.agentText?.endsWith(props.issue?.sanitizedPreview ?? '') ? null : props.agentText;
-    const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue, { failureText: agentText }).technicalLines : [];
+    // A visitor reads only the sentence; the raw words behind it are the owner's.
+    const technicalLines = props.issue && !isEmbedWindowContext() ? presentSessionRuntimeIssue(props.issue, { failureText: agentText }).technicalLines : [];
     const action = props.issue?.usageLimit?.action;
     const openUrlAction = action
         ? readSessionEventOpenUrlActionV1({ [SESSION_EVENT_ACTION_SIDECAR_KEY]: action })

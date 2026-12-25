@@ -17894,6 +17894,8 @@ const sessionEmbeddedTranslations = { fr: translated({
         stoppedByPerson: 'Quelqu’un a arrêté cette discussion. Cette personne doit la reprendre avant que tu puisses envoyer un message.',
         messageWaits: 'Personne ne peut répondre pour le moment. Ton message est en attente.',
         nobodyCanAnswer: 'Personne ne peut répondre pour le moment. Tu peux quand même écrire, ton message attendra.',
+        answerFailed: 'La réponse a échoué. Tu peux écrire à nouveau.',
+        answerFailedForNow: 'La réponse a échoué. Réessaie plus tard.',
         endedIdle: 'Cette discussion a pris fin, car personne n’a écrit pendant un moment.',
         ended: 'Cette discussion a pris fin.',
     }) } as const;

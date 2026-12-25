@@ -1,4 +1,6 @@
 import { EMPTY_ACTIVE_SESSION_MACHINES, reconcileActiveSessionMachines, type ActiveSessionMachineState } from './activeSessionMachines';
+import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { normalizeSessionOrderingNumber, reconcileSessionLifecycleProjection } from '../../domains/session/sessionLifecycleProjection';
 import type {
@@ -569,6 +571,17 @@ const resumingTimeouts = createKeyedTimeoutScheduler();
 const SESSION_LIST_WARM_CACHE_PROGRESS_SAVE_DEBOUNCE_MS = 1_000;
 
 type IncomingSessionApply = Omit<Session, 'presence'> & { presence?: 'online' | number };
+
+/** Every read of a Session comes through here, so a visitor's frame never holds the owner's facts about a failed turn. */
+function withReadableRuntimeIssues(session: IncomingSessionApply): IncomingSessionApply {
+    if (!isEmbedWindowContext()) return session;
+    return {
+        ...session,
+        ...(session.lastRuntimeIssue ? { lastRuntimeIssue: readableRuntimeIssue(session.lastRuntimeIssue) } : {}),
+        ...(session.sessionTurns ? { sessionTurns: { ...session.sessionTurns, turns: session.sessionTurns.turns.map(turn => turn.lastRuntimeIssue
+            ? { ...turn, lastRuntimeIssue: readableRuntimeIssue(turn.lastRuntimeIssue) } : turn) } } : {}),
+    };
+}
 
 function resolveOrderedSessionApply(
     previousSession: Session | undefined,
@@ -1282,7 +1295,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 () => {
             // Runtime presence is an ephemeral device observation. Durable `active` state is
             // orthogonal and must not be promoted into online/offline reachability.
-            sessions.forEach(incomingSession => {
+            sessions.forEach(receivedSession => {
+                const incomingSession = withReadableRuntimeIssues(receivedSession);
                 const retainedSession = mergedSessions[incomingSession.id];
                 const previousHome = normalizeTrimmedString(retainedSession?.serverId);
                 const incomingHome = normalizeTrimmedString(incomingSession.serverId);

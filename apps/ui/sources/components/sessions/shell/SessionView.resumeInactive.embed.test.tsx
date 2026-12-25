@@ -98,6 +98,8 @@ let namedRefusalCode = 'spawn_failed';
 let waitsForPerson: 'open' | 'send' | null = null;
 const queue: Array<Record<string, unknown>> = [];
 let encryptedDetail: Record<string, unknown> | null = null;
+/** The last turn's failure, as Home sends it. */
+let failedTurn: Pick<typeof sourceSession, 'lastRuntimeIssue' | 'latestTurnStatus' | 'latestTurnStatusObservedAt'> | null = null;
 let admittedGrant: ApiTokenGrantV1 = API_TOKEN_FULL_GRANT_V1;
 const endpointUrl = 'https://session-pane.test';
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/sync/http/client');
@@ -117,7 +119,7 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
             return Response.json({ ...features, capabilities: { ...features.capabilities, session: { pendingInput: { protocolVersion: 5 } } } });
         }
         if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
-        if (path === '/v2/sessions/s1') return Response.json(encryptedDetail ? { session: encryptedDetail } : createPlainSessionByIdResponseFixture(sourceSession));
+        if (path === '/v2/sessions/s1') return Response.json(encryptedDetail ? { session: encryptedDetail } : createPlainSessionByIdResponseFixture({ ...sourceSession, ...failedTurn }));
         if (path === '/v1/sessions/s1/turns') return Response.json(buildSessionTurnsProjectionV1({ sessionId: 's1', updatedAt: 1, turns: [] }));
         if (path === '/v1/sessions/s1/messages') return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
         if (path === '/v2/sessions/s1/pending' && init?.method === 'POST') {
@@ -206,6 +208,7 @@ describe('inactive Session in the admitted frame realm', () => {
         waitsForPerson = null;
         queue.length = 0;
         encryptedDetail = null;
+        failedTurn = null;
         modalState.current?.spies.alert.mockReset();
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
@@ -339,6 +342,45 @@ describe('inactive Session in the admitted frame realm', () => {
         expect(getPendingDeliveryBlockedReasonPresentation(rejected).message).toBeUndefined();
         const needsAccount = { ...message, pendingDeliveryBlockedReason: 'runtime_config_blocked' as const, pendingDeliveryRuntimeIssue: runtimeIssueV1 };
         expect(resolveSessionDeliveryFailure([needsAccount], sourceSession, false)).toBeNull();
+    });
+
+    it.each(['usage_limit', 'agent_startup_failed'] as const)('says of a failed turn only that it failed, with no card, cause or repair (%s)', async code => {
+        failedTurn = { latestTurnStatus: 'failed', latestTurnStatusObservedAt: 100, lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code,
+            source: code === 'usage_limit' ? 'usage_limit' : 'agent_session_error', occurredAt: 100, agentId: 'codex', sanitizedPreview: OWNER_REASON,
+            ...(code === 'usage_limit' ? { usageLimit: { v: 1 as const, resetAtMs: null, retryAfterMs: null, quotaScope: 'account' as const, recoverability: 'wait' as const, planType: 'Acme' } }
+                : { failureCause: { phase: 'client_start' as const, failureReason: 'unknown' as const, providerErrorMessage: OWNER_REASON } }) } };
+        const encryption = await createEmbedEncryption();
+        const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
+        const grant: ApiTokenGrantV1 = { ...buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null, permissionModes: null,
+            sites: [], create: null }, { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null }),
+            targets: { sessions: ['s1'], machines: [] } };
+        admittedGrant = grant;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await sync.create(credentials, encryption.encryption, undefined, {
+                scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl, accountId: 'account-a', accountMode: 'plain', approvalGranted: false,
+                composerOptionsGrant: grant, isCurrent: () => true,
+            });
+            const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
+            if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
+            const lifetime = binding.lifetime;
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+                pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+                <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
+            </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
+                <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}><AppPaneProvider>{children}</AppPaneProvider></SessionViewerSourceAccountScopeProvider>
+            </InjectedAuthProvider> });
+            await flushHookEffects();
+            // Read from Home, and failed for the frame too; the rest of the failure stays out of it.
+            expect(storage.getState().sessions.s1).toMatchObject({ latestTurnStatus: 'failed', lastRuntimeIssue: { status: 'failed', occurredAt: 100 } });
+            expect(screen.getTextContent()).not.toMatch(/startFailure|usageLimitRecovery|Acme/);
+            expect(JSON.stringify(screen.tree.findByType('AgentInput' as never).props.connectionStatus ?? null)).not.toMatch(/startFailure|usageLimit|Acme/);
+            expect(JSON.stringify(storage.getState().sessions.s1?.lastRuntimeIssue)).not.toMatch(/Acme|studio-mac|private|owner@|codex|usage/);
+        } finally {
+            await screen?.unmount();
+            sync.disposeEmbedSession();
+            encryption.dispose();
+        }
     });
 
     it.each(['open', 'send', 'encrypted'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {

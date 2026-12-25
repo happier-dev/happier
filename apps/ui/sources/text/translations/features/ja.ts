@@ -17807,6 +17807,8 @@ const sessionEmbeddedTranslations = { ja: translated({
         stoppedByPerson: 'このチャットは誰かが停止しました。メッセージを送信するには、その人が再開する必要があります。',
         messageWaits: '現在、応答できる人がいません。メッセージは待機中です。',
         nobodyCanAnswer: '現在、応答できる人がいません。メッセージは送信でき、そのまま待機します。',
+        answerFailed: '応答できませんでした。もう一度送信できます。',
+        answerFailedForNow: '応答できませんでした。後でもう一度お試しください。',
         endedIdle: 'しばらくメッセージがなかったため、このチャットは終了しました。',
         ended: 'このチャットは終了しました。',
     }) } as const;

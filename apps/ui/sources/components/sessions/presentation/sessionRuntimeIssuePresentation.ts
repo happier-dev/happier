@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t, type TranslationKey } from '@/text';
@@ -636,6 +637,7 @@ function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined)
 /** The failure of the last turn beside work that goes on: "Last turn failed: Claude isn’t signed in". */
 export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | null | undefined): string {
     const presented = presentSessionRuntimeIssue(issue);
+    if (readVisitorFailureCode(issue?.code) && presented.summary) return presented.summary;
     const reason = presentSessionAgentAuthRequired(issue)?.title
         ?? (presented.unexplained ? presented.transcriptSummary : presented.summary);
     return reason ? t('status.lastTurnFailedBecause', { reason }) : t('status.lastTurnFailed');
@@ -701,7 +703,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     // OpenCode answers this for its free models, which it uses when it has no key: the way on is a sign-in or a key.
     const freeModelsLimit = issue?.agentId && isUsageLimitedRuntimeIssue(issue) && issue.failureCause?.providerErrorCode === 'FreeUsageLimitError'
         ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
-    const localized = cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
+    const localized = (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));

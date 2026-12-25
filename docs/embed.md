@@ -254,6 +254,8 @@ repair (a sign-in, a plugin, a missing folder); it shows neither the reason nor 
 Any other refused start, message or new chat ends in one neutral sentence and stays in the text field, with only
 codes under "Technical details" (`readableActionFailure`). Only a refusal of the visitor's own message, attachment,
 choice or access keeps its fixed words, by its code. A new chat otherwise learns only whether trying again can help.
+A turn that fails after it started says only that the answer failed and whether writing again can help, in the transcript
+and the status line, without technical details (`readableRuntimeIssue`).
 
 When a chat ended by itself, the frame says that it ended because nobody wrote, or only that it ended. It
 reads the reason from the transcript line it already has, never the stop record with its measurements.

@@ -17767,6 +17767,8 @@ const sessionEmbeddedTranslations = { 'zh-Hant': translated({
         stoppedByPerson: '有人停止了這個聊天。對方需要恢復聊天，你才能傳送訊息。',
         messageWaits: '現在沒有人可以回覆。你的訊息正在等待。',
         nobodyCanAnswer: '現在沒有人可以回覆。你仍然可以傳送訊息，訊息會等待處理。',
+        answerFailed: '回覆失敗。你可以再次傳送訊息。',
+        answerFailedForNow: '回覆失敗。請稍後再試。',
         endedIdle: '由於一段時間沒有人傳送訊息，這個聊天已結束。',
         ended: '這個聊天已結束。',
     }) } as const;
