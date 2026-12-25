@@ -1777,19 +1777,20 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(sentIn).toEqual(['default', 'default']);
   });
 
-  describe('the first message after a resume', () => {
-    async function runAfterResume(
-      runtime: ReturnType<typeof createRuntime>, first: string, afterFailure?: string,
+  describe('the first message to an Agent that is already open', () => {
+    async function runFirstMessage(
+      runtime: ReturnType<typeof createRuntime>, first: string, afterFailure?: string, initialResumeId?: string,
+      openedIn: 'default' | 'yolo' = 'default',
     ) {
       const session = createMutableApiSessionClientFixture<Metadata>({ overrides: { sessionId: 'session-first-after-resume' } });
-      session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 1 }));
+      session.__setMetadata(createTestMetadata({ permissionMode: openedIn, permissionModeUpdatedAt: 1 }));
       const queue = createModeQueue();
       const push = (text: string) => queue.push({ text, localId: text }, { permissionMode: 'default' });
       push(first);
       let turns = 0;
       let failures = 0;
       await runPermissionModePromptLoop({
-        providerName: 'Test Provider', agentMessageType: 'grok', explicitPermissionMode: undefined, initialResumeId: 'provider-session-1',
+        providerName: 'Test Provider', agentMessageType: 'grok', explicitPermissionMode: undefined, initialResumeId,
         session, messageQueue: queue,
         inputConsumer: createSessionProviderInputConsumer({
           messageQueue: queue, session: createSessionProviderInputConsumerSessionAdapter(session), reconcileWhenEmpty: 'skip',
@@ -1811,10 +1812,12 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     }
 
     it.each([
-      ['an Agent that takes its permission only at its start', 'yolo', 1],
-      ['the same Agent when nothing was changed', 'default', 0],
-      ['an Agent that reports nothing', undefined, 0],
-    ] as const)('runs in its own permission: %s', async (_name, openedIn, restarts) => {
+      ['a resumed Agent that takes its permission only at its start', 'yolo', 'provider-session-1', 1],
+      ['the same Agent in a new Session', 'yolo', undefined, 1],
+      ['a resumed Agent when nothing was changed', 'default', 'provider-session-1', 0],
+      ['a new Session when nothing was changed', 'default', undefined, 0],
+      ['an Agent that reports nothing', undefined, 'provider-session-1', 0],
+    ] as const)('runs in its own permission: %s', async (_name, openedIn, resumeId, restarts) => {
       const runtime = createRuntime();
       let agentMode: string | undefined = openedIn;
       runtime.updateSessionRuntimeConfig.mockImplementation(async update => {
@@ -1829,11 +1832,20 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const sentIn: Array<string | undefined> = [];
       runtime.sendTurnPrompt.mockImplementation(async () => { sentIn.push(agentMode); });
 
-      await runAfterResume(runtime, 'first');
+      await runFirstMessage(runtime, 'first', undefined, resumeId, openedIn);
 
       expect(sentIn).toEqual([openedIn === undefined ? undefined : 'default']);
       expect(reopened).toEqual(Array.from({ length: restarts }, () => (
-        { kind: 'resume', providerSessionId: 'provider-session-1', importHistory: false, admittedPermissionMode: 'default' })));
+        { kind: 'resume', providerSessionId: runtime.readSessionIdentity().sessionId, importHistory: false, admittedPermissionMode: 'default' })));
+    });
+
+    it('fails alone when a resumed Agent refuses the change with an error', async () => {
+      const runtime = createRuntime();
+      runtime.updateSessionRuntimeConfig.mockRejectedValue(new Error('The change broke'));
+      runtime.sendTurnPrompt.mockImplementation(async () => undefined);
+
+      expect(await runFirstMessage(runtime, 'first', undefined, 'provider-session-1')).toBe(1);
+      expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     });
 
     it('fails alone when the Agent has ended and cannot be opened again', async () => {
@@ -1852,7 +1864,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       const sent: string[] = [];
       runtime.sendTurnPrompt.mockImplementation(async (...args: unknown[]) => { sent.push(JSON.stringify(args)); });
 
-      expect(await runAfterResume(runtime, 'first', 'second')).toBe(1);
+      expect(await runFirstMessage(runtime, 'first', 'second', 'provider-session-1')).toBe(1);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain('second');
     });

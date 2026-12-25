@@ -872,6 +872,9 @@ export async function runPermissionModePromptLoop(opts: {
   // Opaque Agent identity: used for presence here and reported verbatim.
   const normalizedResumeId = readNonBlankOpaqueIdentifier(opts.initialResumeId) ?? '';
   let nextSessionIsFresh = normalizedResumeId.length === 0;
+  // The host opened the native process in this permission before the loop started.
+  const openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
+    ?? opts.session.getMetadataSnapshot()?.permissionMode;
   let announceInitialResume = normalizedResumeId.length > 0;
   let strictInitialResumePending = opts.strictInitialResume === true && normalizedResumeId.length > 0;
   const reportStrictInitialResumeFailure = async (error: unknown): Promise<boolean> => {
@@ -1211,20 +1214,27 @@ export async function runPermissionModePromptLoop(opts: {
     const restartSettingsChanged = currentRuntimeRestartModeHash !== null
       && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
-    // A native process may already exist before its first prompt, resumed in another
+    // A native process may already exist before its first prompt, opened in another
     // permission than this message's. It, and a causal ceiling, must reach that process
     // through the same configuration/replacement owner. The recovery below reopens an
     // ended one in this message's permission anyway.
     const isInitialPrompt = currentRuntimeRestartModeHash === null;
-    if ((wasStarted || (causalAuthority && isInitialPrompt)) && !restartSettingsChanged && !reopensRuntimeForRecovery()
+    const openedInAnotherPermission = isInitialPrompt && openedPermissionMode !== undefined
+      && openedPermissionMode !== message.mode.permissionMode;
+    if ((wasStarted || (causalAuthority && isInitialPrompt) || openedInAnotherPermission) && !restartSettingsChanged && !reopensRuntimeForRecovery()
       && runtimePermissionModeApplied !== message.mode.permissionMode) {
-      const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
-      // Preserve the legacy initial configuration contract (void means applied).
-      // A hot legacy runtime still follows its existing reopen path.
-      if ((outcome || isInitialPrompt) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
-        runtimePermissionModeApplied = message.mode.permissionMode;
-      } else {
-        permissionModeRequiresRestart = true;
+      try {
+        const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
+        // Preserve the legacy initial configuration contract (void means applied).
+        // A hot legacy runtime still follows its existing reopen path.
+        if ((outcome || isInitialPrompt) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+          runtimePermissionModeApplied = message.mode.permissionMode;
+        } else {
+          permissionModeRequiresRestart = true;
+        }
+      } catch (error) {
+        // The first turn applies it again and reports this failure as its own.
+        if (!isInitialPrompt) throw error;
       }
     }
     const runtimeRestartRequired = (wasStarted && restartSettingsChanged) || permissionModeRequiresRestart;
