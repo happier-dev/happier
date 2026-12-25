@@ -6767,6 +6767,25 @@ describe('SessionView (direct sessions)', () => {
         await act(async () => { storage.setState({ endpointStatus: 'online' }); });
       });
 
+      it.each(['before', 'after'] as const)('sends to the old model once the choice is taken back, with the computer answering %s Send', async answered => {
+        featureEnabledState.providers = true;
+        const { screen, answer } = await chooseWithoutAnswer(ref);
+        await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
+        await settleDirectSessionView();
+        expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+        const late = () => answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
+        if (answered === 'before') await late();
+        await send(screen, 'stay on the old model');
+        await settleDirectSessionView();
+        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+        expect(sentMeta()).toMatchObject({ modelSelectionV1: { ref: { modelId: before.modelId } } });
+        if (answered === 'after') await late();
+        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+        expect(findAgentInput(screen).props).toMatchObject({ isSending: false });
+        expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+        expect(readComposerText(findAgentInput(screen))).toBe('');
+      });
+
       it('keeps the message when the person takes the choice back meanwhile', async () => {
         const { screen } = await sendWhileUnanswered();
         await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
