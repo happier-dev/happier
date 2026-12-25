@@ -224,6 +224,8 @@ describe('activate', () => {
             },
         }))).resolves.toEqual({
             CLAUDE_CONFIG_DIR: '/tmp/claude-direct',
+            // The Session looks for its own history in the folder its Claude starts in.
+            HAPPIER_CLAUDE_CONFIG_DIR: '/tmp/claude-direct',
         });
         await activation.dispose();
     });
