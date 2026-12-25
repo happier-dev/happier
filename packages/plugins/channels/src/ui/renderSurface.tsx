@@ -3126,7 +3126,7 @@ function ConversationDetail(props: Readonly<{
           resource={props.connectionTest.resource} onRefresh={props.connectionTest.onRefresh} t={t} />
       ) : null}
 
-      {isRouter ? attentionBanner : null}
+      {isRouter && attentionBanner !== null ? <ContentInset>{attentionBanner}</ContentInset> : null}
 
       {isRouter ? (
         <RouterThreadsSection
@@ -3147,7 +3147,7 @@ function ConversationDetail(props: Readonly<{
         t={t}
       />}
 
-      {isRouter ? null : attentionBanner}
+      {isRouter || attentionBanner === null ? null : <ContentInset>{attentionBanner}</ContentInset>}
 
       {/* A router's routes and threads already say where its mail goes. */}
       {isRouter ? null : (
