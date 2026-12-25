@@ -801,7 +801,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     show({ sessionId: 'open-1', title: 'Harbour list' });
     show({ sessionId: 'open-2' });
 
-    expect(fakeSink.sendContextualUpdate.mock.calls.map(([update]: [string]) => update)).toEqual([
+    expect(fakeSink.sendContextualUpdate.mock.calls.map(([update]) => update)).toEqual([
       'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-1","title":"Harbour list"}}',
       'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-2"}}',
     ]);

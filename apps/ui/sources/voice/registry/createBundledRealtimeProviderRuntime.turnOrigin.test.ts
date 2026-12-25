@@ -292,9 +292,9 @@ describe('realtime response origin and canonical approval', () => {
         const asked = opening === 'person' || opening === 'context_after_person';
         if (opening === 'context_after_answer') {
           options.onModeChange?.({ mode: 'speaking' });
-          await waitForTestEvent(listener => adapter.subscribe(listener), () => adapter.getSnapshot().mode, mode => mode === 'speaking');
+          await waitForTestEvent(listener => adapter.subscribe!(listener), () => adapter.getSnapshot().mode, mode => mode === 'speaking');
           options.onModeChange?.({ mode: 'listening' });
-          await waitForTestEvent(listener => adapter.subscribe(listener), () => adapter.getSnapshot().mode, mode => mode !== 'speaking');
+          await waitForTestEvent(listener => adapter.subscribe!(listener), () => adapter.getSnapshot().mode, mode => mode !== 'speaking');
         }
         if (opening === 'host_after_person') {
           const sent = createDeferred<void>();

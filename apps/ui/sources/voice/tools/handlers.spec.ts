@@ -1325,7 +1325,7 @@ describe('voice tool handlers', () => {
       .map(result => redactVoiceToolResultValue(result, { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }));
     const named = await lists();
     for (const list of named) expect(list).toMatchObject({ sessions: expect.any(Array), openSession: { sessionId: 's2' } });
-    expect(named[0].sessions[0]).toHaveProperty('address');
+    expect(named[0]).toHaveProperty('sessions[0].address');
     // A tool that needs a Session and was given none says which one is open, so Voice can go on.
     const commit = () => tools.action_execute!({ actionId: 'scm.commit.create', input: { message: 'Commit changes', scope: { kind: 'all-pending' } } })
       .then(result => JSON.parse(result));
