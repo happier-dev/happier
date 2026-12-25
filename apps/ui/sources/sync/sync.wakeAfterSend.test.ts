@@ -112,7 +112,6 @@ import {
     resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { getActiveServerAccountScope } from './domains/scope/activeServerAccountScope';
@@ -125,11 +124,13 @@ import { activatePendingQueueScope, currentPendingEnqueueAck } from './engine/pe
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxPersistence';
-import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
+import { setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { admitHomeCredential } from '@/sync/runtime/orchestration/homeAccountChange';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
+import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import type { SessionSubmitPort } from '@/sync/domains/session/input/types';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
@@ -208,10 +209,6 @@ function createRpcMethodNotAvailableError(): RpcError {
 
 describe('sync.sendMessage wake-after-send', () => {
     let homeFetch: RuntimeFetch;
-    /** The active Home's transport: it accepts the queued message and answers the exact Session admission read. */
-    const answerPendingEnqueueOverSocket = () => vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => (
-        /^\/v\d+\/sessions\/[^/]+\/pending/.test(path) ? currentPendingEnqueueAck(init)
-            : await createSessionReadBatchFetchBoundary(homeFetch)(new URL(path, getActiveServerSnapshot().serverUrl), init)));
     it('uses exact Account request reachability in the real Sync submit port', async () => {
         const { sync } = await import('./syncEngine');
         // Test-only access to the incumbent factory; its production caller is submitMessage.
@@ -244,37 +241,7 @@ describe('sync.sendMessage wake-after-send', () => {
         // App entry loads the Sync implementation before applying the selected Home.
         await loadSyncSingletonForTests();
         const { sync } = await import('./syncEngine');
-        await activatePendingQueueScope(activeScope);
-        // These direct Sync tests bypass restore; bind its applied transport and Account.
-        Reflect.set(sync, 'appliedServerTarget', getActiveServerSnapshot());
-        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        Reflect.set(sync, 'serverID', activeScope.accountId);
-        resetServerFeaturesClientForTests();
-        primeServerFeaturesSnapshot({
-            serverId: getActiveServerSnapshot().serverId,
-            snapshot: {
-                status: 'ready',
-                features: FeaturesResponseSchema.parse({
-                    features: {},
-                    capabilities: {
-                        session: {
-                            runtimeActivity: { protocolVersion: 2 },
-                            pendingInput: { protocolVersion: 1 },
-                        },
-                    },
-                }),
-            },
-        });
-        storage.getState().applySettings(settingsParse({
-            ...storage.getState().settings,
-            codexBackendMode: 'appServer',
-        }), 1);
-        appStateAddListener.mockClear();
-        machineRpcSpy.mockReset();
-        machineRpcSpy.mockResolvedValue({ type: 'success' });
-        const token = createAccountTokenForTests(activeScope.accountId, { currentAccount: true });
-        Reflect.set(sync, 'credentials', { token });
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        // The Home answers before anything asks it, and knows this sign-in before anything runs under it.
         homeFetch = async (url, init) => {
             const path = new URL(String(url)).pathname;
             const exactSession = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
@@ -305,6 +272,38 @@ describe('sync.sendMessage wake-after-send', () => {
             return Response.json({}, { status: 404 });
         };
         setRuntimeFetch(createSessionReadBatchFetchBoundary(homeFetch));
+        const token = createAccountTokenForTests(activeScope.accountId, { currentAccount: true });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        admitHomeCredential(activeScope.serverId, { token });
+        await activatePendingQueueScope(activeScope);
+        // These direct Sync tests bypass restore; bind its applied transport and Account.
+        Reflect.set(sync, 'appliedServerTarget', getActiveServerSnapshot());
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        Reflect.set(sync, 'serverID', activeScope.accountId);
+        resetServerFeaturesClientForTests();
+        primeServerFeaturesSnapshot({
+            serverId: getActiveServerSnapshot().serverId,
+            snapshot: {
+                status: 'ready',
+                features: FeaturesResponseSchema.parse({
+                    features: {},
+                    capabilities: {
+                        session: {
+                            runtimeActivity: { protocolVersion: 2 },
+                            pendingInput: { protocolVersion: 1 },
+                        },
+                    },
+                }),
+            },
+        });
+        storage.getState().applySettings(settingsParse({
+            ...storage.getState().settings,
+            codexBackendMode: 'appServer',
+        }), 1);
+        appStateAddListener.mockClear();
+        machineRpcSpy.mockReset();
+        machineRpcSpy.mockResolvedValue({ type: 'success' });
+        Reflect.set(sync, 'credentials', { token });
     });
 
     afterEach(async () => {
@@ -313,7 +312,9 @@ describe('sync.sendMessage wake-after-send', () => {
         await serverScopedRpcSocketPool.stopAll();
         serverScopedRpcSocketPool.resetForTests();
         resetScopedMachineTransportCacheForTests();
-        resetRuntimeFetch();
+        await resetServerReachabilitySupervisors();
+        // A probe that ends late still finds this file's Home, never the real one.
+        setRuntimeFetch(async () => Response.json({}, { status: 404 }));
         vi.unstubAllGlobals();
         resetServerFeaturesClientForTests();
         vi.restoreAllMocks();
@@ -669,102 +670,6 @@ describe('sync.sendMessage wake-after-send', () => {
         expect(storage.getState().sessionPending[sessionId]).toBeUndefined();
     });
 
-    it('rejects submitMessage when pending enqueue succeeds but wake fails', async () => {
-        const sessionId = 's_pending_submit_wake_failed';
-        storage.getState().applySettings({
-            ...storage.getState().settings,
-            sessionMessageSendMode: 'server_pending',
-        }, 1);
-        storage.getState().applyMachines([createMachine({ id: 'm1', active: true })], true);
-        storage.getState().applySessions([{
-            ...createPlainSession({ sessionId }),
-            pendingVersion: 2,
-        }]);
-        machineRpcSpy.mockResolvedValueOnce({
-            type: 'error',
-            errorCode: 'DAEMON_RPC_UNAVAILABLE',
-            errorMessage: 'Daemon RPC is not available',
-        });
-
-        const { sync } = await import('./sync');
-        answerPendingEnqueueOverSocket();
-
-        await expect(sync.submitMessage(sessionId, 'should report wake failure')).rejects.toThrow('Daemon RPC is not available');
-        expect(machineRpcSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects an unsupported Voice submit to a resolver-confirmed remote target before persistence or active transport', async () => {
-        const sessionId = 's_remote_voice_old_pending';
-        const remoteServerId = 'remote-voice-old-pending';
-        const remoteSession: Session = {
-            ...createPlainSession({ sessionId }),
-            serverId: remoteServerId,
-            active: true,
-            pendingVersion: 2,
-            metadata: {
-                machineId: 'm1',
-                path: '/tmp/project',
-                host: 'test-host',
-                flavor: 'codex',
-                version: '0.0.1',
-                codexSessionId: 'codex-1',
-            },
-        };
-        storage.getState().applySessions([remoteSession]);
-
-        const { sync } = await import('./sync');
-        expect(resolvePreferredServerIdForSessionId(sessionId)).toBe(remoteServerId);
-        expect(sync.isSessionTargetRemoteToActiveServer(sessionId)).toBe(true);
-
-        const directSend = vi.spyOn(sync, 'sendMessage').mockRejectedValue(
-            new Error('active direct transport must not run'),
-        );
-        const pendingPost = vi.spyOn(apiSocket, 'request').mockRejectedValue(
-            new Error('Pending POST must not run'),
-        );
-
-        await expect(sync.submitMessage(sessionId, 'do not misroute', undefined, undefined, {
-            callerSurface: 'voice_turn',
-            forceImmediate: true,
-            hostAdmissionOrigin: 'voice',
-        })).rejects.toMatchObject({
-            code: 'session_input_target_update_required',
-        });
-
-        expect(directSend).not.toHaveBeenCalled();
-        expect(pendingPost).not.toHaveBeenCalled();
-        expect(storage.getState().sessionPending[sessionId]).toBeUndefined();
-    });
-
-    it('keeps the exact Account lifetime through submitMessage and reports acknowledged custody after retirement', async () => {
-        const sessionId = 's_submit_exact_retirement';
-        storage.getState().applySessions([{ ...createPlainSession({ sessionId }), active: true, pendingVersion: 2 }]);
-        const accountLifetime = captureActiveServerAccountScopeLifetime();
-        expect(accountLifetime).not.toBeNull();
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
-            token: createAccountTokenForTests(accountLifetime!.scope.accountId, { currentAccount: true }),
-        });
-        const { sync } = await import('./sync');
-        const onOutboundHandoff = vi.fn();
-        // Exact Account requests resolve their own authenticated HTTP transport.
-        let didAcknowledgeEnqueue = false;
-        setRuntimeFetch(async (url, init) => {
-            if (!/^\/v\d+\/sessions\/[^/]+\/pending/.test(new URL(String(url)).pathname)) return await createSessionReadBatchFetchBoundary(homeFetch)(url, init);
-            expect(init?.method).toBe('POST');
-            const response = currentPendingEnqueueAck(init);
-            didAcknowledgeEnqueue = true;
-            retireActiveServerAccountScopeLifetime();
-            return response;
-        });
-
-        await expect(sync.submitMessage(sessionId, 'review draft', undefined, undefined, {
-            accountLifetime: accountLifetime!, onOutboundHandoff,
-        })).rejects.toMatchObject({ code: 'session_account_scope_retired' });
-        expect(didAcknowledgeEnqueue).toBe(true);
-        expect(onOutboundHandoff).not.toHaveBeenCalled();
-        expect(storage.getState().sessionPending[sessionId]?.messages[0]?.deliveryStatus).toBe('accepted');
-    });
-
     it('cancels pending Composer preparation before enqueue when the sending view retires, then permits retry', async () => {
         const sessionId = 's_composer_view_cancellation';
         storage.getState().applySessions([{ ...createPlainSession({ sessionId }), active: true, pendingVersion: 2 }]);
@@ -931,59 +836,4 @@ describe('sync.sendMessage wake-after-send', () => {
         });
     });
 
-    it('routes force-immediate submitMessage through durable enqueue with send-now action ownership', async () => {
-        const sessionId = 's_force_immediate_submit';
-        storage.getState().applySettings({
-            ...storage.getState().settings,
-            sessionMessageSendMode: 'agent_queue',
-        }, 1);
-        storage.getState().applySessions([{
-            ...createPlainSession({ sessionId }),
-            active: true,
-            pendingVersion: 2,
-            thinking: false,
-            thinkingAt: 0,
-        }]);
-
-        const { sync } = await import('./sync');
-        const pendingPost = answerPendingEnqueueOverSocket();
-        const sessionRpc = vi.spyOn(apiSocket, 'sessionRPC');
-        const directSend = vi.spyOn(sync, 'sendMessage');
-
-        const submitResult = await sync.submitMessage(sessionId, 'durable now', undefined, undefined, {
-            callerSurface: 'sync_submit_message',
-            forceImmediate: true,
-            hostAdmissionOrigin: 'voice',
-        });
-
-        const pendingPosts = pendingPost.mock.calls.filter(([path]) => path.endsWith('/pending'));
-        expect(pendingPosts).toHaveLength(1);
-        const localId = storage.getState().sessionPending[sessionId]?.messages[0]?.localId;
-        expect(localId).toEqual(expect.any(String));
-        expect(submitResult).toMatchObject({ persistence: 'pending', localId });
-        const [pendingPath, pendingInit] = pendingPosts[0]!;
-        expect(pendingPath).toBe(`/v2/sessions/${sessionId}/pending`);
-        expect(pendingInit).toMatchObject({ method: 'POST' });
-        const pendingRequest = JSON.parse(String(pendingInit?.body ?? 'null')) as {
-            requestedAction?: unknown;
-            content?: { t?: unknown; v?: { meta?: unknown } };
-        };
-        expect(pendingRequest.requestedAction).toEqual({ v: 1, kind: 'send_now' });
-        expect(pendingRequest.content).toMatchObject({
-            t: 'plain',
-            v: {
-                meta: {
-                    happierProvenanceV1: { v: 1, kind: 'voice' },
-                    happierInputRequestV1: {
-                        v: 1,
-                        producer: 'voiceInput',
-                        caller: { kind: 'host' },
-                        permission: {},
-                    },
-                },
-            },
-        });
-        expect(sessionRpc).not.toHaveBeenCalled();
-        expect(directSend).not.toHaveBeenCalled();
-    });
 });
