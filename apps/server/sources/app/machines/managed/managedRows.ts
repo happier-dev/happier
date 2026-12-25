@@ -949,6 +949,10 @@ export async function publishManagedMachinePolicyChangeInTx(tx: Tx,
         hint: { managedMachinePolicy: true, ...(row.controllerMachineId ? { machineId: row.controllerMachineId } : {}) } satisfies ManagedMachinePolicyChangeHintV1 });
 }
 
+/**
+ * Tells everybody who sees this computer about a change. `row` is the row as it was before the write: the computer's
+ * own state (Asleep, Stopping…) goes out only when it differs from that, so the new row would send nothing.
+ */
 export function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMachine): Promise<void> {
     return invalidateManagedMachinesInTx(tx, [row]);
 }

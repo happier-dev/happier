@@ -276,4 +276,7 @@ it('says what wakes a created machine that is asleep when this Account cannot re
     // The picker says it starts when you send; the detail says the same rule, from the Home's projected wake.
     await screen.update(frame(state('ready')));
     expect(screen.getTextContent()).toContain(t('managedPower.asleepWakesOnSend'));
+    // Asleep is not offline: nobody can type a command there, so the page doesn't ask for one.
+    expect(screen.findByTestId('machine-vitals-offline')).toBeNull();
+    expect(screen.getTextContent()).not.toMatch(/happier\s+daemon\s+status/);
 });

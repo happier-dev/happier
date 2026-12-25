@@ -20,7 +20,7 @@ import tweetnacl from 'tweetnacl';
 import { defineProtocolObject, defineProtocolString } from "@happier-dev/protocol/plugins/actions/protocol-composable-schema";
 import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from "@happier-dev/protocol/plugins/contributions/machineProvisioners";
 import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
-import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentInTx, linkManagedEnrollmentInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, requireManagedPolicyPurposeInTx } from "./managedMutations";
+import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentInTx, linkManagedEnrollmentInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, requireManagedPolicyPurposeInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, withdrawHomeManagedStopInTx } from "./managedMutations";
 import { enqueuePendingMessageByAuthenticatedMachine, deletePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { cancelManagedCreation, getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx, hasManagedRequesterRepositoryCacheInTx, admitsManagedTargetInTx } from "./managedRead";
 import fastify, { type FastifyRequest } from 'fastify';
@@ -1780,6 +1780,33 @@ describe("managed acquisition durable authority", () => {
         await reportManagedIntent({ ...correlation, result: { kind: 'confirmed' },
             observation: { observedAt: 20, availability: 'present', power: 'running', storage: 'retained' } });
         expect(memberStates()).toEqual(['starting', null]);
+
+        // Its Home stops it again: everybody who sees the computer hears that it is asleep, not only who may read its record.
+        expect(await inTx(tx => submitHomeManagedStopInTx(tx, row.id))).toBe(true);
+        expect(memberStates()).toEqual(['starting', null, 'stopping']);
+        await inTx(async tx => reportManagedStoppedObservationInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }),
+            { observedAt: 30 }, { hostedRetentionStop: true }));
+        expect(memberStates()).toEqual(['starting', null, 'stopping', 'asleep']);
+    });
+
+    it('says that a computer whose stop did not happen is no longer stopping', async () => {
+        const { homeId, account, controller, input } = await createManagedComputeFixture('stop-withdrawn');
+        const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, metadata: 'ciphertext' } });
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: 'stop-withdrawn-create', admittedInput: {}, enrolledMachineId: guest.id,
+            launch: input.selection.launch, resource: { contributionRef: input.selection.launch.provider,
+                schemaVersion: 1, value: { id: 'stop-withdrawn-guest' } }, allocation: 'bound',
+            desired: 'start', desiredWhen: 'now', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 10, availability: 'present', power: 'running', storage: 'retained' } } });
+        const emitted = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
+        onTestFinished(() => { emitted.mockRestore(); });
+        await inTx(tx => submitHomeManagedStopInTx(tx, row.id));
+        await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id));
+        expect(emitted.mock.calls.flatMap(([event]) => {
+            const { body } = UpdateContainerSchema.parse(event.payload);
+            return event.userId === account.id && body.t === 'update-machine' && body.managedInputRuntime ? [body.managedInputRuntime.state] : [];
+        })).toEqual(['stopping', null]);
     });
 
     it('settles a Lume Delete from exact native not-found through the report-intent route', async () => {

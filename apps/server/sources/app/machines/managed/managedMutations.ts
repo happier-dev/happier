@@ -259,7 +259,7 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
         if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
         if (intent === 'delete') await revokePendingManagedPairingInTx(tx, row);
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-        await invalidateManagedMachineInTx(tx, current);
+        await invalidateManagedMachineInTx(tx, row);
         return { ...projectManagedAdmissionCarrier(current), requestId: readManagedCurrentRequestId(current), replayed: false };
     };
     return admit ? inManagedMachinePublicationTx(input, execute) : inReadSnapshot(execute);
@@ -571,7 +571,7 @@ export async function submitHomeManagedStopInTx(tx: Tx, managedId: string, decid
         ...admitted, submittedEffect: { homeId: row.homeId, managedId: row.id,
             expectedIntentRevision: row.intentRevision, requestId: row.admittedActionRequestId, intent: 'stop' } } } });
     if (submitted.count !== 1) return false;
-    await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+    await invalidateManagedMachineInTx(tx, row);
     return true;
 }
 
@@ -581,7 +581,8 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
     if (!row) return;
     const { submittedEffect, ...retained } = readManagedAdmissionState(row.admittedInput);
     if (submittedEffect?.intent !== 'stop' || submittedEffect.requestId !== row.admittedActionRequestId) return;
-    await invalidateManagedMachineInTx(tx, await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: retained } }));
+    await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: retained } });
+    await invalidateManagedMachineInTx(tx, row);
 }
 
 /** Publish the provider's stopped fact from an installed controller's Project read. */
@@ -605,14 +606,14 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         : clearWakeSubmission ? retained : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already stopped workspace above leaves a newly submitted wake to its own operation.
-    const current = await tx.managedMachine.update({ where: { id: row.id }, data: {
+    await tx.managedMachine.update({ where: { id: row.id }, data: {
         observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped',
             // The provider confirmed its own parked state, which keeps the disk for the next start.
             ...(options.hostedRetentionStop ? { storage: 'retained' as const } : {}) },
         ...(options.hostedRetentionStop && !options.startNext ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
-    await invalidateManagedMachineInTx(tx, current);
+    await invalidateManagedMachineInTx(tx, row);
     if (options.hostedRetentionStop) {
         const asked = readManagedAdmissionState(row.admittedInput).currentAdmission;
         await recordManagedInfrastructureActionInTx(tx, row.id, 'stop', asked?.kind === 'control'
@@ -644,7 +645,7 @@ export async function updateManagedHostedLifecycleInTx(
             ...(options.observation ? { observation: options.observation } : {}),
         },
     });
-    await invalidateManagedMachineInTx(tx, current);
+    await invalidateManagedMachineInTx(tx, row);
     return current;
 }
 
@@ -694,7 +695,7 @@ export async function reportManagedResize(canonical: ManagedControllerResizeRepo
             } });
             if (updated.count !== 1) throw new ManagedMachineError('intent_changed');
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-            await invalidateManagedMachineInTx(tx, current);
+            await invalidateManagedMachineInTx(tx, row);
             if (canonical.result.kind === 'confirmed' && !currentAdmission.resizeSettled) {
                 await recordManagedInfrastructureActionInTx(tx, row.id, 'resize', currentAdmission.actorAccountId);
             }
@@ -710,7 +711,7 @@ export async function reportManagedResize(canonical: ManagedControllerResizeRepo
             ...(canonical.observation ? { observation: canonical.observation } : {}),
             ...(newlyConfirmed ? { admittedInput: { ...admitted, currentAdmission: { ...currentAdmission, resizeSettled: true } } } : {}),
         } });
-        await invalidateManagedMachineInTx(tx, current);
+        await invalidateManagedMachineInTx(tx, row);
         if (newlyConfirmed) await recordManagedInfrastructureActionInTx(tx, row.id, 'resize', currentAdmission?.actorAccountId);
         return { machine: projectManagedMachine(current) };
     });
@@ -1171,7 +1172,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 } });
                 if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
                 const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-                await invalidateManagedMachineInTx(tx, updated);
+                await invalidateManagedMachineInTx(tx, row);
                 if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
                 return { machine: projectManagedMachine(updated) };
             }
@@ -1246,7 +1247,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             } });
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
             const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-            await invalidateManagedMachineInTx(tx, updated);
+            await invalidateManagedMachineInTx(tx, row);
             if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
             return { machine: projectManagedMachine(updated) };
         }
