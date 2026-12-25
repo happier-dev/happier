@@ -32,6 +32,7 @@ import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/rol
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 // Native portal/window measurement is the system boundary; the picker and catalog stay real.
@@ -297,6 +298,17 @@ describe('role engine exact Home qualification', () => {
         // A model the effort does not apply to clears it instead of keeping a stale one.
         select({ modelId: 'other-model', modelSelection: null, modelLabel: null, sessionModeId: 'default', configOverrides: {} });
         expect(onChange).toHaveBeenLastCalledWith({ agentTargetKey, modelId: 'other-model' });
+
+        // A model a Provider connection serves can only start through that connection.
+        const connected = { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: 'connection-1', modelId: 'vendor/model' } } as const;
+        select({ modelId: 'vendor/model', modelSelection: SessionModelSelectionSchema.parse(connected), modelLabel: null, sessionModeId: 'default', configOverrides: {} });
+        const chosen = { agentTargetKey, modelId: 'vendor/model', providerConnectionId: 'connection-1' };
+        expect(onChange).toHaveBeenLastCalledWith(chosen);
+        await screen.update(<RoleEngineField engine={onChange.mock.lastCall![0]} label="engine" onChange={onChange} testID="engine-field" />);
+        const reopened = await renderScreen((screen.findAll(node => Array.isArray(node.props?.options)
+            && node.props.options.some((option: { label: string }) => option.label === 'Focused Review'))[0]!.props.options as typeof options)
+            .find(option => option.label === 'Focused Review')!.renderDetailContent({ onRequestClose: () => {} }), { wrapper: SignedIn });
+        expect(reopened.tree.root.findByType(NewSessionEngineOptionDetail).props.selectedModelSelection?.ref).toEqual(connected.ref);
     });
 
     it('keeps the invoking workflow machine and directory on the shared engine detail', async () => {

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import type { RoleEngineSessionSelectionV1, RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleEngineModelFieldsV1, roleEngineToSessionSelectionV1, type RoleEngineSessionSelectionV1, type RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { resolveRoleEngineTargetKey, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -222,6 +222,8 @@ function LegacyRoleEnginePopover(props: Readonly<{
                 settings,
                 selection: {
                     modelId: engine && engineTargetKey === entry.backendTargetKey ? engine.modelId ?? '' : '',
+                    modelSelection: engine && engineTargetKey === entry.backendTargetKey
+                        ? roleEngineToSessionSelectionV1(engine).modelSelection ?? null : null,
                     sessionModeId: null,
                     // The role's effort is the Agent's `reasoning_effort` option, the one the picker
                     // offers beside the models; admission stamps it back the same way (`admitAgentStartV1`).
@@ -233,6 +235,8 @@ function LegacyRoleEnginePopover(props: Readonly<{
                     onChange({
                         agentTargetKey: entry.backendTargetKey,
                         ...(next.modelId ? { modelId: next.modelId } : {}),
+                        // A model a Provider connection serves starts through that connection only.
+                        ...roleEngineModelFieldsV1(next.modelSelection?.ref),
                         ...(effort ? { effort } : {}),
                     });
                 },
