@@ -3,7 +3,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { DiscussionMessageContentV1Schema } from '../discussions/content.js';
-import { DiscussionLocalIdSchema } from '../discussions/references.js';
+import { DiscussionLocalIdSchema, DiscussionMessageIdSchema } from '../discussions/references.js';
 import { DiscussionInitialParticipantsV1Schema } from '../discussions/participants.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -60,6 +60,8 @@ const RunDraftAddressSchema = z.strictObject({
 const DiscussionDraftAddressSchema = z.strictObject({
   kind: z.literal('discussion'),
   discussionId: asProtocolZod(DiscussionIdSchema),
+  /** The comment being answered where one Discussion holds several people's threads (a public link's guests). */
+  messageId: z.optional(asProtocolZod(DiscussionMessageIdSchema)),
 });
 const NewDiscussionDraftAddressSchema = z.strictObject({
   kind: z.literal('newDiscussion'),
@@ -110,7 +112,8 @@ export function canonicalSessionDraftAddressV2(address: SessionDraftAddressV2): 
   if (isSessionDraftAddressV1(address)) return canonicalSessionDraftAddressV1(address);
   if (address.kind === 'projectOpen') return `project-open/${address.draftId}`;
   if (address.kind === 'discussion') {
-    return `discussion/${encodeURIComponent(address.discussionId)}`;
+    const discussion = `discussion/${encodeURIComponent(address.discussionId)}`;
+    return address.messageId === undefined ? discussion : `${discussion}/message/${encodeURIComponent(address.messageId)}`;
   }
   if (address.kind === 'newDiscussion') return address.draftId === undefined
     ? NEW_DISCUSSION_SEGMENT : `${NEW_DISCUSSION_SEGMENT}/${address.draftId}`;
@@ -143,8 +146,11 @@ export function parseCanonicalSessionDraftAddressV2(value: string): SessionDraft
       return { kind: 'newDiscussion', draftId: value.slice(NEW_DISCUSSION_SEGMENT.length + 1) };
     }
     if (value.startsWith('discussion/')) {
-      const discussionId = decodeSegment(value.slice('discussion/'.length));
-      return discussionId === null ? null : { kind: 'discussion', discussionId };
+      const [discussion = '', message, ...rest] = value.slice('discussion/'.length).split('/message/');
+      const discussionId = decodeSegment(discussion);
+      const messageId = message === undefined ? undefined : decodeSegment(message);
+      return discussionId === null || messageId === null || rest.length > 0 ? null
+        : { kind: 'discussion', discussionId, ...(messageId === undefined ? {} : { messageId }) };
     }
     if (!value.startsWith('session/')) return null;
     const segments = value.slice('session/'.length).split('/');

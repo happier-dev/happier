@@ -42,7 +42,7 @@ const root: DiscussionOpenedMessageV1 = {
 };
 const thread = (
   location: DocPassageMarginThread['location'], passage: DocPassageRefV1 = firstPassage,
-): DocPassageMarginThread<DiscussionOpenedMessageV1> => ({ id: 'thread-1', guest: null, discussionId: 'thread-1', passage, original: firstPassage, location, root,
+): Extract<DocPassageMarginThread<DiscussionOpenedMessageV1>, { guest: null }> => ({ id: 'thread-1', guest: null, discussionId: 'thread-1', passage, original: firstPassage, location, root,
   quote: passage.quote, quoteRevision: passage.revision,
   replies: [], proposal: null, acceptedProposal: null, suggestion: null });
 

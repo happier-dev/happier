@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { readDiscussionMentionedParticipantIdsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { canonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -29,7 +30,10 @@ export function useDiscussionPost(input: Readonly<{
     const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName } = input;
     const [localId, setLocalId] = React.useState<string | null>(null);
     const clearingLocalId = React.useRef<string | null>(null);
-    const recoveredPostMutation = Object.values(mutations).find(item => item.kind === 'post' && item.discussionId === discussionId) ?? null;
+    // One Discussion can hold several drafts (one per guest comment); a post belongs to the draft it came from.
+    const draftKey = canonicalSessionDraftAddressV2(draftAddress);
+    const recoveredPostMutation = Object.values(mutations).find(item => item.kind === 'post' && item.discussionId === discussionId
+        && canonicalSessionDraftAddressV2(item.draftSubmission.address) === draftKey) ?? null;
     const restoredPostAttempt = draft.pendingMutationAttempt?.kind === 'post' && draft.pendingMutationAttempt.discussionId === discussionId
         ? draft.pendingMutationAttempt : null;
     const activePostLocalId = recoveredPostMutation?.localId ?? localId;

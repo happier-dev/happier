@@ -285,14 +285,22 @@ describe('Doc passage thread demand', () => {
         const messages: ReturnType<typeof guest>[] = [guest('guest-1', 1, 'Only on Mondays?', pin), guest('guest-2', 2, 'Lovely plan.'), guest('guest-3', 3, 'Or Tuesdays?', undefined, 'guest-1')];
         const review = { ...second, discussion: { ...second.discussion, id: 'link-review', anchor: null, openCommentCount: null, messageSeq: 3, publicReviewLinkV1: link } };
         entries.push(review as unknown as typeof second);
-        homes.answer(scope.serverId, '/v1/discussions/link-review', { select: () => ({ body: { discussion: review.discussion } }) });
+        homes.answer(scope.serverId, '/v1/discussions/link-review', { select: () => messages.length > 0
+            ? { body: { discussion: review.discussion } } : { status: 404, body: { error: 'discussion_not_found' } } });
         homes.answer(scope.serverId, 'GET /v1/discussions/link-review/messages', { select: (_input, request) => {
             const query = new URL(request.url).searchParams;
             const before = Number(query.get('beforeSeq') ?? 99);
             const localId = query.get('localId');
             // The Home hands out its history in pages, newest first.
             const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0) && (!localId || row.localId === localId));
-            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: messages.length } };
+            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
+        } });
+        homes.answer(scope.serverId, 'POST /v1/discussions/messages/read', { select: input => {
+            const asked = (input as { messages: readonly { messageId: string }[] }).messages.map(row => row.messageId);
+            const { titleContent, encryptionMode, keyReadiness, dataEncryptionKey } = review.discussion;
+            const rows = messages.filter(row => asked.includes(row.id));
+            return { body: { discussions: rows.length === 0 ? [] : [{ discussionId: 'link-review', titleContent,
+                keyContext: { encryptionMode, keyReadiness, dataEncryptionKey }, messages: rows }] } };
         } });
         const linkPath = '/v1/public-shares/share-1/review-comments';
         const answers: Array<{ comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
@@ -329,6 +337,13 @@ describe('Doc passage thread demand', () => {
         const composer = () => screen.findAllByType(DiscussionComposer)[0]!;
         expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.guestReply', { name: 'Sena' }));
         await act(async () => composer().props.onChange({ text: 'Yes, Mondays.', mentions: [] }));
+        // Words begun for one guest never stand in another guest's card, and wait where they were written.
+        await act(async () => screen.findByTestId('artifact:passage-thread:guest-2.focus')!.props.onPress());
+        await waitForHomeGovernance(() => expect(composer().props.externalComment).toBeDefined());
+        expect(composer().props.value.text).toBe('');
+        await act(async () => composer().props.onChange({ text: 'Thank you!', mentions: [] }));
+        await act(async () => screen.findByTestId(`${card}.focus`)!.props.onPress());
+        await waitForHomeGovernance(() => expect(composer().props.value.text).toBe('Yes, Mondays.'));
         await act(async () => { await composer().props.externalComment.onSend('Yes, Mondays.'); });
         await waitForHomeGovernance(() => expect(answers).toHaveLength(1));
         expect(answers[0]).toMatchObject({ comment: { replyTo: 'guest-1', content: { v: { parts: [{ t: 'text', text: 'Yes, Mondays.' }] } } } });
@@ -336,9 +351,26 @@ describe('Doc passage thread demand', () => {
         await waitForHomeGovernance(() => expect(composer().props.value.text).toBe(''));
         expect(seen.current?.openCommentCount).toBe(3);
 
+        // What a guest takes back leaves the Document with the change that announces it; other comments stay.
+        messages.splice(messages.findIndex(row => row.id === 'guest-2'), 1);
+        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 8, kind: 'discussion', entityId: 'link-review', changedAt: 8 }] }));
+        await waitForHomeGovernance(() => expect(seen.current?.openCommentCount).toBe(2));
+        expect(screen.findByTestId('artifact:passage-thread:guest-2')).toBeNull();
+        expect(screen.findByTestId(card)).not.toBeNull();
+
+        // The last ones taken back leave none; the next comment is there again.
+        const kept = messages.splice(0);
+        entries.splice(entries.indexOf(review as unknown as typeof second), 1);
+        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 9, kind: 'discussion', entityId: 'link-review', changedAt: 9 }] }));
+        await waitForHomeGovernance(() => expect(seen.current?.openCommentCount).toBe(1));
+        messages.push(...kept);
+        entries.push(review as unknown as typeof second);
+        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 10, kind: 'discussion', entityId: 'link-review', changedAt: 10 }] }));
+        await waitForHomeGovernance(() => expect(seen.current?.openCommentCount).toBe(2));
+
         // Closing the link stops answers; what the guest wrote stays with the Document.
         Object.assign(review.discussion, { publicReviewLinkV1: null });
-        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 9, kind: 'discussion', entityId: 'link-review', changedAt: 9 }] }));
+        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 11, kind: 'discussion', entityId: 'link-review', changedAt: 11 }] }));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.guestReplyClosed')));
         expect(screen.findAllByType(DiscussionComposer)).toHaveLength(0);
         expect(screen.findByTestId(card)).not.toBeNull();

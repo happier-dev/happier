@@ -53,19 +53,13 @@ function Reply(props: Readonly<{
         [address, binding, client]);
     const snapshot = useDiscussionComposerSnapshot(repository, discussionId);
     const summary = snapshot.thread?.summary ?? null;
-    const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId }), [discussionId]);
-    const storedDraft = useDiscussionDraft({ scope: binding.scope, address: draftAddress });
     const guestMessageId = guest?.messageId;
-    // Every guest of a link shares its Discussion's one draft; from this card it answers this card's guest.
+    // Every guest of a link is in its one Discussion, so an answer is drafted at the comment it answers.
+    const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId,
+        ...(guestMessageId === undefined ? {} : { messageId: guestMessageId }) }), [discussionId, guestMessageId]);
+    const storedDraft = useDiscussionDraft({ scope: binding.scope, address: draftAddress });
     const draft = React.useMemo(() => guestMessageId === undefined ? storedDraft
         : { ...storedDraft, replyTarget: { kind: 'message' as const, messageId: guestMessageId } }, [guestMessageId, storedDraft]);
-    const writeDraft = React.useCallback((value: DiscussionComposerValue) => {
-        const stored = storedDraft.replyTarget;
-        if (guestMessageId !== undefined && (stored?.kind !== 'message' || stored.messageId !== guestMessageId)) {
-            storedDraft.setReplyTarget({ kind: 'message', messageId: guestMessageId });
-        }
-        storedDraft.setComposer(value);
-    }, [guestMessageId, storedDraft]);
     const participants = useDiscussionParticipantManagement({ accountLifetime: binding, discussionId, repository, summary,
         enabled: snapshot.thread?.status !== 'revoked' });
     const roster = participants.roster;
@@ -132,7 +126,7 @@ function Reply(props: Readonly<{
         {guestNotice}
         <DiscussionComposer scope={binding.scope} accountLifetime={binding} address={address} discussionId={discussionId}
             roster={roster} onRefreshParticipants={participants.refresh} availability="available"
-            disabled={composerBlocked || unavailable} value={value} onChange={writeDraft} externalComment={externalComment}
+            disabled={composerBlocked || unavailable} value={value} onChange={draft.setComposer} externalComment={externalComment}
             onSend={(content, attachments) => { void send(content, attachments); }} draftAddress={draftAddress}
             prepareParticipantMentions={prepareParticipantMentions} recipients={recipients} contextItems={contextItems} focusOnOpen
             placeholder={t('artifacts.browser.passage.replyPlaceholder')} panelPresentation="embedded" />

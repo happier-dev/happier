@@ -108,6 +108,11 @@ describe('session draft V2 addresses', () => {
     expect(canonicalSessionDraftAddressV2(creating.data)).toBe('new-discussion');
     expect(parseCanonicalSessionDraftAddressV2('discussion/discussion-a')).toEqual(existing.data);
     expect(parseCanonicalSessionDraftAddressV2('new-discussion')).toEqual(creating.data);
+    // Answers to two comments in one Discussion are two drafts.
+    const answer = { kind: 'discussion' as const, discussionId: 'discussion-a', messageId: 'comment/1' };
+    expect(canonicalSessionDraftAddressV2(answer)).toBe('discussion/discussion-a/message/comment%2F1');
+    expect(parseCanonicalSessionDraftAddressV2('discussion/discussion-a/message/comment%2F1')).toEqual(answer);
+    expect(parseCanonicalSessionDraftAddressV2('discussion/discussion-a/reply/comment')).toBeNull();
     expect(isAccountOwnedDraftAddressV2(existing.data)).toBe(true);
     expect(isAccountOwnedDraftAddressV2(creating.data)).toBe(true);
     expect(SessionDraftPrivatePayloadV1Schema.safeParse({ v: 2, address: existing.data, document: discussionDocument('discussion') }).success).toBe(false);

@@ -1054,7 +1054,9 @@ export function createDiscussionRepository(options: Readonly<{
         // originals. Ambiguous changes can carry delivery or attachment changes.
         if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
             const receivedIds = new Set(received.map(row => row.id));
-            const originals = messages.filter(row => (row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq))
+            // A public link's guest can change or take back what they wrote.
+            const byGuest = (row: DiscussionOpenedMessageV1) => row.producerV1?.kind === 'public_share_guest';
+            const originals = messages.filter(row => (row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) || byGuest(row))
                 && !receivedIds.has(row.id) && row.id !== refreshedRootId);
             const reopened = await readRetainedMessageBatch(discussionId, originals, signal);
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
@@ -1062,8 +1064,13 @@ export function createDiscussionRepository(options: Readonly<{
                 // The batch can omit a row whose key or quoted source is unavailable.
                 // The exact read still owns its typed refusal or locked projection.
                 const reopenedIds = new Set(reopened.map(row => row.id));
+                const thread = snapshot.threads[discussionId];
+                // With the key at hand, a guest's comment the Home no longer returns was deleted.
+                const removedIds = new Set(thread?.summary?.keyReadiness
+                    ? originals.filter(row => byGuest(row) && !reopenedIds.has(row.id)).map(row => row.id) : []);
+                if (thread && removedIds.size > 0) updateThread(discussionId, { ...thread, messages: thread.messages.filter(row => !removedIds.has(row.id)) });
                 for (const row of originals) {
-                    if (reopenedIds.has(row.id)) continue;
+                    if (reopenedIds.has(row.id) || byGuest(row)) continue;
                     await readExactMessage(discussionId, row.id, signal);
                     if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
                 }
