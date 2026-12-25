@@ -14,6 +14,7 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 import { StoredMachinePublishedMetadataV1Schema, type MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readMachineName, resolveMachineDisplayNameParts, type MachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
 import { ManagedMachineInputRuntimeV1Schema, type ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { resolvePublishedMachineContentCodec } from './machineDataEncryptionKey';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
@@ -83,6 +84,15 @@ function readMachineNameMetadata(metadata: string | null | undefined): MachineNa
 
 function unavailable(code: string, message: string): CurrentAccountMachineTargetResolution {
   return { kind: 'unavailable', code, message };
+}
+
+/** False too where this Account can't see the computer (any more). */
+export async function isAnotherPersonsMachine({ credentials, machineId, signal }: Readonly<{
+  credentials: StoredCredentials; machineId: string; signal?: AbortSignal;
+}>): Promise<boolean> {
+  const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
+    projection: 'hostFacts', ...(signal ? { signal } : {}) });
+  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
 }
 
 export async function listCurrentAccountMachines(params: Readonly<{

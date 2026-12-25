@@ -658,6 +658,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_CONNECTED_SERVICE_AUTH_READ_RUNTIME_IDENTITY: 'session.connectedServiceAuth.readRuntimeIdentity',
   SESSION_PROVIDER_INPUT_ADMISSION: 'session.providerInput.admission',
   SESSION_GUARD_NOTICE: 'session.guard.notice',
+  SESSION_PERSON_CHOICES_FOLLOW_V1: 'session.personChoices.follow.v1',
   SESSION_PROVIDER_CLI_ATTACH_PREPARE: 'session.providerCliAttach.prepare.v1',
   SESSION_MODEL_TRANSITION: 'session.model.transition',
   SESSION_ROLE_SET: 'session.role.set',

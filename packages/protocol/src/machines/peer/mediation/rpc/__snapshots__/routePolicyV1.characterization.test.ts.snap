@@ -4843,6 +4843,21 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
+    "method": "session.personChoices.follow.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "A person's saved choices reach their running Session only through the authenticated exact-Session route of its owner.",
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "use",
+  },
+  {
+    "agentMachineReach": "drive",
     "method": "session.agentTool.call.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Native Agent tool calls execute inside the live Session authority boundary and stay on the authenticated Session route.",

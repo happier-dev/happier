@@ -5,6 +5,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { observeAccountsKeptElsewhere } from '@/sync/domains/workflows/renewTriggersAfterKeyChange';
 import { observeRequesterMachineNotices } from '@/sync/ops/account/requesterMachineNotice';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { observeActionChoicesElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 
 export function RequesterMachineNoticeRuntime(): null {
     const scope = useActiveServerAccountScope();
@@ -19,7 +20,8 @@ export function RequesterMachineNoticeRuntime(): null {
             if (controller.signal.aborted) { account.dispose(); return; }
             const stopNotices = observeRequesterMachineNotices(account);
             const stopAccounts = observeAccountsKeptElsewhere(account.accountLifetime);
-            dispose = () => { stopNotices(); stopAccounts(); account.dispose(); };
+            const stopChoices = observeActionChoicesElsewhere(account.accountLifetime);
+            dispose = () => { stopNotices(); stopAccounts(); stopChoices(); account.dispose(); };
         }).catch(() => {});
         return () => { controller.abort(); dispose?.(); };
     }, [serverId, accountId, token]);

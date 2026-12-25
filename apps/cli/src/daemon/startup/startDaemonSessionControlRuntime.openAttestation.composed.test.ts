@@ -37,6 +37,8 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { reloadConfiguration } from '@/configuration';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
@@ -394,7 +396,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0],
     'codex', true, undefined, undefined, {
       requesterCredentials: credentials,
-      machineAccess: requester === 'guest' ? { custodianAccountId: 'custodian', role: 'use' }
+      machineAccess: requester === 'guest' ? { custodianAccountId: 'custodian', role: 'use', admitted: true }
         : { custodianAccountId: 'requester', role: 'manage', admitted: true },
       freshRequesterCustody: true,
       homeServerIdentityId: 'srv_open_attestation',
@@ -451,6 +453,9 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
     }) };
   });
 
+  const { accountId } = fixture.requester.bootstrap.attribution;
+  const sendOff = (settingsVersion: number) => ({ settingsVersion, settings: ActionsSettingsV1Schema.parse({ v: 1,
+    actions: { 'session.message.send': { disabledSurfaces: ['agent'] } } }) });
   const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const,
     request: { kind: 'create' as const, sessionId, cwd: fixture.cwd }, providerSessionId: null };
   // The binding the daemon handed this reopening runner, which holds only the Session key.
@@ -491,6 +496,9 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   if (requester === 'owner') {
     expect({ reads: ownerSessionReads, writes: row.metadataVersion - initialVersion }).toEqual({ reads: 1, writes: 1 });
     expect(started?.nativeSession?.runtimeDescriptorV1).toMatchObject(openedRuntimeDescriptor);
+    // On their own computer the choices come from their Settings, never from a runner.
+    expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(4) } })).toMatchObject({ ok: false });
+    expect(readRequesterActionChoices(accountId)?.settingsVersion).not.toBe(4);
     return;
   }
   // A shared person reopening a Session they don't own has no owner metadata to seal; the Open still records.
@@ -505,6 +513,15 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(await fixture.dispatch({ ...opening, requestId: 'shared-terminal', ownerRuntimeFacts: { terminal: { mode: 'plain' as const } } }))
     .toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(row.metadataVersion).toBe(ownerVersion);
+  // The Off and Ask choices their own App sent to their running Session count for all their Sessions here at once.
+  tracked.scopedSessionRequester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_open_attestation' };
+  const attribution = tracked.requesterWorkAttributionV1;
+  tracked.requesterWorkAttributionV1 = undefined;
+  expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(3) } }))
+    .toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(readRequesterActionChoices(accountId)).toMatchObject(sendOff(3));
+  tracked.scopedSessionRequester = undefined;
+  tracked.requesterWorkAttributionV1 = attribution;
   row = { ...row, share: null, ownerMetadata: ownerLeaf };
   const activeSelectionV1 = { v: 1 as const, source: 'runtime_apply' as const,
     runner: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs },

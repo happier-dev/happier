@@ -652,6 +652,18 @@ describe('default Action executor mode and catalog contracts', () => {
         reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }], source: { kind: 'workingTree' } }, context());
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.engines.list')), JSON.stringify({ review, asked })).not.toEqual([]);
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.start'))).toEqual([]);
+      // This device keeps the permission mode, which that computer can't write into the person's record.
+      asked.length = 0;
+      const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+      await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+      const mode = await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'yolo' }, context());
+      expect.soft(mode, JSON.stringify({ mode, asked })).toMatchObject({ ok: true });
+      expect.soft(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)).toMatchObject({ permissionMode: 'yolo' });
+      expect.soft(await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'default' },
+        { ...context(), authority: 'account_automation' })).toMatchObject({ ok: false });
+      expect.soft(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)).toMatchObject({ permissionMode: 'yolo' });
+      expect.soft(asked).toEqual([]);
+      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.permission_mode.set'))).toEqual([]);
       // A fork is work on that computer itself.
       asked.length = 0;
       expect.soft(await executor.execute('session.fork', { sessionId }, context())).toMatchObject({ ok: false });

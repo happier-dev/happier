@@ -131,6 +131,8 @@ describe('reopening a stopped Session of another person', () => {
         admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
       await (await machine()).reconnect();
       expect(started.map(options => options.permissionMode)).toEqual([startsIn]);
+      // Whatever their own App then says is newer.
+      if (startsIn !== permissionMode) expect(started[0]?.permissionModeUpdatedAt).toBe(0);
     });
 
   it('starts it from what this Machine stored, whatever else the Home answers', async () => {

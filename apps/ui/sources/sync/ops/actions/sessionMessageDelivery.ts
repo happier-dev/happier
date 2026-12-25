@@ -32,6 +32,7 @@ import { executeAccountHomeCloudAction, readActionMachineAtHome } from '@/sync/a
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { endSessionStopHold } from './endSessionStopHold';
+import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
 
@@ -225,6 +226,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }
+        if (authoredByPerson && pendingWithoutSignIn) tellSessionElsewhere(account.accountOnlyLifetime, sessionId);
         return waiting;
       };
       // The Session takes the person's files; the message then names each by the handle it got for it.

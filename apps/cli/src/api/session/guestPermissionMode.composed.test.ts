@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -45,6 +47,7 @@ const SESSION_KEY = new Uint8Array(32).fill(9);
 const MACHINE_BEARER = 'machine-bearer-of-m';
 const DETAIL_PROOF = { 'x-happier-session-detail-proof': 'signed-for-sess-guest' };
 const HOME_ID = 'srv_home_of_the_session';
+const actionChoices = { settingsVersion: 7, settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.message.send': { disabledSurfaces: ['agent'] } } }) };
 const SHARED = { v: 1, summary: { text: 'G shared', updatedAt: 1 } };
 
 type GuestCase = Readonly<{
@@ -156,7 +159,7 @@ describe('permission mode of a guest whose settings do not open on this computer
     describe.each(cases)('$name', guest => {
         beforeEach(() => fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 })));
 
-        it.each(['read-only', 'plan'])('keeps %s from the start, and writes it nowhere', async mode => {
+        it.each(['read-only', 'plan', 'safe-yolo', 'yolo'])('keeps %s from the start, and writes it nowhere', async mode => {
             const { client, tuplePatches } = createGuestClient(withMode(guest, mode), [written]);
             expect(await modeAfterRefresh(client)).toBe(mode);
             const [patch] = tuplePatches();
@@ -164,9 +167,40 @@ describe('permission mode of a guest whose settings do not open on this computer
             expect(patch.sharedMetadata.ciphertext ? guest.openAgentState(patch.sharedMetadata.ciphertext) : SHARED).toEqual(SHARED);
         });
 
-        it.each(['safe-yolo', 'yolo'])('does not start above default from %s', async mode => {
-            const { client } = createGuestClient(withMode(guest, mode), [written]);
-            expect(await modeAfterRefresh(client)).toBeUndefined();
+        const tell = (client: ApiSessionClient, input: Record<string, unknown>, rpcContext: Record<string, unknown> = { callerAuthority: 'present_user' }) =>
+            client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1, { v: 1, sessionId: SESSION_ID, ...input }, { rpcContext });
+        const mode = (chosen: string, updatedAt = 10) => ({ permissionMode: { mode: chosen, updatedAt } });
+
+        it.each([['read-only', 'yolo'], ['yolo', 'read-only'], ['yolo', 'default']] as const)('started in %s, follows its person to %s at once', async (start, chosen) => {
+            const { client } = createGuestClient(withMode(guest, start), [written]);
+            expect(await tell(client, mode(chosen))).toEqual({ ok: true });
+            expect(client.getMetadataSnapshot()?.permissionMode).toBe(chosen);
+            // A choice that was under way doesn't come back.
+            await tell(client, mode(start, 9));
+            expect(await modeAfterRefresh(client)).toBe(chosen);
+        });
+
+        it.each([
+            ['a program of theirs', { callerAuthority: 'account_automation' }],
+            ['their Agent', { callerAuthority: 'present_user', sessionActionOrigin: { v: 1 } }],
+            ['an Agent on this computer', { localActionContext: { authority: 'account_automation' } }],
+            ['nobody it knows', {}],
+        ])('takes nothing from %s', async (_who, context) => {
+            const { client } = createGuestClient(withMode(guest, 'read-only'), [written]);
+            const publish = vi.fn(async () => undefined);
+            client.bindOwnerRuntimeFactsPublisher(publish);
+            expect(await tell(client, { ...mode('yolo'), actionChoices }, context)).toMatchObject({ ok: false });
+            expect(publish).not.toHaveBeenCalled();
+            expect(await modeAfterRefresh(client)).toBe('read-only');
+        });
+
+        it('hands their Off and Ask choices to its daemon, and says so when it can not', async () => {
+            const { client } = createGuestClient(guest, []);
+            expect(await tell(client, { actionChoices })).toMatchObject({ ok: false });
+            const publish = vi.fn(async () => undefined);
+            client.bindOwnerRuntimeFactsPublisher(publish);
+            expect(await tell(client, { actionChoices })).toEqual({ ok: true });
+            expect(publish.mock.calls).toEqual([[{ actionChoices }]]);
         });
     });
 });

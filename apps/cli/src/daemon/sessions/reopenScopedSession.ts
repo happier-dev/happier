@@ -194,7 +194,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     approvedNewDirectoryCreation: false,
     // Any message may have asked for this start, and the person may have chosen a lower mode while the Session was stopped.
     ...(restored.permissionMode && resolvePermissionPrivilegeOrdinal(restored.permissionMode)! > resolvePermissionPrivilegeOrdinal('default')!
-      ? { permissionMode: 'default' as const } : {}),
+      ? { permissionMode: 'default' as const, permissionModeUpdatedAt: 0 } : {}),
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt, requester },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.

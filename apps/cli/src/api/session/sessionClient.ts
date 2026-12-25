@@ -32,6 +32,7 @@ import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/prot
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { AgentStateRequestSettlementSchema, applyAgentStateRequestSettlement, buildAgentStateRequestSettlement } from './agentStateRequestSettlement';
+import { registerPersonChoices } from './client/registerPersonChoices';
 import { registerPluginCatalogSignal } from './client/registerPluginCatalogSignal';
 import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -54,6 +55,8 @@ import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessio
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, projectSessionFollowRuleSharedSourceEvidenceV1, readSessionFollowTerminalSourceTurnV1, SessionFollowRuleSourceEvidenceV1Schema, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import type { SessionFollowTerminalTurnV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -2052,6 +2055,7 @@ export class ApiSessionClient extends EventEmitter {
             },
         });
         this.subscribeDaemonPluginCatalogChanges = registerPluginCatalogSignal({ rpcHandlerManager: this.rpcHandlerManager, events: this });
+        registerPersonChoices({ rpcHandlerManager: this.rpcHandlerManager, sessionId: this.sessionId, follow: choices => this.followPersonChoices(choices) });
         this.readDaemonPluginToolCatalog = createDaemonPluginToolCatalogReader({
             subscribeChanges: this.subscribeDaemonPluginCatalogChanges,
             getConnectionEpoch: () => this.getEphemeralStreamConnectionEpoch(),
@@ -5513,6 +5517,25 @@ export class ApiSessionClient extends EventEmitter {
         });
         this.emit('metadata-updated');
         if (!savedHere) throw new RoleActionRefusalV1(SESSION_ROLE_SAVED_BY_REQUESTER_V1);
+    }
+
+    /**
+     * What the Session's person saved in their record and Settings, which this computer can't read, from their own App or
+     * terminal. The Session follows the mode itself, and its daemon the Off and Ask choices. False: not all of it arrived.
+     */
+    private async followPersonChoices({ permissionMode, actionChoices }: SessionPersonChoicesV1): Promise<boolean> {
+        if (this.hasOwnerMetadataAuthority()) return true;
+        if (permissionMode) {
+            await this.metadataLock.inLock(async () => {
+                if (this.metadata) this.metadata = applyPermissionModeIntentSessionMetadata(this.metadata,
+                    { v: 1, permissionMode: permissionMode.mode, updatedAt: permissionMode.updatedAt });
+            });
+            this.emit('metadata-updated');
+        }
+        if (!actionChoices) return true;
+        if (!this.ownerRuntimeFactsPublisher) return false;
+        await this.ownerRuntimeFactsPublisher({ actionChoices });
+        return true;
     }
 
     private async enqueueRuntimeActivityAndWaitForPublisherAuthority(

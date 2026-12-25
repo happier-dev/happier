@@ -493,6 +493,11 @@ export function createCliPermissionActionDeps(
         }
         return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...('candidates' in res && res.candidates ? { candidates: res.candidates } : {}) };
       }
+      if (!externalRequest && context?.authority === 'present_user') {
+        const { tellSessionElsewhere } = await import('@/session/services/tellSessionsElsewhere');
+        const tell = () => tellSessionElsewhere({ credentials }, res.sessionId);
+        void (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, tell) : tell());
+      }
       return { ok: true, sessionId: res.sessionId, permissionMode: parsed, updatedAt };
     },
     sessionNeedsYouRaise: async ({ sessionId, input, context, signal }) => {

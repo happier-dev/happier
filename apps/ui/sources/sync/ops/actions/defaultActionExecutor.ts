@@ -245,6 +245,7 @@ import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { endSessionStopHold } from './endSessionStopHold';
 import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
+import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, projectSessionMessageTarget, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -4120,7 +4121,11 @@ function deferActionPort<T>(create: () => T): () => T {
       const cachedSession = isActiveScope ? storage.getState().sessions[sessionId] : undefined;
       const session = cachedSession ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).session;
       let hostUpdatedAt: number | undefined;
-      if (session?.active) {
+      // Another person's computer can't write this Session's record: this device saves its person's own choice and tells the Session.
+      const savesOwnChoice = session?.active === true && context?.surface === 'ui' && context.authority === 'present_user'
+        && isSessionAccessOwner(session.access, session.accessLevel)
+        && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, readSessionOwnerMetadataView(session)?.machineId ?? ''));
+      if (session?.active && !savesOwnChoice) {
         const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
         const homeId = accountContext.serverIdentityId;
         if (!authentication || !homeId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
@@ -4161,6 +4166,7 @@ function deferActionPort<T>(create: () => T): () => T {
       });
       clearSessionDraftCurrentnessLocal({ scope, address, currentness,
         fieldIds: ['extensions.happier.nextPromptPermissionModeV1'] });
+      if (savesOwnChoice) tellSessionElsewhere(accountContext.accountOnlyLifetime, sessionId);
       return { ok: true };
     },
 

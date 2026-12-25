@@ -6,7 +6,6 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -19,15 +18,12 @@ import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncrypti
 async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal }: Readonly<{
   credentials: StoredCredentials; sessionId: string; signal?: AbortSignal;
 }>): Promise<boolean> {
-  const [{ fetchSessionById }, { tryDecryptSessionOwnerMetadataView }, { listCurrentAccountMachines }] = await Promise.all([
+  const [{ fetchSessionById }, { tryDecryptSessionOwnerMetadataView }, { isAnotherPersonsMachine }] = await Promise.all([
     import('@/session/transport/http/sessionsHttp'), import('@/session/transport/encryption/sessionEncryptionContext'),
     import('@/api/machine/resolveCurrentAccountMachineTarget')]);
   const rawSession = await fetchSessionById({ reason: 'session-action', token: credentials.token, sessionId, ...(signal ? { signal } : {}) });
   const machineId = rawSession && tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: 'e2ee' })?.machineId;
-  if (typeof machineId !== 'string' || !machineId) return false;
-  const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
-    projection: 'hostFacts', ...(signal ? { signal } : {}) });
-  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
+  return typeof machineId === 'string' && machineId !== '' && await isAnotherPersonsMachine({ credentials, machineId, signal });
 }
 
 // The Home gives one answer for an outdated computer and for a hold that names no time.

@@ -145,10 +145,16 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
   /** Saves the person's schedules on other computers again, whose sealed start holds their Action choices. */
   renewKeptWorkflowStarts?: () => Promise<Readonly<{ keepsEarlierChoice: boolean }>>;
+  /** Tells the person's running Sessions on other computers their Action choices. */
+  tellActionChoicesElsewhere?: () => Promise<void>;
 }>): SettingsDeclarationActionOwner {
   const readMachineAgentProjection = params.readMachineAgentProjection;
+  const renewAfterChoice = async ({ authority }: ActionExecutorContext) => {
+    if (authority === 'present_user') void params.tellActionChoicesElsewhere?.();
+    return await renewSchedules();
+  };
   /** The choice is saved. A schedule that can't be saved again now never takes that back. */
-  const renewAfterChoice = async () => (await params.renewKeptWorkflowStarts?.().catch((error: unknown) => {
+  const renewSchedules = async () => (await params.renewKeptWorkflowStarts?.().catch((error: unknown) => {
     logger.debug('[actions] Schedules could not be saved again after an Action choice changed', error);
   }))?.keepsEarlierChoice ? { schedulesKeepEarlierChoice: true as const } : {};
   const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
@@ -233,7 +239,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return refuse(`account_settings_${result.status}`);
         const saved = profileResult ?? applied;
         if (!saved) return refuse('account_settings_content_unavailable');
-        return 'actionId' in saved ? { ...saved, ...await renewAfterChoice() } : saved;
+        return 'actionId' in saved ? { ...saved, ...await renewAfterChoice(context) } : saved;
       } catch (error) {
         if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
         throw error;
@@ -483,7 +489,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           : await updateAccountSettingsV2Once({ credentials, expectedVersion: requested.expectedSettingsVersion,
             prepareMutation, signal: context.signal });
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return { ...refuse(`account_settings_${result.status}`), details: result };
-        if (storage.key === 'actionsSettingsV1') await renewAfterChoice();
+        if (storage.key === 'actionsSettingsV1') await renewAfterChoice(context);
         return { anchor: declaration.anchor, value: value.value,
           ...(requested.expectedSettingsVersion === undefined ? {} : { settingsVersion: result.version }) };
       } catch (error) {

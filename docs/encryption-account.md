@@ -2401,8 +2401,11 @@ Its Agent follows the person's own Off and Ask choices. The App and the CLI send
 them with each sealed request in the person's name
 (`requesterPolicy.actionChoices`: the Action settings and their version, nothing
 else from the Settings, and not which approval profile the person chose for each
-computer). An Ask the person set for one computer or environment names its id. A changed choice therefore takes effect there with the
-person's next request to that Machine, such as a start, a Resume or an Allow.
+computer). An Ask the person set for one computer or environment names its id. After the person saved a changed choice, their App or signed-in terminal
+also tells one of their running encrypted Sessions on each such Machine
+(`session.personChoices.follow.v1`, the same call as for the permission mode), so
+it holds there at once. Where that call can't arrive, the choice comes with the
+person's next request to that Machine, such as a message, a start, a Resume or an Allow.
 Until then the Agent goes on under the choices sent last, also while the person
 is away. The Machine keeps the newest version with each Session's protected
 record, so it survives a restart. Once it knows

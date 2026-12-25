@@ -1166,7 +1166,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent(), projectHomeAdmission });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction,
-    renewKeptWorkflowStarts: async () => (await import('@/daemon/workflows/renewKeptWorkflowAccounts')).renewKeptWorkflowStarts(params) });
+    renewKeptWorkflowStarts: async () => (await import('@/daemon/workflows/renewKeptWorkflowAccounts')).renewKeptWorkflowStarts(params),
+    tellActionChoicesElsewhere: async () => {
+      const { credentials, serverHttpBaseUrl } = params;
+      if (!credentials) return;
+      const { tellActionChoicesElsewhere } = await import('@/session/services/tellSessionsElsewhere');
+      const tell = () => tellActionChoicesElsewhere({ credentials });
+      await (serverHttpBaseUrl ? runWithServerHttpBaseUrl(serverHttpBaseUrl, tell) : tell());
+    } });
   const machineDeps = createCliMachineActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders });
   const updatesRolloutDeps = createMachineUpdatesRolloutActionDeps({ orchestrationDirectory: configuration.happyHomeDir,
     startCombined: startCombinedWorkflow, waitForRun: request => waitForCombinedWorkflow(request, request.start.runId) });

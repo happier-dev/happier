@@ -899,9 +899,19 @@ export function createCliMessageActionDeps(
       const executionRunLocalId = recipient?.kind === 'execution_run'
         ? (typeof localId === 'string' && localId.trim().length > 0 ? localId : randomUUID())
         : undefined;
+      // The person's own message also brings their saved mode and Action choices to a computer that missed them.
+      const bringsChoices = callerSurface === 'cli' && context?.authority === 'present_user' && !externalActionRequest
+        && !sessionInputSource && (!actionCaller || actionCaller.kind === 'host');
+      let choicesTold = false;
       const sendInput = (waitsAtHome?: true) => sendSessionMessage({
         ...(waitsAtHome ? { waitsAtHome } : {}),
-        onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
+        onResolvedSessionTarget: target => {
+          resolvedSendSessionTarget = target;
+          if (!bringsChoices || choicesTold) return;
+          choicesTold = true;
+          void import('@/session/services/tellSessionsElsewhere')
+            .then(({ tellSessionElsewhere }) => tellSessionElsewhere({ credentials: replyCredentials }, target));
+        },
         ...(readExecutionRun ? { readExecutionRun } : {}),
         explicitMessageSend: true,
         ...(context?.authority ? { executionAuthority: context.authority } : {}),

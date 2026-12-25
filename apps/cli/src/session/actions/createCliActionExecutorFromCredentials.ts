@@ -2109,11 +2109,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
             && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
-            && (actionId === 'session.role.set' || (actionId === 'session.model.set' && transport.mode === 'e2ee') || (actionId === 'session.stop'
+            && (actionId === 'session.role.set' || ((actionId === 'session.model.set' || actionId === 'session.permission_mode.set') && transport.mode === 'e2ee') || (actionId === 'session.stop'
               && readRecord(admittedInput)?.stopIntent !== 'lifecycle_control'))) {
             // Keep the person's intent with the requester-side Session writer. The
             // terminal-authenticated Home Action relay carries automation authority.
-            // Another person's computer can't open an encrypted person's model choice.
+            // Another person's computer can't open an encrypted person's model or permission mode choice.
             return { context };
           }
           sessionDispatch = {

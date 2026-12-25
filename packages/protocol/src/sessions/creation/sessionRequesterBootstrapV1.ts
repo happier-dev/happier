@@ -116,6 +116,11 @@ export const RequesterActionChoicesV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type RequesterActionChoicesV1 = Readonly<z.infer<typeof RequesterActionChoicesV1Schema>>;
 
+/** The profiles of the person's computers stay with them; their own start already carries the one it uses. */
+export function projectRequesterActionChoicesV1({ machineApprovalProfiles: _profiles, ...settings }: ActionsSettingsV1, settingsVersion: number): RequesterActionChoicesV1 {
+  return { settings, settingsVersion };
+}
+
 /** Private Machine transport only. Never an Action input, output, or persisted metadata. */
 export const SessionRequesterCreationContextV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -443,14 +448,12 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: asked, effectAttempted: false,
   };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
-  // The profiles of the person's computers stay with them; their own start already carries the one it uses.
-  const { machineApprovalProfiles: _profiles, ...sentSettings } = settings;
   const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
     ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
-    ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: { settings: sentSettings, settingsVersion } } : {}),
+    ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: projectRequesterActionChoicesV1(settings, settingsVersion) } : {}),
     ...(projectRows ? { projectRows } : {}), ...(pluginData?.length ? { pluginData: [...pluginData] } : {}) } };
 }
 

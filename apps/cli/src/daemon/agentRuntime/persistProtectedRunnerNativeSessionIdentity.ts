@@ -18,7 +18,8 @@ import {
 import { applySessionRunnerStart, type SessionRunnerStart } from '@/agent/runtime/identity/metadata/runnerStart';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { Metadata } from '@/api/types';
-import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { configuration } from '@/configuration';
+import { retainRequesterActionChoices, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -55,6 +56,11 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   const { runtime } = input;
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
+  if (publication.kind === 'runtimeFacts' && publication.facts.actionChoices) {
+    if (!bootstrap.settingsWithheld || bootstrap.getBoundSessionId() !== input.sessionId || !await input.isTrackedCurrent()) return false;
+    await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, attribution: bootstrap.attribution, choices: publication.facts.actionChoices });
+    return true;
+  }
   if (bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
     || !credentials.encryption || credentials.encryption.type === 'legacy' || !credentials.encryption.contentRoot) return false;
 

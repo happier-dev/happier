@@ -1599,10 +1599,14 @@ the CLI asks for a message in the Session, which opens it again.
 
 That computer can't read the permission mode in the person's record. `keepSessionStartLimits` keeps
 a start mode stricter than `default` for the whole Session, and a reopening starts at no more than
-`default`. Only the person's own typed message lifts a stricter mode, to `default`. Known limit:
-a mode the person changes while the Session runs or is stopped reaches that computer with their own
-next message, so until then somebody else's message runs in the mode of the start, or in `default`
-when that was higher.
+`default`. The person's own typed message lifts a stricter mode, to `default`. The mode they saved
+reaches a running Session with `session.personChoices.follow.v1`, sealed with the Session's key: the
+person's App, or the terminal they signed in to, sends it when they change the mode and with their
+own messages. The Home passes it on only for the Session's owner, and the Session follows it only
+from the person, never from an Agent, a Workflow, somebody who may steer or a paired terminal.
+Known limits: a Session that starts again after a stop runs at no more than `default` until that
+call arrives, and a change made while the computer can't be reached waits for the person's next
+message.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that
