@@ -1,4 +1,4 @@
-import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -43,5 +43,32 @@ describe('OpenCode finite-run admission lifetime', () => {
     } finally { await run.dispose(); }
     expect(dispose).toHaveBeenCalledOnce();
     expect(listeners.size).toBe(0);
+  });
+  it('names a bound model over ACP as its Provider does, without the source name of the launch config', async () => {
+    const nativeId = 'happier_source/vendor/model';
+    const open = vi.fn(async (..._args: unknown[]) => ({ send: vi.fn(), stop: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn(async () => {}) }));
+    const context = { signal: new AbortController().signal,
+      scope: { kind: 'execution_run', executionRunId: 'bound-run' },
+      executionRun: { id: 'bound-run', services: {} }, services: { settings: unsetAccountSettings, connectedAccounts: {
+        async getBinding() { return null; }, async materialize() { throw new Error('No selected account'); },
+        watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => unknown) {
+          queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false })); return { dispose() {} };
+        },
+      } }, protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
+    const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' }, signal: context.signal });
+    const run = await (runtime.sessions?.open as AgentConversationOpener)({ kind: 'create', runId: 'bound-run', cwd: '/workspace',
+      profile: { pluginId: 'happier.agent.opencode', localId: 'default' }, input: { text: 'Work.' },
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'acp' } },
+      providerBinding: { connectionId: 'pc_custom', upstream: { protocol: 'openai-chat', normalizedUrl: 'https://models.example/v1', credential: 'apiKey' },
+        model: { id: 'vendor/model', name: 'Vendor: Model' }, materialization: { v: 1, kind: 'spawnEnv' } },
+      launchEnvironment: { values: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: nativeId }) }, unset: [] } }, context);
+    try {
+      const models = (open.mock.calls[0]![1] as AgentAcpRuntimeOptions).definition?.models;
+      const other = { id: 'other/model', name: 'Other/Model' };
+      expect(models?.projectModelState?.({ normalizedModelState: { currentModelId: nativeId,
+        availableModels: [{ id: nativeId, name: 'Happier provider/Vendor: Model' }, other] } }))
+        .toEqual({ currentModelId: nativeId, availableModels: [{ id: nativeId, name: 'Vendor: Model' }, other] });
+    } finally { await run.dispose(); }
   });
 });

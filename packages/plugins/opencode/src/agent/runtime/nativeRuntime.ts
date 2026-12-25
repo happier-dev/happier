@@ -65,14 +65,19 @@ const OPEN_CODE_ACP_RUNTIME_DEFINITION = {
 const OPEN_CODE_ACP_SESSION_CAPABILITIES = AGENT_DEFINITION.core.runtimeKinds.byKind.acp.overrides.sessionCapabilities;
 
 function openCodeAcpDefinition(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
-  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence']): AgentAcpRuntimeDefinition {
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'], nativeProviderModelId?: unknown): AgentAcpRuntimeDefinition {
   const projection = { registrations: Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })) };
-  const confidence = request.providerBinding ? 'account_unverified' : catalogConfidence;
+  const boundModel = request.providerBinding?.model;
+  const confidence = boundModel ? 'account_unverified' : catalogConfidence;
   return {
     ...OPEN_CODE_ACP_RUNTIME_DEFINITION,
     ...(confidence === undefined ? {} : { models: {
       catalogConfidence: confidence,
       projectModel: (_raw, model) => model,
+      // OpenCode puts the launch config's source name before the bound model's own.
+      ...(boundModel ? { projectModelState: ({ normalizedModelState }) => ({ ...normalizedModelState,
+        availableModels: normalizedModelState.availableModels.map(model => model.id === nativeProviderModelId
+          ? { ...model, name: boundModel.name } : model) }) } : {}),
     } satisfies NonNullable<AgentAcpRuntimeDefinition['models']> }),
     toolNameResolver({ toolName, input }) {
       const acp = input._acp !== null && typeof input._acp === 'object' ? input._acp as Readonly<Record<string, unknown>> : undefined;
@@ -166,6 +171,7 @@ function withOpenCodeConfigLaunchEnvironment<
 function openCodeAcpOptions(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
+  nativeProviderModelId?: unknown,
 ): AgentAcpRuntimeOptions {
   return {
     // Without inherited or Provider content, the config is only the rules of this launch.
@@ -186,7 +192,7 @@ function openCodeAcpOptions(
         idleMs: 1_500,
       },
     },
-    definition: openCodeAcpDefinition(request, catalogConfidence),
+    definition: openCodeAcpDefinition(request, catalogConfidence, nativeProviderModelId),
   };
 }
 
@@ -215,7 +221,7 @@ async function openOpenCodeConversation(
     const providerConfig = mode === 'acp'
       ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;
     const openAcp = mode === 'acp' ? createAcpConversationOpener((request) => ({
-      options: openCodeAcpOptions(request, prepared.catalogConfidence),
+      options: openCodeAcpOptions(request, prepared.catalogConfidence, providerConfig?.model),
       request: withOpenCodeConfigLaunchEnvironment(request, providerConfig),
     })) : null;
     if ('runId' in launch && 'executionRun' in context) {
