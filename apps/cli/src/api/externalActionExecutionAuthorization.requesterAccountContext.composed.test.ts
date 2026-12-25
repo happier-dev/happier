@@ -3479,7 +3479,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: birth.ownerMetadata,
             material: { type: 'legacy', secret: requesterSecret, ...(unfinishedUpgrade ? {} : { contentRoot }) } });
           expect(opened).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId,
-            ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) } } });
+            ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) },
+            runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } } } });
           sealedStart = opened.ok ? { sessionId: birth.sessionId, ownerMetadata: opened.ownerMetadata } : undefined;
         },
         observeEnvelope: async machineEnvelope => {
@@ -3493,6 +3494,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
+      configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
       ...('agentChoices' in row ? { requesterPolicy: { actionChoices: everythingOn }, invocation: { requesterPolicy: { actionChoices: everythingOn } } } : {}),
       ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }) } : {}), ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
         teamCredentialBindings } : {}) };

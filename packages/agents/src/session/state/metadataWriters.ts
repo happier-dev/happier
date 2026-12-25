@@ -11,9 +11,10 @@ import type { SessionManagerV1 } from '@happier-dev/protocol/sessions/follow/ses
 import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
 import { SessionRolesV1Schema, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type {
@@ -483,18 +484,22 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
  * them, so they must already name where the Session runs, or the person's own devices can't reach it, the permission
  * mode, or those devices send 'default' with every message, the model with its source, or they take it for one of the
- * Agent's own, and the Role, or they show none.
+ * Agent's own, and the Agent's mode and options and the Role, or they show none.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
         & BirthChoices
-        & Readonly<{ roleId?: string; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
+        & Readonly<{ roleId?: string; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
 ) {
-    const { directory, roleId } = start;
-    const birth = applyInitialSessionCreationFactsToMetadata(applyBirthChoices({ machineId,
+    const { directory, roleId, configuration } = start;
+    const modeId = start.agentModeId ?? configuration?.mode.value;
+    const chosen = applySessionConfigOptionOverridesToMetadata(applyBirthChoices({ machineId,
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
-    }, start), start);
+    }, start), configuration ? buildSessionConfigOptionOverridesFromServerStart(configuration) : null);
+    const birth = applyInitialSessionCreationFactsToMetadata(modeId ? applyAcpSessionModeIntentSessionMetadata(chosen, {
+        v: 1, modeId, updatedAt: configuration?.mode.updatedAtMs || Date.now(),
+    }) : chosen, start);
     return { ...birth, work: { ...birth.work, ...(roleId ? { sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) } : {}) } };
 }
 

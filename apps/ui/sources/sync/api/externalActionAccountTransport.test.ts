@@ -1185,6 +1185,7 @@ describe('captured Account Action response decoding', () => {
                 material: { type: 'legacy', secret: requesterSecret,
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
                 .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
+                    runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
                     ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}) } });
             expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
@@ -1313,6 +1314,9 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
+                    configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                        permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
                     ...(startRole ? { roleId: startRole } : {}),
                     ...(teamModel ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...modelRef } } }
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),

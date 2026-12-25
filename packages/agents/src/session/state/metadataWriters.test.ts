@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import * as metadataWriters from './metadataWriters.js';
 import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js';
+import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
@@ -57,6 +58,21 @@ describe('metadataWriters', () => {
     if (!owner.ok) throw new Error('Invalid birth metadata');
     expect(resolvePermissionIntentFromSessionMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata })))
       .toEqual({ intent: permissionMode, updatedAt: expect.any(Number) });
+  });
+
+  it('keeps the Agent mode and options chosen for a Session on another person\'s Machine, as every message then carries them', () => {
+    const chosenIn = (start: Omit<Parameters<typeof metadataWriters.buildScopedSessionBirthMetadata>[1], 'directory'>) => {
+      const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+        directory: { kind: 'path', path: '/work/shared' }, ...start }) });
+      if (!owner.ok) throw new Error('Invalid birth metadata');
+      return metadataWriters.readSessionMessageChoices(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata }));
+    };
+    const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({ mode: { value: 'plan', updatedAtMs: 4 }, model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: null, updatedAtMs: 0 }, options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } });
+    const effort = { sessionConfigOptionOverridesV1: { overrides: { reasoning_effort: { value: 'high', updatedAt: 5 } } } };
+    expect(chosenIn({ configuration })).toMatchObject({ sessionModeOverrideV1: { modeId: 'plan', updatedAt: 4 }, ...effort });
+    expect(chosenIn({ configuration, agentModeId: 'build' })).toMatchObject({ sessionModeOverrideV1: { modeId: 'build' }, ...effort });
+    expect(chosenIn({})).toEqual({});
   });
 
   it('names only the manager a Session starts under, never the one of the Session it was copied from', () => {
