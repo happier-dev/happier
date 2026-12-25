@@ -44,11 +44,16 @@ function retainRunSetup(input: Readonly<{
     if (!attach) return undefined;
     let disposed = false;
     const listeners = new Set<(id: string) => void>();
-    const publish = () => { for (const listener of listeners) listener(input.runId); };
+    let waits = () => false;
+    const publish = () => {
+        input.control.onSetupQuestion?.(!disposed && waits());
+        for (const listener of listeners) listener(input.runId);
+    };
     const scope = { accountId: input.runtime.accountId, machineId: input.runtime.machineId,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}) };
     const setup = createExecutionRunProjectSetupProjection({ runId: input.runId, scope, signal: input.signal, publish,
         readBaseSnapshot: () => null });
+    waits = setup.waitsForAnswer;
     const owner = createExecutionRunProjectSetupProjectionOwner({
         getSetup: id => !disposed && id === input.runId ? setup : undefined,
         async readSnapshot(projection) {
@@ -78,6 +83,8 @@ function retainRunSetup(input: Readonly<{
 export type RetainedExecutionRunControl = Readonly<{
     read(): Promise<ExecutionRunPublicState>;
     stop(): Promise<{ ok: boolean }>;
+    /** Told when this Run starts and stops waiting for a person's answer about the setup steps. */
+    onSetupQuestion?(open: boolean): void;
 }>;
 
 /** The ordinary retained-runner composition binds Project preparation to its captured Account.

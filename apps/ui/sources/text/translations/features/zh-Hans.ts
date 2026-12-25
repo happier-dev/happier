@@ -17081,6 +17081,10 @@ const zhHans: typeof en = {
         cancelled: '已停止',
         unknown: '未知',
     },
+    setupWait: {
+        you: '正在等待你对设置步骤的答复',
+        someone: '正在等待对设置步骤的答复',
+    },
     attention: {
         permission: '需要批准',
         userAction: '需要你的回答',

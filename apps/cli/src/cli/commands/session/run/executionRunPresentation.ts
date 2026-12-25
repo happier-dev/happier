@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
@@ -22,6 +22,14 @@ function fixedEnvelopeKind(kind: string): NonNullable<ActionCliPresentation['env
   return () => kind;
 }
 
+function printRunsWaitingForSetupAnswer(input: Readonly<Record<string, unknown>>, runs: readonly ExecutionRunPublicState[]): void {
+  const place = readInputString(input, 'sessionId') ? 'in Happier, in this Session' : 'in Happier';
+  for (const run of runs) {
+    if (run.waitingFor !== 'project_setup_answer') continue;
+    console.log(chalk.yellow('!'), `Run ${run.runId} waits for an answer about the setup steps. The person who started it can answer ${place}.`);
+  }
+}
+
 export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.list']),
   presentSuccess: async (payload, context) => {
@@ -35,6 +43,7 @@ export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
       return true;
     }
     console.log(chalk.green('✓'), 'execution runs listed');
+    printRunsWaitingForSetupAnswer(context.input, result.runs);
     await writeJsonStdout(result, { pretty: true });
     return true;
   },
@@ -53,6 +62,7 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
       return true;
     }
     console.log(chalk.green('✓'), 'execution run fetched');
+    printRunsWaitingForSetupAnswer(context.input, [result.run]);
     await writeJsonStdout(result, { pretty: true });
     return true;
   },
@@ -149,6 +159,7 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       } else {
         console.log(chalk.green('✓'), `run ${runId} snapshot: ${result.status}`);
       }
+      printRunsWaitingForSetupAnswer(context.input, [result.result.run]);
       await writeJsonStdout(result.result, { pretty: true });
       return true;
     }

@@ -17193,6 +17193,10 @@ const de: typeof en = {
         cancelled: 'Gestoppt',
         unknown: 'Unbekannt',
     },
+    setupWait: {
+        you: 'Wartet auf deine Antwort zu den Einrichtungsschritten',
+        someone: 'Wartet auf eine Antwort zu den Einrichtungsschritten',
+    },
     attention: {
         permission: 'Freigabe erforderlich',
         userAction: 'Antwort erforderlich',

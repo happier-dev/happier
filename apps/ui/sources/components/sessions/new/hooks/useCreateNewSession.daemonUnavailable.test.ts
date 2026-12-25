@@ -3225,7 +3225,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it('says in the docked composer that a start left to the background waits for its person, and opens that Session', async () => {
+  it.each([
+    ['their own computer', undefined],
+    ["another person's computer", { custodian: { accountId: 'machine-owner', displayName: 'Alex' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const }],
+  ])('says in the docked composer that a start left to the background on %s waits for its person, and opens that Session', async (_place, access) => {
     const context = await setupTaskHarness();
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
@@ -3255,7 +3258,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
       allowedTargetServerIds: [context.scope.serverId], launchUserAttemptId: 'background-setup-attempt',
-      selectedMachine: createMachineFixture({ id: 'm1',
+      selectedMachine: createMachineFixture({ id: 'm1', ...(access ? { access } : {}),
         operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 }),
       promptStore: createNewSessionPromptStore('Start here'), router, onStartAnother,
     })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });

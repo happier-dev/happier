@@ -86,6 +86,8 @@ export type ExecutionRunBackendController = {
   sidechainStreamKey: string;
   streamWriter: StreamedTranscriptWriter | null;
   cancelled: boolean;
+  /** The daemon holds this Run's launch for a person's answer about the Project's setup steps. */
+  projectSetupQuestionOpen?: boolean;
   turnCount: number;
   turnEpoch: number;
   turnInFlight: boolean;

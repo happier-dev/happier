@@ -40,6 +40,7 @@ export function createExecutionRunProjectSetupProjection(input: Readonly<{
     operationReview: review.operationReview,
   };
   return Object.freeze({ context, scope: input.scope, refresh: review.refresh, decide: review.decide,
+    waitsForAnswer: () => setupReview !== undefined,
     snapshot(base = input.readBaseSnapshot()): ActionOperationSnapshotV1 | null {
       if (!base) return null;
       const state = base.state;
@@ -48,6 +49,24 @@ export function createExecutionRunProjectSetupProjection(input: Readonly<{
         ...(progress ? { progress } : {}), ...(observed.domainRef ? { domainRef: observed.domainRef } : {}),
         ...(state === 'running' && setupReview ? { setupReview } : {}),
         ...(state === 'running' && observed.observation ? { observation: observed.observation } : {}) };
+    },
+  });
+}
+
+/** Only whether a Run's setup question is open: all its Session's process is told, also when it starts to listen later. */
+export function createRunSetupQuestion() {
+  let open = false;
+  const listeners = new Set<(open: boolean) => void>();
+  return Object.freeze({
+    set(next: boolean): void {
+      if (next === open) return;
+      open = next;
+      for (const listener of listeners) listener(open);
+    },
+    watch(listener: (open: boolean) => void): Readonly<{ dispose(): void }> {
+      listeners.add(listener);
+      if (open) listener(true);
+      return { dispose: () => { listeners.delete(listener); } };
     },
   });
 }

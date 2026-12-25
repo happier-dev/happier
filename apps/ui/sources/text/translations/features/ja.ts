@@ -17141,6 +17141,10 @@ const ja: typeof en = {
         cancelled: '停止済み',
         unknown: '不明',
     },
+    setupWait: {
+        you: 'セットアップ手順についての回答を待っています',
+        someone: 'セットアップ手順について他の人の回答を待っています',
+    },
     attention: {
         permission: '承認が必要',
         userAction: '回答が必要',

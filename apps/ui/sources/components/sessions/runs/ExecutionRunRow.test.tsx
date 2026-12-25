@@ -2,8 +2,10 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
-import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ExecutionRunRow } from './ExecutionRunRow';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { ExecutionRunSetupAnswerNotice } from './ExecutionRunSetupAnswerNotice';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -39,6 +41,23 @@ async function renderRow(onPress?: () => void) {
 }
 
 describe('ExecutionRunRow', () => {
+    it('says what a Run waits for, and offers the answer only to the person who holds the question', async () => {
+        const waiting = { ...run, waitingFor: 'project_setup_answer' } as const;
+        const view = <><ExecutionRunRow run={waiting} serverId="home" /><ExecutionRunSetupAnswerNotice runId="run_1" serverId="home" /></>;
+        const screen = await renderScreen(view);
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.setupWait.someone');
+        expect(screen.findAllByTestId('execution-run-setup-answer')).toHaveLength(0);
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ version: 1, operationId: 'run_1', revision: 1,
+            actionId: 'execution.run.start', state: 'running', scope: { accountId: 'me', machineId: 'm1' }, title: 'Start execution run',
+            createdAt: 1, startedAt: 1, cancellation: 'supported', setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                reviewedEffectDigest: 'effect', reviewedEffect: {} } }] }));
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.setupWait.you');
+        expect(screen.getTextContent()).not.toContain('sessionAgentActivity.setupWait.someone');
+        expect(screen.findAllByTestId('execution-run-setup-answer').length).toBeGreaterThan(0);
+        await act(async () => actionOperationStore.reset());
+        standardCleanup();
+    });
+
     it('shows the host-resolved provenance and model in the existing subtitle while retaining operational facts', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run,
             resolvedSelection: { source: 'inherited', modelId: 'applied-model', connectedServices: null },

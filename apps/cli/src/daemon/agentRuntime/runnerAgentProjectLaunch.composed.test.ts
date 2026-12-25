@@ -379,9 +379,11 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     /** A background Run of the Session, started by its person or, over the Session's sharing, by another one. */
     async startBackgroundRun(from?: Readonly<{ accountId: string }>) {
       const runs = new AbortController();
+      const questions: boolean[] = [];
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal: runs.signal, sessionId: 'session', isCurrent: () => true, setupAnswers,
         requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
-        executionRun: { runId: 'background-run', read: async () => { throw new Error('Not read here'); }, stop: async () => ({ ok: true }) },
+        executionRun: { runId: 'background-run', read: async () => { throw new Error('Not read here'); }, stop: async () => ({ ok: true }),
+          onSetupQuestion: open => { if (questions.at(-1) !== open) questions.push(open); } },
         resolveRuntime: async context => {
           const own = await factory({ operationRuntime, terminalSessions }, context);
           return own && from ? { ...own, accountId: from.accountId } : own;
@@ -396,9 +398,12 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       void launching.catch(() => {});
       // A Run that asks, or runs the setup, holds the setup's place.
       await vi.waitFor(() => expect(settled || admission.dependencies().length > 0).toBe(true));
-      if (settled) { await (await launching).release(); return 'started'; }
+      if (settled) { await (await launching).release(); expect(questions).not.toContain(true); return 'started'; }
+      await expect.poll(() => questions.at(-1)).toBe(true);
       runs.abort();
       await launching.catch(() => {});
+      // Stopped before anybody answered: its Session's process is told that nothing waits any more.
+      expect(questions.at(-1)).toBe(false);
       return 'asked';
     },
     async launchRun(isForAnotherPerson: boolean) {

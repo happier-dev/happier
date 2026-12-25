@@ -3,11 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit';
 import { useSessionAgentActivity, useSessionAgentActivityRoster } from './useSessionAgentActivity';
 import type { Message } from "@happier-dev/session-core/messages";
+import { act } from '@/dev/testkit';
+import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { t } from '@/text';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const sessionState = vi.hoisted(() => ({ current: null as any }));
 const scopedRenderableState = vi.hoisted(() => ({ current: {} as Record<string, any> }));
+const runningRunsState = vi.hoisted(() => ({ current: [] as readonly any[] }));
 const sourceMessagesState = vi.hoisted(() => ({ current: [] as readonly any[] }));
 const transcriptState = vi.hoisted(() => ({ current: [] as readonly any[] }));
 const reducerStateHolder = vi.hoisted(() => ({
@@ -41,7 +46,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 }));
 
 vi.mock('@/hooks/session/useSessionRunningExecutionRuns', () => ({
-    useSessionRunningExecutionRuns: () => [],
+    useSessionRunningExecutionRuns: () => runningRunsState.current,
     useSessionFinishedExecutionRuns: () => [],
 }));
 
@@ -114,12 +119,50 @@ function sessionWithHeadline(updatedAt: number, status: 'running' | 'succeeded' 
 beforeEach(() => {
     sessionState.current = null;
     scopedRenderableState.current = {};
+    runningRunsState.current = [];
+    actionOperationStore.reset();
     sourceMessagesState.current = [];
     transcriptState.current = [];
     reducerStateHolder.current = { sidechains: new Map(), permissions: new Map() };
     useSessionMessagesSpy.mockClear();
     useSessionMessagesReducerStateSpy.mockClear();
     useExternalSessionRuntimeSpy.mockClear();
+});
+
+describe('a Run that waits for an answer about the setup steps', () => {
+    const present = (state: ReturnType<typeof useSessionAgentActivity>) => {
+        const entry = state.readExecutionRunEntry('run_setup')!;
+        return { entry, presentation: resolveSessionAgentActivityPresentation({ entry }) };
+    };
+
+    it('is not counted as working, and needs only the person who can answer', async () => {
+        sessionState.current = { id: 's1', serverId: 'home', active: true, activeAt: Date.now(), presence: 'online', metadata: { flavor: 'codex' } };
+        // One message that names a Run turns the Run list on; the list itself carries the question.
+        runningRunsState.current = [{ runId: 'run_setup', status: 'running', runClass: 'bounded', intent: 'delegate', waitingFor: 'project_setup_answer' }];
+        const hook = await renderHook(() => useSessionAgentActivity({ sessionId: 's1', serverId: 'home' }));
+
+        const someone = present(hook.getCurrent());
+        expect(hook.getCurrent().counts.live).toBe(0);
+        expect(someone.entry.attentionKinds).toEqual([]);
+        expect(someone.presentation).toMatchObject({ phase: 'idle', attention: null,
+            statusLabel: t('sessionAgentActivity.setupWait.someone'), statusTone: 'neutral' });
+
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ version: 1, operationId: 'run_setup', revision: 1,
+            actionId: 'execution.run.start', state: 'running', scope: { accountId: 'me', machineId: 'm1', sessionId: 's1' }, title: 'Start execution run',
+            createdAt: 1, startedAt: 1, cancellation: 'supported', setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                reviewedEffectDigest: 'effect', reviewedEffect: {} } }] }));
+        const you = present(hook.getCurrent());
+        expect(hook.getCurrent().counts.live).toBe(0);
+        expect(you.entry.status).toBe('waiting');
+        expect(you.presentation).toMatchObject({ phase: 'attention', statusTone: 'attention',
+            attention: { label: t('sessionAgentActivity.setupWait.you') } });
+
+        runningRunsState.current = [{ ...runningRunsState.current[0], waitingFor: undefined }];
+        await act(async () => actionOperationStore.reset());
+        await hook.rerender();
+        expect(hook.getCurrent().counts.live).toBe(1);
+        expect(present(hook.getCurrent()).presentation).toMatchObject({ phase: 'live', attention: null });
+    });
 });
 
 describe('useSessionAgentActivity — the narrow width', () => {

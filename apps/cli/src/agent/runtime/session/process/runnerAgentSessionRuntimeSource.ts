@@ -1970,6 +1970,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
             return await prepareRunnerDaemonPluginServices({
                 ...(params.processOwner ? { processOwner: params.processOwner } : {}),
+                ...(params.onProjectSetupQuestion ? { onProjectSetupQuestion: params.onProjectSetupQuestion } : {}),
                 invocationId: randomUUID(),
                 ...(params.processOwner?.kind === 'run' ? {} : {
                     bindHostScmCommandRunner: (runner: ScmCommandRunner, checkpointPhaseRunner: RepositoryCheckpointPhaseRunner) => {

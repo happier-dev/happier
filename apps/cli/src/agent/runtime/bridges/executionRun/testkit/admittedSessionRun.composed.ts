@@ -198,6 +198,9 @@ type AdmittedSessionRunOptions = Readonly<{
   agentNativeHome?: true;
   /** What the daemon opens the Connected Accounts of this request with. */
   connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>;
+  /** The daemon's preparation of the Project before a Run's Agent starts, and whether it waits for a person's answer. */
+  projectSetup?: Readonly<{ prepare(signal: AbortSignal): Promise<void>;
+    watchQuestion(listener: (open: boolean) => void): Readonly<{ dispose(): void }> }>;
   machineMetadata?: Readonly<Record<string, unknown>>;
   acpCatalog?(directory: string): ReturnType<typeof AcpCatalogRecordV1Schema.parse>;
   run(fixture: AdmittedSessionRunFixture): Promise<void>;
@@ -739,6 +742,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // This Home has no accepted Project rows. Resolve that fact through the
     // real launch owner before the real Exec host admits the ACP subprocess.
     const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation = async (signal, _cwd, environment) => {
+        await options?.projectSetup?.prepare(signal);
         const prepared = await prepareProjectAgentLaunch({ cwd: input.executionRunCwd!,
           machineId: attribution.machineId, serverId: attribution.serverId, serverHttpBaseUrl: origin,
           account: { credentials, sessionCustody: { serverId: attribution.serverId, accountId,
@@ -748,6 +752,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return undefined;
     };
     return { ...projection, authorizeOperation, dispose() {}, prepareAgentNativeLaunch,
+      ...(options?.projectSetup ? { watchProjectSetupQuestion: options.projectSetup.watchQuestion } : {}),
       executeCurrentGlobalAction: (action, value, options) => executeAction(action, value, options),
       currentGlobalMcp: projection.services.mcp, currentGlobalExternalSessions: projection.services.sessions.external };
   } });
@@ -1287,6 +1292,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         },
         get admittedRuntime() { return admittedRuntimeFixture!; },
         async restartDaemon() {
+          // The old daemon's process is gone, and with it every answer somebody still waited for.
+          daemon?.server.closeAllConnections();
           await daemon?.close();
           const httpPort = await startDaemon();
           const replacement = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,

@@ -2108,7 +2108,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         fail: (error: Error) => { readWorkflowController()?.failureSignal?.fail(error); },
       } } : {}),
-      ...(opts.runId ? { resolveProjectSetupOperation: () => this.resolveRunProjectSetupOperation(opts.runId!, opts.projectLaunchContext) } : {}),
+      ...(opts.runId ? { resolveProjectSetupOperation: () => this.resolveRunProjectSetupOperation(opts.runId!, opts.projectLaunchContext),
+        onProjectSetupQuestion: (open: boolean) => {
+          const controller = this.controllers.get(opts.runId!);
+          if (controller?.kind !== 'backend') return;
+          controller.projectSetupQuestionOpen = open;
+          this.emitPublicStateUpdated(opts.runId!);
+        } } : {}),
       ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
       ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
       ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
@@ -2879,6 +2885,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
+  /** The open question is the only source: this process holds it, or the daemon tells the Session's process about it. */
+  private waitsForProjectSetupAnswer(run: ExecutionRunState, controller: ExecutionRunController | null): boolean {
+    return run.status === 'running' && ((controller?.kind === 'backend' && controller.projectSetupQuestionOpen === true)
+      || (run.projectSetup !== undefined && readExecutionRunProjectSetupSnapshot(run.projectSetup)?.setupReview !== undefined));
+  }
+
   projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): ReturnType<ExecutionRunHostBridgeContract['projectDetachedQuestionOffers']> {
     const controller = this.controllers.get(run.runId);
     const store = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
@@ -2916,6 +2928,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ),
       ...(availableActionIds.length > 0 ? { availableActionIds: [...availableActionIds] } : {}),
       ...(attention ? { attention } : {}),
+      ...(this.waitsForProjectSetupAnswer(run, ctrl) ? { waitingFor: 'project_setup_answer' as const } : {}),
     };
   }
 

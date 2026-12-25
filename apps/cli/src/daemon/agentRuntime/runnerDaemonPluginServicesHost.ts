@@ -192,6 +192,8 @@ type Invocation = {
     readonly services: PluginServices;
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    /** Whether this Run's launch waits for a person's answer about the Project's setup steps. */
+    readonly watchProjectSetupQuestion?: (listener: (open: boolean) => void) => Readonly<{ dispose(): void }>;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
         launch?: import('./executionRunNativeOperation').ExecutionRunLaunchInput) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     readonly readMemberTranscriptFilesystem?: () => Promise<import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystemWithNativeHome | undefined>;
@@ -545,6 +547,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         services: PluginServices;
         bindDiscussionHostEvents?: Invocation['bindDiscussionHostEvents'];
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+        watchProjectSetupQuestion?: Invocation['watchProjectSetupQuestion'];
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
         agentIsolation?: HostAgentIsolationLaunchContext;
@@ -1135,6 +1138,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 services: created.services,
                 ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
+                ...(created.watchProjectSetupQuestion ? { watchProjectSetupQuestion: created.watchProjectSetupQuestion } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
                 ...(created.agentIsolation ? { agentIsolation: created.agentIsolation } : {}),
@@ -3178,6 +3182,13 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     },
                 });
             }
+            case 'plugin_exec.launch.setup_question.open_v1':
+                openSubscription(invocation, operation.subscriptionId, publish =>
+                    invocation.watchProjectSetupQuestion?.(open => {
+                        void publish({ kind: 'plugin_exec.launch.setup_question.event_v1',
+                            invocationId: operation.invocationId, subscriptionId: operation.subscriptionId, open });
+                    }) ?? null, 'latest');
+                return result(operation, null);
             case 'plugin_exec.launch.release_v1': {
                 const authorization =
                     invocation.execAuthorizations.get(

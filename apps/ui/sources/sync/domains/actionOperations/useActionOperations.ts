@@ -305,6 +305,17 @@ export function useMachineSetupRunActionOperation(query: ActionOperationMachineS
         ? actionOperationSelectors.selectForMachineSetupRun(actionOperationStore.getSnapshot(), query) : null);
 }
 
+/** Which of these Runs hold a setup question for this person to answer, as one text that changes when the answer does. */
+export function useRunIdsHeldForSetupAnswer(serverId: string | null | undefined, runIds: readonly string[]): string {
+    return useActionOperationSelector(() => {
+        const state = actionOperationStore.getSnapshot();
+        return !serverId ? '' : runIds.filter(operationId => {
+            const snapshot = actionOperationSelectors.selectById(state, { serverId, operationId })?.snapshot;
+            return snapshot?.setupReview !== undefined && !isActionOperationTerminal(snapshot.state);
+        }).join(' ');
+    });
+}
+
 export function useActionOperationsHaveAttention(): boolean {
     return useActionOperationSelector(() => (
         actionOperationSelectors.selectHasAttention(actionOperationStore.getSnapshot())

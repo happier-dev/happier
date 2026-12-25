@@ -20,6 +20,8 @@ export type SessionSubagent = Readonly<{
     status: SessionSubagentStatus;
     /** Current work, separate from a retained execution-run handle's lifecycle. */
     isActive?: boolean;
+    /** The Run has not begun its work: a person still has to answer the Project's setup question. */
+    waitingFor?: 'project_setup_answer';
     display: Readonly<{
         title: string;
         subtitle?: string;
@@ -59,4 +61,5 @@ export type SessionSubagentActiveExecutionRunState = Readonly<{
     turnInFlight?: boolean | null;
     intent?: string | null;
     promoted?: boolean;
+    waitingFor?: 'project_setup_answer';
 }>;

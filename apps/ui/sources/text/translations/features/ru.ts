@@ -17233,6 +17233,10 @@ const ru: typeof en = {
         cancelled: 'Остановлено',
         unknown: 'Неизвестно',
     },
+    setupWait: {
+        you: 'Ждёт вашего ответа о шагах настройки',
+        someone: 'Ждёт ответа о шагах настройки',
+    },
     attention: {
         permission: 'Нужно подтверждение',
         userAction: 'Нужен ваш ответ',

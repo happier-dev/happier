@@ -300,6 +300,8 @@ export type CreateAgentInvocationServices = (
         /** Captured host authority, rechecked by the physical Exec owner before launch. */
         assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
         projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
+        /** Told while the daemon holds this Run's launch for a person's answer about the Project's setup steps. */
+        onProjectSetupQuestion?(open: boolean): void;
         /** Host-private exact managed launch; plugin code never receives this binding. */
         agentCliLaunch?: import('@/packagedRuntime/managedTools/agentCliLaunchSpec').BoundAgentCliLaunchSpec;
         providerBindingActive?: boolean;

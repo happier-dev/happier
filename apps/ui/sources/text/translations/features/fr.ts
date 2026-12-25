@@ -17228,6 +17228,10 @@ const fr: typeof en = {
         cancelled: 'Arrêté',
         unknown: 'Inconnu',
     },
+    setupWait: {
+        you: 'Attend ta réponse sur les étapes de configuration',
+        someone: 'Attend une réponse sur les étapes de configuration',
+    },
     attention: {
         permission: 'Approbation requise',
         userAction: 'Ta réponse est requise',

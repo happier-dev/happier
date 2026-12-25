@@ -120,6 +120,8 @@ export type AgentActivityEntry = Readonly<{
     status: AgentActivityStatusV1;
     /** False means an available retained handle has no current work. */
     isActive?: boolean;
+    /** The open setup question holds this Run; `attentionKinds` says whether this person can answer it. */
+    waitingFor?: 'project_setup_answer';
     title: string;
     /** The single extra fact a row may show. Local sources own it; the headline carries none. */
     metaDetail: string | null;
@@ -165,6 +167,8 @@ export type AgentActivityLocalEntry = Readonly<{
     status: AgentActivityStatusV1;
     /** False means an available retained handle has no current work. */
     isActive?: boolean;
+    /** The open setup question holds this Run; `attentionKinds` says whether this person can answer it. */
+    waitingFor?: 'project_setup_answer';
     title: string;
     metaDetail: string | null;
     startedAtMs: number | null;

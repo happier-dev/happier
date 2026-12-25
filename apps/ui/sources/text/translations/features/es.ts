@@ -17091,6 +17091,10 @@ const es: typeof en = {
         cancelled: 'Detenido',
         unknown: 'Desconocido',
     },
+    setupWait: {
+        you: 'Espera tu respuesta sobre los pasos de configuración',
+        someone: 'Espera una respuesta sobre los pasos de configuración',
+    },
     attention: {
         permission: 'Necesita aprobación',
         userAction: 'Necesita tu respuesta',

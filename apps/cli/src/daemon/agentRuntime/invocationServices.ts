@@ -17,6 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ManagedProviderInvocationAccountAuthority } from '@/plugins/runtime/providerBindings/runtimeTypes';
 import { createRunnerIsolationIdentity } from '@/daemon/agentRuntime/runnerIsolationIdentity';
 import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/runnerAgentProjectLaunch";
+import { createRunSetupQuestion } from "@/agent/runtime/bridges/executionRun/executionRunProjectSetup";
 import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
@@ -1547,6 +1548,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const invocationRetainsRegistryLease = managedProvider !== null || providerTransitionPreparation !== null;
           const nativeLaunchOperation = runSnapshot ? undefined : tracked.projectSetupOperation;
           let projectLaunchInvocation: ReturnType<typeof createRunnerAgentProjectLaunchInvocation> | undefined;
+          const setupQuestion = runSnapshot ? createRunSetupQuestion() : undefined;
           const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
             if (!projectLaunchInvocation) {
               // Resume and Account refresh may leave no current context on the
@@ -1587,6 +1589,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   ...(runSnapshot ? { executionRun: { runId: correlationId,
                     read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),
+                    ...(setupQuestion ? { onSetupQuestion: setupQuestion.set } : {}),
                   },
                   // The runner keeps the admitted launch before any process of the Run starts.
                   readRunRequest: async () => (await readRetainedExecutionRunRecord(correlationId))?.state.launch?.actionRequestAttributionV1,
@@ -1748,6 +1751,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               }),
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
+            ...(setupQuestion ? { watchProjectSetupQuestion: setupQuestion.watch } : {}),
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),
             agentIsolation: createAgentIsolationSessionContext({

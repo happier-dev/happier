@@ -581,8 +581,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const project = options.projectLaunchContext;
                                 const captured = project?.forRunLifetime?.(input.signal) ?? project;
                                 const projectSetupOperation = options.resolveProjectSetupOperation?.() ?? captured?.operation ?? options.projectSetupOperation;
-                                const runInput = options.readApprovalProfileSelection
-                                    ? { ...input, readApprovalProfileSelection: options.readApprovalProfileSelection } : input;
+                                const runInput = { ...input,
+                                    ...(options.readApprovalProfileSelection ? { readApprovalProfileSelection: options.readApprovalProfileSelection } : {}),
+                                    ...(options.onProjectSetupQuestion ? { onProjectSetupQuestion: options.onProjectSetupQuestion } : {}) };
                                 const operationInput = projectSetupOperation ? { ...runInput, projectSetupOperation } : runInput;
                                 const workflowInput = options.workflowActionContext
                                     ? { ...operationInput, workflowActionContext: options.workflowActionContext } : operationInput;

@@ -17186,6 +17186,10 @@ const pt: typeof en = {
         cancelled: 'Parado',
         unknown: 'Desconhecido',
     },
+    setupWait: {
+        you: 'Aguardando a sua resposta sobre as etapas de configuração',
+        someone: 'Aguardando uma resposta sobre as etapas de configuração',
+    },
     attention: {
         permission: 'Precisa de aprovação',
         userAction: 'Precisa da sua resposta',

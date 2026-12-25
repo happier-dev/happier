@@ -120,6 +120,7 @@ function toLocalOnlyEntry(entry: AgentActivityLocalEntry): AgentActivityEntry {
         kind: entry.kind,
         status: entry.status,
         ...(entry.isActive !== undefined ? { isActive: entry.isActive } : {}),
+        ...(entry.waitingFor ? { waitingFor: entry.waitingFor } : {}),
         title: entry.title,
         metaDetail: entry.metaDetail,
         startedAtMs: entry.startedAtMs,
@@ -149,7 +150,9 @@ function toMergedEntry(
         id: headline.id,
         kind: headline.kind,
         status,
-        ...(local.isActive !== undefined ? { isActive: local.isActive } : {}),        // The local title is the live one — it tracks the tool call as it is edited and is not
+        ...(local.isActive !== undefined ? { isActive: local.isActive } : {}),
+        ...(local.waitingFor ? { waitingFor: local.waitingFor } : {}),
+        // The local title is the live one — it tracks the tool call as it is edited and is not
         // clamped by the headline's transport bound — so it wins when it says something.
         title: local.title.trim().length > 0 ? local.title : headline.title,
         metaDetail: local.metaDetail,

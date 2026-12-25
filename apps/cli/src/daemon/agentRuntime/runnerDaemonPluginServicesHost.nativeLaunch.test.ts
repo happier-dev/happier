@@ -24,6 +24,8 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { createRunnerDaemonPluginServicesHost } from './runnerDaemonPluginServicesHost';
+import { createRunSetupQuestion } from '@/agent/runtime/bridges/executionRun/executionRunProjectSetup';
+import { PluginError, isPluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { buildPiRpcLaunch } from '../../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
@@ -260,6 +262,72 @@ describe('runner native launch authority', () => {
                 expect(JSON.parse(config).permission).toMatchObject({ edit: 'deny' });
                 expect(JSON.parse(permission)).toMatchObject({ edit: 'deny' });
             } finally { installed.dispose(); controller.abort(); await run.disposeNativeOperation(); await host.dispose(); }
+        });
+    });
+
+    it.each(['daemon that tells it', 'daemon of an earlier version'] as const)(
+        "tells a Run's Session about an open setup question it starts to hear of late, also after losing the watch: %s", async daemon => {
+        await withTempDir('runner-setup-question-', async root => {
+            const knows = daemon === 'daemon that tells it';
+            const controller = new AbortController();
+            const unavailable = createUnavailablePluginServices();
+            const exec = createStablePluginExecService({ signal: controller.signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => root });
+            const services = { ...unavailable, exec, availability: (id: Parameters<typeof unavailable.availability>[0]) =>
+                id === 'exec' ? { status: 'available' as const } : unavailable.availability(id) };
+            const question = createRunSetupQuestion();
+            // Open before this Session's process listens at all.
+            question.set(true);
+            const answered = Promise.withResolvers<void>();
+            const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
+                services, resourceDescriptors: {}, watchProjectSetupQuestion: question.watch,
+                prepareAgentNativeLaunch: async () => { await answered.promise; question.set(false); return undefined; },
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
+            }) });
+            const binding = createAgentSessionRunnerFactoryBinding({
+                v: 1, pluginId: 'fixture.plugin', pluginVersion: '1.0.0', agentId: 'fixture.agent', localAgentId: 'agent',
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+                locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+                normalizedModulePath: '/plugins/fixture/agent.js', loadMode: 'immutable-js',
+            });
+            const lost = Promise.withResolvers<never>();
+            void lost.promise.catch(() => {});
+            let waits = 0;
+            const told: boolean[] = [];
+            const runnerServices = await prepareRunnerDaemonPluginServices({
+                invocationId: 'waiting-run', signal: controller.signal, local: unavailable,
+                onProjectSetupQuestion: open => { told.push(open); },
+                isAuthorityTransitionError: error => isPluginError(error) && error.code === 'fixture_transition',
+                dispatch: async (operation, options) => {
+                    if (!knows && operation.kind === 'plugin_exec.launch.setup_question.open_v1') {
+                        throw new PluginError({ code: 'agent_runtime_daemon_service_request_invalid', message: 'Unknown operation' });
+                    }
+                    const answer = host.dispatch({ sessionId: 'session-1',
+                        runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
+                        retainedAgent: binding, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    // The first wait delivers the open question, the second is the one that gets lost.
+                    const result = await (operation.kind === 'plugin_services.subscription.next_v1' && ++waits === 2
+                        ? Promise.race([answer, lost.promise]) : answer);
+                    AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(result.value);
+                },
+            });
+            try {
+                const launching = authorizeResolvedAgentNativeExecLaunchForHost(runnerServices.exec,
+                    { command: process.execPath, args: ['--version'], cwd: root, env: {} }, undefined, undefined, 'exec');
+                void launching.catch(() => {});
+                if (knows) {
+                    await expect.poll(() => told).toEqual([true]);
+                    // The watch is lost while the launch still waits: nothing is claimed until a new one says it again.
+                    lost.reject(new PluginError({ code: 'fixture_transition', message: 'Daemon authority changed' }));
+                    await expect.poll(() => told).toEqual([true, false, true]);
+                }
+                answered.resolve();
+                await (await launching).release();
+                expect(told).toEqual(knows ? [true, false, true, false] : []);
+            } finally { controller.abort(); await host.dispose(); }
         });
     });
 

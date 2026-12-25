@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
-import { EXECUTION_RUN_WAIT_PRESENTATION } from './executionRunPresentation';
+import { EXECUTION_RUN_GET_PRESENTATION, EXECUTION_RUN_LIST_PRESENTATION, EXECUTION_RUN_WAIT_PRESENTATION } from './executionRunPresentation';
 
 const execute = vi.fn();
 const resolveSessionTarget = vi.fn(async () => ({ ok: true as const, sessionId: 'sess-canonical' }));
@@ -138,6 +138,30 @@ describe('execution run wait result presentation', () => {
       expect(text).not.toContain('still running');
       expect(text).not.toContain('run finished');
     } finally { humanOutput.restore(); }
+  });
+});
+
+describe('a Run that waits for an answer about the setup steps', () => {
+  const waiting = { ...succeededRunState, status: 'running', waitingFor: 'project_setup_answer' } as const;
+  it.each([
+    ['get', EXECUTION_RUN_GET_PRESENTATION, { run: waiting }],
+    ['list', EXECUTION_RUN_LIST_PRESENTATION, { runs: [{ ...waiting, runId: 'other-run', waitingFor: undefined }, waiting] }],
+    ['wait', EXECUTION_RUN_WAIT_PRESENTATION, { ok: true, status: 'running', disposition: 'snapshot', result: { run: waiting } }],
+  ] as const)('is named in the text and the JSON of run %s', async (verb, presentation, payload) => {
+    const command = findCompiledActionCliCommand(['session', 'run', verb])!;
+    const input = { sessionId: 'sess-1', runId: 'run-1' };
+    const present = async (json: boolean) => {
+      const output = captureConsoleJsonOutput();
+      try {
+        await presentation.presentSuccess!(payload, { command, json, input, callerInput: input });
+        return output.logs.join('\n');
+      } finally { output.restore(); }
+    };
+    const text = await present(false);
+    expect(text.split('waits for an answer about the setup steps')).toHaveLength(2);
+    expect(text).toContain('run-1');
+    expect(text).toContain('in this Session');
+    expect(await present(true)).toContain('"waitingFor":"project_setup_answer"');
   });
 });
 

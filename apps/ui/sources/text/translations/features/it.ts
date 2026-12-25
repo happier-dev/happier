@@ -17200,6 +17200,10 @@ const it: typeof en = {
         cancelled: 'Interrotto',
         unknown: 'Sconosciuto',
     },
+    setupWait: {
+        you: 'In attesa della tua risposta sui passaggi di configurazione',
+        someone: 'In attesa di una risposta sui passaggi di configurazione',
+    },
     attention: {
         permission: 'Richiede approvazione',
         userAction: 'Richiede la tua risposta',

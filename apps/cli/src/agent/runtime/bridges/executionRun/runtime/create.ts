@@ -160,6 +160,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
+    onProjectSetupQuestion?: CreateCliExecutionRunBackendParams['onProjectSetupQuestion'];
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
@@ -688,6 +689,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
                 ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
+                ...(opts.onProjectSetupQuestion ? { onProjectSetupQuestion: opts.onProjectSetupQuestion } : {}),
                 cwd: opts.cwd,
                 scope: opts.scope,
                 nativeProcessOwner: opts.nativeProcessOwner,
@@ -870,6 +872,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
+    onProjectSetupQuestion?: CreateCliExecutionRunBackendParams['onProjectSetupQuestion'];
     launchAuthority: ExecutionRunLaunchAuthority;
     cwd: string;
     runId?: string;
@@ -968,6 +971,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.projectContext ? { projectContext: opts.projectContext } : {}),
             ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
             ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
+            ...(opts.onProjectSetupQuestion ? { onProjectSetupQuestion: opts.onProjectSetupQuestion } : {}),
             cwd: opts.cwd,
             scope: opts.scope,
             runId: opts.runId,

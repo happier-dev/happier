@@ -369,6 +369,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     inputTurns: z.ZodMiniOptional<typeof ExecutionRunInputTurnsV1Schema>;
     interaction: z.ZodMiniOptional<typeof ExecutionRunInteractionV1Schema>;
     attention: z.ZodMiniOptional<typeof ExecutionRunPermissionAttentionSchema>;
+    waitingFor: z.ZodMiniOptional<z.ZodMiniEnum<{ "project_setup_answer": "project_setup_answer" }>>;
     lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
     reviewSavedWorkAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
@@ -415,6 +416,8 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   interaction: z.optional(ExecutionRunInteractionV1Schema),
   /** Current permission-store evidence for this exact live Run occurrence. */
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
+  /** What holds a running Run before its Agent has started. The question itself stays with its operation. */
+  waitingFor: z.optional(z.enum(['project_setup_answer'])),
   /** Canonical host lifecycle; clients must not infer recovery from status or resumeHandle. */
   lifecycle: z.optional(ExecutionRunLifecycleV1Schema),
   /** A settled finite reviewer has prepared work that may be retried in a new round. */

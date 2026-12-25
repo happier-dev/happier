@@ -13,6 +13,11 @@ export const en = {
         cancelled: 'Stopped',
         unknown: 'Unknown',
     },
+    /** A Run held by the Project's setup question: for the person who can answer it, and for everybody else. */
+    setupWait: {
+        you: 'Waiting for your answer about the setup steps',
+        someone: 'Waiting for an answer about the setup steps',
+    },
     attention: {
         /** A tool wants to run and someone has to approve it. */
         permission: 'Needs approval',

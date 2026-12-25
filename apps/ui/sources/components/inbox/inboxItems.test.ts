@@ -342,6 +342,9 @@ describe('one Inbox row projection', () => {
             run: { ...run, attention: { kind: 'permission_required', requestIds: ['permission-a'] } } }] }, initial);
         expect(waiting).toHaveLength(1);
         expect(waiting[0]).toMatchObject({ key: initial[0]!.key, type: 'approval', view: 'needs_you' });
+        const setup = buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry, run: { ...run, waitingFor: 'project_setup_answer' } }] }, initial);
+        expect(setup[0]).toMatchObject({ view: 'updates', workStatus: { bucket: 'idle', word: t('sessionAgentActivity.setupWait.someone') } });
+        expect(setup[0]!.phase).toBeUndefined();
         expect(buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry,
             run: { ...run, status: 'succeeded', finishedAtMs: 200 } }] }, waiting)).toEqual([]);
     });

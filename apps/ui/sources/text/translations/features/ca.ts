@@ -17192,6 +17192,10 @@ const ca: typeof en = {
         cancelled: 'Aturat',
         unknown: 'Desconegut',
     },
+    setupWait: {
+        you: 'Espera la teva resposta sobre els passos de configuració',
+        someone: 'Espera una resposta sobre els passos de configuració',
+    },
     attention: {
         permission: 'Cal aprovació',
         userAction: 'Cal la teva resposta',

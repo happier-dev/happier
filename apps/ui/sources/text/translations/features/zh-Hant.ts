@@ -17101,6 +17101,10 @@ const zhHant: typeof en = {
         cancelled: '已停止',
         unknown: '未知',
     },
+    setupWait: {
+        you: '正在等待你對設定步驟的回覆',
+        someone: '正在等待對設定步驟的回覆',
+    },
     attention: {
         permission: '需要核准',
         userAction: '需要你的回覆',

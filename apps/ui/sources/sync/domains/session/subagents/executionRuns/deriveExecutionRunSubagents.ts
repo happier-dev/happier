@@ -128,6 +128,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
                 runClass: runningFromExternal.get(runId)?.runClass ?? transcriptState?.runClass,
                 turnInFlight: runningFromExternal.get(runId)?.turnInFlight,
             }),
+            ...(liveRun?.waitingFor ? { waitingFor: liveRun.waitingFor } : {}),
             display: {
                 title: displayTitle,
                 ...(transcriptState?.intent ? { subtitle: transcriptState.intent } : {}),

@@ -21,12 +21,13 @@ import { resolveExecutionRunTitle } from './resolveExecutionRunTitle';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel, type RunNativeModelCatalog } from './resolveExecutionRunSelectionLabel';
 import { useExecutionRunSourceLabel } from './useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
+import { useRunSetupWait } from './useRunSetupWait';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 
 export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'backendTarget' | 'status' | 'display'>
-    & Partial<Pick<ExecutionRunPublicState, 'error'>>
+    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor'>>
     /** A daemon marker records only its failure code. */
     & Readonly<{ errorCode?: string }>
     & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
@@ -81,8 +82,9 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).
     const activityStatus = readExecutionRunAgentActivityStatus(run.status);
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
+    const setupWait = useRunSetupWait(run, props.serverId);
     const status = resolveAgentActivityStatusPresentation(activityStatus, isExecutionRunActive(run),
-        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable').workStatus;
+        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait).workStatus;
     const display = run.display && typeof run.display === 'object' ? run.display as { title?: unknown; participantLabel?: unknown } : null;
     const participantLabel = typeof display?.participantLabel === 'string' ? display.participantLabel.trim() : '';
     const givenTitle = typeof display?.title === 'string' ? display.title.trim() : '';
@@ -120,7 +122,7 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
                         testID="execution-run-row-status"
                         variant={WORK_STATUS_PILL_VARIANT[status.tone]}
                         label={status.word}
-                        labelVariant="micro"
+                        labelVariant={setupWait ? 'phrase' : 'micro'}
                         hideDot
                     />
                     {props.rightAccessory ?? null}

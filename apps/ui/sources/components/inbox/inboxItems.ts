@@ -393,9 +393,10 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         rows.push({ key: `execution-run:${JSON.stringify([address.serverId, address.sessionId ?? null, address.machineId ?? null, run.runId])}`,
             producer: 'live', type, view: inboxItemView(type), title, context: null,
             createdAt: run.startedAtMs, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
-            phase: needsYou ? 'attention' : 'live',
+            // The question itself is its own row for whoever can answer it.
+            phase: needsYou ? 'attention' : run.waitingFor ? undefined : 'live',
             workStatus: resolveAgentActivityStatusPresentation(activityStatus, isExecutionRunActive(run),
-                entry.unavailable ? false : undefined).workStatus,
+                entry.unavailable ? false : undefined, !needsYou && run.waitingFor ? 'someone' : null).workStatus,
             source: { kind: 'execution_run', id: run.runId, serverId: address.serverId, displayName: title,
                 ...(onceDeliveries.length ? { onceDeliveries } : {}) } });
     }

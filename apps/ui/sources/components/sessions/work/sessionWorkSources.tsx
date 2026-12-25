@@ -3,7 +3,7 @@ import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/fo
 import { useShallow } from 'zustand/react/shallow';
 
 import type { SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
-import { resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import {
     useSessionManagedWorkflowRuns,
     type SessionManagedWorkflowRunsState,
@@ -383,7 +383,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             workflowHeadlineRuns: workflowActivity.activeRuns,
             managedRuns: toManagedRunSources(managedRuns),
             ownTriggerRunIds,
-            describeAgentStatus: (entry) => resolveAgentActivityStatusPresentation(entry.status, entry.isActive).label,
+            describeAgentStatus: (entry) => resolveAgentActivityEntryStatus(entry).label,
             describeProgress,
             describeReportsTo,
         }, previous?.sessionId === params.sessionId && previous.serverId === operationServerId && previous.accountId === operationAccountId

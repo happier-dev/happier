@@ -1364,6 +1364,13 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             code: 'custom', path: ['launch'], message: 'Resolved authorization requires its launch tuple',
         });
     }))),
+    // Open while a launch is being authorized: whether a person still has to answer about the Project's setup steps.
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_exec.launch.setup_question.open_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        subscriptionId: BoundedIdSchema,
+    })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.launch.release_v1'),
         ...OperationBaseSchema,
@@ -1526,6 +1533,12 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
                     z.array(BoundedIdSchema),
                 revision: BoundedIdSchema,
             }),
+        }),
+        z.strictObject({
+            kind: z.literal('plugin_exec.launch.setup_question.event_v1'),
+            invocationId: BoundedIdSchema,
+            subscriptionId: BoundedIdSchema,
+            open: z.boolean(),
         }),
         z.strictObject({
             kind: z.literal(

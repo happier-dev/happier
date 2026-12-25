@@ -23,6 +23,7 @@ import {
     type AgentActivityMergeDiagnostics,
     type SessionAgentActivityAttentionKind,
 } from '@/sync/domains/session/agentActivity';
+import { useRunIdsHeldForSetupAnswer } from '@/sync/domains/actionOperations/useActionOperations';
 import { deriveSessionSubagentPendingAttentionKinds } from '@/sync/domains/session/subagents/deriveSessionSubagentPendingAttentionKinds';
 import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -195,6 +196,7 @@ export function useSessionAgentActivity(params: SessionAgentActivityParams): Ses
 
     return useMergedSessionAgentActivity({
         session,
+        serverId: serverScopeId || params.serverId,
         runtimeSource: session ?? scopedRenderable,
         headline: session ? undefined : scopedRenderable?.agentActivityHeadline ?? null,
         roster,
@@ -233,6 +235,7 @@ export function useSessionAgentActivityRoster(
 
     return useMergedSessionAgentActivity({
         session,
+        serverId: serverScopeId || params.serverId,
         runtimeSource: session ?? scopedRenderable,
         headline: session ? undefined : scopedRenderable?.agentActivityHeadline ?? null,
         roster,
@@ -268,6 +271,8 @@ function useSessionAgentActivityTranscriptEnrichment(params: Readonly<{
 
 function useMergedSessionAgentActivity(params: Readonly<{
     session: Session | null;
+    /** The Home the activity is read from, when the host named one. */
+    serverId?: string;
     runtimeSource?: SessionRuntimePresentationInput | null;
     /** A Home-qualified concurrent-list headline when the raw live cache is another Home. */
     headline?: SessionAgentActivityHeadlineV1 | null;
@@ -295,18 +300,25 @@ function useMergedSessionAgentActivity(params: Readonly<{
         () => session && hasRuns ? groupPendingSessionRequestsByRun(session) : null,
         [hasRuns, session],
     );
+    const runIds = React.useMemo(() => subagents.flatMap(({ runRef }) => runRef ? [runRef.runId] : []), [subagents]);
+    const heldRunIds = useRunIdsHeldForSetupAnswer(params.serverId || session?.serverId || getActiveServerSnapshot().serverId, runIds);
     const merged = React.useMemo(() => {
-        const local = subagents.map((subagent) => {
+        const held = new Set(heldRunIds.split(' '));
+        const local = subagents.map((listed) => {
+            // This person's App holds the question itself, so it is theirs to answer.
+            const asksThisPerson = listed.kind === 'execution_run' && listed.status === 'running' && listed.runRef !== undefined && held.has(listed.runRef.runId);
+            const subagent = asksThisPerson ? { ...listed, waitingFor: 'project_setup_answer' as const } : listed;
             const transcriptKinds = attentionKindsBySubagentId?.get(subagent.id) ?? NO_SESSION_AGENT_ACTIVITY_ATTENTION;
             const runRequests = subagent.kind === 'execution_run' && subagent.runRef
                 ? pendingByRun?.get(subagent.runRef.runId) : undefined;
-            if (!runRequests) return toLocalAgentActivityEntry({ subagent, attentionKinds: transcriptKinds });
+            if (!runRequests && !asksThisPerson) return toLocalAgentActivityEntry({ subagent, attentionKinds: transcriptKinds });
             const kinds = new Set(transcriptKinds);
-            for (const request of runRequests) kinds.add(request.kind);
+            for (const request of runRequests ?? []) kinds.add(request.kind);
+            if (asksThisPerson) kinds.add('user_action');
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
         return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs });
-    }, [attentionKindsBySubagentId, headline, pendingByRun, subagents, runtimeLostSinceMs]);
+    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

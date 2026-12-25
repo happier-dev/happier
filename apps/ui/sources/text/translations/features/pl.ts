@@ -17223,6 +17223,10 @@ const pl: typeof en = {
         cancelled: 'Zatrzymane',
         unknown: 'Nieznany',
     },
+    setupWait: {
+        you: 'Czeka na Twoją odpowiedź w sprawie kroków konfiguracji',
+        someone: 'Czeka na odpowiedź w sprawie kroków konfiguracji',
+    },
     attention: {
         permission: 'Wymaga zatwierdzenia',
         userAction: 'Wymaga Twojej odpowiedzi',

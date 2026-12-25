@@ -115,6 +115,7 @@ const retainedRunnerOperationClassification = [
             'plugin_exec.executable.resolve_v1',
             'plugin_exec.launch.authorize_v1',
             'plugin_exec.resolved_agent_launch.authorize_v1',
+            'plugin_exec.launch.setup_question.open_v1',
             'plugin_exec.launch.release_v1',
             'host_scm.run_v1',
             'host_scm.checkpoint_v1',

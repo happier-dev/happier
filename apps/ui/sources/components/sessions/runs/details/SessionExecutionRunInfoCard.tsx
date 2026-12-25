@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatRunDiscussionOriginLabel } from '@/components/sessions/agents/presentation/useSessionAgentRowOriginLabels';
 import {
     readExecutionRunAgentActivityStatus,
+    type RunSetupWait,
     resolveAgentActivityStatusPresentation,
     type SessionAgentActivityAttentionPresentation,
 } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
@@ -147,13 +148,15 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
      * that observes pending prompts). Replaces the status while present — the agent is not working.
      */
     attention?: SessionAgentActivityAttentionPresentation | null;
+    /** The Run has not begun: its setup question waits for this person or somebody else. */
+    setupWait?: RunSetupWait | null;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const status = readExecutionRunAgentActivityStatus(props.run.status);
     const attention = props.attention ?? null;
     const running = isExecutionRunActive(props.run);
-    const activityPresentation = resolveAgentActivityStatusPresentation(status, running, props.machineReachable);
+    const activityPresentation = resolveAgentActivityStatusPresentation(status, running, props.machineReachable, props.setupWait);
     const statusPresentation = activityPresentation.workStatus.bucket === 'offline' ? activityPresentation : attention ?? activityPresentation;
     const agentId = resolveAgentId(props.run);
     const originLabel = resolveLaunchOriginLabel(props.run, props.hostSessionId ?? null, props.originTitle ?? null);
@@ -223,7 +226,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
             meta={meta}
             metaLeading={<View style={styles.live}>
                 <ExecutionRunAgentMark testID="session-run-header-mark" agentId={agentId} size={20} />
-                <StatusPill variant={statusPresentation.variant} label={statusPresentation.label} labelVariant={attention ? 'phrase' : 'micro'} hideDot />
+                <StatusPill variant={statusPresentation.variant} label={statusPresentation.label} labelVariant={attention || props.setupWait ? 'phrase' : 'micro'} hideDot />
                 {activityPresentation.workStatus.bucket === 'working' && !attention && startedAtMs !== null ? <RunElapsed startedAtMs={startedAtMs} /> : null}
                 {tookSeconds !== null ? <Text testID="session-run-header-elapsed" style={styles.elapsed}>{formatElapsed(tookSeconds)}</Text> : null}
             </View>}

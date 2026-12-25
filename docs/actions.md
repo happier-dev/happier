@@ -4003,6 +4003,14 @@ no readable Run snapshot returns `wait.code = observation_timeout`. An owner
 snapshot can report its observed status with `wait.disposition = observation_timeout`.
 Use the same Run ID for a later wait.
 
+A background Run whose folder has setup steps nobody has agreed to yet stays
+`running` while it waits for its person's answer. Its public state then carries
+`waitingFor: 'project_setup_answer'`, in `execution.run.get`, `execution.run.list`
+and `execution.run.wait`. The field is read from the open question and never stored:
+it goes when the question is answered, the Run is stopped or the daemon restarts.
+The CLI prints it under the Run, and the App shows it on the Run's row and page. A Run
+with no Session and a Workflow step carry the same field.
+
 The published [Roles](../apps/docs/content/docs/agents/roles.mdx),
 [Work](../apps/docs/content/docs/sessions/work.mdx) and
 [approval reviewer](../apps/docs/content/docs/sessions/approval-reviewer.mdx)

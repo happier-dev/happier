@@ -517,6 +517,8 @@ export async function prepareRunnerDaemonPluginServices(
         /** Host-authored child cwd; only snapshot-backed Run invocations use it. */
         executionRunCwd?: string;
         processOwner?: import('@/processes/ownerTag').ProcessOwnerRef;
+        /** Told while this Run's launch waits for a person's answer about the Project's setup steps. */
+        onProjectSetupQuestion?(open: boolean): void;
         dispatch: RunnerDaemonPluginServicesDispatchV1;
         signal: AbortSignal;
         isAuthorityTransitionError?(error: unknown): boolean;
@@ -1259,6 +1261,8 @@ export async function prepareRunnerDaemonPluginServices(
          */
         acknowledgeDelivery = false,
         admission?: Readonly<{ opened(): void; failed(error: unknown): void }>,
+        /** The daemon end is gone. What it last said no longer holds until a new one says it again. */
+        onInterrupted?: () => void,
     ): Readonly<{ dispose(): void }> => {
         assertAvailable(serviceId);
         const controller = new AbortController();
@@ -1406,6 +1410,7 @@ export async function prepareRunnerDaemonPluginServices(
                     }
                 } catch (error) {
                     if (controller.signal.aborted) return;
+                    onInterrupted?.();
                     close(subscriptionId);
                     if (
                         recoverLostHandle
@@ -1444,6 +1449,25 @@ export async function prepareRunnerDaemonPluginServices(
                 }
             },
         });
+    };
+    const openSetupQuestions = new Set<symbol>();
+    /** Listens only while the launch is being authorized, so no answer, Stop or lost daemon leaves the question standing. */
+    const whileWatchingSetupQuestion = async <T>(authorize: () => Promise<T>): Promise<T> => {
+        const report = input.onProjectSetupQuestion;
+        if (!report) return await authorize();
+        const launch = Symbol();
+        const set = (open: boolean) => {
+            const before = openSetupQuestions.size > 0;
+            if (open) openSetupQuestions.add(launch); else openSetupQuestions.delete(launch);
+            const after = openSetupQuestions.size > 0;
+            if (after !== before) report(after);
+        };
+        const watching = createDaemonSubscription('exec', 'Project setup question',
+            subscriptionId => ({ kind: 'plugin_exec.launch.setup_question.open_v1', ...requestBase(), subscriptionId }),
+            event => event.kind === 'plugin_exec.launch.setup_question.event_v1' ? { open: event.open } : null,
+            event => { set(event.open); }, true, undefined, false, undefined, () => { set(false); });
+        try { return await authorize(); }
+        finally { watching.dispose(); set(false); }
     };
     const readSettingsScope = (
         scope: SettingsScopeRef,
@@ -2960,8 +2984,7 @@ export async function prepareRunnerDaemonPluginServices(
             const environment = input.readLaunchEnvironment
                 ? buildScopedProcessEnv({ baseEnv: input.readLaunchEnvironment(), explicitEnv: request.env })
                 : request.env;
-            const raw = parseObjectResult(
-                await dispatch<unknown>({
+            const authorize = () => dispatch<unknown>({
                     kind:
                         'plugin_exec.launch.authorize_v1',
                     ...requestBase(),
@@ -3016,7 +3039,9 @@ export async function prepareRunnerDaemonPluginServices(
                             }
                             : {}),
                     },
-                }, options),
+                }, options);
+            const raw = parseObjectResult(
+                options?.agentNativeLaunch ? await whileWatchingSetupQuestion(authorize) : await authorize(),
                 'plugin_exec_launch_authorization_invalid',
                 'Daemon returned an invalid process launch authorization',
             );
@@ -3031,7 +3056,7 @@ export async function prepareRunnerDaemonPluginServices(
             assertAvailable('exec');
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, hostPolicyEnvKeys, unsetEnvKeys, ...tuple } = launch;
             const agentLaunchKind = options?.agentLaunchKind ?? 'exec';
-            const raw = parseObjectResult(await dispatch<unknown>({
+            const raw = parseObjectResult(await whileWatchingSetupQuestion(() => dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
                 agentLaunchKind,
                 ...(systemToolResolutionId ? { systemToolResolutionId } : {}),
@@ -3046,7 +3071,7 @@ export async function prepareRunnerDaemonPluginServices(
                     ...(hostPolicyEnvKeys === undefined ? {} : { hostPolicyEnvKeys: [...hostPolicyEnvKeys] }),
                     ...(unsetEnvKeys === undefined ? {} : { unsetEnvKeys: [...unsetEnvKeys] }),
                     ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }) },
-            }, options), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
+            }, options)), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
             return readAuthorizedExecLaunch(raw);
         },
     });

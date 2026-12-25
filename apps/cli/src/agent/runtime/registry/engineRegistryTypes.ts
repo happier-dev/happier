@@ -257,6 +257,8 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
     /** Read after the existing controller is registered, before native cold open. */
     resolveProjectSetupOperation?: () => import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext | undefined;
+    /** Whether the daemon holds this Run's launch for a person's answer about the Project's setup steps. */
+    onProjectSetupQuestion?: (open: boolean) => void;
   cwd: string;
   machineId?: string;
     runId?: string;

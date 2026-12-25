@@ -27,7 +27,9 @@ import {
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
+import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
+import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
@@ -734,11 +736,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         () => rosterRunEntry ? resolveSessionAgentActivityPresentation({ entry: rosterRunEntry }).attention : null,
         [rosterRunEntry],
     );
+    const setupServerId = explicitServerId ?? session?.serverId ?? pendingScopeServerId;
+    const setupWait = useRunSetupWait(state.status === 'loaded' ? state.run : null, setupServerId);
     const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
     const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
     const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
     const runStatus = state.status === 'loaded' ? resolveAgentActivityStatusPresentation(
-        readExecutionRunAgentActivityStatus(state.run.status), isExecutionRunActive(state.run), machineReachable).label : null;
+        readExecutionRunAgentActivityStatus(state.run.status), isExecutionRunActive(state.run), machineReachable, setupWait).label : null;
     const runAnnouncement = stopFailure?.message ?? interactionError ?? (runStatus === null
         ? ''
         : t('executionRuns.details.labels.statusValue', { value: runStatus }));
@@ -1083,7 +1087,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         originTitle={discussionOriginTitle}
                         machineName={machine.name}
                         machineReachable={machineReachable}
-                        attention={runAttention}
+                        // The notice below names the question; the header only says that it needs this person.
+                        attention={setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action']) : runAttention}
+                        setupWait={setupWait}
                         stopAction={canMutateRunViaSessionRpc && state.run.status === 'running'
                             ? { stopping: isStopping, onStop: stopRun }
                             : null}
@@ -1169,6 +1175,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ) : null}
             </View>
 
+            <ExecutionRunSetupAnswerNotice runId={props.runId} serverId={setupServerId} />
             {approval.approvalPending && approval.approvalId && pendingOutboxScope ? (
                 <ActionApprovalPendingNotice
                     message={t('approvals.title')}

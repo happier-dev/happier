@@ -128,17 +128,37 @@ export function readExecutionRunAgentActivityStatus(status: unknown): AgentActiv
     }
 }
 
+/** Who a Run's open setup question waits for: the person looking at it, or somebody else. */
+export type RunSetupWait = 'you' | 'someone';
+
+const SETUP_WAIT_LABEL_KEYS = {
+    you: 'sessionAgentActivity.setupWait.you',
+    someone: 'sessionAgentActivity.setupWait.someone',
+} as const satisfies Record<RunSetupWait, string>;
+
+function readEntrySetupWait(entry: AgentActivityEntry): RunSetupWait | null {
+    if (!entry.waitingFor || !isInProgressAgentActivityStatus(entry.status)) return null;
+    return entry.attentionKinds.includes('user_action') ? 'you' : 'someone';
+}
+
+/** A roster entry's status in the shared words, also where only its word and colour are drawn. */
+export function resolveAgentActivityEntryStatus(entry: AgentActivityEntry): ReturnType<typeof resolveAgentActivityStatusPresentation> {
+    return resolveAgentActivityStatusPresentation(entry.status, entry.isActive, undefined, readEntrySetupWait(entry));
+}
+
 /**
  * The words and colour of one canonical status, for surfaces that show a status without a roster
  * entry around it (the running Agent conversation's header). Same vocabulary as every roster row.
  */
-export function resolveAgentActivityStatusPresentation(status: AgentActivityStatusV1, isActive?: boolean, machineReachable?: boolean): Readonly<{
+export function resolveAgentActivityStatusPresentation(status: AgentActivityStatusV1, isActive?: boolean, machineReachable?: boolean, setupWait?: RunSetupWait | null): Readonly<{
     label: string;
     variant: StatusPillVariant;
     workStatus: ReturnType<typeof resolveWorkStatusTone>;
 }> {
-    const workStatus = resolveWorkStatusTone({ kind: 'agent_activity', facts: { status, isActive, machineReachable, word: '' } });
+    const workStatus = resolveWorkStatusTone({ kind: 'agent_activity', facts: {
+        status: setupWait === 'you' ? 'waiting' : status, isActive: setupWait ? false : isActive, machineReachable, word: '' } });
     const label = workStatus.state === 'disconnected' ? t('sessionWork.workerFollow.offline')
+        : setupWait ? t(SETUP_WAIT_LABEL_KEYS[setupWait])
         : status === 'running' && isActive === false ? t('diagnosis.machineRuns.idle') : t(STATUS_LABEL_KEYS[status]);
     return { label, variant: WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word: label } };
 }
@@ -285,8 +305,11 @@ export function resolveSessionAgentActivityPresentation(params: Readonly<{
     const { entry } = params;
     const subagent = params.subagent ?? null;
     const title = resolveTitle(entry, subagent);
-    const statusLabel = resolveAgentActivityStatusPresentation(entry.status, entry.isActive).label;
-    const attention = resolveSessionAgentActivityAttention(entry.attentionKinds);
+    const statusLabel = resolveAgentActivityEntryStatus(entry).label;
+    const asked = resolveSessionAgentActivityAttention(entry.attentionKinds);
+    // The setup question says what it is about; its words are the status too, so they are spoken once.
+    const setupAttention = asked !== null && readEntrySetupWait(entry) === 'you';
+    const attention = setupAttention ? { ...asked, label: statusLabel, description: statusLabel } : asked;
     const phase = resolvePhase(entry.status, attention, entry.isActive);
     const startedAtMs = readFiniteMs(entry.startedAtMs) ?? readFiniteMs(subagent?.timestamps.startedAtMs);
     const endedAtMs = readFiniteMs(entry.endedAtMs) ?? readFiniteMs(subagent?.timestamps.finishedAtMs);
@@ -306,7 +329,7 @@ export function resolveSessionAgentActivityPresentation(params: Readonly<{
         attention,
         iconName: KIND_ICON_NAMES[entry.kind],
         accentName: subagent?.display.accentName?.trim() || null,
-        accessibilityLabel: attention
+        accessibilityLabel: attention && !setupAttention
             ? t('sessionAgentActivity.summaryAttentionA11y', {
                 title,
                 status: statusLabel,
