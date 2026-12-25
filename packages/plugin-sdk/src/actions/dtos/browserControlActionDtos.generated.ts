@@ -24,6 +24,7 @@ export type BrowserControlActionInputById = {
         platform: 'android' | 'desktop' | 'ios' | 'web';
         machineId: string;
         profileId: string;
+        viewerId?: string | undefined;
         engineOverride?: 'embedded' | 'managed' | 'userBrowser' | undefined;
         currentUrl?: string | undefined;
         currentUrlExpiresAt?: number | undefined;
@@ -126,6 +127,7 @@ export type BrowserControlActionInputById = {
         browserSessionId: string;
         viewId: string;
         kind: 'handBack';
+        viewerId?: string | undefined;
     };
     readonly "browser.view.open": {
         commandId: string;
@@ -134,6 +136,7 @@ export type BrowserControlActionInputById = {
         kind: 'openView';
         target: ActionDtoShape_a0f0bb574299aa64;
         platform: 'android' | 'desktop' | 'ios' | 'web';
+        viewerId?: string | undefined;
         engineOverride?: 'embedded' | 'managed' | 'userBrowser' | undefined;
         currentUrl?: string | undefined;
         currentUrlExpiresAt?: number | undefined;
@@ -149,12 +152,14 @@ export type BrowserControlActionInputById = {
         browserSessionId: string;
         viewId: string;
         kind: 'closeView';
+        viewerId?: string | undefined;
     };
     readonly "browser.view.focus": {
         commandId: string;
         browserSessionId: string;
         viewId: string;
         kind: 'focusView';
+        viewerId?: string | undefined;
     };
     readonly "browser.view.setViewport": {
         commandId: string;
@@ -167,6 +172,7 @@ export type BrowserControlActionInputById = {
             kind: 'preset';
             presetId: 'desktop' | 'laptop' | 'phone' | 'smallPhone' | 'tablet';
         };
+        viewerId?: string | undefined;
     };
     readonly "browser.target.set": {
         commandId: string;
@@ -174,6 +180,7 @@ export type BrowserControlActionInputById = {
         viewId: string;
         kind: 'setTarget';
         target: ActionDtoShape_a0f0bb574299aa64;
+        viewerId?: string | undefined;
         engineOverride?: 'embedded' | 'managed' | 'userBrowser' | undefined;
         currentUrl?: string | undefined;
     };
@@ -183,6 +190,7 @@ export type BrowserControlActionInputById = {
         viewId: string;
         kind: 'navigate';
         url: string;
+        viewerId?: string | undefined;
         navigationIntent?: 'address' | 'target' | undefined;
     };
     readonly "browser.reload": {
@@ -190,24 +198,28 @@ export type BrowserControlActionInputById = {
         browserSessionId: string;
         viewId: string;
         kind: 'reload';
+        viewerId?: string | undefined;
     };
     readonly "browser.goBack": {
         commandId: string;
         browserSessionId: string;
         viewId: string;
         kind: 'goBack';
+        viewerId?: string | undefined;
     };
     readonly "browser.goForward": {
         commandId: string;
         browserSessionId: string;
         viewId: string;
         kind: 'goForward';
+        viewerId?: string | undefined;
     };
     readonly "browser.stop": {
         commandId: string;
         browserSessionId: string;
         viewId: string;
         kind: 'stop';
+        viewerId?: string | undefined;
     };
 };
 export type BrowserControlActionResultById = {
@@ -331,6 +343,7 @@ export type BrowserControlActionResultById = {
                 target: ActionDtoShape_a0f0bb574299aa64;
                 platform: 'android' | 'desktop' | 'ios' | 'web';
                 focus: boolean;
+                viewerId?: string | undefined;
                 engineOverride?: 'embedded' | 'managed' | 'userBrowser' | undefined;
                 currentUrl?: string | undefined;
                 currentUrlExpiresAt?: number | undefined;
