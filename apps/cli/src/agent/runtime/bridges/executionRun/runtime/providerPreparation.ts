@@ -75,12 +75,13 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);
         const catalog = accountSettingsSnapshot?.providerConnectionsCatalog;
-        const connection = catalog?.status === 'ready'
-            ? catalog.catalog.connections.find(({ id }) => id === prepared.providerBinding?.connectionId) : undefined;
-        if (!prepared.providerBinding || !connection) return prepared;
+        const connectionId = prepared.providerBinding?.connectionId;
+        if (!prepared.providerBinding || !connectionId) return prepared;
+        const connection = catalog?.status === 'ready' ? catalog.catalog.connections.find(({ id }) => id === connectionId) : undefined;
         // The daemon's answer carries facts only, so this process explains a refused model itself.
-        const binding = { connectionId: connection.id, model: prepared.providerBinding.model,
-            displaySnapshot: { connectionName: connection.displayName } };
+        // It names the connection only when something here has loaded the connections.
+        const binding = { connectionId, model: prepared.providerBinding.model,
+            ...(connection ? { displaySnapshot: { connectionName: connection.displayName } } : {}) };
         return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
             { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };
     }

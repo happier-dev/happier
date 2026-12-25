@@ -7,7 +7,7 @@ import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from 
 
 /** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
 type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'model'>
-  & Readonly<{ displaySnapshot: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
+  & Readonly<{ displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
 type FailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
 /** The sentence for a model that the Provider's list, as last loaded on this Machine, doesn't have. */
@@ -22,7 +22,7 @@ async function readMissingModelSentence(input: Readonly<{
   if (!loaded?.models.length || loaded.models.some(({ id, aliases }) => id === model.id || aliases?.includes(model.id))) return undefined;
   return presentModelNotInProviderList(
     createProviderErrorV1('provider_model_not_found', { connectionId, failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE }),
-    { modelId: model.id, providerName: displaySnapshot.connectionName });
+    { modelId: model.id, providerName: displaySnapshot?.connectionName });
 }
 
 /**

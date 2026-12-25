@@ -14,11 +14,10 @@ export const MODEL_NOT_IN_PROVIDER_LIST_CAUSE = Object.freeze({
   phase: 'providers.model_list', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
 } as const);
 
-/** The full sentence, where the names are known; undefined when no loaded list proves it. */
+/** The full sentence; undefined when no loaded list proves it. Not every process knows the Provider's name. */
 export function presentModelNotInProviderList(error: ProviderErrorV1, names: Readonly<{ modelId: string; providerName: string | undefined }>): string | undefined {
-  const providerName = names.providerName ?? error.connectionId;
-  if (error.failureCause?.phase !== MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase || !providerName) return undefined;
-  return `The Provider ${JSON.stringify(providerName)} has no model ${JSON.stringify(names.modelId)} in its model list. `
+  if (error.failureCause?.phase !== MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase || !(names.providerName ?? error.connectionId)) return undefined;
+  return `${names.providerName ? `The Provider ${JSON.stringify(names.providerName)}` : 'This Provider'} has no model ${JSON.stringify(names.modelId)} in its model list. `
     + (error.connectionId
       ? `See its models in Settings > Providers, with "happier providers models ${error.connectionId}", or with the Action providers.models.list.`
       : 'Choose one of its listed models.');
@@ -78,7 +77,7 @@ const ERROR_SUMMARIES = {
   provider_settings_limit_exceeded: 'The Provider settings limit was exceeded.',
   provider_settings_invalid: 'The Provider settings are invalid.',
   provider_connection_invalid: 'The Provider connection is invalid.',
-  provider_account_scope_required: 'This Provider uses a public endpoint. Enable the connection for the Account.',
+  provider_account_scope_required: 'This Provider connection is turned on and off for all computers together, not for one alone. Nothing was changed.',
   provider_profile_migration_source_changed: 'The source profile changed during Provider migration.',
   provider_profile_migration_source_not_found: 'The source profile was not found for Provider migration.',
   provider_profile_migration_conflict: 'The Provider profile migration conflicts with current settings.',
@@ -167,6 +166,8 @@ export function presentProviderCliRefusal(error: ProviderErrorV1): readonly stri
       ? 'Select a Team credential explicitly for this Run.'
       : error.code === 'runner_entrypoint_unavailable'
         ? 'Check the Happier installation on this machine, then reopen the Session.'
+      : error.code === 'provider_account_scope_required'
+        ? `To switch it for all computers, use Settings > Providers, or run "happier providers enable ${error.connectionId ?? '<connection-id>'}" or "happier providers disable ${error.connectionId ?? '<connection-id>'}" without --machine.`
         : RECOVERY_GUIDANCE[error.action],
     ...(error.savedSecretReason ? [`Saved Secret: ${SAVED_SECRET_REASON_DETAILS[error.savedSecretReason]}`] : []),
     ...(error.reason ? [presentBoundedCliContext('Reason', error.reason)] : []),
@@ -181,7 +182,12 @@ export function presentProviderCliRefusal(error: ProviderErrorV1): readonly stri
 }
 
 /** Names what has to be turned on where. Only for the caller's own answer: the short lines above also reach the Home. */
-function presentProviderNotEnabledOnMachine({ code, connectionId, machineId }: ProviderErrorV1): string | undefined {
+function presentProviderNotEnabled({ code, connectionId, machineId }: ProviderErrorV1): string | undefined {
+  // Only a connection that is switched for all computers together is refused with this code.
+  if (code === 'provider_connection_disabled' && connectionId) {
+    return `The Provider ${JSON.stringify(connectionId)} is turned off for all computers (${code}). `
+      + `Enable it in Settings > Providers, or with "happier providers enable ${connectionId}".`;
+  }
   if (code !== 'provider_not_enabled_on_machine' || !connectionId || !machineId) return undefined;
   return `The Provider ${JSON.stringify(connectionId)} is not enabled on the computer ${JSON.stringify(machineId)} (${code}). `
     + `Enable it for that computer in Settings > Providers, or with "happier providers enable ${connectionId} --machine ${machineId}".`;
@@ -190,9 +196,10 @@ function presentProviderNotEnabledOnMachine({ code, connectionId, machineId }: P
 /** An Action's failure carries a Provider refusal as a code; say it in words, for the command line and for Agents alike. */
 export function describeProviderActionRefusal(message: string | undefined, errorCode: string | undefined, details: unknown,
   modelId?: string): string | undefined {
-  const refusal = isRecord(details) ? ProviderErrorV1Schema.safeParse(details.providerError).data : undefined;
+  // A Provider Action's own refusal is the detail itself; a refused start carries it beside its launch error.
+  const refusal = isRecord(details) ? ProviderErrorV1Schema.safeParse(details.providerError ?? details).data : undefined;
   if (!refusal || (message && message !== errorCode && message !== refusal.code)) return undefined;
-  const notEnabled = presentProviderNotEnabledOnMachine(refusal);
+  const notEnabled = presentProviderNotEnabled(refusal);
   if (notEnabled) return notEnabled;
   const [summary, recovery] = presentProviderCliRefusal(refusal);
   const asked = modelId && (refusal.action === 'review_compatibility' || refusal.action === 'choose_model')
