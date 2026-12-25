@@ -74,6 +74,7 @@ import { encodeAutomationRunCause, projectAutomationOriginRun } from "@/app/auto
 import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
+import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { createAutomation, deleteAutomation, updateAutomation } from "@/app/automations/automationCrudService";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -656,6 +657,8 @@ describe("workflowRunService (integration)", () => {
         const runId = await (async () => {
             if (state === 'scheduled') {
                 const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                // Saving a schedule for another person's computer makes the sign-in it runs with there.
+                await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.accountId, seeded.machineId));
                 const automation = await createAutomation({ accountId: guest.accountId, recipeFeaturePolicy: { workflowsEnabled: true },
                     input: { automationId: randomUUID(), name: 'Scheduled guest Workflow', enabled: true,
                         executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Work' }),
@@ -804,6 +807,7 @@ describe("workflowRunService (integration)", () => {
             principal: { kind: 'account', accountId: guest.accountId } } as const;
         await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'admin' }));
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.accountId, custodian.machineId));
         const scheduled = await createAutomation({ accountId: guest.accountId, recipeFeaturePolicy: { workflowsEnabled: true },
             input: { automationId: randomUUID(), name: 'Guest Workflow', enabled: true,
                 executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Work' }),
