@@ -185,6 +185,8 @@ async function readLifecyclePublicationAudienceInTx(tx: Tx, automationIds: reado
 /** Pure census of the immediate source, watcher, review and managed-wake composition; never acquires locks. */
 export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: WorkflowPublicationScope): Promise<WorkflowPublicationAudience & Readonly<{
     runIds: readonly string[];
+    /** This write can start a Run that waits for one of these Runs. */
+    hasLifecycleAdmissionCandidates: boolean;
     includedWatchers?: boolean;
     includedFollowDestinations?: boolean;
     includedManagedWakes?: boolean;
@@ -266,6 +268,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
             ? hasTerminalRun
             : scope.includeManagedWakes;
 
+    let hasLifecycleAdmissionCandidates = false;
     if (watcherMode === 'full') {
         for (const run of runs) if (run.automationId) automationIds.add(run.automationId);
         const custodyRunIds = runs.filter(run => run.workflowCustodyState !== null).map(run => run.id);
@@ -277,6 +280,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
                 enabled: true, deletedAt: null, remainingOccurrences: 1, automation: { enabled: true, deletedAt: null },
             }, distinct: ["automationId"], select: { automationId: true } });
             for (const watcher of watchers) automationIds.add(watcher.automationId);
+            hasLifecycleAdmissionCandidates ||= watchers.length > 0;
         }
     } else if (watcherMode === 'schedule_only') {
         for (const run of runs) {
@@ -419,6 +423,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         accountIds: [...accountIds].sort(),
         sessionIds,
         runIds: runs.map(run => run.id).sort(),
+        hasLifecycleAdmissionCandidates,
         includedWatchers: shouldIncludeWatchers,
         includedFollowDestinations: shouldIncludeFollowDestinations,
         includedManagedWakes: shouldIncludeManagedWakes,

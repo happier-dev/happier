@@ -3,7 +3,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
-import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
+import { hasManagedAccountAdmissionInTx, type AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationScope } from "./workflowPublicationAudience";
 import { acquireDiscussionMutationAccountsInTx } from '@/app/discussions/access';
 
@@ -187,11 +187,14 @@ export async function acquireWorkflowPublicationLocksInTx(
         if (scope.discussionId) await acquireDiscussionMutationAccountsInTx(tx, { discussionId: scope.discussionId, actorAccountId: scope.accountId });
         return;
     }
-    const intent: AccountAdmissionIntent = options?.intent ?? "content";
     const state = getOrCreateAcquiredLocks(tx);
-    if (isScopeAlreadyCovered(state, scope, intent)) return;
+    if (isScopeAlreadyCovered(state, scope, options?.intent ?? "content")) return;
 
     const captured = await getWorkflowPublicationAudienceInTx(tx, scope);
+    // Starting a waiting Run locks its Accounts exclusively. Take that lock at entry: it can't be raised
+    // later, and every replay would end the same way (as for a Session's waiting Automations).
+    const intent: AccountAdmissionIntent = captured.hasLifecycleAdmissionCandidates && !hasManagedAccountAdmissionInTx(tx)
+        ? "exclusive" : options?.intent ?? "content";
     if (scope.discussionId) await acquireDiscussionMutationAccountsInTx(tx, {
         discussionId: scope.discussionId, actorAccountId: scope.accountId,
         additionalAccountIds: captured.accountIds, additionalSessionIds: captured.sessionIds,
@@ -200,7 +203,7 @@ export async function acquireWorkflowPublicationLocksInTx(
         || captured.accountIds.some((id) => !state.accountIds.has(id))
         || captured.sessionIds.some((id) => !state.sessionIds.has(id));
     if (needsCursorLocks) {
-        await acquireSessionAccountCursorLocksInTx(tx, captured.sessionIds, captured.accountIds, options);
+        await acquireSessionAccountCursorLocksInTx(tx, captured.sessionIds, captured.accountIds, { intent });
     }
     const uncoveredRunIds = captured.runIds.filter((id) => !state.runIds.has(id));
     if (uncoveredRunIds.length > 0) {
