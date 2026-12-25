@@ -33,6 +33,7 @@ export type ScmGitActionInputById = {
         };
         operationStateVersion?: 1 | undefined;
         detail?: 'facts' | 'summary' | undefined;
+        mayWrite?: string[] | undefined;
         entriesPage?: undefined | {
             limit: number;
             cursor?: number | undefined;
