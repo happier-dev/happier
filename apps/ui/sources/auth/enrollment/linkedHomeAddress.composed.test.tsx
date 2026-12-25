@@ -13,7 +13,7 @@ import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { adoptHomeProfile, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, readWebServerEntry, resolveHomeCarrierDescriptor, setActiveServerId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, readWebServerEntry, resolveHomeCarrierDescriptor, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -82,7 +82,9 @@ function answerAsHome(claimed: string) {
             bearer: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') });
         const authenticate = { kind: 'authenticate', methodId: 'email_password', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email' } };
         switch (url.pathname) {
-            case '/v1/features': return Response.json({ ...features, homeConnectionDescriptor: descriptorOf({ claimed, leadsTo: claimed }) });
+            case '/v1/features': return Response.json({ ...features,
+                // A Home publishes no plain HTTP address.
+                ...(claimed.startsWith('https:') ? { homeConnectionDescriptor: descriptorOf({ claimed, leadsTo: claimed }) } : {}) });
             case '/health': case '/v1/auth/ping': return Response.json({ ok: true });
             case '/v2/auth/account/request': return Response.json({ state: 'requested' });
             case '/v1/auth/challenge': return Response.json(createKeyChallengeIssueFixture(claimed, IDENTITY));
@@ -405,7 +407,20 @@ describe('after signing in at an address the person chose', () => {
             const { startPairingForHome } = await import('@/auth/pairing/startPairingForHome');
             await startPairingForHome({ targetProfileId: home.id, signal: new AbortController().signal });
         },
+        'forgetting the Home, which also withdraws this device from its notifications': ({ home }) => forgetWithPushToken(home),
     };
+    async function forgetWithPushToken({ id, serverUrl }: ServerProfile) {
+        const { saveLastRegisteredExpoPushToken, clearLastRegisteredExpoPushToken } = await import('@/sync/domains/state/pushTokenRegistration');
+        const { removeServerProfileUiAction } = await import('@/components/serverProfiles/removeServerProfileUiAction');
+        saveLastRegisteredExpoPushToken('ExponentPushToken[this-device]');
+        try {
+            expect(await removeServerProfileUiAction({ profileId: id, serverUrl, thisComputer: 'disconnected' })).toEqual({ kind: 'completed' });
+            await vi.waitFor(() => expect(asked.filter(({ path, bearer }) => bearer && path.startsWith('/v1/push-tokens')), JSON.stringify(asked)).not.toEqual([]));
+            expect(getServerProfileById(id)).toBeNull();
+        } finally {
+            clearLastRegisteredExpoPushToken();
+        }
+    }
     it.each(Object.keys(SIGNED_IN))('sends the sign-in only there: %s', async (use) => {
         const link = LINKS['claims the trusted address and leads elsewhere'];
         answerAsHome(link.claimed);
@@ -422,6 +437,20 @@ describe('after signing in at an address the person chose', () => {
         await SIGNED_IN[use]!({ home, credentials });
         expect([...new Set(asked.filter(({ bearer }) => bearer).map(({ origin }) => origin))], JSON.stringify(asked)).toEqual([TRUSTED]);
         expect(origins()).toEqual([TRUSTED]);
+    });
+
+    it('still withdraws this device from a forgotten Home saved at a plain HTTP address without a link', async () => {
+        const address = 'http://192.168.1.20:3005';
+        answerAsHome(address);
+        await upsertServerProfile({ serverUrl: address, name: 'Plain' });
+        await setServerProfileIdentityForUrl(address, IDENTITY);
+        const home = getServerProfileById(IDENTITY)!;
+        expect(home).toMatchObject({ serverIdentityId: IDENTITY });
+        expect(home.homeConnectionDescriptor).toBeUndefined();
+        await TokenStorage.setCredentialsForServerUrl(address, { serverId: home.id }, { token: createAccountTokenForTests('plain-home') });
+        asked = [];
+        await forgetWithPushToken(home);
+        expect(origins()).toEqual([address]);
     });
 
     it('leaves the ways of a Home from the Account directory as they are', async () => {

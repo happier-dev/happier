@@ -5,6 +5,7 @@ import {
     getServerProfileById,
     listServerProfiles,
     removeServerProfile,
+    resolveHomeCarrierDescriptor,
     resolveServerProfileScopeId,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
@@ -124,7 +125,8 @@ async function removeStoppedServerProfile(
                     credentials,
                     token: pushToken,
                     serverUrl,
-                    ...(profile ? { profile } : {}),
+                    // Sent once the profile is gone, so how the Home is reached is decided while it is still saved.
+                    ...(profile ? { profile: { ...profile, homeConnectionDescriptor: resolveHomeCarrierDescriptor(profile) ?? undefined } } : {}),
                 });
             }
         }
