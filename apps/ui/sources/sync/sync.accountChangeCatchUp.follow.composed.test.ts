@@ -72,14 +72,19 @@ describe('sync AccountChange catch-up projection · Follow demand', () => {
             });
             expect(reads).toEqual({ follows: baseline.follows + 1, rules: baseline.rules, preferences: baseline.preferences + 1 });
 
-            // A truly unqualified/reconnect or access wake is not an unrelated fact.
-            for (const detail of [{}, { source: 'connected' as const }, { changeKinds: ['share'] as const }]) {
+            // A truly unqualified or reconnect wake is not an unrelated fact.
+            for (const detail of [{}, { source: 'connected' as const }]) {
                 const before = { ...reads };
                 await act(async () => publishHomeAccountChange(serverId, undefined, detail));
                 await waitForHomeGovernance(() => expect(reads).toEqual({ follows: before.follows + 1,
                     rules: before.rules, preferences: before.preferences + 1 }));
                 await waitForHomeGovernance(() => expect(hook.getCurrent().runs.loading).toBe(false));
             }
+            // Another Session being shared changes neither the person's Follows nor their preferences.
+            const beforeShare = { ...reads };
+            await act(async () => publishHomeAccountChange(serverId, undefined, { changeKinds: ['share'] }));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(reads).toEqual(beforeShare);
             const beforeRetirement = { ...reads };
             const { storage } = await import('./domains/state/storage');
             await act(async () => storage.getState().clearProfileScope());

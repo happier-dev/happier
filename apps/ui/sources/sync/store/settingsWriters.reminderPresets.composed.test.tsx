@@ -5,7 +5,6 @@ import * as React from 'react';
 import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 vi.mock('socket.io-client', async original =>
@@ -21,6 +20,7 @@ const { createSecretSettingsTestHarness } = await import('@/components/settings/
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { storage } = await import('@/sync/domains/state/storage');
 const { Modal } = await import('@/modal');
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { InboxSessionRowMenu } = await import('@/components/inbox/workGroups/InboxSessionRowMenu');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { useSessionRowActionMenu } = await import('@/components/sessions/shell/row/actionMenu/useSessionRowActionMenu');
@@ -110,25 +110,23 @@ describe('reminder preset menu writer through real Settings Action admission', (
         expect(account.persistedSettings.sessionReminderPresetsV1).toEqual([]);
     });
 
-    it('waits for Ask approval, rebases on current presets, and rejects a stale manager or retired Account', async () => {
+    it('asks in place first, rebases on current presets, and rejects a stale manager or retired Account', async () => {
         const home = await createSecretSettingsTestHarness({ settings: settingsParse({
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         }) });
         account = home;
         const hook = await renderHook(() => useApplySessionReminderPresetIntent());
+        const question = holdNativeConfirmation();
         let pending: Promise<void> | undefined;
         await act(async () => { pending = hook.getCurrent()({ kind: 'upsert', preset }); });
-        await vi.waitFor(() => expect(home.artifacts.list()).toHaveLength(1));
-        const approvalId = home.artifacts.list()[0]!.id;
-        expect(JSON.parse(home.artifacts.readPlainBody(approvalId)!)).toMatchObject({ actionId: 'settings.set',
-            actionArgs: { anchor: 'session.reminderPresets', value: { kind: 'upsert', preset } } });
+        await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+        expect(home.artifacts.list()).toEqual([]);
         expect(home.settingsWrites).toEqual([]);
         const concurrent = { ...preset, label: 'Other device', rule: { ...preset.rule, daysAhead: 2 } };
         await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings,
             sessionReminderPresetsV1: [concurrent], analyticsOptOut: true,
         })); });
-        await decideApprovalAsInbox(home.scope.serverId, approvalId, 'approve');
-        await act(async () => { await pending; });
+        await act(async () => { question.settle(true); await pending; });
         expect(home.persistedSettings.sessionReminderPresetsV1).toEqual([concurrent, preset]);
         expect(home.persistedSettings.analyticsOptOut).toBe(true);
         await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings,

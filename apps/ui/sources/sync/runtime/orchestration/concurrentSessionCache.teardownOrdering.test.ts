@@ -90,6 +90,8 @@ describe('concurrent session cache teardown ordering', () => {
                 }
                 if (command === 'desktop_secure_storage_write') { values.set(key, String(args?.value)); return null; }
                 if (command === 'desktop_secure_storage_remove') { values.delete(key); return null; }
+                // The desktop host withdraws this Account's other windows before its sign-in changes.
+                if (command === 'desktop_app_windows_auth_changed' || command === 'desktop_app_windows_teardown') return null;
                 throw new Error(`Unexpected native command: ${command}`);
             },
         });
