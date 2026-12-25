@@ -118,12 +118,14 @@ it.each([
     const requesterToken = `header.${Buffer.from(JSON.stringify({ sub: 'requester', fixture })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(47);
     const enrolledReadAccess = readAccessChild && mode === 'e2ee';
-    if (enrolledReadAccess) serveHomeIdentity('srv_bindings_read_access');
-    const serverId = enrolledReadAccess ? 'srv_bindings_read_access' : 'home';
+    // Every encrypted Account proves its own key at its Home; content is only sealed to that key.
+    const encrypted = mode === 'e2ee';
+    const serverId = encrypted ? 'srv_deployment_bindings' : 'home';
+    if (encrypted) serveHomeIdentity(serverId);
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
         type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-        ...(enrolledReadAccess ? { contentRoot: deriveAccountContentRootV2(machineKey) } : {}) } };
-    const currentness = enrolledReadAccess ? await createAccountSealCurrentnessFixture(credentials, serverId)
+        contentRoot: deriveAccountContentRootV2(machineKey) } };
+    const currentness = encrypted ? await createAccountSealCurrentnessFixture(credentials, serverId)
         : createAccountEncryptionCurrentnessFixture({ mode });
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -228,7 +230,7 @@ it.each([
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
     const content = { ...detail.content, bindings };
-    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
+    const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
             installationId: recipient.installationId, resourceId: 'credential', resourceRevision: 1 },
         installationXWingPublicKey: Buffer.from(recipient.xWingPublicKey, 'base64url'),
@@ -294,10 +296,11 @@ it.each([
         return { status: 404, data: {} };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
-        if (url === `${serverHttpBaseUrl}/v1/machines/read-batch` && enrolledReadAccess) return { status: 200, data: { results: [{
-            machineId: controller.machineId, status: 'found', machine: publishedMachineInstallationRow({ installation: controller,
-                owner: { accountId: 'owner', displayName: 'Owner' },
-                boundBy: { homeId: serverId, accountId: 'owner', contentRoot: deriveAccountContentRootV2(machineKey) } }) }] } };
+        if (url === `${serverHttpBaseUrl}/v1/machines/read-batch` && encrypted) return { status: 200, data: {
+            results: (body as { machineIds: string[] }).machineIds.map(machineId => ({ machineId, status: 'found',
+                machine: publishedMachineInstallationRow({ installation: [installation, builder, controller].find(item => item.machineId === machineId)!,
+                    owner: { accountId: 'owner', displayName: 'Owner' },
+                    boundBy: { homeId: serverId, accountId: 'owner', contentRoot: deriveAccountContentRootV2(machineKey) } }) })) } };
         expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
         if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('Expected protected Artifact');
         artifactWrites.push(body.id);
@@ -314,7 +317,7 @@ it.each([
             placementWrites.push(config.data);
             const update = DeploymentEnvironmentUpdateStorageInputV1Schema.parse(config.data);
             if (update.preparedBindings !== undefined) {
-                const prepared = DeploymentBindingsSetStorageInputV1Schema.parse({ serverId: 'home', environmentId: environment.id,
+                const prepared = DeploymentBindingsSetStorageInputV1Schema.parse({ serverId, environmentId: environment.id,
                     expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
                     contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
                     ...update.preparedBindings });
@@ -387,7 +390,7 @@ it.each([
                     requestId: 'copy-request', requestEnvelopeDigest: 'a'.repeat(43),
                     target: { kind: 'machine', machineId: installation.machineId }, authentication: { kind: 'account', tokenEpoch: 1 },
                     ...(templateChild ? { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', {
-                        mode: 'apply', serverId: 'home', machineId: installation.machineId, projectSourceId: 'project',
+                        mode: 'apply', serverId, machineId: installation.machineId, projectSourceId: 'project',
                         templateRef: { sourceId: 'apps', itemId: 'app', version: 'one', ref: { kind: 'version', version: 'one' } },
                         environment: { kind: 'existing', environmentId: environment.id, expectedRevision: environment.revision },
                         target: { kind: 'new', installationId: installation.installationId }, destination: { kind: 'stored' },
@@ -414,7 +417,7 @@ it.each([
             }
         }
         const host = { credentials, serverId, serverHttpBaseUrl,
-            ...(enrolledReadAccess ? { accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }) } : {}),
+            ...(encrypted ? { accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }) } : {}),
             machineId: installation.machineId, ...(replay && !missingCustody ? {} : { savedSecretOperationContext: operation }) };
         const runtime = createOwnServerDeploymentRuntimeForHost({
             resolveRequesterIdentity: async () => requesterIdentity,
@@ -429,7 +432,7 @@ it.each([
             ...host, runtime });
         if (uncodedReadFailure) {
             const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId: 'home',
+            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId,
                 environmentId: environment.id, expectedRevision: environment.revision, set: bindings, remove: [] }, {});
             expect(result).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'action_failed',
                 failureCause: { phase: 'deployment.bindings.prepare', errorClass: 'Error', errorCode: null, httpStatus: null } });
@@ -449,9 +452,9 @@ it.each([
             if (unregisteredCli) vi.spyOn(machineRegistrationStore, 'readActiveMachineId').mockResolvedValue(null);
             const action = unregisteredCli
                 ? createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode, ctx: null,
-                    serverId: 'home', serverHttpBaseUrl, savedSecretOperationContext: operation }).deploymentAction!
+                    serverId, serverHttpBaseUrl, savedSecretOperationContext: operation }).deploymentAction!
                 : daemon.deploymentAction!;
-            const result = await action(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, { serverId: 'home',
+            const result = await action(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, { serverId,
                 environmentId: environment.id, expectedRevision: environment.revision, set: [],
                 remove: [{ purpose: 'dataRole', service: 'database', role: 'write' }] },
             { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
@@ -465,7 +468,7 @@ it.each([
             return;
         }
         if (ownDataRole) {
-            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId: 'home',
+            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId,
                 environmentId: environment.id, expectedRevision: environment.revision, set: bindings, remove: [] }, {});
             expect(result).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
             expect(materialReads).toBe(0);
@@ -473,7 +476,7 @@ it.each([
             return;
         }
         if (missingCustody) {
-            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId: 'home',
+            const result = await daemon.deploymentAction!('deployments.bindings.set', { serverId,
                 environmentId: environment.id, expectedRevision: environment.revision, set: bindings, remove: [] }, replayContext);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'client_required' });
             expect(materialReads).toBe(0);
@@ -485,7 +488,7 @@ it.each([
                 // Without an admitted controller the new login has no recipient: nothing is read or written,
                 // and the refusal names its branch.
                 omitController = true;
-                expect(await daemon.deploymentAction!('deployments.bindings.set', { serverId: 'home', environmentId: environment.id,
+                expect(await daemon.deploymentAction!('deployments.bindings.set', { serverId, environmentId: environment.id,
                     expectedRevision: environment.revision, set: bindings, remove: [] }, {})).toMatchObject({ ok: false,
                     errorCode: 'secret_missing', failureCause: { phase: 'deployment.bindings.prepare.destination' } });
                 expect({ materialReads, writes: writes.length }).toEqual({ materialReads: 0, writes: 0 });
@@ -494,10 +497,10 @@ it.each([
                 bindingAdmissionReads = 0;
             }
             for (let attempt = 0; attempt < (configureChild ? 1 : 2); attempt++) {
-                const bindingInput = { serverId: 'home', environmentId: environment.id,
+                const bindingInput = { serverId, environmentId: environment.id,
                     expectedRevision: environment.revision, set: bindings, remove: [] };
                 const configure = { action: 'deployments.backups.configure' as const, role: 'preview.backup',
-                    input: { serverId: 'home', environmentId: environment.id, expectedRevision: environment.revision - 1,
+                    input: { serverId, environmentId: environment.id, expectedRevision: environment.revision - 1,
                         intent: 'save', configuration: { configRevision: 1,
                             destinationRef: { pluginId: 'happier.backup.local', localId: 'local' }, occurrenceId: 'destination',
                             config: { path: '/private/repository' }, credentialBindings: [],
@@ -506,11 +509,11 @@ it.each([
                 const bindingChild = { action: 'deployments.bindings.set' as const,
                     role: templateChild ? 'template.bindings' : 'backup.bindings', input: bindingInput };
                 const result = templateChild ? await invokeHostReviewedChildV1({
-                    parent: { actionId: 'deployments.templates.instantiate', input: { serverId: 'home' } }, child: bindingChild,
+                    parent: { actionId: 'deployments.templates.instantiate', input: { serverId } }, child: bindingChild,
                     context: replayContext, admittedReview: { action: bindingChild.action, role: bindingChild.role, surface: 'api' },
                     execute: async (_input, bindingContext) => daemon.deploymentAction!('deployments.bindings.set', bindingInput, bindingContext),
                 }) : configureChild ? await invokeHostReviewedChildV1({
-                    parent: { actionId: 'deployments.environments.create', input: { serverId: 'home' } },
+                    parent: { actionId: 'deployments.environments.create', input: { serverId } },
                     child: configure, context: replayContext,
                     admittedReview: { action: configure.action, role: configure.role, surface: 'api' },
                     execute: async (_input, configureContext) => invokeHostReviewedChildV1({
@@ -549,7 +552,7 @@ it.each([
         if (atomicMove) {
             const definition = { from: 'compose' as const, profiles: [], services: ['app'],
                 document: 'services: {app: {image: "example/app:1", environment: {DATABASE_URL: "postgres://user:${SECRET}@${DB_HOST}:${DB_PORT}/app"}}}' };
-            const update = { serverId: 'home', environmentId: environment.id, expectedRevision: environment.revision,
+            const update = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
                 contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
                 contentBodyVersion: environment.contentBodyVersion,
                 patch: { definition, bindings: { set: bindings, remove: [] } } };
@@ -658,7 +661,7 @@ it.each([
         }
         const result = await prepare({ input: providerRuntime ? authored : input, context: {} });
         if (managedDataLink) expect(dataRoleTargetLinkIdsByAdmission).toEqual([[managedDataLink.id]]);
-        expect(result).not.toHaveProperty('errorCode');
+        expect(result, JSON.stringify(result)).not.toHaveProperty('errorCode');
         if ('errorCode' in result) throw new Error(result.errorCode);
         if (providerRuntime) {
             expect(result.targetLinkContent).toBeUndefined();
@@ -746,7 +749,7 @@ it.each([
                 purpose: 'backupDestination' as const, configKey: 'destination' as const, role,
                 source: { kind: 'secret' as const, ref, resourceRevision: 1 },
             }));
-            const backupResult = await prepare({ input: { serverId: 'home', environmentId: environment.id,
+            const backupResult = await prepare({ input: { serverId, environmentId: environment.id,
                 expectedRevision: environment.revision, set: backupBindings,
                 remove: [{ purpose: 'variable', name: 'SECRET', phase: 'runtime' }] }, context: {} });
             expect(backupResult).not.toHaveProperty('errorCode');
@@ -756,7 +759,7 @@ it.each([
                     { prepareRecipients: false, includeSharedAudience: false })))
                 .toMatchObject({ ok: true, content: { bindings: backupBindings } });
             expect(backupResult.grants).toHaveLength(1);
-            const authored = { serverId: 'home', environmentId: environment.id, expectedRevision: environment.revision,
+            const authored = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
                 set: [{ purpose: 'variable' as const, name: 'SELECTED', phase: 'runtime' as const,
                     source: { kind: 'secret' as const, ref: 'person_selects' as const } }], remove: [] };
             const beforePendingSelectionWrites = writes.length;
@@ -812,7 +815,7 @@ it.each([
             return;
         }
 
-        const placementResult = await daemon.deploymentAction!('deployments.environments.update', { serverId: 'home',
+        const placementResult = await daemon.deploymentAction!('deployments.environments.update', { serverId,
             environmentId: environment.id, expectedRevision: environment.revision,
             contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
             contentBodyVersion: environment.contentBodyVersion, patch: { buildMachineId: installation.machineId } }, {});
