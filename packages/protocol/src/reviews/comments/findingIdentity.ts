@@ -33,6 +33,11 @@ export function reviewFindingFoundAgainEvidenceV1(roundOrdinal: number): ReviewC
   return { kind: 'reasoning', message: reviewFindingFoundAgainReasonV1(roundOrdinal) };
 }
 
+/** The reason a found-again reply carries, whichever round wrote it. */
+export function readReviewFindingFoundAgainReasonV1(reply: Pick<ReviewCommentV1, 'evidence'>): string | undefined {
+  return reply.evidence?.flatMap(item => item.kind === 'reasoning' && /^Found again in round \d+$/u.test(item.message) ? [item.message] : [])[0];
+}
+
 /** Whether a reply is what a reviewer wrote when this round found the finding again in other words. */
 export function isReviewFindingFoundAgainReplyV1(reply: Pick<ReviewCommentV1, 'author' | 'evidence'>, roundOrdinal: number): boolean {
   const message = reviewFindingFoundAgainReasonV1(roundOrdinal);

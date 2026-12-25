@@ -435,6 +435,36 @@ describe('canonical review Run comments', () => {
     expect(result).toMatchObject({ status: 'partial', failures: [{ findingId: 'again-0', errorCode: 'review_comment_permission_denied' }] });
   });
 
+  it("adds no second reply when a later round finds a finding again in its last reply's words", async () => {
+    const earlier: ReviewCommentV1 = { ...commentForCreate({ workspace, runId: 'older-run', findingId: 'a', findingIdentity: 'a'.repeat(64),
+      finding: { id: 'a', title: 'Earlier', summary: 'As first written.', severity: 'high', category: 'correctness', filePath: 'a.ts', startLine: 1 },
+      anchor: { kind: 'finding', runId: 'older-run', findingId: 'a' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'As first written.',
+      clientMutationId: 'a' }, 'open'), reviewId: 'review-1' };
+    const replies: ReviewCommentV1[] = [];
+    // The Review Comment transport is the boundary: it keeps each reply as the server would.
+    const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string, input: unknown) => {
+      if (actionId === 'reviews.comments.list') return { items: [earlier, ...replies], cursor: null };
+      expect(actionId).toBe('reviews.comments.reply');
+      const { parentCommentId, body, evidence } = input as Pick<ReviewCommentV1, 'parentCommentId' | 'body' | 'evidence'>;
+      const { findingIdentity: _identity, finding: _finding, ...rest } = earlier;
+      const reply: ReviewCommentV1 = { ...rest, id: `reply-${replies.length + 1}`, parentCommentId, body, evidence,
+        createdAt: replies.length + 2, author: { kind: 'executionRun', agentId: 'claude', runId: 'later-run' } };
+      replies.push(reply);
+      return { parent: earlier, comment: reply };
+    }, { createBatch: async (items: readonly unknown[]) => items.map(() => ({ ok: true as const, replayed: false, comment: earlier })) });
+    const findAgain = async (roundOrdinal: number, title: string) => {
+      await expect(createReviewRunCommentService({ cwd: root, scope: { workspace }, execute }).materialize({
+        run: { ...run(), intentInput: { reviewReviewerId: 'claude' } }, reviewedFingerprint: null, review: { reviewId: 'review-1', roundOrdinal },
+        findings: [{ ...findings[0]!, id: `again-${roundOrdinal}`, title, earlierFindingId: 'comment-a' }] }))
+        .resolves.toMatchObject({ status: 'materialized' });
+      return replies.length;
+    };
+    expect(await findAgain(2, 'Reworded')).toBe(1);
+    expect(await findAgain(3, 'Reworded')).toBe(1);
+    expect(await findAgain(4, 'Reworded once more')).toBe(2);
+    expect(await findAgain(5, 'Reworded')).toBe(3);
+  });
+
   it.each([
     { mode: 'plain' as const, attached: false }, { mode: 'e2ee' as const, attached: false },
     { mode: 'plain' as const, attached: true },

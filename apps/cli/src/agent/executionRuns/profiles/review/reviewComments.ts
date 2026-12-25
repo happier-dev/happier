@@ -12,7 +12,7 @@ import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSu
 import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1, normalizeReviewFindingPathV1,
-  reviewFindingFoundAgainEvidenceV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+  readReviewFindingFoundAgainReasonV1, reviewFindingFoundAgainEvidenceV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import { parseReviewFollowUpV1 } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
@@ -155,6 +155,8 @@ export function projectReviewRunTriage(comments: readonly ReviewCommentV1[]): Re
   }) };
 }
 
+type FoundAgain = Readonly<{ identity: string; lastReply?: ReviewCommentV1 }>;
+
 type ReadCapturedComparisonPage = (input: Parameters<typeof readCapturedScmComparisonPage>[0])
   => Promise<Awaited<ReturnType<typeof readCapturedScmComparisonPage>> | null>;
 
@@ -212,9 +214,9 @@ export function createReviewRunCommentService(deps: Readonly<{
    * Only this Review's own findings in the same file count, each for one reported finding; everything else is new.
    */
   const readFoundAgain = async (execute: ReviewCommentActionExecutor, reviewId: string,
-    findings: readonly ReviewFinding[]): Promise<ReadonlyMap<ReviewFinding, string>> => {
-    const identities = new Map<ReviewFinding, string>();
-    if (!findings.some(finding => finding.earlierFindingId)) return identities;
+    findings: readonly ReviewFinding[]): Promise<ReadonlyMap<ReviewFinding, FoundAgain>> => {
+    const foundAgain = new Map<ReviewFinding, FoundAgain>();
+    if (!findings.some(finding => finding.earlierFindingId)) return foundAgain;
     // A list that can't be read never costs the findings.
     const listed = await execute('reviews.comments.list', { reviewId, includeHistory: true, allPages: true })
       .then(value => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(value).items, () => []);
@@ -227,28 +229,33 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (!comment?.findingIdentity || comment.parentCommentId || comment.tombstone || known.has(comment.findingIdentity)
         || known.has(exact.get(finding)!)
         || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
-      identities.set(finding, comment.findingIdentity);
+      const lastReply = listed.filter(reply => reply.parentCommentId === comment.id && readReviewFindingFoundAgainReasonV1(reply))
+        .reduce<ReviewCommentV1 | undefined>((last, reply) => last && last.createdAt > reply.createdAt ? last : reply, undefined);
+      foundAgain.set(finding, { identity: comment.findingIdentity, ...(lastReply ? { lastReply } : {}) });
       earlier.delete(comment.id);
     }
-    return identities;
+    return foundAgain;
   };
   /**
-   * What a round adds to a finding it found again: the reviewer's own words when they differ, so a wrongly named finding
-   * can't hide another problem, and open work again when an Agent had recorded the fix. A person's own Fixed stays.
+   * What a round adds to a finding it found again: the reviewer's own words when they differ from the finding's and from
+   * the last round's that did, so a wrongly named finding can't hide another problem, and open work again when an Agent had recorded the fix. A person's own Fixed stays.
    */
   const keepFoundAgain = async (execute: ReviewCommentActionExecutor, roundOrdinal: number, reporter: Readonly<{ agentId: string; runId: string }>, mutation: string,
-    principal: ReviewCommentCreateBatchItem['principal'], saved: ReviewCommentV1, reworded: ReviewFinding | undefined): Promise<ReviewCommentV1> => {
+    principal: ReviewCommentCreateBatchItem['principal'], saved: ReviewCommentV1, reworded: ReviewFinding | undefined, lastReply: ReviewCommentV1 | undefined): Promise<ReviewCommentV1> => {
     const { id, reviewId, projectId, workspace } = saved;
     const scope = { ...(reviewId ? { reviewId } : {}), ...(projectId ? { projectId } : {}), ...(workspace ? { workspace } : {}) };
     const options = { principal: { actor: principal!.actor, ...(principal?.workflowScope ? { workflowScope: principal.workflowScope } : {}) } };
     let comment = saved;
     if (reworded) {
       const place = reworded.filePath ? `\`${reworded.filePath}${reworded.startLine ? `:${reworded.startLine}` : ''}\`` : '';
-      comment = ReviewCommentActionOutputSchemasV1['reviews.comments.reply'].parse(await execute('reviews.comments.reply', {
+      const reason = reviewFindingFoundAgainReasonV1(roundOrdinal);
+      const body = [`**${reworded.title}**`, [`${reason}, ${reworded.severity}`, place].filter(Boolean).join(', '),
+        findingExplanation(reworded)].join('\n\n');
+      const lastReason = lastReply && readReviewFindingFoundAgainReasonV1(lastReply);
+      const repeated = lastReason && typeof lastReply?.body === 'string' && lastReply.body.replace(lastReason, reason) === body;
+      if (!repeated) comment = ReviewCommentActionOutputSchemasV1['reviews.comments.reply'].parse(await execute('reviews.comments.reply', {
         ...scope, parentCommentId: id, expectedParentServerRevision: comment.serverRevision,
-        body: [`**${reworded.title}**`, [`${reviewFindingFoundAgainReasonV1(roundOrdinal)}, ${reworded.severity}`, place].filter(Boolean).join(', '),
-          findingExplanation(reworded)].join('\n\n'),
-        evidence: [reviewFindingFoundAgainEvidenceV1(roundOrdinal)], clientMutationId: `review-found-again-words:${mutation}:${id}`,
+        body, evidence: [reviewFindingFoundAgainEvidenceV1(roundOrdinal)], clientMutationId: `review-found-again-words:${mutation}:${id}`,
         // The Run that reported the finding speaks about it, as it does when it is asked.
       }, { principal: { actor: { kind: 'executionRun', ...reporter } } })).parent;
     }
@@ -387,7 +394,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       const runReview = ReviewRoundBindingV1Schema.safeParse(record(intentInput)?.reviewRound);
       const review = params.review ?? (runReview.success ? runReview.data : undefined);
       const comments: Array<ReviewRunMaterialization['comments'][number]> = [];
-      const pending: Array<ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding }> = [];
+      const pending: Array<ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding; lastReply?: ReviewCommentV1 }> = [];
       const failures: Array<ReviewRunMaterialization['failures'][number]> = [];
       const input = record(intentInput);
       const savedImport = readSavedReviewDocument(input) !== undefined;
@@ -429,8 +436,8 @@ export function createReviewRunCommentService(deps: Readonly<{
             normalizedMessageHash: createReviewFindingMessageHashV1(finding.summary), engineId,
             ...(finding.startLine ? { lineRange: { startLine: finding.startLine, endLine: finding.endLine ?? finding.startLine } } : {}),
           };
-          const foundAgainIdentity = foundAgain?.get(finding);
-          const findingIdentity = foundAgainIdentity ?? exactFindingIdentity(finding);
+          const again = foundAgain?.get(finding);
+          const findingIdentity = again?.identity ?? exactFindingIdentity(finding);
           const mutationSource = review
             ? JSON.stringify([review.reviewId, review.roundOrdinal, producingRunId, reviewerId,
               scope.workspace?.machineId ?? null, producingSessionId ?? null,
@@ -454,7 +461,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,
           };
-          return { pending: { findingId: finding.id, ...(foundAgainIdentity ? { reworded: finding } : {}), input,
+          return { pending: { findingId: finding.id, ...(again ? { reworded: finding, lastReply: again.lastReply } : {}), input,
             principal: {
               ...(params.workflowScope ? { workflowScope: params.workflowScope } : {}),
               actor: workflowRunId
@@ -469,7 +476,7 @@ export function createReviewRunCommentService(deps: Readonly<{
                 effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
               },
             },
-          } satisfies ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding } };
+          } satisfies ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding; lastReply?: ReviewCommentV1 } };
         } catch (error) {
           const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
           return { failure: { findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) } };
@@ -485,7 +492,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           const results = await execute.createBatch(pending);
           const kept = await Promise.allSettled(results.map(async (result, index) => result.ok && review
             ? keepFoundAgain(execute, review.roundOrdinal, { agentId: engineId, runId: producingRunId }, `${producingRunId}:${producingCallId}`, pending[index]!.principal,
-              result.comment, pending[index]!.reworded) : null));
+              result.comment, pending[index]!.reworded, pending[index]!.lastReply) : null));
           for (const [index, result] of results.entries()) {
             const finding = pending[index]!;
             if (!result.ok) {
