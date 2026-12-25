@@ -9,9 +9,10 @@ import {
   type RestrictedArmingDelegationV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
+import { WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { logger } from '@/ui/logger';
@@ -35,6 +36,7 @@ type RegisteredInstallation = Readonly<{
   machineId: string;
   installationId: string;
 }>;
+type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>;
 const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
 const rearmRequired = { state: 'failed', reason: 'automation_rearm_required', admission: 'refused' } as const;
 
@@ -42,6 +44,7 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
   leaseDurationMs: number;
   loadInstallationXWingSeed: () => Promise<Uint8Array>;
   claimRun: AutomationClaimClient['claimRun'];
+  failRun: AutomationClaimClient['failRun'];
   /** `start` is what the person sealed for this Run. It carries the Run's key each time this computer takes the Run. */
   coordinate: (claim: WorkflowClaimForCoordination, start: RestrictedWorkflowFirstStart) => Promise<WorkflowClaimCoordinationResult>;
   signal?: AbortSignal;
@@ -62,7 +65,6 @@ type ManagedFirstStart = Readonly<{
 );
 type TeamFirstStart = Readonly<{
   teamArmedRunId: string;
-  failRun: AutomationClaimClient['failRun'];
   loadInstallationEd25519SecretKey: () => Promise<Uint8Array>;
 }>;
 
@@ -70,6 +72,19 @@ type TeamFirstStart = Readonly<{
 export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & (ManagedFirstStart | TeamFirstStart)):
   Promise<WorkflowClaimCoordinationResult | null> {
   if ('teamArmedRunId' in input) return await runInstalledTeamArmedFirstStart(input);
+  let claimed: ClaimedRun | undefined;
+  const result = await runInstalledManagedFirstStart(input, claim => { claimed = claim; });
+  if (!claimed || !result || !('admission' in result || 'preInitializationFailure' in result)) return result;
+  // Only this computer knows that its start was refused. The Home ends the Run and deletes the computer made for it.
+  input.signal?.throwIfAborted();
+  await input.failRun({ protocol: 'v3', runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
+    accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null,
+    errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' });
+  return result;
+}
+
+async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport & ManagedFirstStart, onClaimed: (claim: ClaimedRun) => void):
+  Promise<WorkflowClaimCoordinationResult | null> {
   const { managedEnrollment, serverId, homeId, accountId, machineId, installationId, hostedDelegation, signal } = input;
   if (!managedEnrollment) return null;
   const { requestId: runId, managedId } = managedEnrollment;
@@ -93,6 +108,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   if (!claim) return rearmRequired;
   const { run, automation } = claim;
   if (run === null && automation === null) return null;
+  if (run?.id === runId) onClaimed({ run, accountCurrentness: claim.accountCurrentness });
   const hostedGrant = 'restrictedRunGrant' in claim ? claim.restrictedRunGrant : undefined;
   if (hostedDelegation) {
     if (!hostedGrant || !matchesInstallationAndRun(hostedGrant)) return rearmRequired;

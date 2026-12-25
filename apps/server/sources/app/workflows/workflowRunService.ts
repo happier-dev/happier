@@ -866,13 +866,17 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }> & (Readonly<{ errorCode: 'waiting_for_keys' }> | Readonly<{
     errorCode: 'automation_rearm_required'; installedController: ArmedWorkflowStartInstalledController;
+}> | Readonly<{
+    /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
+    errorCode: string; restrictedMachine: true;
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
     try {
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
             if (mode !== "e2ee") return false;
             const now = new Date();
-            const team = input.errorCode === 'automation_rearm_required';
+            const restricted = 'restrictedMachine' in input;
+            const team = 'installedController' in input;
             if (team) {
                 if (input.installedController.accountId === input.accountId) return false;
                 const start = await readArmedWorkflowStartForRunInTx(tx, {
@@ -881,9 +885,9 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
                 if (start.status !== 'available' || !start.teamController) return false;
             }
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
-                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
+                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now, tellPerson: restricted,
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
-                    workflowAcceptedSnapshotEnvelope: team ? null : { not: null }, claimedByMachineId: input.machineId,
+                    workflowAcceptedSnapshotEnvelope: restricted ? undefined : team ? null : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });

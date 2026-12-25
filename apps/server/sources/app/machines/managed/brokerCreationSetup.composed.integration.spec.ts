@@ -215,7 +215,7 @@ describe('a Broker-made computer\'s first start', () => {
                             installationId, managedEnrollment: { managedId, requestId: runId }, leaseDurationMs: 120_000,
                             hostedDelegation: nativeRegistration.installationBinding.delegation, installationPublicFacts: installation,
                             loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(identity),
-                            claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, ...(signal ? { signal } : {}),
+                            claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, failRun: claims.failRun, ...(signal ? { signal } : {}),
                             finishCreationSetup: setup => finishArmedCreationSetup({ ...setup, homeId, machineId, accountId, installationId, host: throws
                                 ? { getFiniteTerminalSessions: () => host.getFiniteTerminalSessions(), captureMachineAdminAccess: () => host.captureMachineAdminAccess(),
                                     getMachineReachabilitySnapshot: () => { throw throws; } } : host,

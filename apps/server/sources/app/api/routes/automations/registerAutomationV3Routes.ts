@@ -1341,6 +1341,13 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         const body = request.body;
+        const restricted = request.restrictedMachineRunAdmission?.publisher;
+        if (restricted && body.errorCode) {
+            const settled = await failUninitializedWorkflowRunForPrivateRefusal({ restrictedMachine: true, errorCode: body.errorCode,
+                accountId: request.userId, runId: request.params.runId, machineId: restricted.machineId,
+                installationId: restricted.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness });
+            return settled ? reply.code(204).send() : reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+        }
         const publisher = await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,

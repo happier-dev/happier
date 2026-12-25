@@ -26,6 +26,7 @@ import type { FastifyRequest } from "fastify";
 import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
+import { WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
@@ -453,6 +454,7 @@ type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initia
     | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
+const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
 const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
     "invocations.list", "invocations.admit", "invocations.fact", "observation.reserve", "transition", "usage.month", "usage.settle"]);
@@ -480,7 +482,7 @@ function isNamedPluginRead(request: AuthenticatedRouteRequest): boolean {
 function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): RestrictedMachineRunRoute | undefined {
     if (request.method !== "POST") return undefined;
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
-    if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE) return "started";
+    if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE || request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE) return "started";
     if (isEnrolledRunStepStart(request)) return "started";
     if (isNamedPluginRead(request)) return "named-plugins";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
@@ -519,15 +521,20 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         // This computer's lease on the enrolled Run is the whole right: it ends with the Run.
         const runId = enrollment.requestId;
         const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
+        // It says why it refused the start: a code of the fixed list, no text. A Run that has begun ends another way.
+        const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
+        if (refusal && (!WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success || body.errorDetailEnvelope !== null
+            || body.producedSessionId != null || body.terminalState !== undefined)) return undefined;
         const stepStart = isEnrolledRunStepStart(request);
-        // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease and reads.
-        const beforeBegin = heartbeat || body.operation === "get" || body.operation === "run-key.census";
-        if ((heartbeat ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
-            || (heartbeat || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId
+        // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease, reads or refuses.
+        const beforeBegin = heartbeat || refusal || body.operation === "get" || body.operation === "run-key.census";
+        if ((heartbeat || refusal ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
+            || (heartbeat || refusal || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId
             || !await holdsRun(request.userId, runId, scope.machineId, !beforeBegin)) return undefined;
         const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
             accountId: request.userId, request, machineId: scope.machineId,
             path: heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
+                : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
                 : stepStart ? bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_SPAWN_NEW_ACTION_ID_V1) : WORKFLOW_RUN_STORAGE_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }

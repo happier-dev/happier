@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowProgressV1.js';
 import { WorkflowDefinitionV1Schema } from '../workflowV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
@@ -16,6 +17,8 @@ export function isKeepGoingTriggerTargetV1(target: TriggerTargetV1 | undefined):
 }
 
 export const WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 = 'workflow_trigger_target_save_required';
+/** All that a computer without the Account's keys may tell the Home about a start it refused. */
+export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([...WORKFLOW_OPERATION_ERROR_CODES_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1]));
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */
 export const WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1 = 'workflow.trigger_admission.preview_source';
 

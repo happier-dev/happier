@@ -195,7 +195,7 @@ describe('a Broker-made computer\'s first start', () => {
                                 installationId, managedEnrollment: { managedId, requestId: runId }, leaseDurationMs: 120_000,
                                 hostedDelegation: nativeRegistration.installationBinding.delegation, installationPublicFacts: installation,
                                 loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(identity),
-                                claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun,
+                                claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, failRun: claims.failRun,
                                 coordinate: async (_claim, start) => {
                                     directory = start.definition.workspace;
                                     accounts = start.signIns?.accounts;

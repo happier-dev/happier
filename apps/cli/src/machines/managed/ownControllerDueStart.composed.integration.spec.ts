@@ -570,7 +570,7 @@ describe('own-controller cold Restricted enrollment', () => {
         headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])), ...(config.data === undefined ? {} : { payload: String(config.data) }) };
       if (pathname.endsWith('/machine-secret-grants') && String(config.data).includes('"operation":"set"')) sentAccounts = request;
       const response = await app.inject(request);
-      const answer: Record<string, unknown> = response.json();
+      const answer: Record<string, unknown> = response.body ? response.json() : {};
       const result = { data: homeAnswer && response.statusCode < 400 ? homeAnswer(operation, answer) : answer,
         status: response.statusCode, statusText: '', headers: {}, config };
       if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
@@ -702,7 +702,7 @@ describe('own-controller cold Restricted enrollment', () => {
       installationId: guestInstallation.installationId, managedEnrollment: { managedId: placement.managedId, requestId: placement.runId },
       leaseDurationMs: 6_000, loadInstallationXWingSeed: async () => guestSeed.slice(), readGrant: async () => grantOnGuest,
       claimRun: createAutomationClaimClient({ token: guestToken }).claimRun,
-      heartbeatRun: createAutomationClaimClient({ token: guestToken }).heartbeatRun,
+      heartbeatRun: createAutomationClaimClient({ token: guestToken }).heartbeatRun, failRun: createAutomationClaimClient({ token: guestToken }).failRun,
       coordinate: coordinateHere,
     };
     const runHere = async (beforeSteps?: (runId: string) => Promise<void>, signal?: AbortSignal) => await runInstalledRestrictedWorkflowFirstStart({
@@ -762,7 +762,14 @@ describe('own-controller cold Restricted enrollment', () => {
           pageByteLimit: 65_536 })).rejects.toMatchObject(refused);
         // Which plugins the person uses decides whether it can begin, so holding the Run is enough for that.
         expect((await askPlugins()).statusCode).toBe(200);
-        expect(await readRunRow()).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
+        const held = await readRunRow();
+        expect(held).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
+        // It can still say why it goes no further: its start is accepted, but the Run hasn't begun.
+        await firstStart.failRun({ protocol: 'v3', runId: placement.runId, machineId: placement.machineId, attempt: held.attempt,
+          accountCurrentness: deviceMaterial.runKeyCensus.ownerAccountCurrentness, errorCode: 'content_unavailable', errorDetailEnvelope: null });
+        expect(await readRunRow()).toMatchObject({ state: 'failed', errorCode: 'content_unavailable', workflowCustodyState: 'settled' });
+        await db.automationRun.update({ where: { id: placement.runId }, data: { state: held.state, errorCode: null, finishedAt: null,
+          workflowCustodyState: held.workflowCustodyState } });
       }
       await leaseEnds();
       expect((await askPlugins()).statusCode).toBe(403);

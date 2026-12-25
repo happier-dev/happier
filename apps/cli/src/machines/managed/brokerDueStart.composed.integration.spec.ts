@@ -135,7 +135,11 @@ afterAll(() => pluginReloadController.shutdown());
  * Stand-ins: the provider's web address, the computer's operating system, the socket wire (its messages reach the Home's real handlers) and the
  * Agent's installer and process.
  */
-it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', async order => {
+it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', order => runOnBrokerComputer(order, true), 300_000);
+
+it('ends the Run with the reason and deletes the computer when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', false), 300_000);
+
+async function runOnBrokerComputer(order: 'status first' | 'connect first', agentInstalls: boolean): Promise<void> {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const submitToken = randomBytes(32).toString('base64url');
@@ -165,7 +169,7 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
     const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
       headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
       ...(config.data === undefined ? {} : { payload: String(config.data) }) });
-    const result = { data: response.json(), status: response.statusCode, statusText: '', headers: {}, config };
+    const result = { data: response.body ? response.json() : undefined, status: response.statusCode, statusText: '', headers: {}, config };
     if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
     return result;
   };
@@ -354,12 +358,23 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   const claims = createAutomationClaimClient({ token });
   // A new computer has no Agent yet. Its own program says which Agents the person can use there.
   let installed = false;
+  let reportRefusal: ((change?: Partial<Parameters<typeof claims.failRun>[0]>) => Promise<void>) | undefined;
+  const refused = { response: { status: 403 } };
   const installAgent = async () => {
+    // Only the computer that holds this Run ends it, with a code of the list and nothing else.
+    for (const change of [{ runId: randomUUID() }, { machineId: 'another-computer' }, { errorCode: task }, { errorDetailEnvelope: task },
+      { terminalState: 'skipped' as const }, { producedSessionId: 'a-session' }]) await expect(reportRefusal!(change)).rejects.toMatchObject(refused);
     // An install takes longer than one lease lasts. The computer keeps the Run meanwhile.
     const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
     await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil + 6_000), { timeout: 20_000, interval: 200 });
-    installed = true;
-    return { ok: true, jobId: 'job', executionScope: 'machine' };
+    const { leaseExpiresAt } = await readRun();
+    await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(0) } });
+    await expect(reportRefusal!()).rejects.toMatchObject(refused);
+    await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt } });
+    expect(await readRun()).toMatchObject({ state: 'claimed', errorCode: null });
+    installed = agentInstalls;
+    return installed ? { ok: true, jobId: 'job', executionScope: 'machine' } : { ok: false, errorCode: 'native_effect_failed', error: 'offline',
+      details: { jobId: 'job', outcome: { kind: 'failed', code: 'install_failed', stepId: 'download', message: 'offline' } } };
   };
   const machineHandlers = new Map<string, (request: unknown) => unknown>();
   registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method: string, handler: (request: never) => unknown) => {
@@ -371,8 +386,11 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   const heartbeatRun = vi.fn(claims.heartbeatRun);
   const working = runInstalledRestrictedWorkflowFirstStart({ serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
     managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
-    hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun, heartbeatRun,
-    coordinate: async (claim, start) => await createProductionDaemonWorkflowRuntime({ accountId,
+    hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun, heartbeatRun, failRun: claims.failRun,
+    coordinate: async (claim, start) => {
+      reportRefusal = async change => await claims.failRun({ protocol: 'v3', runId, machineId, attempt: claim.attempt,
+        accountCurrentness: claim.accountCurrentness, errorCode: 'target_unavailable', errorDetailEnvelope: null, ...change });
+      return await createProductionDaemonWorkflowRuntime({ accountId,
       credentials: bindRestrictedStartToCredentials({ token, encryption: null }, claim.runId, start) })
       .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep,
         machineAdmissionTransport: (...request) => machineClient.enqueueSessionPendingByMachine(...request),
@@ -380,12 +398,31 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
           const answer = machineHandlers.get(method);
           if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
           return await answer(request);
-        } } })(claim) });
+        } } })(claim);
+    } });
+
+  if (!agentInstalls) {
+    expect(await working).toMatchObject({ state: 'failed', reason: 'target_unavailable', agentInstallErrorCode: 'install_failed' });
+    const ended = await readRun();
+    expect(ended).toMatchObject({ state: 'failed', attempt: 1, errorCode: 'target_unavailable', errorMessage: null, workflowCustodyState: 'settled' });
+    // It can't be ended twice or taken again, and nobody else gets it.
+    await expect(reportRefusal!({ errorCode: 'content_unavailable' })).rejects.toMatchObject(refused);
+    expect(await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs: 6_000 })).toMatchObject({ run: null });
+    expect(await readRun()).toEqual(ended);
+    expect(await db.session.count({ where: { accountId } })).toBe(0);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    expect(web.state.created).toBe(1);
+    return;
+  }
 
   // The Agent's process takes the one waiting task and writes its answer, sealed with the Session's key.
   const early = working.then(async result => { throw new Error(`The Run ended before its task: ${JSON.stringify(result)} ${(await readRun()).errorCode}`); });
   const waiting = await Promise.race([early, vi.waitFor(async () =>
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
+  // The Run has begun, so a refused start can't end it any more.
+  for (const errorCode of ['target_unavailable', 'waiting_for_keys', 'automation_rearm_required'])
+    await expect(reportRefusal!({ errorCode })).rejects.toMatchObject({ response: { status: 404 } });
+  expect(await readRun()).toMatchObject({ state: 'running', errorCode: null });
   // It thinks longer than one lease lasts.
   const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
   await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil), { timeout: 15_000, interval: 200 });
@@ -449,4 +486,4 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   // The Run is over, so the Home has the Broker delete the computer.
   await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
   expect(web.state.created).toBe(1);
-}, 300_000);
+}

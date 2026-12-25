@@ -480,11 +480,14 @@ describe('scoped workflow claim admission', () => {
         ...(savedWorkflow ? { workflowDefinitionId: savedRef } : {}) },
       ...(hostedGrant ? { restrictedRunGrant: hostedGrant } : {}),
     }));
+    const failRun = vi.fn(async () => {});
+    const refusal = (errorCode: string) => ({ protocol: 'v3', runId, machineId, attempt: 1, errorCode, errorDetailEnvelope: null,
+      accountCurrentness: { ...witness, version: witness.version + 1 } });
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
       managedEnrollment: { managedId: scope.managedId, requestId: runId },
       leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
       loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
-      heartbeatRun: async () => Date.now() + 30_000 };
+      heartbeatRun: async () => Date.now() + 30_000, failRun };
     if (hostedGrant) {
       const signature = hostedGrant.originProof.delegateSignature;
       const delegateSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -494,7 +497,9 @@ describe('scoped workflow claim admission', () => {
       await expect(runInstalledRestrictedWorkflowFirstStart({ ...start, claimRun: claimRunWithForgedGrant }))
         .resolves.toMatchObject({ state: 'failed', reason: 'automation_rearm_required' });
       expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+      expect(failRun).toHaveBeenCalledExactlyOnceWith(refusal('automation_rearm_required'));
       claimRun.mockClear();
+      failRun.mockClear();
     }
     if (!hostedGrant) {
       await expect(runInstalledRestrictedWorkflowFirstStart({ ...start, hostedDelegation: undefined,
@@ -529,8 +534,11 @@ describe('scoped workflow claim admission', () => {
     if (hostedGrant) expect(readGrant).not.toHaveBeenCalled();
     else expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
-    if (refused) expect(storage.operations()).toEqual([]);
-    else {
+    if (refused) {
+      expect(storage.operations()).toEqual([]);
+      expect(failRun).toHaveBeenCalledExactlyOnceWith(refusal(refused.reason));
+    } else {
+      expect(failRun).not.toHaveBeenCalled();
       expect(storage.run()).toMatchObject({ state: 'waiting_for_review' });
       expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
     }
@@ -547,7 +555,7 @@ describe('scoped workflow claim admission', () => {
       managedEnrollment: { managedId: 'allocation', requestId: runId }, leaseDurationMs: 30_000,
       readGrant: async () => ({ ...scope, runId, automationRunId: runId, managedId: 'allocation' }) as never,
       loadInstallationXWingSeed: async () => { throw new Error('no claim, no key'); }, claimRun,
-      heartbeatRun: async () => { throw new Error('no claim, no lease'); }, coordinate: async () => { throw new Error('no claim, no work'); },
+      heartbeatRun: async () => { throw new Error('no claim, no lease'); }, failRun: async () => { throw new Error('no claim, no refusal'); }, coordinate: async () => { throw new Error('no claim, no work'); },
       canStart: () => true, reportResult: vi.fn(), reportError: vi.fn() });
     await worker.catchUp();
     await vi.advanceTimersByTimeAsync(29_000);

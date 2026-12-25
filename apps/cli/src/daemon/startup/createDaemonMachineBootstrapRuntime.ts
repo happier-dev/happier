@@ -900,7 +900,7 @@ export function createDaemonMachineBootstrapRuntime(
             installationPublicFacts: confirmedInstallation.installationPublicFacts,
           } : { readGrant: readInstalledRestrictedRunGrant }),
           loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
-          claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun,
+          claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun, failRun: claimClient.failRun,
           finishCreationSetup: async setup => {
             const { finishArmedCreationSetup } = await import('@/machines/setup/armedCreationSetup');
             return await finishArmedCreationSetup({ ...setup, homeId: scope.homeId, machineId: scope.machineId,
