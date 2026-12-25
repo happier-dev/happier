@@ -38,6 +38,9 @@ export type TeamSharedOverviewRow =
   | TeamSharedResourceSummaryRowV1
   | Readonly<{ kind: CatalogTeamKind; status: 'catalog' }>;
 
+/** One object per kind, so a new count redraws its own row and leaves the uncounted ones still. */
+const CATALOG_ROW_BY_KIND = new Map(TEAM_SHARED_CATALOG_KINDS.map(kind => [kind, { kind, status: 'catalog' } as const]));
+
 export function teamSharedOverviewRowKey(row: TeamSharedOverviewRow): string {
   return row.status === 'catalog' ? row.kind : teamSharedResourceSummaryRowKeyV1(row);
 }
@@ -128,7 +131,7 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
       const listed = props.summary.kinds.filter(isListed);
       const rows: TeamSharedOverviewRow[] = [...listed];
       for (const kind of TEAM_SHARED_CATALOG_KINDS) {
-        if (!listed.some(row => row.kind === kind)) rows.push({ kind, status: 'catalog' });
+        if (!listed.some(row => row.kind === kind)) rows.push(CATALOG_ROW_BY_KIND.get(kind)!);
       }
       rows.sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order);
       return { rows, hasListedSummaryRows: listed.length > 0 };

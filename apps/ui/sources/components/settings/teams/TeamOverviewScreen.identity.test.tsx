@@ -17,12 +17,14 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
+// The App's router keeps its identity between renders.
+const stableRouter = vi.hoisted(() => ({ push: routerPush, back: vi.fn(), replace: routerReplace }));
 
 installSettingsViewCommonModuleMocks({
     // Approval publication and its mounted continuation observe one real store.
     storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: routerPush, back: vi.fn(), replace: routerReplace }),
+        useRouter: () => stableRouter,
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -86,7 +88,7 @@ afterEach(() => {
 });
 
 describe('TeamOverviewScreen Team identity', () => {
-    it('reads each demanded Team projection once per cold open and return', async () => {
+    it('reads each demanded Team projection once and nothing on return', async () => {
         const serverId = await addHome({
             viewerRole: 'member',
             capabilities: teamCapabilitiesFixture({ viewTeam: true, viewRoster: true }),
@@ -115,10 +117,11 @@ describe('TeamOverviewScreen Team identity', () => {
         const screen = await expectHomePageReadCosts({
             home: harness, mount: () => renderScreen(page), leave: <></>, returnTo: page,
             settled: screen => expect(screen.findByTestId('team-overview-shared:sessions')).not.toBeNull(),
-            cold: reads, returning: reads,
+            // Each Team list keeps its change wake, so a return shows the kept rows and reads nothing.
+            cold: reads, returning: Object.fromEntries(Object.keys(reads).map(path => [path, 0])),
         });
         expect(harness.requestsFor(rosterPath).map(({ input }) => TeamMembersListInputV1Schema.parse(input).filter).sort())
-            .toEqual(['all', 'all', 'owners_admins', 'owners_admins']);
+            .toEqual(['all', 'owners_admins']);
 
         const { Item } = await import('@/components/ui/lists/Item');
         const { applyTeamProjection } = await import('@/sync/store/teams/teamsSnapshots');
@@ -126,7 +129,8 @@ describe('TeamOverviewScreen Team identity', () => {
             .filter(item => String(item.props.testID).startsWith('team-overview-shared:'))
             .map(item => [String(item.props.testID), item.props]));
         const before = rows();
-        expect(before.size).toBe(2);
+        // The catalog kinds a person can add to are always listed beside the two answered ones.
+        expect([...before.keys()]).toEqual(expect.arrayContaining(['team-overview-shared:sessions', 'team-overview-shared:credentials']));
         await act(async () => applyTeamProjection({
             scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'another-team' },
             team: teamSummaryFixture({ id: 'another-team', name: 'Updated elsewhere' }), observedAt: Date.now(),
