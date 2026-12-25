@@ -26,7 +26,6 @@ describe('deriveHomeComposerSuggestions (session history)', () => {
                 memoryPressure: 'critical',
                 disk: { availableBytes: 0, totalBytes: 100_000_000_000, tone: 'crit' },
                 leftBehindCount: 4,
-                guardEnabled: false,
             },
         });
         expect(suggestions.map((suggestion) => suggestion.source)).toEqual(['machineResources', 'machineResources', 'machineResources']);

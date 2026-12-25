@@ -169,7 +169,7 @@ describe('GlyphSurface.web still-paint & visibility cost contracts (W24-D)', () 
 
         const screen = await renderScreen(
             <PluginSurfaceFocusEligibilityProvider active>
-                <GlyphSurface width={64} height={48} dpr={1} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
             </PluginSurfaceFocusEligibilityProvider>,
             { createNodeMock },
         );
@@ -180,7 +180,7 @@ describe('GlyphSurface.web still-paint & visibility cost contracts (W24-D)', () 
         // Fresh scene closure reference returning structurally identical layers must do 0 extra sample/raster work!
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active>
-                <GlyphSurface width={64} height={48} dpr={1} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         expect(spyState.sampleCalls).toBe(1);
@@ -189,12 +189,12 @@ describe('GlyphSurface.web still-paint & visibility cost contracts (W24-D)', () 
         // Visibility hide -> show without unmounting must also do 0 redundant sample/raster work!
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active={false}>
-                <GlyphSurface width={64} height={48} dpr={1} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active>
-                <GlyphSurface width={64} height={48} dpr={1} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makeScene(200)} onReady={() => { readyCount += 1; }} />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         expect(spyState.sampleCalls).toBe(1);
@@ -203,7 +203,7 @@ describe('GlyphSurface.web still-paint & visibility cost contracts (W24-D)', () 
         // Changing actual geometry MUST re-sample and re-raster!
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active>
-                <GlyphSurface width={64} height={48} dpr={1} pixelRatio={1} theme="dark" scene={makeScene(260)} onReady={() => { readyCount += 1; }} />
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makeScene(260)} onReady={() => { readyCount += 1; }} />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         expect(spyState.sampleCalls).toBe(2);
