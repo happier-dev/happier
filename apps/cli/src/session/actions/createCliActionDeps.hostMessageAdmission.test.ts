@@ -870,8 +870,7 @@ describe('CLI host Message admission', () => {
     const sent = await deps.sessionSendMessage({ sessionId, localId, message: 'No tools. Reply A_CP2_OK.', reply: 'wait',
       callerSurface: 'cli', actionCaller: { kind: 'host' }, context: { surface: 'cli', authority: 'present_user' },
       requestedAction: { v: 1, kind: 'enqueue' } });
-    expect(sent).toEqual({ status: 'replied', localId, inputMessageRef: expect.objectContaining({ messageId: 'committed-input' }),
-      outcome: { kind: 'failed', runtimeIssueV1 } });
+    expect(sent).toEqual({ status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1 });
     expect(SessionMessageSendResultV1Schema.parse(sent)).toEqual(sent);
   });
 
