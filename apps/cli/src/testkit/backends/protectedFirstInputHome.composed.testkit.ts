@@ -10,6 +10,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema,
     EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, projectExternalActionResponseEnvelopeV1,
     readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -72,6 +73,8 @@ import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/acce
 import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 
+type SessionSocketReply = Readonly<{ event: string; request: unknown; response: unknown }>;
+
 type SignedStartReceiver = (request: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>,
     relay: Pick<Parameters<ExternalActionForwardRpcCall>[0], 'machineAdmission' | 'cancellation'>) => Promise<ExecuteExternalActionResult>;
 
@@ -98,6 +101,7 @@ export async function createProtectedFirstInputHomeHarness() {
             enqueueImmediately?: boolean;
             enqueueViaAccountHttp?: boolean;
             pairedTerminal?: boolean;
+            deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             metadata?: Partial<Metadata>;
             start?: ProtectedSessionStart;
@@ -367,7 +371,7 @@ export async function createProtectedFirstInputHomeHarness() {
             } else if (enqueueImmediately) {
                 await enqueue();
             }
-            const packets: Array<{ event: string; request: unknown; response: unknown }> = [];
+            const packets: SessionSocketReply[] = [];
             function connectSocket(publisher: typeof serverSocket) {
                 return createApiSessionSocketStub({ connected: true,
                     emit(event, args) {
@@ -377,8 +381,9 @@ export async function createProtectedFirstInputHomeHarness() {
                     if (!publisher.handlers.has(event)) return resolveApiSessionSocketDefaultAck(event, request);
                     let response: unknown;
                     await getSocketHandler(publisher, event)(request, (value: unknown) => { response = value; });
-                    packets.push({ event, request, response });
-                    return response;
+                    const packet = { event, request, response };
+                    packets.push(packet);
+                    return options.deliverSocketReply ? options.deliverSocketReply(packet) : response;
                 } });
             }
             let socket = connectSocket(serverSocket);
@@ -487,6 +492,12 @@ export async function createProtectedFirstInputHomeHarness() {
                 return client;
             }
             let client = await connectClient(socket);
+            async function setRequestedAction(inputId: string, kind: PendingRequestedActionV1['kind']) {
+                const response = await injectJson(pendingApp, { method: 'PATCH',
+                    url: `/v2/sessions/${sessionId}/pending/${inputId}/action`,
+                    headers: authHeaders, payload: { requestedAction: { v: 1, kind } } });
+                expect(response.statusCode, response.body).toBe(200);
+            }
             return { get client() { return client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
                 materializeWithoutLocalDelivery() {
                     return materializeNextPendingQueueV2Message({ token, sessionId,
@@ -501,10 +512,7 @@ export async function createProtectedFirstInputHomeHarness() {
                     if (!retireBeforeDispatch) await priorClient.close();
                 },
                 async retryFirstInput() {
-                    const response = await injectJson(pendingApp, { method: 'PATCH',
-                        url: `/v2/sessions/${sessionId}/pending/${localId}/action`,
-                        headers: authHeaders, payload: { requestedAction: { v: 1, kind: 'enqueue' } } });
-                    expect(response.statusCode).toBe(200);
+                    await setRequestedAction(localId, 'enqueue');
                 },
                 async enqueueFirstInput() {
                     await enqueue();
@@ -515,6 +523,10 @@ export async function createProtectedFirstInputHomeHarness() {
                     await enqueue(inputId, inputText, { narrower });
                     await publishPendingChanged();
                     return inputId;
+                },
+                async sendOwnerInputNow(inputId: string) {
+                    await setRequestedAction(inputId, 'steer_now');
+                    await publishPendingChanged();
                 },
                 async enqueueOwnerAutomationInput(inputText: string) {
                     const inputId = randomUUID();
