@@ -364,6 +364,15 @@ export function createManagedSessionDirectories(input: Readonly<{
       throw recordError;
     }
   };
+  /** The folder disappears in one step: a sync between it and another folder must never see a half-done deletion and repeat it there. */
+  const removeWholeDirectory = async (directory: string): Promise<void> => {
+    const aside = `${directory}.removing`;
+    let moved = true;
+    try { await rename(directory, aside); }
+    catch (error) { if (!absent(error)) throw error; moved = false; }
+    try { await rm(aside, { recursive: true, force: true }); }
+    catch (error) { if (moved) await rename(aside, directory); throw error; }
+  };
   const removeAllocation = async (allocationId: string, options: Readonly<{
     beforeEffect?: () => Promise<void>; throwOnFailure?: boolean; removeDirectory?: () => Promise<void>;
     removalContext?: StorageWorktreeRemovalContext;
@@ -385,7 +394,7 @@ export function createManagedSessionDirectories(input: Readonly<{
         if (prepared?.member) await prepared.member.remove();
         else if (record.payloadPlacement && platform === 'linux') await removeUnixPathTree(payloadPath);
         else if (options.removeDirectory) await options.removeDirectory();
-        else await rm(payloadPath, { recursive: true, force: true });
+        else await removeWholeDirectory(payloadPath);
         await removeProtectedLocalStateFile(recordPath(allocationId), protection);
         prepared?.removal.settle('deleted');
       } finally { await prepared?.member?.dispose(); }
@@ -473,12 +482,13 @@ export function createManagedSessionDirectories(input: Readonly<{
         const removal = record.inTrash ? undefined : await prepareRemoval(directory, request.removalContext);
         if (removal) removals.push(removal);
         effects.push({ remove: async () => {
-          await rm(directory, { recursive: true, force: true });
+          await removeWholeDirectory(directory);
           await removeProtectedLocalStateFile(recordPath(record.allocationId), protection);
         }, dispose: async () => {} });
       }
     } } catch (error) { await Promise.allSettled(effects.map(effect => effect.dispose())); throw error; }
-    return { async remove(): Promise<readonly ProjectCheckoutRemoval[]> {
+    return { directories: records.filter(record => !record.inTrash).map(record => record.directory),
+    async remove(): Promise<readonly ProjectCheckoutRemoval[]> {
       for (const effect of effects) await effect.remove();
       return removals;
     }, async dispose(): Promise<void> { await Promise.all(effects.map(effect => effect.dispose())); } };

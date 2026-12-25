@@ -479,6 +479,25 @@ describe('managed session directory ownership', () => {
     expect(await owner.listRecords()).toMatchObject([{ pendingRemoval: true }]);
   });
 
+  it('takes the whole folder away before its files go, so a linked folder never repeats a half-done deletion', async () => {
+    const { owner } = await fixture();
+    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'linked-copy' });
+    await owner.bind({ allocationId: allocation.allocationId, sessionId: 'a' });
+    await writeFile(join(allocation.directory, 'shared-with-the-server'), 'both sides');
+    const originalRm = (await vi.importActual<typeof fs>('node:fs/promises')).rm;
+    const seen: boolean[] = [];
+    vi.mocked(fs.rm).mockImplementation(async (path, options) => {
+      if (String(path).startsWith(allocation.directory)) {
+        seen.push(await access(allocation.directory).then(() => true, () => false));
+      }
+      return originalRm(path, options);
+    });
+    await owner.removeForSession({ sessionId: 'a', stopSession: async () => ({ status: 'stopped' }) });
+    expect(seen).toEqual([false]);
+    await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await owner.listRecords()).toEqual([]);
+  });
+
   it('retains locked removals without a local retry policy', async () => {
     const { owner } = await fixture();
     const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'tag' });
@@ -487,7 +506,7 @@ describe('managed session directory ownership', () => {
     const originalRm = (await vi.importActual<typeof fs>('node:fs/promises')).rm;
     const removalOptions: Parameters<typeof fs.rm>[1][] = [];
     vi.mocked(fs.rm).mockImplementation(async (path, options) => {
-      if (path === allocation.directory) {
+      if (String(path).startsWith(allocation.directory)) {
         removalOptions.push(options);
         throw Object.assign(new Error('locked'), { code: 'EBUSY' });
       }

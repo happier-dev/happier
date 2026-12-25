@@ -242,7 +242,8 @@ it.skipIf(process.platform !== 'linux')('copies on a retained Project after retu
   expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
 }, 240_000);
 
-it.skipIf(process.platform !== 'linux').each(['requester', 'installed'] as const)('settles the normal SOURCE list after %s lifecycle Actions through two daemon compositions', async owner => {
+it.skipIf(process.platform !== 'linux').each(['requester', 'installed', 'deleted folder'] as const)('settles the normal SOURCE list after %s lifecycle Actions through two daemon compositions', async origin => {
+  const owner = origin === 'requester' ? origin : 'installed';
   executionBoundary.member = false;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', sourceCustodianAccountId: 'member-a',
     remoteTarget: true, socketIo });
@@ -269,6 +270,10 @@ it.skipIf(process.platform !== 'linux').each(['requester', 'installed'] as const
   }, undefined, 'authenticated_home_socket'));
   const invoke = async (method: string, params: { relationshipId: string }) => {
     if (owner === 'installed') {
+      if (origin === 'deleted folder' && method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE) {
+        return setup.fixture.parent.workspaceSync.stopLinksOfFolder!(setup.sourceRef.rootPath, { signal: new AbortController().signal,
+          callerAuthority: 'present_user', machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true });
+      }
       if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE) return setup.fixture.parent.workspaceSync.relationshipOwner.stop(params.relationshipId);
       return setup.fixture.parent.workspaceSync.relationshipOwner.setEnabled(params.relationshipId, method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME);
     }

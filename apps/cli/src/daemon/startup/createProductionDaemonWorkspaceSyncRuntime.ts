@@ -4097,6 +4097,18 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       await targetAuthority.removeCommittedCopyHere({ ...request, ...(signal ? { signal } : {}) }, context);
       return { ok: true };
     },
+    stopLinksOfFolder: async (rootPath, context) => {
+      const snapshots = [factories.getProjectSnapshot(), ...(executionRegistry()?.list() ?? []).map(value => value.execution.getSnapshot?.())];
+      const ids = new Set(snapshots.flatMap(snapshot => {
+        const refIds = new Set(snapshot?.workspaceRefs.filter(ref => ref.machineId === input.localMachineId
+          && ref.rootPath === rootPath).map(ref => ref.id) ?? []);
+        return snapshot?.relationships.filter(link => link.controllerMachineId === input.localMachineId
+          && (refIds.has(link.alphaWorkspaceRefId) || refIds.has(link.betaWorkspaceRefId))).map(link => link.relationshipId) ?? [];
+      }));
+      if (ids.size === 0) return;
+      const { relationshipOwner } = await workspaceSync.forRequester!(context);
+      for (const id of ids) await relationshipOwner.stop(id, context.signal);
+    },
     readProjectWorkerDependencies: async (request, signal, context) => {
       if (request.serverId !== (semanticServerId)
         || request.machineId !== input.localMachineId || !input.readProjectWorkerDependencies) {

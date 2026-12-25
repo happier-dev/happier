@@ -5,6 +5,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { prepareManagedSessionDirectoryRemovalAsMember } from '@/session/creation/memberSessionDirectoryRemoval';
 import { requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
+import { logger } from '@/ui/logger';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 
 type SessionDelete = NonNullable<ActionExecutorDeps['sessionDelete']>;
@@ -19,6 +20,7 @@ export function createNativeSessionDeleteAction(input: Readonly<{
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     isSessionActive(sessionId: string): Promise<boolean>;
     retireRequesterCustody(sessionId: string): Promise<boolean>;
+    stopLinksOfFolder?(directory: string): Promise<void>;
     nativeOperationRuntime: Pick<ApiMachineClient, 'prepareNativeOperation' | 'readMemberFolderOwner'>;
 }>): (request: NativeSessionDeleteRequest) => Promise<ActionExecuteResult> {
     return async request => {
@@ -53,6 +55,12 @@ export function createNativeSessionDeleteAction(input: Readonly<{
                 // Home can report active once more; never replay prepared teardown.
                 return undefined;
             }, request.sessionMetadata);
+            if (result.ok && prepared) for (const directory of prepared.directories) {
+                // A link that couldn't be ended here stays visible in its Project; the folder still goes in one step.
+                await input.stopLinksOfFolder?.(directory).catch(error => {
+                    logger.warn('[SESSION DELETE] Could not end the sync of the deleted Session folder', { sessionId: request.input.sessionId, error });
+                });
+            }
             if (result.ok && prepared) for (const removal of await prepared.remove()) removal.settle('deleted');
             if (result.ok && !await input.retireRequesterCustody(request.input.sessionId)) {
                 return failure('requester_session_custody_unavailable');

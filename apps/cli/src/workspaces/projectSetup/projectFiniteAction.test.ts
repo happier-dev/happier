@@ -3810,6 +3810,7 @@ describe('authenticated finite Project Action owner', () => {
         });
         let homePresent = true;
         let homeDeletes = 0;
+        const endedLinksOf: string[] = [];
         let custodyRetired = false;
         let receiverResult: unknown;
         const executor = createActionExecutor({
@@ -3817,6 +3818,12 @@ describe('authenticated finite Project Action owner', () => {
                 resolveRuntime: async () => ({ ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
                     rpcContext: h.context, hostHomeServerIdentityId: 'home' }) }),
                 isSessionActive: async () => false,
+                stopLinksOfFolder: async directory => {
+                    endedLinksOf.push(directory);
+                    expect(homePresent).toBe(false);
+                    expect(await readFile(join(directory, 'kept'), 'utf8')).toBe('private-session-bytes');
+                    throw new Error('the other computer is away');
+                },
                 retireRequesterCustody: async () => { custodyRetired = true; return true; },
                 // Host allocations never cross the OS member-launch boundary.
                 nativeOperationRuntime: { readMemberFolderOwner: async () => null,
@@ -3859,6 +3866,7 @@ describe('authenticated finite Project Action owner', () => {
                 expect(receiverResult).toEqual({ ok: true, result: { success: true } });
                 expect(homePresent).toBe(false);
                 expect(custodyRetired).toBe(true);
+                expect(endedLinksOf).toEqual([allocation.directory]);
                 await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
                 expect(await directories.listRecords()).toEqual([]);
                 await expect.poll(() => facts.length).toBe(1);
@@ -3872,6 +3880,7 @@ describe('authenticated finite Project Action owner', () => {
                 expect(homePresent).toBe(true);
                 expect(homeDeletes).toBe(outcome === 'home-refused' ? 1 : 0);
                 expect(custodyRetired).toBe(false);
+                expect(endedLinksOf).toEqual([]);
                 expect(await readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-session-bytes');
                 expect(await directories.listRecords()).toMatchObject([{ sessionId: 'managed-session' }]);
                 expect(facts).toEqual([]);

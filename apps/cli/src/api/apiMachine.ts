@@ -3998,6 +3998,7 @@ export class ApiMachineClient {
         return createNativeSessionDeleteAction({ ingress,
             resolveRuntime: context => this.resolveProjectFiniteRuntime(context),
             isSessionActive: registration.isSessionActive,
+            stopLinksOfFolder: async directory => this.lifecycleDependencies.workspaceSync?.stopLinksOfFolder?.(directory, ingress),
             retireRequesterCustody: async sessionId => {
                 const { retireRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
                 return retireRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir,

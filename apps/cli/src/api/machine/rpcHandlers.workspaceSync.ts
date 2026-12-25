@@ -129,6 +129,8 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
   ): Promise<void>;
   inspectCommittedCopyHere?(request: WorkspaceSyncCommittedCopyInspectV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncCommittedCopyInspectResultV1>;
   removeCommittedCopyHere?(request: WorkspaceSyncCommittedCopyTargetV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncCommittedCopyTargetResultV1>;
+  /** Ends the links this computer manages for a folder that is about to be deleted here. */
+  stopLinksOfFolder?(rootPath: string, context: RpcHandlerContext): Promise<void>;
   readProjectWorkerDependencies?(request: ProjectWorkerDependencyQueryV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<readonly ProjectWorkerDependencyV1[]>;
 }>;
 
