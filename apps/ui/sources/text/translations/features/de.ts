@@ -16913,7 +16913,6 @@ const de: SecretsSettingsCopy = {
     editStorageDescription: 'Weiter vom Home verwalten: Dein Home kann dieses Secret verwenden, und Zeitpläne laufen weiter.\n\nVerschlüsseln: Nur deine Geräte und die Personen, mit denen du es teilst, können es lesen. Arbeit auf deinem Home, die es verwendet, hört auf.',
     encryptStorage: 'Verschlüsseln',
     encryptOnSaveDescription: 'Dein Home erlaubt keine vom Home verwalteten Secrets. Wenn du speicherst, wird dieses verschlüsselt, und Arbeit auf deinem Home, die es verwendet, hört auf.',
-    encryptOnSaveDescription: 'Dein Home erlaubt keine vom Home verwalteten Secrets. Wenn du speicherst, wird dieses verschlüsselt, und Arbeit auf deinem Home, die es verwendet, hört auf.',
     keepHomeManaged: 'Weiter vom Home verwalten',
     storagePlainDescription: 'Dieses Home speichert es und kann es lesen, um es bereitzustellen.',
     kindPasskey: "Passkey",
