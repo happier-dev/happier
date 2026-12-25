@@ -9248,6 +9248,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 waitingBody: 'Happier ho tornarà a comprovar quan s’esperi que el proveïdor accepti sol·licituds.',
                 readyTitle: 'El límit d’ús s’ha restablert',
                 readyBody: 'Ara pots reprendre aquesta sessió.',
+                ownerBody: 'El propietari de la sessió pot canviar el compte o reprendre aquesta sessió quan es restableixi el límit.',
+                ownerReadyBody: 'El propietari de la sessió ja la pot reprendre.',
                 accountReached: ({ account }: { account: string }) => `${account} ha arribat al límit d’ús`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier ho tornarà a provar automàticament a les ${time}${duration ? ` (${duration})` : ''}.`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

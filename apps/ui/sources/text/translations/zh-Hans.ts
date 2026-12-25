@@ -9619,6 +9619,8 @@ export const zhHans: TranslationStructure = {
         waitingBody: "当预计提供商可接受请求时，Happier 会再次检查。",
         readyTitle: "使用限制已重置",
         readyBody: "你现在可以恢复此会话。",
+        ownerBody: "会话所有者可以切换账户，或在限制重置后恢复此会话。",
+        ownerReadyBody: "会话所有者现在可以恢复此会话。",
         accountReached: ({ account }: { account: string }) => `${account} 已达到使用上限`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier 将于 ${time}${duration ? ` (${duration})` : ''} 自动重试。`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

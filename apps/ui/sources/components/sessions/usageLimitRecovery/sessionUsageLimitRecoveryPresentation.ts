@@ -106,6 +106,8 @@ export type SessionUsageLimitRecoveryTranslationKey =
     | 'session.usageLimitRecovery.banner.waitingBody'
     | 'session.usageLimitRecovery.banner.readyTitle'
     | 'session.usageLimitRecovery.banner.readyBody'
+    | 'session.usageLimitRecovery.banner.ownerBody'
+    | 'session.usageLimitRecovery.banner.ownerReadyBody'
     | 'session.usageLimitRecovery.banner.resetCreditSummary'
     | 'session.usageLimitRecovery.actions.enable'
     | 'session.usageLimitRecovery.actions.cancel'
@@ -364,6 +366,7 @@ function buildDaemonRetryPresentation(params: Readonly<{
         : active && params.usageLimit ? 'session.usageLimitRecovery.banner.waitingBody'
         : nextCheckAtMs !== null ? 'session.usageLimitRecovery.overloadWaiting'
         : active ? 'session.usageLimitRecovery.overloadAwaiting'
+        : !mayViewerAct(guest, mode) ? 'session.usageLimitRecovery.banner.ownerReadyBody'
         : recovery?.status === 'exhausted' ? 'session.usageLimitRecovery.overloadExhausted'
         : 'session.usageLimitRecovery.overloadStopped');
     const badgeLabel = params.usageLimit
@@ -467,10 +470,12 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
     const body = poolRecovery?.body || (ready
-        ? params.translate('session.usageLimitRecovery.banner.readyBody')
+        ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
+            : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
-        : params.translate('session.usageLimitRecovery.banner.body'));
+        : params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.body'
+            : 'session.usageLimitRecovery.banner.ownerBody'));
     const actionLabel = params.translate(actionLabelKeyForMode(mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');

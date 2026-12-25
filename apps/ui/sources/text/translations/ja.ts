@@ -10238,6 +10238,8 @@ localTailscale: {
         waitingBody: "プロバイダーがリクエストを受け付ける見込みの時刻に、Happier が再確認します。",
         readyTitle: "使用上限がリセットされました",
         readyBody: "このセッションを今すぐ再開できます。",
+        ownerBody: "セッションの所有者は、アカウントを切り替えるか、上限のリセット後にこのセッションを再開できます。",
+        ownerReadyBody: "セッションの所有者は、このセッションを今すぐ再開できます。",
         accountReached: ({ account }: { account: string }) => `${account} は使用上限に達しました`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier は ${time}${duration ? ` (${duration})` : ''} に自動で再試行します。`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

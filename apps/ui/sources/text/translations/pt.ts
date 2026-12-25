@@ -10028,6 +10028,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         waitingBody: "O Happier verificará novamente quando se espera que o provedor aceite solicitações.",
         readyTitle: "Limite de uso redefinido",
         readyBody: "Você já pode retomar esta sessão.",
+        ownerBody: "O proprietário da sessão pode trocar a conta ou retomar esta sessão depois que o limite reiniciar.",
+        ownerReadyBody: "O proprietário da sessão já pode retomá-la.",
         accountReached: ({ account }: { account: string }) => `${account} atingiu o limite de uso`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `O Happier tentará novamente de forma automática às ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

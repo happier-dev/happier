@@ -9929,6 +9929,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         waitingBody: "Happier volverá a comprobar cuando se espere que el proveedor acepte solicitudes.",
         readyTitle: "El límite de uso se restableció",
         readyBody: "Ya puedes reanudar esta sesión.",
+        ownerBody: "El propietario de la sesión puede cambiar la cuenta o reanudar esta sesión cuando se restablezca el límite.",
+        ownerReadyBody: "El propietario de la sesión ya puede reanudarla.",
         accountReached: ({ account }: { account: string }) => `${account} alcanzó su límite de uso`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier lo reintentará automáticamente a las ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

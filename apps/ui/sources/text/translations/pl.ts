@@ -9766,6 +9766,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         waitingBody: "Happier sprawdzi ponownie, gdy dostawca powinien przyjmować żądania.",
         readyTitle: "Limit użycia został zresetowany",
         readyBody: "Możesz teraz wznowić tę sesję.",
+        ownerBody: "Właściciel sesji może zmienić konto albo wznowić tę sesję po zresetowaniu limitu.",
+        ownerReadyBody: "Właściciel sesji może ją teraz wznowić.",
         accountReached: ({ account }: { account: string }) => `Konto ${account} osiągnęło limit użycia`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier automatycznie ponowi próbę o ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

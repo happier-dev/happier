@@ -10160,6 +10160,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         waitingBody: "Happier controllerà di nuovo quando il provider dovrebbe accettare richieste.",
         readyTitle: "Limite di utilizzo reimpostato",
         readyBody: "Ora puoi riprendere questa sessione.",
+        ownerBody: "Il proprietario della sessione può cambiare account o riprendere questa sessione dopo il ripristino del limite.",
+        ownerReadyBody: "Il proprietario della sessione ora può riprenderla.",
         accountReached: ({ account }: { account: string }) => `${account} ha raggiunto il limite di utilizzo`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier riproverà automaticamente alle ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

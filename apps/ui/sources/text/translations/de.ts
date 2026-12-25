@@ -9958,6 +9958,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 waitingBody: 'Happier prüft erneut, sobald der Provider voraussichtlich wieder Anfragen annimmt.',
                 readyTitle: 'Nutzungslimit zurückgesetzt',
                 readyBody: 'Du kannst diese Session jetzt fortsetzen.',
+                ownerBody: 'Der Eigentümer der Session kann das Konto wechseln oder diese Session fortsetzen, sobald das Limit zurückgesetzt ist.',
+                ownerReadyBody: 'Der Eigentümer der Session kann sie jetzt fortsetzen.',
                 accountReached: ({ account }: { account: string }) => `${account} hat das Nutzungslimit erreicht`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier versucht es um ${time}${duration ? ` (${duration})` : ''} automatisch erneut.`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

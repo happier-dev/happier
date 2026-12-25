@@ -9773,6 +9773,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         waitingBody: "Happier vérifiera à nouveau quand le provider devrait accepter des requêtes.",
         readyTitle: "Limite d’utilisation réinitialisée",
         readyBody: "Tu peux reprendre cette session maintenant.",
+        ownerBody: "Le propriétaire de la session peut changer de compte, ou reprendre cette session après la réinitialisation de la limite.",
+        ownerReadyBody: "Le propriétaire de la session peut la reprendre maintenant.",
         accountReached: ({ account }: { account: string }) => `${account} a atteint sa limite d’utilisation`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier réessaiera automatiquement à ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

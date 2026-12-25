@@ -10468,6 +10468,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         waitingBody: "Happier проверит снова, когда провайдер, как ожидается, начнет принимать запросы.",
         readyTitle: "Лимит использования сброшен",
         readyBody: "Теперь можно возобновить этот сеанс.",
+        ownerBody: "Владелец сеанса может сменить аккаунт или возобновить этот сеанс после сброса лимита.",
+        ownerReadyBody: "Владелец сеанса теперь может его возобновить.",
         accountReached: ({ account }: { account: string }) => `Аккаунт ${account} достиг лимита использования`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier автоматически повторит попытку в ${time}${duration ? ` (${duration})` : ''}.`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {

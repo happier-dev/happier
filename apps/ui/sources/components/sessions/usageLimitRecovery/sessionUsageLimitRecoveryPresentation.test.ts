@@ -145,6 +145,21 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             expect(buttons(present({ ...reset, guest: { mayUseComputer: false, sessionActive: false } }))).toEqual([null]);
         });
 
+        it('says what the owner can do where the guest has nothing to press', () => {
+            const guest = { mayUseComputer: false, sessionActive: false } as const;
+            const body = (overrides: Parameters<typeof present>[0]) => present({ recoveryState: null, guest, ...overrides })?.banner.body;
+            for (const lastRuntimeIssue of [usageLimitIssue, switchAccountUsageLimitIssue]) {
+                expect(body({ lastRuntimeIssue })).toBe('session.usageLimitRecovery.banner.ownerBody');
+                expect(body({ lastRuntimeIssue, guest: undefined })).toBe('session.usageLimitRecovery.banner.body');
+            }
+            const reset = { hasInterruptedWorkToResume: true, nowMs: 1_700_000_060_000 };
+            expect(body(reset)).toBe('session.usageLimitRecovery.banner.ownerReadyBody');
+            expect(body({ ...reset, guest: { ...guest, mayUseComputer: true } })).toBe('session.usageLimitRecovery.banner.readyBody');
+            expect(body({ lastRuntimeIssue: temporaryThrottleIssue })).toBe('session.usageLimitRecovery.banner.ownerReadyBody');
+            // A running wait goes on by itself, and says so to everybody.
+            expect(body({ recoveryState: wait })).toBe('session.usageLimitRecovery.banner.waitingBody');
+        });
+
         it('shows an automatic retry without claiming that the owner’s computer is offline', () => {
             const retry = { ...wait, issueFingerprint: 'temporary-throttle:attempt', attemptCount: 2 } as const;
             const input = { lastRuntimeIssue: temporaryThrottleIssue, recoveryState: retry, machineReachable: false } as const;
