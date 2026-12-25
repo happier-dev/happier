@@ -176,7 +176,12 @@ it.each([
   });
 });
 
-it.each([false, true])('inspects the admitted managed root independently of its graph reference id and host source path (Git=%s)', async git => {
+it.each([
+  { git: false, guestSide: 'beta' as const },
+  { git: true, guestSide: 'beta' as const },
+  // A guest that is its link's source has no retained target there.
+  { git: false, guestSide: 'alpha' as const },
+])('inspects and settles a conflict in the managed folder, independently of its reference id and the host path (Git=$git, guest=$guestSide)', async ({ git, guestSide }) => {
   await withTempDir('managed-sync-effect-', async fixture => {
     const parent = await realpath(fixture);
     const root = join(parent, 'stable-native-folder');
@@ -197,8 +202,9 @@ it.each([false, true])('inspects the admitted managed root independently of its 
     const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'host-ref', serverId: 'home', machineId: 'host', rootPath: '/host/source', createdAtMs: 1 },
       { id: 'graph-native-ref', serverId: 'home', v: 2, kind: 'managed', managedId: 'guest', controller, rootPath: root, createdAtMs: 1 },
-    ], relationships: [{ v: 1, relationshipId: 'relationship', controllerMachineId: 'host', alphaWorkspaceRefId: 'host-ref',
-      betaWorkspaceRefId: 'graph-native-ref', mode: 'keep_both_in_sync', enabled: true,
+    ], relationships: [{ v: 1, relationshipId: 'relationship', controllerMachineId: 'host',
+      ...(guestSide === 'beta' ? { alphaWorkspaceRefId: 'host-ref', betaWorkspaceRefId: 'graph-native-ref' }
+        : { alphaWorkspaceRefId: 'graph-native-ref', betaWorkspaceRefId: 'host-ref' }), mode: 'keep_both_in_sync', enabled: true,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
     organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const port = await executePrivateProjectSyncEffect({ kind: 'native_sync', memberHome: parent, checkout: {
@@ -230,12 +236,12 @@ it.each([false, true])('inspects the admitted managed root independently of its 
     }, { signal: new AbortController().signal, onEffectsIssued() {} });
     try {
       expect(await port.inspectCheckout()).toMatchObject({ rootPath: root, directory: root });
-      await port.prepareBootstrapHere({ v: 1, bootstrapOperationId: 'relationship', owner: { kind: 'relationship', relationshipId: 'relationship' },
+      if (guestSide === 'beta') await port.prepareBootstrapHere({ v: 1, bootstrapOperationId: 'relationship', owner: { kind: 'relationship', relationshipId: 'relationship' },
         transientRelationship: snapshot.relationships[0]!, targetWorkspaceRefId: 'graph-native-ref', endpointRole: 'beta',
         policyDigest: snapshot.relationships[0]!.contentPolicy.policyDigest, createIfMissing: false, targetBootstrap: 'use_existing' });
       const original = await port.observeEntryHere({ relationshipId: 'relationship', workspaceRefId: 'graph-native-ref', path: 'reviewed.txt' });
       const selected = { kind: 'file' as const, digest: createHash('sha1').update('selected').digest('hex'), size: 8, executable: false };
-      const actionInput = { controllerMachineId: 'host', hubWorkspaceRefId: 'host-ref', relationshipIds: ['relationship'],
+      const actionInput = { controllerMachineId: 'host', hubWorkspaceRefId: snapshot.relationships[0]!.alphaWorkspaceRefId, relationshipIds: ['relationship'],
         path: 'reviewed.txt', strategy: 'use_source' as const, source: { workspaceRefId: 'host-ref', expected: selected },
         targets: [{ workspaceRefId: 'graph-native-ref', expected: original }] };
       const apply = { actionReceiptId: 'approved', actionInput, alternativeIndex: null, relationshipId: 'relationship',

@@ -1976,6 +1976,14 @@ export function createWorkspaceSyncTargetAuthority(
       kind: 'alternative' as const,
     };
   };
+  /** Inside a guest: its own folder, where a link starts in it. The guest keeps no target for that link. */
+  const readGuestLinkSource = async (relationship: WorkspaceSyncRelationshipV1, workspace: WorkspaceRefV1) => {
+    const access = dependencies.localManagedTarget
+      ? await dependencies.resolveLocalResolutionEndpoint?.(relationship.relationshipId, workspace.id) : null;
+    if (!access) return null;
+    await access.assertCurrentAuthority();
+    return { canonicalRoot: access.canonicalRoot, assertCurrentAuthority: access.assertCurrentAuthority };
+  };
   const validateResolutionEndpoint = async (
     request: WorkspaceSyncTargetConflictStageV1 | WorkspaceSyncTargetConflictApplyV1,
     endpoint: 'source' | 'target',
@@ -2058,6 +2066,8 @@ export function createWorkspaceSyncTargetAuthority(
       await access.assertCurrentAuthority();
       return { relationship, workspace, ...access };
     }
+    const guestSource = await readGuestLinkSource(relationship, workspace);
+    if (guestSource) return { relationship, workspace, ...guestSource };
     const retainedEndpoint = await requireRetainedRelationshipEndpoint({ relationship, workspace });
     return {
       relationship, workspace, canonicalRoot: retainedEndpoint.canonicalRoot,
@@ -2446,6 +2456,8 @@ export function createWorkspaceSyncTargetAuthority(
     if (native) return { native };
     const { relationship, workspace } = resolveOwnedWorkspace(getSnapshot(request.relationshipId), request.relationshipId, request.workspaceRefId, localServerId);
     assertLocalWorkspacePlacement(workspace, localServerId, localMachineId, dependencies.localManagedTarget);
+    const guestSource = await readGuestLinkSource(relationship, workspace);
+    if (guestSource) return guestSource;
     const { authorityKey, entry, canonicalRoot } = await requireRetainedRelationshipEndpoint({ relationship, workspace });
     return { canonicalRoot, assertCurrentAuthority: () => assertRetainedRelationshipEndpointCurrent({ authorityKey, entry, workspace }) };
   };

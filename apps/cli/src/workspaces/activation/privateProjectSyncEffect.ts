@@ -230,7 +230,17 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       const root = localRoots.get(workspaceRefId);
       const handle = root?.ownership;
       const relationship = snapshot?.relationships.find(row => row.relationshipId === relationshipId);
-      if (!root || !handle || !relationship) return null;
+      if (!root || !relationship) return null;
+      if (!handle) {
+        // A guest keeps a target for the links that end in it. It runs on its controller, so as alpha it is the link's
+        // source (resolveWorkspaceSyncRelationshipEndpointRoles), and the folder itself answers.
+        if (!configuration.localManagedTarget || relationship.alphaWorkspaceRefId !== workspaceRefId) return null;
+        return { relationship, canonicalRoot: root.rootPath, assertCurrentAuthority: async () => {
+          if (await realpath(root.rootPath).catch(() => null) !== root.rootPath) {
+            throw Object.assign(new Error('Workspace root ownership is unavailable'), { code: 'workspace_root_ownership_lost' });
+          }
+        } };
+      }
       return { relationship, canonicalRoot: handle.owner.canonicalRoot, assertCurrentAuthority: async () => {
         if (root.ownership !== handle || handle.owner.rootFingerprint === null) {
           throw Object.assign(new Error('Workspace root ownership is unavailable'), { code: 'workspace_root_ownership_lost' });
