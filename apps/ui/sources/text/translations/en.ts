@@ -21012,6 +21012,8 @@ const enMessage = {
   provenanceFrom: ({ source }: { source: string }) => `From ${source}`,
   approvalResult: ({ action }: { action: string }) => `Approved · ${action}`,
   provenanceSession: 'Session',
+  managerChanged: 'This session is now managed by another session',
+  managerRemoved: 'This session is no longer managed by another session',
   provenanceAutomation: 'Automation',
   provenanceWorkflow: 'Workflow',
   provenanceDiscussion: 'Discussion',

@@ -18414,6 +18414,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `Od ${source}`,
     approvalResult: ({ action }: { action: string }) => `Zatwierdzono · ${action}`,
     provenanceSession: 'Sesja',
+    managerChanged: "Tą sesją zarządza teraz inna sesja",
+    managerRemoved: "Tą sesją nie zarządza już inna sesja",
     provenanceAutomation: 'Automatyzacja',
     provenanceWorkflow: 'Przepływ pracy',
     provenanceDiscussion: 'Dyskusja',

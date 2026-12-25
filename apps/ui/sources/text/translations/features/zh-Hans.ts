@@ -13622,6 +13622,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 leadTitle: "停止会话前提醒我",
                 leadHelp: "警告附带「保持运行」，会发送到你的手机、电脑和会话中。",
                 rightNow: ({ machine }) => `${machine} 上当前的情况`,
+                idleNow: '空闲',
                 idleFor: ({ duration }) => `已空闲 ${duration}`,
                 stopsIn: ({ duration }) => `${duration}后停止`,
                 kept: "已保留",

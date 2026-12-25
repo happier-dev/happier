@@ -13760,6 +13760,7 @@ const machineDetailPageTranslations = { fr: translated({
                 leadTitle: "M’avertir avant l’arrêt d’une session",
                 leadHelp: "L’avertissement arrive avec Laisser tourner, sur ton téléphone, ton ordinateur et dans la session.",
                 rightNow: ({ machine }) => `Sur ${machine} en ce moment`,
+                idleNow: 'sans activité',
                 idleFor: ({ duration }) => `inactive depuis ${duration}`,
                 stopsIn: ({ duration }) => `S’arrête dans ${duration}`,
                 kept: "Conservée",

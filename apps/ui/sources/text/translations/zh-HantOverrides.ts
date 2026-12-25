@@ -15516,6 +15516,8 @@ settingsSession: {
         },
         provenanceFrom: ({ source }: { source: string }) => `來自 ${source}`,
         provenanceSession: '工作階段',
+        managerChanged: "此工作階段現在由另一個工作階段管理",
+        managerRemoved: "此工作階段不再由其他工作階段管理",
         provenanceAutomation: '自動化',
         provenanceWorkflow: '工作流程',
         provenanceDiscussion: '討論',

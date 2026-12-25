@@ -96,20 +96,20 @@ export function deriveMachineResourceSuggestions(
         fill: { text, placement: kind === 'weeklyReview' ? null : placement },
     });
     // The block sits on the Machine's own page: its tiles say "this machine"; the prompt each fills names it.
-    const here = t('machine.thisMachineInSentence');
+    const here = { machine: t('machine.thisMachineInSentence'), here: true };
     const ask = (kind: MachineResourceSuggestionPromptKind, reason: string) =>
-        make(kind, t(`machineResources.askSuggestions.prompts.${kind}`, { machine: here }), reason,
+        make(kind, t(`machineResources.askSuggestions.prompts.${kind}`, here), reason,
             t(`machineResources.askSuggestions.prompts.${kind}`, { machine: machine.name }));
     if (!facts.online) {
         // The block's description already says the machine is offline: its tiles do not repeat the cause.
         const reason = '';
-        const notify = (subject: string) => facts.asleep ? t('machineResources.askSuggestions.prompts.notifyWhenWakes')
-            : t('machineResources.askSuggestions.prompts.notifyWhenBack', { machine: subject });
+        const notify = (subject: typeof here | { machine: string }) => facts.asleep ? t('machineResources.askSuggestions.prompts.notifyWhenWakes')
+            : t('machineResources.askSuggestions.prompts.notifyWhenBack', subject);
         return retain([
             ...(facts.hasLastReport ? [ask('lastReport', reason)] : []),
             ...(facts.happierStorageBytes != null ? [ask('lastStorageReport', reason)] : []),
             ...(facts.unreachableFromHome ? [] : [make('notifyWhenBack', notify(here), reason,
-                `${notify(machine.name)}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)]),
+                `${notify({ machine: machine.name })}. ${t('machineResources.askSuggestions.prompts.notifyWhenBackConsent', { machine: machine.name })}\nsettings.set ${JSON.stringify({ anchor: 'notifications.machineOffline', key: machine.machineId, value: true })}`)]),
         ]);
     }
 

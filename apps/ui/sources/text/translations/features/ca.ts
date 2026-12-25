@@ -13727,6 +13727,7 @@ const machineDetailPageTranslations = { ca: translated({
                 leadTitle: "Avisa’m abans d’aturar una sessió",
                 leadHelp: "L’avís arriba amb Mantén en execució, al telèfon, a l’ordinador i a la sessió.",
                 rightNow: ({ machine }) => `A ${machine} ara mateix`,
+                idleNow: 'sense activitat',
                 idleFor: ({ duration }) => `inactiva ${duration}`,
                 stopsIn: ({ duration }) => `S’atura d’aquí a ${duration}`,
                 kept: "Conservada",

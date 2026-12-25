@@ -130,7 +130,8 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { useManagerNoticeText } from './useManagerNoticeText';
+import { isHostSentLocalId, readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
@@ -719,6 +720,11 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   );
 });
 
+function ManagerNoticeRow(props: Readonly<{ message: UserTextMessage; sessionId: string; serverId?: string | null }>) {
+  const displayText = useManagerNoticeText(props.message.localId, props.serverId);
+  return <TranscriptTextNoticeRow {...props} displayText={displayText ?? undefined} />;
+}
+
 function HostOnboardingNotice(props: Readonly<{
   message: UserTextMessage; sessionId: string; serverId?: string | null; canSendMessages: boolean;
 }>) {
@@ -801,6 +807,9 @@ function RenderBlock(props: {
             <TranscriptFollowSourceNotice followInput={followInput} sessionId={props.sessionId}
               serverId={props.serverId} messageId={props.message.id} createdAt={props.message.createdAt} />
           </>;
+        }
+        if (readManagerNoticeLocalId(props.message.localId)) {
+          return <ManagerNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
         }
         const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason);
         if (receipt && 'workflowTriggerResult' in receipt && receipt.workflowTriggerResult !== undefined) {

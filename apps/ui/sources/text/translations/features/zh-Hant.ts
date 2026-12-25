@@ -13642,6 +13642,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 leadTitle: "停止工作階段前提醒我",
                 leadHelp: "警告附帶「保持執行」，會傳送到你的手機、電腦和工作階段中。",
                 rightNow: ({ machine }) => `${machine} 上當前的情況`,
+                idleNow: '閒置',
                 idleFor: ({ duration }) => `已閒置 ${duration}`,
                 stopsIn: ({ duration }) => `${duration}後停止`,
                 kept: "已保留",

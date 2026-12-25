@@ -27,7 +27,7 @@ export const MachineGuardLine = React.memo(function MachineGuardLine(props: Read
     const latest = view?.recentActivity[0];
     const activity = latest ? describeGuardActivityRow(latest) : null;
     // Guard leads as the subject; the last receipt says what happened, otherwise the memory rule what would happen.
-    const line = view ? describeMemoryGuardLine(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, t('machine.thisMachineInSentence')) : null;
+    const line = view ? describeMemoryGuardLine(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, null) : null;
     const detail = activity ? [activity.title, activity.figure].filter(Boolean).join(' · ') : line?.detail ?? null;
     return (
         <ItemGroup header="none" surface="none">

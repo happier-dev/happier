@@ -10,7 +10,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 installDisconnectedServerSocketBoundary();
 const network = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -66,6 +66,21 @@ it('reads operational rules and details from the shared Guard watch, keeping an 
     await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(described.title)); });
     expect(screen.getTextContent()).toContain(described.figure);
     await screen.unmount();
+});
+
+it('speaks of the machine whose page this is as "this machine" in German', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const { screen, replies } = await mountLine();
+        await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
+        const base = createMachineGuardViewFixture();
+        const view = createMachineGuardViewFixture({ state: { ...base.state, capabilities: { ...base.state.capabilities,
+            memoryPressure: { status: 'unavailable', reason: 'no_pressure_signal' } } } });
+        await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('Dieser Rechner meldet keinen Speicherdruck')); });
+        await screen.unmount();
+    } finally { setPreferredLanguageFromSettings('en'); }
 });
 
 it('says "Guard is off." with Guard as the subject, never a bare "Off."', async () => {

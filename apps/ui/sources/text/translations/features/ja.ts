@@ -13682,6 +13682,7 @@ const machineDetailPageTranslations = { ja: translated({
                 leadTitle: "セッションを停止する前に警告",
                 leadHelp: "警告は「実行を続ける」付きで、スマートフォン、コンピュータ、セッション内に届きます。",
                 rightNow: ({ machine }) => `${machine} の現在の状況`,
+                idleNow: '未使用',
                 idleFor: ({ duration }) => `${duration} 未使用`,
                 stopsIn: ({ duration }) => `あと ${duration} で停止`,
                 kept: "保持",

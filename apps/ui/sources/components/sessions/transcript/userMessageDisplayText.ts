@@ -6,6 +6,7 @@ import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
+import { readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { t } from '@/text';
 import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -75,6 +76,12 @@ function readHostOnboardingDisplayText(meta: unknown): string | null {
         : t('message.provenanceFrom', { source: 'Happier' });
 }
 
+/** A manager notice is written for the Agent, in English and with Session ids; the person reads what changed. */
+export function readManagerNoticeDisplayText(localId: string | null | undefined): string | null {
+    const notice = readManagerNoticeLocalId(localId);
+    return notice && t(notice.managerSessionId === null ? 'message.managerRemoved' : 'message.managerChanged');
+}
+
 /**
  * A user message as a person reads it: Session titles, the transcript and every list. Failure
  * presentation stays out of here, because the store reads titles and that wording reads the store.
@@ -90,6 +97,8 @@ export function prepareUserTextMessageBody(
         || readSessionMessageProvenance(message.meta, 'stored')?.kind === 'voice';
     const hostOnboarding = readHostOnboardingDisplayText(message.meta);
     if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
+    const managerNotice = readManagerNoticeDisplayText(message.localId);
+    if (managerNotice !== null) return { text: managerNotice, isVoiceAgentTurn };
     const reactionWake = readSessionReactionWakeDisplayText(message.meta, message.accountActor, options.accountActorViewerScope);
     if (reactionWake !== null) return { text: reactionWake, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.

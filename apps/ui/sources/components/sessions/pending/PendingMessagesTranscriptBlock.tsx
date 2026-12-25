@@ -8,6 +8,7 @@ import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
+import { useManagerNoticeText } from '@/components/sessions/transcript/useManagerNoticeText';
 import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { pendingMessageAsUserText, readPendingMessageMeta } from './pendingMessageUserText';
 import { PendingMessageMarkdown } from './PendingMessageMarkdown';
@@ -133,6 +134,13 @@ const MESSAGE_ACTION_HIT_REACH = Object.freeze({
     top: MESSAGE_ACTION_ROW_MARGIN_TOP_PX / 2,
     bottom: MESSAGE_ROW_PADDING_BOTTOM_PX / 2,
 });
+
+/** Words Happier sent, as the quiet line their committed row will be. */
+function PendingHostInputRow(props: Readonly<{ localId: string | null; text: string }> & Omit<React.ComponentProps<typeof TranscriptEventRow>, 'event'>) {
+    const { localId, text, ...row } = props;
+    const message = useManagerNoticeText(localId, row.serverId) ?? text;
+    return <TranscriptEventRow {...row} event={{ type: 'message', message }} />;
+}
 
 function getPendingText(message: PendingMessage | DiscardedPendingMessage, viewerScope: ServerAccountScope | null): string {
     return prepareUserTextMessageBody(pendingMessageAsUserText(message), { accountActorViewerScope: viewerScope }).text ?? '';
@@ -1004,7 +1012,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         count={presentation.aggregate ? presentation.count : undefined}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : isHostFollowInput ? (
-                                    <TranscriptEventRow event={{ type: 'message', message: text }}
+                                    <PendingHostInputRow localId={message.localId} text={text}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : referenceSource !== null ? (
                                     <PendingMessageMarkdown text={referenceSource} meta={readPendingMessageMeta(message)}
@@ -1315,7 +1323,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         >
                             {followInput ? <TranscriptFollowSourceNotice followInput={followInput}
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
-                                : isHostFollowInput ? <TranscriptEventRow event={{ type: 'message', message: text }}
+                                : isHostFollowInput ? <PendingHostInputRow localId={message.localId} text={text}
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} /> : <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}
                             </Text>}

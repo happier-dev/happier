@@ -13735,6 +13735,7 @@ const machineDetailPageTranslations = { it: translated({
                 leadTitle: "Avvisami prima di arrestare una sessione",
                 leadHelp: "L’avviso arriva con Lascia in esecuzione, sul telefono, sul computer e nella sessione.",
                 rightNow: ({ machine }) => `Su ${machine} adesso`,
+                idleNow: 'senza attività',
                 idleFor: ({ duration }) => `inattiva da ${duration}`,
                 stopsIn: ({ duration }) => `Si ferma tra ${duration}`,
                 kept: "Mantenuta",

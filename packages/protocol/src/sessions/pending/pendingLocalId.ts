@@ -58,6 +58,13 @@ export function deriveManagerNoticeLocalId(notice: Readonly<{ sessionId: string;
   return PendingLocalIdSchema.parse(`${MANAGER_NOTICE_LOCAL_ID_PREFIX}${notice.sessionId}:${notice.version}:${notice.managerSessionId ?? 'detached'}`);
 }
 
+/** Which Session a manager notice announced, or that none manages this one now; null for every other input. */
+export function readManagerNoticeLocalId(localId: string | null | undefined): Readonly<{ managerSessionId: string | null }> | null {
+  if (!localId?.startsWith(MANAGER_NOTICE_LOCAL_ID_PREFIX)) return null;
+  const manager = localId.slice(localId.lastIndexOf(':') + 1);
+  return { managerSessionId: manager === 'detached' ? null : manager };
+}
+
 /** Words Happier itself sent into a Session: nobody typed them, whatever the record says of its author. */
 export function isHostSentLocalId(localId: string | null | undefined): boolean {
   return isContinuationLocalId(localId) || localId?.startsWith(MANAGER_NOTICE_LOCAL_ID_PREFIX) === true;

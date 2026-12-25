@@ -18588,6 +18588,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `De ${source}`,
     approvalResult: ({ action }: { action: string }) => `Aprobado · ${action}`,
     provenanceSession: 'Sesión',
+    managerChanged: "Otra sesión gestiona ahora esta sesión",
+    managerRemoved: "Ninguna otra sesión gestiona ya esta sesión",
     provenanceAutomation: 'Automatización',
     provenanceWorkflow: 'Flujo de trabajo',
     provenanceDiscussion: 'Discusión',

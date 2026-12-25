@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { WEEKLY_STORAGE_REVIEW_PROMPT } from '@/components/automations/storage/weeklyStorageReviewTemplate';
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { deriveMachineResourceSuggestions, type MachineResourceSuggestionFacts } from './machineResourceSuggestions';
 
 const machine = { serverId: 'home-1', machineId: 'machine-1', name: 'Studio', directory: '/Users/studio' };
@@ -48,6 +48,18 @@ describe('machine resource suggestions', () => {
         expect(online[0]!.title).toBe(t('machineResources.askSuggestions.prompts.memory', { machine: here }));
         expect(online[0]!.fill.text).toBe(t('machineResources.askSuggestions.prompts.memory', { machine: machine.name }));
     });
+
+    it.each([['de', 'dieser Rechner'], ['pl', 'tej maszynie'], ['pt', 'esta máquina'], ['ru', 'этой машины']] as const)(
+        'says "this machine" in %s too, where the noun has to agree with the sentence', async (language, words) => {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            try {
+                const [memory] = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical' });
+                expect(memory!.title).toContain(words);
+                expect(memory!.title).not.toContain(t('machine.thisMachineInSentence'));
+                expect(memory!.fill.text).toContain(machine.name);
+            } finally { setPreferredLanguageFromSettings('en'); }
+        });
 
     it('uses owner severity rather than inventing a low-disk threshold, and keeps unknowns unknown', () => {
         const suggestions = deriveMachineResourceSuggestions({ machine, online: true,

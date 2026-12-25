@@ -1145,9 +1145,27 @@ describe('MessageView Account attribution', () => {
                     localId: 'manager-notice:transcript:relation-2:detached', text: 'You were detached from your manager.',
                 }} />,
             );
-            expect(screen.getTextContent()).toContain('You were detached from your manager.');
+            expect(screen.getTextContent()).toContain('message.managerRemoved');
             expect(screen.findAllByType(UserMessageBubble)).toHaveLength(0);
             expect(screen.findHostByTestId('transcript-account-attribution:manager-notice')).toBeNull();
+        });
+
+        it('says which Session manages this one now, never the words and Session id written for the Agent', async () => {
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const lead = createSessionFixture({ id: 'lead', serverId: home.id });
+            storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
+                metadata: { ...lead.metadata!, summary: { text: 'Tidy the pantry', updatedAt: 1 } } } } }));
+            const notice = (managerSessionId: string) => ({
+                ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
+                localId: `manager-notice:transcript:relation-3:${managerSessionId}`, text: `Your immediate manager is now Session ${managerSessionId}.`,
+            });
+            const named = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={notice('lead')} />);
+            expect(named.getTextContent()).toContain('message.managerChanged · Tidy the pantry');
+            expect(named.getTextContent()).not.toContain('immediate manager');
+            // A manager this person can't see has no name here, and its id is never shown instead.
+            const unseen = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={notice('unseen-id')} />);
+            expect(unseen.getTextContent()).toContain('message.managerChanged');
+            expect(unseen.getTextContent()).not.toContain('unseen-id');
         });
 
         it.each([

@@ -1,6 +1,8 @@
 import { machineWidgetBodyTranslations } from './machineWidgetBodyTranslations.shared';
 
-export const machinePhrase = (before: string, after: string) => ({ machine }: { machine: string }) => `${before}${machine}${after}`;
+/** `onItsPage`: the sentence on the Machine's own page, where "this machine" has to agree with it. Without one, `machine` says it. */
+export const machinePhrase = (before: string, after: string, onItsPage?: string) => ({ machine, here }: { machine: string; here?: boolean }) =>
+    here && onItsPage ? onItsPage : `${before}${machine}${after}`;
 export const amountPhrase = (before: string, after: string) => ({ amount }: { amount: string }) => `${before}${amount}${after}`;
 export const countPhrase = (before: string, after: string) => ({ count }: { count: number }) => `${before}${count}${after}`;
 

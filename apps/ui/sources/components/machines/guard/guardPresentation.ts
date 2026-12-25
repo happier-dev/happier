@@ -117,10 +117,12 @@ export function resolveMemoryGuardRowState(policy: MachineGuardPolicyV1, state: 
     return { kind: 'acting', step: episode.step ?? 1 };
 }
 
-export function describeMemoryGuardRow(row: MemoryGuardRowState, policy: MachineGuardPolicyV1, machine: string): string {
+/** `machine` is its name, or null on the page of that very machine, where it reads "this machine". */
+export function describeMemoryGuardRow(row: MemoryGuardRowState, policy: MachineGuardPolicyV1, machine: string | null): string {
     const sustain = formatGuardDuration(policy.memoryGuard.sustainMs);
     switch (row.kind) {
-        case 'unavailable': return t(row.reason === 'no_pressure_signal' ? 'machineGuard.memory.noPressure' : 'machineGuard.memory.samplerUnavailable', { machine });
+        case 'unavailable': return t(row.reason === 'no_pressure_signal' ? 'machineGuard.memory.noPressure' : 'machineGuard.memory.samplerUnavailable',
+            { machine: machine ?? t('machine.thisMachineInSentence'), here: machine === null });
         case 'off': return t('machineGuard.memory.off');
         case 'paused': return t('machineGuard.memory.paused', { time: formatGuardClock(row.until) });
         case 'watching': return t('machineGuard.memory.watching', { level: guardLevelWord(policy.memoryGuard.actAt), sustain });
@@ -136,7 +138,7 @@ export function describeMemoryGuardRow(row: MemoryGuardRowState, policy: Machine
  * owner (any of its rules on, as Overview and Settings say), then what the memory rule does now, named as the memory
  * rule ("Nothing is stopped for memory."). The row's own state word is left to the subject so it is not said twice.
  */
-export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: MachineGuardPolicyV1, machine: string): Readonly<{ lead: string; detail: string }> {
+export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: MachineGuardPolicyV1, machine: string | null): Readonly<{ lead: string; detail: string }> {
     const lead = t(isMachineGuardOn(policy) ? 'machineGuard.lineOn' : 'machineGuard.lineOff');
     if (row.kind === 'off') return { lead, detail: t('machineGuard.lineOffDetail') };
     if (row.kind === 'on_unread') {
@@ -152,6 +154,11 @@ export const GUARD_RUNGS: readonly GuardRung[] = ['browsers', 'devServers', 'idl
 /** A candidate's row identity: one warm host process can run several Sessions, so its process ref alone repeats. */
 export function guardCandidateKey(candidate: GuardLadderStep['candidates'][number]): string {
     return candidate.sessionId ?? candidate.ref;
+}
+
+/** The daemon names the one state it knows in English; the person reads it in their language. */
+export function describeGuardCandidateQualifier(candidate: GuardLadderStep['candidates'][number]): string {
+    return candidate.qualifier === 'idle' ? t('machineGuard.idle.idleNow') : candidate.qualifier;
 }
 
 export type GuardLadderTrailing =

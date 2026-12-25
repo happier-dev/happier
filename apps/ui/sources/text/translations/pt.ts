@@ -18694,6 +18694,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `De ${source}`,
     approvalResult: ({ action }: { action: string }) => `Aprovado · ${action}`,
     provenanceSession: 'Sessão',
+    managerChanged: "Outra sessão agora gerencia esta sessão",
+    managerRemoved: "Esta sessão não é mais gerenciada por outra sessão",
     provenanceAutomation: 'Automação',
     provenanceWorkflow: 'Fluxo de trabalho',
     provenanceDiscussion: 'Discussão',

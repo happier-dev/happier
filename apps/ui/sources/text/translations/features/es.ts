@@ -13622,6 +13622,7 @@ const machineDetailPageTranslations = { es: translated({
                 leadTitle: "Avisarme antes de detener una sesión",
                 leadHelp: "El aviso llega con Mantener en ejecución, en tu teléfono, tu ordenador y en la sesión.",
                 rightNow: ({ machine }) => `En ${machine} ahora mismo`,
+                idleNow: 'sin actividad',
                 idleFor: ({ duration }) => `inactiva ${duration}`,
                 stopsIn: ({ duration }) => `Se detiene en ${duration}`,
                 kept: "Conservada",

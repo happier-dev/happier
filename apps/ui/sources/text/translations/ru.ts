@@ -18503,6 +18503,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `От ${source}`,
     approvalResult: ({ action }: { action: string }) => `Одобрено · ${action}`,
     provenanceSession: 'Сессия',
+    managerChanged: "Этой сессией теперь управляет другая сессия",
+    managerRemoved: "Этой сессией больше не управляет другая сессия",
     provenanceAutomation: 'Автоматизация',
     provenanceWorkflow: 'Рабочий процесс',
     provenanceDiscussion: 'Обсуждение',

@@ -13,6 +13,7 @@ import {
   NeverTouchedLine,
 } from '@/components/machines/guard/GuardLadder';
 import {
+  describeGuardCandidateQualifier,
   describeMemoryGuardRow,
   formatGuardClock,
   formatGuardDuration,
@@ -621,7 +622,7 @@ function GuardCandidates(
             titleAccessory={
               candidate.qualifier ? (
                 <Text numberOfLines={1} style={styles.qualifier}>
-                  {candidate.qualifier}
+                  {describeGuardCandidateQualifier(candidate)}
                 </Text>
               ) : undefined
             }

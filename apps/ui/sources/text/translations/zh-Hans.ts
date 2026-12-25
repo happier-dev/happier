@@ -18249,6 +18249,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `来自 ${source}`,
     approvalResult: ({ action }: { action: string }) => `已批准 · ${action}`,
     provenanceSession: '会话',
+    managerChanged: "此会话现在由另一个会话管理",
+    managerRemoved: "此会话不再由其他会话管理",
     provenanceAutomation: '自动化',
     provenanceWorkflow: '工作流',
     provenanceDiscussion: '讨论',

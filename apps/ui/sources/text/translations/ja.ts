@@ -18873,6 +18873,8 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `${source} から`,
     approvalResult: ({ action }: { action: string }) => `承認済み · ${action}`,
     provenanceSession: 'セッション',
+    managerChanged: "このセッションは別のセッションが管理するようになりました",
+    managerRemoved: "このセッションは別のセッションの管理から外れました",
     provenanceAutomation: '自動化',
     provenanceWorkflow: 'ワークフロー',
     provenanceDiscussion: 'ディスカッション',
