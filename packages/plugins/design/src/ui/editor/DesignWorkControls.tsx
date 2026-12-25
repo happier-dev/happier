@@ -544,7 +544,7 @@ export function DesignPanelStartSheet({
             </div>
           ) : null}
           {panel.choosePlacement ? (
-            <button type="button" className="dce-btn ghost" disabled={starting} onClick={() => void choosePlacement()}>
+            <button type="button" className="dce-btn ghost dce-placement" disabled={starting} onClick={() => void choosePlacement()}>
               {project ? say('plugins.design.ui.changePlacement', 'Change placement: {directory}', { directory: project.directory }) : say('plugins.design.ui.chooseWhereItRuns', 'Choose where it runs')}
             </button>
           ) : null}
@@ -887,6 +887,7 @@ export const DESIGN_WORK_CONTROLS_CSS = `
 .dce-improve .dce-libsave-foot .sp{flex:1}
 @media (max-width:520px){
 .dce-libmodal.dce-improve{place-items:end stretch;padding:0}
+.dce-btn.dce-placement{height:auto;min-height:36px;max-width:100%;padding-block:8px;white-space:normal;overflow-wrap:anywhere;text-align:start;justify-content:flex-start}
 .dce-improve > .dce-libsave{width:100%;border-radius:20px 20px 0 0}
 .dce-improve .dce-libsave-head{padding:20px 40px 4px}
 .dce-improve .dce-libsave-head h2{font-size:22px;line-height:28px}
