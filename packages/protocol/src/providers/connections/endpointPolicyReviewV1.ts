@@ -6,6 +6,7 @@ import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import { patchProviderEndpointOverrideV1, resolveEffectiveProviderEndpointV1 } from './effectiveEndpointV1.js';
 import type { ProviderEndpointOverrideV1 } from './v1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 type EndpointView = z.infer<typeof DaemonProviderConnectionEndpointViewV1Schema>;
 type PolicyPatch = Readonly<{ connectionId: string; expectedRevision: number; scope: 'account' | 'machine';
@@ -42,6 +43,15 @@ export function prepareProviderEndpointPolicyReviewV1(current: Readonly<{
     scope: patch.scope, machineId: patch.scope === 'machine' ? patch.machineId! : null,
     before, after, authorityDescription, publicHeaderHints: endpoint.publicHeaderHints ?? {},
     policy: providerEndpointPolicySecurityFactsV1(endpoint) };
+}
+
+/**
+ * The connection already uses these values, so there is nothing to ask about. Dropping a set value is a change even where the default is the
+ * same, and so is a computer's own value: it stays when the Account's changes.
+ */
+export function changesNothingAtProviderEndpointV1({ before, after }: ReturnType<typeof prepareProviderEndpointPolicyReviewV1>, patch: PolicyPatch): boolean {
+  if (patch.scope === 'machine' || patch.baseUrl === null || patch.publicHeaders === null) return sameStrictJsonValue(before, after);
+  return before.baseUrl === after.baseUrl && sameStrictJsonValue(before.publicHeaders, after.publicHeaders);
 }
 
 export type ProviderEndpointPolicyReviewV1 = ReturnType<typeof prepareProviderEndpointPolicyReviewV1>;

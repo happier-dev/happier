@@ -20,6 +20,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '../../actions/act
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { createProviderActionExecuteV1 } from '../executeProviderActionV1.js';
 import { budgetInlineCompletionContext } from '../../models/descriptor.js';
+import { changesNothingAtProviderEndpointV1, prepareProviderEndpointPolicyReviewFromViewV1 } from './endpointPolicyReviewV1.js';
 import { prepareApprovalRequest } from '../../actions/executor/approvalPreparation.js';
 import { describeApprovalActionFields } from '../../actions/actionApprovalPresentation.js';
 import { createProviderDiscoveryCandidateIdV1 } from '../detection/v1.js';
@@ -1047,8 +1048,9 @@ describe('shared Provider Account Action producer', () => {
         expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
           { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
       },
-      ask: (overrides: object = {}) => executor.execute('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account',
-        connectionId: connection.id, expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: 'https://next.example/v1' }, { ...agent, ...overrides }),
+      clear: () => { stored = null; },
+      ask: (overrides: object = {}, baseUrl: string | null = 'https://next.example/v1', expectedRevision = 0) => executor.execute('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account',
+        connectionId: connection.id, expectedRevision, endpointTemplateId: 'chat', baseUrl }, { ...agent, ...overrides }),
       approve: (overrides: object = {}) => executor.execute('approval.request.decide', { artifactId: 'address', decision: 'approve' }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
         runtimeAccountId: 'owner', ...overrides }),
@@ -1064,6 +1066,29 @@ describe('shared Provider Account Action producer', () => {
       `Change the address of Work models from ${before} to https://next.example/v1? Its saved key will be used there.`) } });
     expect(await change.approve()).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     expect(change.state()).toEqual({ address: 'https://next.example/v1', state: 'valid' });
+  });
+
+  it('asks nothing when the address is already set, and still asks before it drops a set address', async () => {
+    const change = agentAddressChange(); await change.turnOn();
+    const before = change.state();
+    const answer = await change.ask({}, before.address);
+    expect(answer).toMatchObject({ ok: true, result: { status: 'success', action: 'setEndpointOverride',
+      connection: { displayName: 'Work models', endpoints: [{ baseUrl: before.address }] } } });
+    expect(change.stored()).toBeNull();
+    expect(change.state()).toEqual(before);
+
+    await change.ask(); await change.approve();
+    const revision = change.row.catalog.connections[0]!.revision;
+    change.clear();
+    expect(await change.ask({}, 'https://next.example/v1', revision)).toMatchObject({ ok: true, result: { status: 'success' } });
+    expect(change.stored()).toBeNull();
+    expect(await change.ask({}, null, revision)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+
+    // Setting it for one computer keeps it there when the Account's address changes later.
+    const view = describeAccountProviderConnectionsV1(change.row.catalog, []).connections[0]!;
+    const patch = { connectionId: view.connectionId, expectedRevision: revision, scope: 'machine', machineId: 'machine', endpointTemplateId: 'chat',
+      baseUrl: 'https://next.example/v1' } as const;
+    expect(changesNothingAtProviderEndpointV1(prepareProviderEndpointPolicyReviewFromViewV1(view, patch), patch)).toBe(false);
   });
 
   it('is off after a change its owner did not answer: automatic, another person, by voice, or without the address in the question', async () => {

@@ -52,7 +52,7 @@ export default function ContextualReviewDevScreen() {
       context: { surface: 'ui' },
       deps: { listContributedActionDefinitions: () => [getTriageTransition()] },
     });
-    if (!prepared || 'errorCode' in prepared) {
+    if (!prepared || !('actionArgs' in prepared)) {
       setAnswer(
         prepared && 'errorCode' in prepared
           ? String(prepared.errorCode)

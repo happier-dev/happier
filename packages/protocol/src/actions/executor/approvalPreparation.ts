@@ -40,7 +40,7 @@ import { projectDeploymentPreviewReferenceV1 } from '../../deployments/deploymen
 import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
-import type { ActionExecuteFailure } from './types.js';
+import type { ActionExecuteFailure, ActionExecuteResult } from './types.js';
 import { USAGE_COACH_APPLY_ACTION_ID } from '../../usage/usageActionIdsV1.js';
 import type { UsageCoachRemedy } from '../../usage/coach/coachRemedy.js';
 import { resolveUsageCoachRemedy } from './usageCoachActions.js';
@@ -58,7 +58,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1
 import { MachinePoolDeleteInputV1Schema, MachinePoolDeleteReviewV1Schema } from '../../machines/pools/v1.js';
 import { parseProviderActionRequestV1, PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '../../providers/providerActionsV1.js';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '../../rpc/providers.js';
-import { prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from '../../providers/connections/endpointPolicyReviewV1.js';
+import { changesNothingAtProviderEndpointV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from '../../providers/connections/endpointPolicyReviewV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { areProviderContributionKeysEqualV1 } from '../../providers/contributionIdentityV1.js';
 import { projectApprovalReviewInput, projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
@@ -435,7 +435,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   /** Already read by the caller; null when the step strands nothing. */
   teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
-}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
+}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
@@ -593,6 +593,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     if (!view) return { ok: false, errorCode: 'provider_connection_not_found', error: 'provider_connection_not_found' };
     try {
       const review = prepareProviderEndpointPolicyReviewFromViewV1(view, input);
+      if (changesNothingAtProviderEndpointV1(review, input)) return { ok: true, result: { status: 'success', action: input.action, connection: view } };
       const actionArgs = input;
       return { actionArgs, preview: { actionId: params.actionId, actionArgs,
         summary: summarizeProviderEndpointPolicyReviewV1(review), providerEndpointPolicyReview: review } };

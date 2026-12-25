@@ -5971,7 +5971,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode, error: errorCode });
             }
             let policyReview = initialReview;
-            const recovering = 'ok' in initialReview && initialReview.errorCode === ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE;
+            const recovering = 'ok' in initialReview && !initialReview.ok && initialReview.errorCode === ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE;
             if (recovering) {
               const confirmed = await confirm({
                 actionId, input: admittedInput, context: ctx,
