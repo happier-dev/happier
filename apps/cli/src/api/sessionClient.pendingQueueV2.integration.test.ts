@@ -54,6 +54,7 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
   let pendingListStatus: number = 200;
   let pendingListError = 'auth failed';
   let pendingListRequestCount = 0;
+  let signInRefusal: AuthStatus | null = null;
   let discardRequestCount = 0;
   const discardStatusesByLocalId = new Map<string, number>();
   const discardedLocalIds: string[] = [];
@@ -75,7 +76,15 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
       metadata: { path: '/tmp', host: 'localhost' },
       ...sessionOverrides,
     });
-    return createTestApiSessionClient(ApiSessionClient, 'test-token', session);
+    return createTestApiSessionClient(ApiSessionClient, 'test-token', session, {
+      localMachineId: 'test-machine', durableMutationDeliveryInitiallyActive: false,
+    });
+  }
+
+  async function createOnlineClient() {
+    const client = await createClient();
+    await vi.waitFor(() => expect(supervisedInternals(client).currentConnectionState.phase).toBe('online'));
+    return client;
   }
 
   beforeEach(async () => {
@@ -83,12 +92,29 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
     pendingListStatus = 200;
     pendingListError = 'auth failed';
     pendingListRequestCount = 0;
+    signInRefusal = null;
     discardRequestCount = 0;
     discardStatusesByLocalId.clear();
     discardedLocalIds.length = 0;
 
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+      if (req.method === 'GET' && (url.pathname === '/v1/features' || url.pathname === '/v1/auth/ping')) {
+        const refusal = url.pathname === '/v1/auth/ping' ? signInRefusal : null;
+        res.statusCode = refusal ?? 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(refusal ? { error: 'Unauthorized' } : { features: {}, capabilities: { session: {
+          runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
+        } } }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/access-keys/test-session-id/test-machine') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ accessKey: 'test-session-access-key' }));
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/v2/sessions/test-session-id/pending') {
         pendingListRequestCount += 1;
         if (pendingListStatus !== 200) {
@@ -171,8 +197,9 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
   });
 
   it('reports authentication failures from pending list calls to the session supervisor', async () => {
+    const client = await createOnlineClient();
     pendingListStatus = 401;
-    const client = await createClient();
+    signInRefusal = 401;
     const reportProbeResult = vi.spyOn(supervisedInternals(client).sessionConnectionSupervisor, 'reportProbeResult');
 
     await expectAuthenticationRejection(client.listPendingMessageQueueV2LocalIds(), 401);
@@ -184,7 +211,8 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
   });
 
   it('fails pending list calls before HTTP when the session supervisor is auth_failed', async () => {
-    const client = await createClient();
+    const client = await createOnlineClient();
+    signInRefusal = 401;
     supervisedInternals(client).sessionConnectionSupervisor.reportProbeResult({
       status: 'auth_failed',
       statusCode: 401,
@@ -232,7 +260,8 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
   it('reports authentication failures from pending discard calls to the session supervisor', async () => {
     pendingRows = [{ localId: 'a' }];
     discardStatusesByLocalId.set('a', 403);
-    const client = await createClient();
+    const client = await createOnlineClient();
+    signInRefusal = 403;
     const reportProbeResult = vi.spyOn(supervisedInternals(client).sessionConnectionSupervisor, 'reportProbeResult');
 
     await expectAuthenticationRejection(client.discardPendingMessageQueueV2All({ reason: 'manual' }), 403);
@@ -245,7 +274,8 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
 
   it('fails pending discard calls before HTTP when the session supervisor is auth_failed', async () => {
     pendingRows = [{ localId: 'a' }];
-    const client = await createClient();
+    const client = await createOnlineClient();
+    signInRefusal = 401;
     supervisedInternals(client).sessionConnectionSupervisor.reportProbeResult({
       status: 'auth_failed',
       statusCode: 401,
@@ -264,7 +294,9 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
     const client = await createClient();
 
     await expect(client.discardPendingMessageQueueV2All({ reason: 'manual' })).rejects.toMatchObject({ response: { status: 500 } });
-    expect(discardedLocalIds).toEqual([]);
+    // The failed message keeps waiting and doesn't hold back the others.
+    expect(discardedLocalIds).toEqual(['b']);
+    await expect(client.listPendingMessageQueueV2LocalIds()).resolves.toEqual(['a']);
     expect(supervisedInternals(client).currentConnectionState.phase).not.toBe('auth_failed');
   });
 });

@@ -65,8 +65,9 @@ import {
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 
-const { mockIo } = vi.hoisted(() => ({
+const { mockIo, homeSignIn } = vi.hoisted(() => ({
     mockIo: vi.fn(),
+    homeSignIn: { refused: false },
 }));
 const currentFeatures = {
     features: {},
@@ -178,7 +179,9 @@ vi.mock('socket.io-client', () => ({
 
 vi.mock('@/api/connection/createLoopbackReadinessProbe', async importOriginal => ({
     ...await importOriginal<typeof import('@/api/connection/createLoopbackReadinessProbe')>(),
-    createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
+    createLoopbackReadinessProbe: () => async () => homeSignIn.refused
+        ? { status: 'auth_failed' as const, statusCode: 401, errorMessage: 'Authenticated probe returned 401' }
+        : { status: 'ready' as const },
 }));
 
 describe('ApiSessionClient pending queue materialization', () => {
@@ -217,6 +220,7 @@ describe('ApiSessionClient pending queue materialization', () => {
             headers: { 'content-type': 'application/json' },
         })));
         sessionSnapshotHttpResponse = SESSION_SNAPSHOT_NOT_FOUND;
+        homeSignIn.refused = false;
         installAxiosGetBoundaryMock();
         mockSession = createMockSession();
         mockIo.mockReset();
@@ -423,7 +427,7 @@ describe('ApiSessionClient pending queue materialization', () => {
             },
         }, { source: 'user-scoped' });
         expect(binding.wake).toHaveBeenCalledTimes(1);
-        expect(reconcileTarget).toHaveBeenCalledWith('run-a');
+        await vi.waitFor(() => expect(reconcileTarget).toHaveBeenCalledWith('run-a'));
         releaseClaim({
             v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId: 'chain-a', authorAccountId: null,
             message: { id: null, seq: null, localId: 'stale-input', createdAt: 1, updatedAt: 1,
@@ -2221,6 +2225,7 @@ describe('ApiSessionClient pending queue materialization', () => {
 
         const client = createClient(createMockSession({ pendingCount: 1, pendingVersion: 3 }));
         await waitForPendingInputContract(client);
+        homeSignIn.refused = true;
 
         await expect(client.popPendingMessage()).rejects.toMatchObject({
             name: 'HttpStatusError',
@@ -2246,6 +2251,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         const client = createClient(createMockSession({ pendingCount: 1, pendingVersion: 1 }));
         const supervisor = (client as any).sessionConnectionSupervisor;
         const probeScope = supervisor?.captureProbeReportScope?.();
+        homeSignIn.refused = true;
         supervisor?.reportProbeResult?.({
             status: 'auth_failed',
             statusCode: 401,
