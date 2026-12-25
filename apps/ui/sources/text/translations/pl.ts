@@ -8897,6 +8897,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             title: "Zellij",
             description: "Zainstaluj Zellij do hostowania sesji terminala przed przejściem w tryb offline.",
         },
+        irohNative: {
+            title: "Natywny dodatek Iroh",
+            description: "Przed przejściem w tryb offline zainstaluj dodatek Iroh do połączeń bezpośrednich i zarządzanych certyfikatów Home.",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "Zainstaluj bramę CLIProxyAPI do uruchamiania zarządzanych bram przed przejściem w tryb offline.",

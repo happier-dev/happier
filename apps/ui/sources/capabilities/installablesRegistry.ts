@@ -325,6 +325,12 @@ export function getInstallablesRegistryEntries(
             descriptionKey: 'deps.installable.cliproxyapiManaged.description',
             iconName: 'plugs',
         }),
+        [INSTALLABLE_KEYS.IROH_NATIVE]: buildPinnedRuntimeUiEntry({
+            capabilityId: `dep.${INSTALLABLE_KEYS.IROH_NATIVE}`,
+            titleKey: 'deps.installable.irohNative.title',
+            descriptionKey: 'deps.installable.irohNative.description',
+            iconName: 'plugs',
+        }),
         [INSTALLABLE_KEYS.GH]: {
             enabledWhen: () => true,
             title: t('deps.installable.gh.title'),

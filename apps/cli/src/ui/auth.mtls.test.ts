@@ -31,7 +31,8 @@ const terminal = vi.hoisted(() => ({
 const platform = vi.hoisted(() => ({ prepareManagedHomeHttps: vi.fn(), stopManagedHomeHttps: vi.fn() }));
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
-  loadIrohNodeNative: () => ({ available: true, native: platform }),
+  resolveIrohNodeAddonPath: () => import.meta.filename,
+  loadIrohNodeNativeAtPath: () => ({ available: true, native: platform }),
 }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),

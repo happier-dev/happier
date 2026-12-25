@@ -9149,6 +9149,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
             title: "Zellij",
             description: "Instale o Zellij para hospedar sessões de terminal antes de ficar offline.",
         },
+        irohNative: {
+            title: "Complemento nativo do Iroh",
+            description: "Instale o complemento do Iroh para conexões diretas e certificados gerenciados do Home antes de ficar offline.",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "Instale o gateway CLIProxyAPI para iniciar gateways gerenciados antes de ficar offline.",

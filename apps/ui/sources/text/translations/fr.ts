@@ -8870,6 +8870,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                 title: "Zellij",
                 description: "Installe Zellij pour héberger des sessions de terminal avant de passer hors ligne.",
             },
+            irohNative: {
+                title: "Module natif Iroh",
+                description: "Installe le module Iroh pour utiliser les connexions directes et les certificats Home gérés avant de passer hors ligne.",
+            },
             cliproxyapiManaged: {
                 title: "CLIProxyAPI",
                 description: "Installe la passerelle CLIProxyAPI pour démarrer des passerelles gérées avant de passer hors ligne.",

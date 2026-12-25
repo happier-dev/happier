@@ -9,6 +9,7 @@ import { bundleInstalledPackageWithRuntimeDependencies } from '../workspaces/ind
 import { execOrThrow, resolvePnpmCommand } from './commands.js';
 import { stageCliProxyApiManagedRuntime } from './stageCliProxyApiManagedRuntime.js';
 import { finalizeRuntimeArtifactPayload } from './finalizeRuntimeArtifactPayload.js';
+import { IROH_NATIVE_PACKAGE_NAME, resolveStagedIrohNodeAddonName } from './stageIrohNativeRuntime.js';
 import { resolveCliToolsPlatformDir, type BinaryTarget } from './targets.js';
 
 export type CliOptionalComponentId =
@@ -17,7 +18,8 @@ export type CliOptionalComponentId =
   | 'happier-difftastic'
   | 'happier-ripgrep'
   | 'happier-zellij'
-  | 'happier-cliproxyapi-managed';
+  | 'happier-cliproxyapi-managed'
+  | 'happier-iroh-native';
 
 type ToolArchiveEntry = Readonly<{
   tool: string;
@@ -38,6 +40,7 @@ export async function buildCliOptionalComponentArtifactPayload(params: Readonly<
   target: BinaryTarget;
   componentId: CliOptionalComponentId;
   cliProxyApiManagedRuntimeExecutablePath?: string;
+  cliPayloadDir?: string;
 }>): Promise<void> {
   const { repoRoot, payloadDir, target, componentId } = params;
   await rm(payloadDir, { recursive: true, force: true });
@@ -61,6 +64,17 @@ export async function buildCliOptionalComponentArtifactPayload(params: Readonly<
       dereferenceRootDir: repoRoot,
       destNodeModulesDir: join(payloadDir, 'node_modules'),
     });
+  } else if (componentId === 'happier-iroh-native') {
+    if (!params.cliPayloadDir) throw new Error('[component-artifacts] missing release-built CLI payload for Iroh native');
+    const staged = join(params.cliPayloadDir, 'node_modules', IROH_NATIVE_PACKAGE_NAME);
+    const artifactName = await resolveStagedIrohNodeAddonName(join(repoRoot, 'packages', 'iroh-native'), target);
+    const entrypoint = getFirstPartyComponentCatalogEntry(componentId).nodeEntrypointRelativePath;
+    if (!entrypoint) throw new Error('[component-artifacts] missing Iroh native addon entrypoint');
+    await cp(join(staged, 'native', artifactName), join(payloadDir, entrypoint));
+    // The notices contain the verbatim licence texts from the same locked Cargo graph.
+    for (const name of ['THIRD-PARTY-NOTICES.txt', 'sbom.cdx.json']) {
+      await cp(join(staged, 'release-evidence', name), join(payloadDir, name));
+    }
   } else if (componentId === 'happier-cliproxyapi-managed') {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-gateway-payload-'));
     try {

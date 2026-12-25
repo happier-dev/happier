@@ -9438,6 +9438,10 @@ const enDeps = {
       title: 'Zellij',
       description: 'Install Zellij to host terminal sessions before going offline.',
     },
+    irohNative: {
+      title: 'Iroh native addon',
+      description: 'Install the Iroh addon for direct connections and managed Home certificates before going offline.',
+    },
     cliproxyapiManaged: {
       title: 'CLIProxyAPI',
       description: 'Install the CLIProxyAPI gateway to start managed gateways before going offline.',

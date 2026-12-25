@@ -34,6 +34,7 @@ export const CLI_OPTIONAL_COMPONENT_PRODUCTS = Object.freeze([
   'happier-ripgrep',
   'happier-zellij',
   'happier-cliproxyapi-managed',
+  'happier-iroh-native',
 ]);
 
 /** @type {Readonly<Record<BinaryPublishProductSpec['id'], Readonly<BinaryPublishProductSpec>>>} */

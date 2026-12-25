@@ -33,6 +33,11 @@ function builderPath(packageDir: string): string {
   return join(packageDir, 'scripts', 'build-node-addon.mjs');
 }
 
+export async function resolveStagedIrohNodeAddonName(packageDir: string, target: BinaryTarget): Promise<string> {
+  const builder = await import(pathToFileURL(builderPath(packageDir)).href) as IrohNativeBuilder;
+  return builder.resolveArtifactName(target.os === 'windows' ? 'win32' : target.os, target.arch);
+}
+
 /** Everything the addon and holder builds read, for the support identity (never `rust/target`). */
 export function readIrohNativeRuntimeInputPaths(packageDir: string): string[] {
   const rustDir = join(packageDir, 'rust');

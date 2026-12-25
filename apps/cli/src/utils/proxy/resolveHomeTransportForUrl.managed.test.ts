@@ -22,7 +22,8 @@ const native = vi.hoisted(() => ({
 // Replace the operating-system signer/listener boundary. Axios, fetch, polling and upgrade are real.
 vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
-  loadIrohNodeNative: () => ({ available: true, native }),
+  resolveIrohNodeAddonPath: () => import.meta.filename,
+  loadIrohNodeNativeAtPath: () => ({ available: true, native }),
 }));
 
 const admissionHeader = 'x-happier-home-client-certificate-admission';

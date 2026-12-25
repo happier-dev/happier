@@ -73,6 +73,27 @@ it('packages the release-built managed gateway with its license and notices', as
   }
 });
 
+it('projects the signed release target addon and its Cargo licence evidence from the installer payload', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optional-iroh-fixture-'));
+  roots.push(root);
+  const cliPayloadDir = join(root, 'cli');
+  const stagedPackage = join(cliPayloadDir, 'node_modules', '@happier-dev', 'iroh-native');
+  await mkdir(join(stagedPackage, 'native'), { recursive: true });
+  await mkdir(join(stagedPackage, 'release-evidence'));
+  await writeFile(join(stagedPackage, 'native', 'happier-iroh-native-lifecycle.linux-arm64.node'), 'release-built addon');
+  await writeFile(join(stagedPackage, 'native', 'happier-session-holder.linux-arm64'), 'bundled holder');
+  await writeFile(join(stagedPackage, 'release-evidence', 'THIRD-PARTY-NOTICES.txt'), 'Cargo licence texts');
+  await writeFile(join(stagedPackage, 'release-evidence', 'sbom.cdx.json'), '{}');
+  const payloadDir = join(root, 'payload');
+  await artifacts.buildCliOptionalComponentArtifactPayload({
+    repoRoot: fileURLToPath(new URL('../../../../', import.meta.url)), payloadDir, componentId: 'happier-iroh-native',
+    target: { os: 'linux', arch: 'arm64', bunTarget: 'bun-linux-arm64', exeExt: '' }, cliPayloadDir,
+  });
+  expect((await readdir(payloadDir)).sort()).toEqual(['THIRD-PARTY-NOTICES.txt', 'happier-iroh-native-lifecycle.node', 'sbom.cdx.json']);
+  expect(await readFile(join(payloadDir, 'happier-iroh-native-lifecycle.node'), 'utf8')).toBe('release-built addon');
+  expect(await readFile(join(payloadDir, 'THIRD-PARTY-NOTICES.txt'), 'utf8')).toBe('Cargo licence texts');
+});
+
 it('produces an independently resolvable target-specific memory runtime, preserving licenses and shared libraries', async () => {
   const root = await mkdtemp(join(tmpdir(), 'optional-memory-fixture-'));
   roots.push(root);

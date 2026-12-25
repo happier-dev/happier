@@ -8234,6 +8234,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: "Zellij",
                 description: "在離線前安裝 Zellij，以便託管終端機工作階段。",
             },
+            irohNative: {
+                title: "Iroh 原生擴充套件",
+                description: "離線前請安裝 Iroh 擴充套件，以使用直接連線和受管理的 Home 憑證。",
+            },
             cliproxyapiManaged: {
                 title: "CLIProxyAPI",
                 description: "在離線前安裝 CLIProxyAPI 閘道，以便啟動受管理的閘道。",

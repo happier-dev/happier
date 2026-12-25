@@ -8520,6 +8520,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 title: "Zellij",
                 description: "Instal·la Zellij per allotjar sessions de terminal abans de desconnectar-te.",
             },
+            irohNative: {
+                title: "Complement natiu d’Iroh",
+                description: "Instal·la el complement d’Iroh per a les connexions directes i els certificats gestionats de Home abans de quedar-te sense connexió.",
+            },
             cliproxyapiManaged: {
                 title: "CLIProxyAPI",
                 description: "Instal·la la passarel·la CLIProxyAPI per iniciar passarel·les gestionades abans de desconnectar-te.",

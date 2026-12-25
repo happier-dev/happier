@@ -721,6 +721,10 @@ export async function smokeTestArchive({
     if (artifact?.product === 'happier') {
       await assertBaseCliProjection({ root, targetOs: artifact.os, targetArch: artifact.arch });
     }
+    const irohNative = artifact.product === 'happier-iroh-native';
+    if (irohNative && !(await stat(join(root, 'THIRD-PARTY-NOTICES.txt'))).isFile()) {
+      throw new Error(`[release] missing Iroh Cargo licence notices in ${archivePath}`);
+    }
     if (!execute || (!runnerLayout && !shouldSmokeTestReleaseArtifact({ archiveName }))) return;
     if (candidate.endsWith('.exe') && process.platform !== 'win32') {
       return;
@@ -741,6 +745,9 @@ export async function smokeTestArchive({
       if (!['OfflineRecognizer', 'OnlineRecognizer', 'OfflineTts'].some((name) => typeof sherpa[name] === 'function')) {
         throw new Error('Invalid Sherpa native runtime exports');
       }
+    `] : irohNative ? ['-e', `
+      const addon = require(${JSON.stringify(binPath)});
+      if (typeof addon.createEndpoint !== 'function') throw new Error('Invalid Iroh lifecycle addon');
     `] : serverBinary ? [] : ['--version'];
     // The Runner payload is an AppImage, which self-mounts through FUSE. Asking
     // it to extract instead keeps the smoke honest on images without FUSE; the
@@ -759,7 +766,7 @@ export async function smokeTestArchive({
       : { ...runnerEnv };
     delete env.NODE_PATH;
     const result = await runSmokeCommand({
-      command: memoryRuntime || voiceRuntime ? process.execPath : binPath,
+      command: memoryRuntime || voiceRuntime || irohNative ? process.execPath : binPath,
       args,
       cwd: root,
       env,

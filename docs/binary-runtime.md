@@ -2822,11 +2822,12 @@ as nothing waiting.
 
 ### Optional CLI payloads (0.3 development)
 
-The npm package carries one process custody archive for each of the five CLI
-platforms. Postinstall verifies and extracts the archive for the current system.
-The per-system installer carries the native custody executable, ripgrep, and
-Zellij. Source checkouts, development stacks, and Docker images keep using their
-bundled tools.
+The npm package carries one process custody archive and one executable Session
+holder for each of the five CLI platforms, plus the two static Linux target
+holders. Postinstall verifies and extracts the custody archive for the current
+system. The per-system installer carries the native custody executable, Session
+holders, ripgrep, Zellij, and the Iroh native addon. Source checkouts,
+development stacks, and Docker images keep using their bundled tools.
 
 Difftastic, ripgrep, Zellij, and the CLIProxyAPI gateway are available as signed
 components for the invoking CLI version. The CLI uses a bundled copy first and
@@ -2837,6 +2838,14 @@ version recorded in its own CLI snapshot. Each shared fetch writes one
 Machine before Account settings load. A known Machine preference can turn off
 automatic installation. If a download fails, retry when online or install the
 tool in machine settings before going offline.
+
+The npm CLI uses the signed `happier-iroh-native` component for direct
+connections and managed Home certificates when a local addon is missing. It
+downloads only the component matching the running CLI version. The daemon can
+start on HTTPS while the download runs and uses the addon on its next start.
+Managed Home HTTPS using a system-store certificate waits for the addon before
+opening the connection. After a failed download, retry when online or install
+the addon in machine settings.
 
 Local semantic-memory inference and native voice inference use the signed
 `happier-memory-runtime` and `happier-voice-runtime` components. Their first

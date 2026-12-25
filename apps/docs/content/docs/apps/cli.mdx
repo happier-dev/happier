@@ -43,6 +43,8 @@ Important:
 
 In 0.3 development builds, the CLI downloads Difftastic, ripgrep, Zellij, and the CLIProxyAPI gateway when you first need them and a local copy is unavailable. The per-system installer includes ripgrep and Zellij. First downloads need internet access. You can install tools ahead of time or turn off automatic installation in machine settings. Local memory and native voice downloads also require Account settings that allow automatic installation.
 
+In 0.3 development builds, an npm install includes the Session holders needed to launch agents. When a local Iroh addon is unavailable, the CLI downloads the signed addon for its own version. The daemon starts on HTTPS and can use direct connections after a restart. Managed Home HTTPS with a system-store certificate waits for the addon. If the download fails, retry when online or install the addon in machine settings ahead of time. The per-system installer includes the addon.
+
 ## Updates
 
 The preview channel no longer receives updates. [Switch to stable (recommended) or dev](/releases#switching-from-preview). Existing `hprev` commands and payload directories identify older preview installations.

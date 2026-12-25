@@ -6,7 +6,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { access, mkdir, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 
@@ -59,7 +59,18 @@ function resolveEntryPath(key: OptionalRuntimeKey, root: string): string {
   return join(root, `${component.binaryRelativePath}${process.platform === 'win32' ? '.exe' : ''}`);
 }
 
+function entryAccessMode(key: OptionalRuntimeKey): number {
+  return getFirstPartyComponentCatalogEntry(componentIdFor(key)).nodeEntrypointRelativePath || process.platform === 'win32'
+    ? constants.F_OK : constants.X_OK;
+}
+
 async function resolveInstalledOptionalRuntimeLocation(key: OptionalRuntimeKey) {
+  if (key === INSTALLABLE_KEYS.IROH_NATIVE) {
+    const { resolveIrohNodeAddonPath, SUPPORTED_IROH_NODE_TARGETS } = await import('@happier-dev/iroh-native/node');
+    if (!SUPPORTED_IROH_NODE_TARGETS.some((target) => target === `${process.platform}-${process.arch}`)) return null;
+    const binPath = resolveIrohNodeAddonPath();
+    if (existsSync(binPath)) return { binPath, installDir: dirname(dirname(binPath)) };
+  }
   // Source bundles already retain the CLI's pinned native dependency tree. Their
   // package version is not a published release identity, so use that tree through
   // the same owner as detection, explicit installation and first-use loading.
@@ -87,7 +98,7 @@ async function resolveInstalledOptionalRuntimeLocation(key: OptionalRuntimeKey) 
   const installDir = resolveFirstPartyVersionInstallPath(installParameters(key));
   const path = resolveEntryPath(key, installDir);
   try {
-    await access(path, isMachineTool(key) && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
+    await access(path, entryAccessMode(key));
     return { binPath: path, installDir };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EACCES') return null;
@@ -173,7 +184,7 @@ function installOptionalRuntimeInternal(
             }
           },
           validatePayload: async (root) => {
-            await access(resolveEntryPath(key, root), isMachineTool(key) && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
+            await access(resolveEntryPath(key, root), entryAccessMode(key));
           },
         });
         installed = await resolveInstalledOptionalRuntime(key);

@@ -2,12 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { prepareDaemonMachineIrohRuntime } from './prepareDaemonMachineIrohRuntime';
 
-// The native addon loader is an external OS boundary, not the runtime factory.
-vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
-  ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
-  loadIrohNodeNative: () => ({ available: false, message: 'private-native-loader-detail' }),
-}));
-
 type NativeIrohModule = NonNullable<ReturnType<Parameters<typeof prepareDaemonMachineIrohRuntime>[0]['readRuntimeOptions']>['native']>;
 
 describe('daemon native runtime startup decision', () => {
@@ -33,7 +27,9 @@ describe('daemon native runtime startup decision', () => {
           return { happyHomeDir: '/synthetic-home', identity: 'ephemeral',
             relayConfig: { relayPolicy: 'disabled', relayUrls: [] },
             // Only this partial native/OS boundary is consumed by the real factory.
-            ...(branch === 'native_unavailable' ? {} : {
+            ...(branch === 'native_unavailable' ? {
+              nativeLoad: { available: false, reason: 'native_unavailable', message: 'private-native-loader-detail', addonPath: null },
+            } : {
               native: native as NativeIrohModule,
             }) };
         } });

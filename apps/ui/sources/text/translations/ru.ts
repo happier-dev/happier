@@ -8790,6 +8790,10 @@ export const ru: TranslationStructure = {
             title: "Zellij",
             description: "Установите Zellij для запуска сеансов терминала до перехода в автономный режим.",
         },
+        irohNative: {
+            title: "Нативный модуль Iroh",
+            description: "Установите модуль Iroh для прямых подключений и управляемых сертификатов Home, прежде чем отключаться от сети.",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "Установите шлюз CLIProxyAPI для запуска управляемых шлюзов до перехода в автономный режим.",

@@ -8767,6 +8767,10 @@ export const zhHans: TranslationStructure = {
             title: "Zellij",
             description: "在离线前安装 Zellij，以便托管终端会话。",
         },
+        irohNative: {
+            title: "Iroh 原生扩展",
+            description: "离线前请安装 Iroh 扩展，以使用直连和托管的 Home 证书。",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "在离线前安装 CLIProxyAPI 网关，以便启动托管网关。",

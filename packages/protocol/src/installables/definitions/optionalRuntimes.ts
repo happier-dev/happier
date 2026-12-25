@@ -57,6 +57,14 @@ export const LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR = optionalRuntime({
 export const MACHINE_TOOL_INSTALLABLE_DESCRIPTORS = [
   DIFFTASTIC_INSTALLABLE_DESCRIPTOR,
   optionalRuntime({
+    key: INSTALLABLE_KEYS.IROH_NATIVE,
+    componentId: 'happier-iroh-native',
+    name: 'Iroh native addon',
+    description: 'Direct connections and managed Home certificates. Install ahead of time to use offline.',
+    command: 'happier-iroh-native-lifecycle.node',
+    iconName: 'network',
+  }),
+  optionalRuntime({
     key: INSTALLABLE_KEYS.RIPGREP,
     componentId: 'happier-ripgrep',
     name: 'ripgrep',

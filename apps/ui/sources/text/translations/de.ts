@@ -9020,6 +9020,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 title: "Zellij",
                 description: "Installiere Zellij zum Hosten von Terminalsitzungen, bevor du offline gehst.",
             },
+            irohNative: {
+                title: "Natives Iroh-Add-on",
+                description: "Installiere das Iroh-Add-on für Direktverbindungen und verwaltete Home-Zertifikate, bevor du offline gehst.",
+            },
             cliproxyapiManaged: {
                 title: "CLIProxyAPI",
                 description: "Installiere das CLIProxyAPI-Gateway, um verwaltete Gateways zu starten, bevor du offline gehst.",

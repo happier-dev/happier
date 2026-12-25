@@ -29,7 +29,7 @@ const CLI_TARGETS = [
 test('CLI publication requires complete optional matrices and seals component envelopes', async () => {
   const artifactsDir = await mkdtemp(join(tmpdir(), 'happier-optional-publication-'));
   const version = '1.2.3-preview.4';
-  const products = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed'];
+  const products = getCompleteBinaryPublishProductSpec('cli').optionalComponentProducts;
   const writes = [];
   const finalize = () => finalizePreparedBinaryArtifacts({
     artifactsDir, version, channel: 'preview', productSpec: getCompleteBinaryPublishProductSpec('cli'),

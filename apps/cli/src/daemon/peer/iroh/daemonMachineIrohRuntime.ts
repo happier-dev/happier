@@ -148,9 +148,10 @@ export async function createDaemonMachineIrohRuntime(input: Readonly<{
   identity?: 'persistent_machine' | 'ephemeral';
   relayConfig: DaemonMachineIrohRelayConfig;
   native?: NodeIrohNativeModule;
+  nativeLoad?: ReturnType<typeof loadIrohNodeNative>;
   connectTcp?: typeof connectPeerTcpTunnelTcp;
 }>): Promise<DaemonMachineIrohRuntime | UnavailableDaemonMachineIrohRuntime> {
-  const loaded = input.native ? null : loadIrohNodeNative();
+  const loaded = input.native ? null : input.nativeLoad ?? loadIrohNodeNative();
   const native = input.native ?? (loaded?.available ? loaded.native : null);
   if (!native) {
     return {

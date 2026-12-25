@@ -166,7 +166,7 @@ concurrency:
   group: ${{ startsWith(inputs.deploy_targets, 'cli-graph/') && format('release-cli-node-{0}-{1}', inputs.hmaint_operation_id, inputs.deploy_targets) || format('release-unified-{0}', (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || inputs.environment) }}
   cancel-in-progress: false
 env:
-  CLI_RELEASE_PRODUCTS: happier happier-memory-runtime happier-voice-runtime happier-difftastic happier-ripgrep happier-zellij happier-cliproxyapi-managed
+  CLI_RELEASE_PRODUCTS: happier happier-memory-runtime happier-voice-runtime happier-difftastic happier-ripgrep happier-zellij happier-cliproxyapi-managed happier-iroh-native
 
 jobs:
   release_preflight:
@@ -1241,6 +1241,7 @@ jobs:
             dist/release-assets/cli/happier-ripgrep-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
             dist/release-assets/cli/happier-zellij-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
             dist/release-assets/cli/happier-cliproxyapi-managed-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/release-assets/cli/happier-iroh-native-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
             dist/provenance/${{ matrix.platform_key }}.module-graph.txt
             dist/provenance/${{ matrix.platform_key }}.module-list.txt
             dist/provenance/${{ matrix.platform_key }}.binary-build-info.txt
@@ -1318,6 +1319,7 @@ jobs:
             dist/attestation-leaf/happier-ripgrep-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
             dist/attestation-leaf/happier-zellij-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
             dist/attestation-leaf/happier-cliproxyapi-managed-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
+            dist/attestation-leaf/happier-iroh-native-v${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}-${{ matrix.cli_target }}.tar.gz
 
 
   cli_node_finalize_darwin:

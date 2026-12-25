@@ -13,7 +13,7 @@ import {
 } from './build-cli-binaries.mjs';
 
 const linuxX64TargetKey = 'linux-x64';
-const optionalProducts = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed'];
+const optionalProducts = ['happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic', 'happier-ripgrep', 'happier-zellij', 'happier-cliproxyapi-managed', 'happier-iroh-native'];
 
 const inheritedLease = JSON.stringify({
   v: 1,
@@ -188,6 +188,8 @@ test('programmatic CLI binary build stays in the caller output root and propagat
     );
 
     assert.equal(calls.payload.length, 1);
+    assert.equal(calls.optionalPayload.find(({ componentId }) => componentId === 'happier-iroh-native')?.cliPayloadDir,
+      calls.payload[0].payloadDir);
     assert.deepEqual(
       {
         target: `${calls.payload[0].target.os}-${calls.payload[0].target.arch}`,

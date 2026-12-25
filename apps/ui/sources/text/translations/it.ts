@@ -9277,6 +9277,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             title: "Zellij",
             description: "Installa Zellij per ospitare sessioni del terminale prima di passare offline.",
         },
+        irohNative: {
+            title: "Componente nativo Iroh",
+            description: "Installa il componente Iroh per le connessioni dirette e i certificati Home gestiti prima di andare offline.",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "Installa il gateway CLIProxyAPI per avviare gateway gestiti prima di passare offline.",

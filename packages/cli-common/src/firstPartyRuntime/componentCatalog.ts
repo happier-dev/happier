@@ -19,6 +19,7 @@ export const FIRST_PARTY_COMPONENT_IDS = [
   'happier-ripgrep',
   'happier-zellij',
   'happier-cliproxyapi-managed',
+  'happier-iroh-native',
 ] as const;
 
 export type FirstPartyComponentId = (typeof FIRST_PARTY_COMPONENT_IDS)[number];
@@ -175,6 +176,19 @@ export const firstPartyComponentCatalog = {
     retainVersions: SHARED_VERSION_RETENTION,
     nodeEntrypointRelativePath: null,
     binaryRelativePath: 'happier-cliproxyapi-managed',
+    installShims: [],
+    prefersManagedNodeFallback: false,
+  },
+  'happier-iroh-native': {
+    id: 'happier-iroh-native',
+    runtimeKind: 'node-runtime-payload',
+    executableBaseName: 'happier-iroh-native',
+    releaseProductName: 'happier-iroh-native',
+    rollingReleasePrefix: 'cli',
+    installRootName: 'iroh-native',
+    retainVersions: SHARED_VERSION_RETENTION,
+    nodeEntrypointRelativePath: 'happier-iroh-native-lifecycle.node',
+    binaryRelativePath: '',
     installShims: [],
     prefersManagedNodeFallback: false,
   },

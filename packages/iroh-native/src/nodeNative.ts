@@ -280,6 +280,10 @@ export function loadIrohNodeNative(
       addonPath: null,
     };
   }
+  return loadIrohNodeNativeAtPath(addonPath);
+}
+
+export function loadIrohNodeNativeAtPath(addonPath: string): LoadIrohNodeNativeResult {
   let addon: IrohNodeNativeAddon;
   try {
     addon = loadIrohNodeNativeAddon(addonPath);

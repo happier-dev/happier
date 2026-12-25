@@ -10,6 +10,7 @@ export const INSTALLABLE_KEYS = {
   RIPGREP: 'ripgrep',
   ZELLIJ: 'zellij',
   CLIPROXYAPI_MANAGED: 'cliproxyapi-managed',
+  IROH_NATIVE: 'iroh-native',
 } as const;
 
 export type InstallableKey = string;

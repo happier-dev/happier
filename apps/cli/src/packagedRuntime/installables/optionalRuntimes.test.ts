@@ -15,6 +15,9 @@ const boundary = vi.hoisted(() => ({
   requests: [] as string[],
   runtimeProbes: 0,
   offline: false,
+  withoutBundledIroh: false,
+  irohArchive: null as Buffer | null,
+  irohArchiveRequests: 0,
   releaseWait: null as Promise<void> | null,
   server: null as Server | null,
 }));
@@ -47,7 +50,9 @@ vi.mock('node:fs', async (importOriginal) => {
   return {
     ...actual,
     existsSync: (path: Parameters<typeof actual.existsSync>[0]) =>
-      String(path).replaceAll('\\', '/').includes('/tools/unpacked/difft') ? false : actual.existsSync(path),
+      String(path).replaceAll('\\', '/').includes('/tools/unpacked/difft')
+        || (boundary.withoutBundledIroh && /happier-iroh-native-lifecycle\..+\.node$/.test(String(path)))
+        ? false : actual.existsSync(path),
   };
 });
 // Source dependency resolution is an OS/module-installation boundary. Keep the
@@ -76,8 +81,10 @@ import { resolveFirstPartyManagedProviderRuntimeExecutable } from '@/providers/l
 import { registerDifftasticHandler } from '@/rpc/handlers/difftastic';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { resolveIrohNodeAddonPath, SUPPORTED_IROH_NODE_TARGETS } from '@happier-dev/iroh-native/node';
 import { resolveEmbeddingsProvider } from '@/daemon/memory/deepIndex/embeddings/resolveEmbeddingsProvider';
 import { resolveOperationalMemoryEmbeddingsSettings } from '@/daemon/memory/resolveOperationalMemoryEmbeddingsSettings';
+import { prepareDaemonMachineIrohRuntime } from '@/daemon/startup/prepareDaemonMachineIrohRuntime';
 
 function publishAccountSettings(
   settings = accountSettingsParse({}),
@@ -117,21 +124,31 @@ const nativeFixtures = {
   'cliproxyapi-managed': { entry: 'happier-cliproxyapi-managed', output: 'gateway acquired fixture' },
 } as const;
 
-async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | keyof typeof nativeFixtures = 'memory') {
+const irohFixturePath = process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH?.trim()
+  || (SUPPORTED_IROH_NODE_TARGETS.some(target => target === `${process.platform}-${process.arch}`)
+    ? resolveIrohNodeAddonPath() : undefined);
+const irohFixture = irohFixturePath ? await readFile(irohFixturePath).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT' && !process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH?.trim()) return null;
+  throw error;
+}) : null;
+
+async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'iroh-native' | keyof typeof nativeFixtures = 'memory') {
   const root = join(boundary.home, 'fixture', kind);
   const entryName = kind === 'memory'
     ? 'node_modules/@huggingface/transformers/dist/transformers.node.mjs'
     : kind === 'voice'
       ? 'node_modules/sherpa-onnx-node/sherpa-onnx.js'
-      : nativeFixtures[kind].entry + (process.platform === 'win32' ? '.exe' : '');
+      : kind === 'iroh-native' ? 'happier-iroh-native-lifecycle.node'
+        : nativeFixtures[kind].entry + (process.platform === 'win32' ? '.exe' : '');
   const entry = join(root, entryName);
   await mkdir(dirname(entry), { recursive: true });
   await writeFile(entry, kind === 'memory'
     ? 'export const env = {}; export function pipeline() { return async () => ({ data: new Float32Array([1, 0]), dims: [1, 2] }); }\n'
     : kind === 'voice'
       ? 'module.exports = { OnlineRecognizer: class OnlineRecognizer {} };\n'
-      : `#!/bin/sh\nprintf "${nativeFixtures[kind].output}\\n"\n`);
-  await chmod(entry, 0o755);
+      : kind === 'iroh-native' ? irohFixture!
+        : `#!/bin/sh\nprintf "${nativeFixtures[kind].output}\\n"\n`);
+  await chmod(entry, kind === 'iroh-native' ? 0o644 : 0o755);
   const chunks: Buffer[] = [];
   for await (const chunk of tar.c({ cwd: dirname(root), gzip: true }, [kind])) chunks.push(Buffer.from(chunk));
   const bytes = Buffer.concat(chunks);
@@ -161,7 +178,12 @@ async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | keyof typ
     name,
     browser_download_url: `data:application/octet-stream;base64,${Buffer.from(content).toString('base64')}`,
   });
-  boundary.release = { assets: [asset(archiveName, bytes), asset(checksumName, checksums), asset(`${checksumName}.minisig`, signedFile)] };
+  const archive = kind === 'iroh-native' ? {
+    name: archiveName,
+    browser_download_url: `${process.env.HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL}/iroh-archive`,
+  } : asset(archiveName, bytes);
+  if (kind === 'iroh-native') boundary.irohArchive = bytes;
+  boundary.release = { assets: [archive, asset(checksumName, checksums), asset(`${checksumName}.minisig`, signedFile)] };
 }
 
 beforeEach(async () => {
@@ -169,10 +191,18 @@ beforeEach(async () => {
   boundary.requests = [];
   boundary.runtimeProbes = 0;
   boundary.offline = false;
+  boundary.withoutBundledIroh = false;
+  boundary.irohArchive = null;
+  boundary.irohArchiveRequests = 0;
   boundary.releaseWait = null;
   vi.stubEnv('HAPPIER_HOME_DIR', boundary.home);
   vi.stubEnv('NODE_ENV', 'development');
   boundary.server = createServer(async (request, response) => {
+    if (request.url === '/iroh-archive' && boundary.irohArchive) {
+      boundary.irohArchiveRequests += 1;
+      response.end(boundary.irohArchive);
+      return;
+    }
     boundary.requests.push(request.url ?? '');
     await boundary.releaseWait;
     response.writeHead(boundary.offline ? 400 : 200, { 'content-type': 'application/json' });
@@ -196,6 +226,62 @@ afterEach(async () => {
   await rm(boundary.home, { recursive: true, force: true });
   vi.unstubAllEnvs();
   resetActiveAccountSettingsSnapshotForTests();
+});
+
+describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
+  const start = () => prepareDaemonMachineIrohRuntime({
+    applicationCarrierEligibility: 'automatic',
+    readRuntimeOptions: () => ({ happyHomeDir: boundary.home, identity: 'ephemeral',
+      relayConfig: { relayPolicy: 'disabled', relayUrls: [] } }),
+  });
+
+  it('settles startup while the signed release is pending and loads the addon on restart', async () => {
+    boundary.withoutBundledIroh = true;
+    await prepareSignedOptionalRelease('iroh-native');
+    const release = Promise.withResolvers<void>();
+    boundary.releaseWait = release.promise;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
+      await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
+      release.resolve();
+      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/restart the daemon/i)));
+      const runtime = await start();
+      try {
+        expect(runtime).toMatchObject({ available: true });
+        expect(boundary.requests).toHaveLength(1);
+        expect(boundary.irohArchiveRequests).toBe(1);
+        const installed = await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE);
+        expect(createHash('sha256').update(await readFile(installed!)).digest('hex'))
+          .toBe(createHash('sha256').update(irohFixture!).digest('hex'));
+        expect(stderr.mock.calls.filter(([line]) => line === 'fetching iroh-native\n')).toHaveLength(1);
+      } finally {
+        await runtime?.shutdown();
+      }
+    } finally {
+      release.resolve();
+      stderr.mockRestore();
+    }
+  });
+
+  it('keeps the standard carrier available offline and retries acquisition on next use', async () => {
+    boundary.withoutBundledIroh = true;
+    boundary.offline = true;
+    await prepareSignedOptionalRelease('iroh-native');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
+      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/try again when online/i)));
+      const failedRequests = boundary.requests.length;
+      expect(failedRequests).toBeGreaterThan(0);
+      boundary.offline = false;
+      expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
+      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/restart the daemon/i)));
+      expect(boundary.requests).toHaveLength(failedRequests + 1);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe('optional runtime installation through capabilities', () => {

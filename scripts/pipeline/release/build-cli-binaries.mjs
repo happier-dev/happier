@@ -301,6 +301,7 @@ export async function buildCliBinaryArtifacts(
             target,
             componentId,
             ...(componentId === 'happier-cliproxyapi-managed' ? { cliProxyApiManagedRuntimeExecutablePath } : {}),
+            ...(componentId === 'happier-iroh-native' ? { cliPayloadDir: stageDir } : {}),
           });
           finalizeMacOSPayload({
             target,

@@ -9360,6 +9360,10 @@ localTailscale: {
             title: "Zellij",
             description: "オフラインになる前に、ターミナルセッションをホストする Zellij をインストールしてください。",
         },
+        irohNative: {
+            title: "Iroh ネイティブアドオン",
+            description: "オフラインになる前に、直接接続と管理対象の Home 証明書に必要な Iroh アドオンをインストールしてください。",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "オフラインになる前に、管理対象ゲートウェイを起動する CLIProxyAPI ゲートウェイをインストールしてください。",

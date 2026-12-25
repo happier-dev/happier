@@ -9047,6 +9047,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             title: "Zellij",
             description: "Instala Zellij para alojar sesiones de terminal antes de desconectarte.",
         },
+        irohNative: {
+            title: "Complemento nativo de Iroh",
+            description: "Instala el complemento de Iroh para usar conexiones directas y certificados gestionados de Home antes de quedarte sin conexión.",
+        },
         cliproxyapiManaged: {
             title: "CLIProxyAPI",
             description: "Instala la pasarela CLIProxyAPI para iniciar pasarelas administradas antes de desconectarte.",
