@@ -306,7 +306,7 @@ describe('default Action Computer Account publication', () => {
                 choice.current = useComputerApprovalChoice({ artifactId: props.artifactId, actionId: 'computer.target.select',
                     actionArgs: { machineId: scope.machineId, requestedTarget: 'Account A window' }, sessionId: scope.sessionId, serverId: home.id,
                     preview: { computerApprovalDisplay: { machineDisplayName: 'Publication machine', requiresTargetSelection: true } },
-                    resolveOpenPicker: () => openComputerTargetPickerForSession });
+                    answer: () => {}, resolveOpenPicker: () => openComputerTargetPickerForSession });
                 return null;
             }
             const approvalElement = (artifactId: string) => React.createElement(ModalProvider, null,

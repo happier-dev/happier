@@ -48,6 +48,7 @@ import { buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/appr
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
 import type { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
 import { projectTargetActionApprovalInvocationV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -349,7 +350,8 @@ async function createBuiltInApprovalArtifact(
       } }),
     });
   }
-  if (input.actionId === 'computer.input' || input.actionId === 'computer.capture') await prepareComputerAgentFixture();
+  if (input.actionId === 'computer.input' || input.actionId === 'computer.capture'
+    || input.actionId === 'computer.target.select') await prepareComputerAgentFixture();
   let sourceContext: Pick<Parameters<typeof createAgentApprovalRequest>[0], 'defaultSessionId' | 'defaultSessionMachineId'> = {};
   if (input.sourceSessionId) {
     const { readDisplayMachineIdForSession } = await import('@/sync/ops/sessionMachineTarget');
@@ -3972,6 +3974,34 @@ describe('ApprovalDetailScreen', () => {
     });
   });
 
+  it('approves an agent’s window request with the one Share in the picker, and leaves it open without it', async () => {
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'computer.target.select', sourceSessionId: 'session-1',
+      actionArgs: { machineId: 'machine-2', requestedTarget: 'Lumen' }, summary: 'Share a window',
+      preview: { computerApprovalDisplay: { machineDisplayName: 'Workstation one', requiresTargetSelection: true } },
+    });
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockClear();
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
+    // The page binds its Account a moment after its first render.
+    await vi.waitFor(async () => {
+      await screen.pressByTestIdAsync('approvals.approve');
+      expect(Modal.show).toHaveBeenCalledTimes(1);
+    });
+    // The open picker, closed without a Share, has answered nothing.
+    expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
+    const picker = vi.mocked(Modal.show<typeof ComputerTargetPickerModal>).mock.calls[0]![0].props;
+    if (!picker || !('onChosen' in picker) || !picker.onChosen) throw new Error('Expected the window picker of a request');
+    const { onChosen } = picker;
+    const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
+    await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+    expect(homes.requestsFor('/v1/actions/approval.request.decide')[0]).toMatchObject({ input: { input: { artifactId: 'artifact-1',
+      decision: 'approve', narrowedInput: { machineId: 'machine-2', requestedTarget: 'Lumen', target, access: 'see' } } } });
+    expect(Modal.show).toHaveBeenCalledTimes(1);
+  });
+
   it('asks a first Computer click as the act itself, with the card as its only facts (lab computer CSp)', async () => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'computer.input',
@@ -5114,7 +5144,7 @@ describe('ApprovalDetailScreen', () => {
       <ApprovalDetailScreen artifactId="artifact-1" />,
     );
 
-    expect(artifactReads('artifact-1').length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(0));
     expect(screen).toBeTruthy();
   });
 
@@ -5129,7 +5159,7 @@ describe('ApprovalDetailScreen', () => {
       <ApprovalDetailScreen artifactId="artifact-1" />,
     );
 
-    expect(artifactReads('artifact-1').length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(0));
     expect(screen).toBeTruthy();
   });
 
@@ -5141,9 +5171,8 @@ describe('ApprovalDetailScreen', () => {
       <ApprovalDetailScreen artifactId="artifact-1" />,
     );
 
-    const text = readRenderedText(screen);
-    expect(artifactReads('artifact-1').length).toBeGreaterThan(0);
-    expect(text).toContain(t('approvals.loadError'));
+    await vi.waitFor(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(t('approvals.loadError')));
     expect(screen.findAllByType(await loadActivitySpinner())).toHaveLength(0);
     expect(screen.findByTestId('approvals.retry')).not.toBeNull();
 

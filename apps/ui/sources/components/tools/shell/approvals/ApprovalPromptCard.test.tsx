@@ -39,6 +39,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
+import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -951,6 +953,50 @@ describe('ApprovalPromptCard', () => {
                 preview: { computerApprovalDisplay: { machineDisplayName: 'MacBook Pro', requiresTargetSelection: true } } }, { chrome: 'inline' });
             expect(screen.findByTestId('approval-prompt-computer-action-choose')).not.toBeNull();
             expect(screen.findByTestId('approvals.fields-table')).toBeNull();
+        });
+
+        it('approves the request with the one Share in the picker, and leaves it open without it', async () => {
+            const { Modal } = await import('@/modal');
+            const opener = await loadVitestModuleForNodeRequire(new URL('../../../computer/openComputerTargetPickerForSession.ts', import.meta.url),
+                () => import('../../../computer/openComputerTargetPickerForSession'));
+            const pickerOf = () => vi.mocked(Modal.show<typeof ComputerTargetPickerModal>).mock.calls[0]?.[0].props;
+            onTestFinished(() => opener.dispose());
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+            storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+            const previous = getAppliedActiveServerSnapshot();
+            const available = isAppliedActiveServerRuntimeAvailable();
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
+            vi.mocked(Modal.show).mockClear();
+            const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
+            // The decision checks the window with its computer before it is recorded.
+            daemonRpc.mockResolvedValue({ protocolVersion: 1, result: { targets: [{ target, title: 'Sign in to Lumen' }],
+                grants: { capture: 'granted', input: 'granted' } } });
+            const actionArgs = { machineId: 'machine-exact', requestedTarget: 'Lumen', access: 'see' };
+            const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                    caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                    accountId: 'account-1', serverId: homeId, serverIdentityId: 'srv_stable-home-a', sessionId: 'session-1', machineId: 'machine-exact',
+                    actionId: 'computer.target.select', requestId: 'request-1' },
+                actionId: 'computer.target.select', actionArgs, summary: 'Share a window',
+                preview: { computerApprovalDisplay: { machineDisplayName: 'MacBook Pro', requiresTargetSelection: true } } });
+            await seedApproval(request);
+            const screen = await renderWithSessionTranscriptSource(<SessionViewerSourceAccountScopeProvider
+                accountLifetime={captureActiveServerAccountScopeLifetime()}>
+                <ApprovalPromptCard artifact={approvalArtifact(homeId)} approval={request} sessionId="session-1" canApprove chrome="inline" />
+            </SessionViewerSourceAccountScopeProvider>, createApprovalTestSource());
+            await screen.pressByTestIdAsync('approval-prompt-approve');
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
+            expect(readApproval().status).toBe('open');
+            const picker = pickerOf();
+            if (!picker || !('onChosen' in picker) || !picker.onChosen) throw new Error('Expected the window picker of a request');
+            const { onChosen } = picker;
+            await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });
+            await expectDecision('approve');
+            expect(readApproval()).toMatchObject({ decision: { narrowedInput: { ...actionArgs, target } } });
+            expect(Modal.show).toHaveBeenCalledTimes(1);
         });
 
         it('leaves the picture out when the owner has no capture yet', async () => {

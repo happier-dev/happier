@@ -10,23 +10,31 @@ import { describeComputerActionApproval, type ComputerActionApproval } from './c
 
 type OpenComputerTargetPicker = typeof import('@/components/computer/openComputerTargetPickerForSession').openComputerTargetPickerForSession;
 
+export type ComputerApprovalDecisionOptions = Readonly<{ narrowedInput?: unknown }>;
+
 export type ComputerApprovalChoice = Readonly<{
     /** What the approval asks for, with the person's pick applied (null for other Actions). */
     presentation: ComputerActionApproval | null;
     /** Opens the picker for this approval (choose a window, or change the agent's suggestion). */
     chooseTarget: () => void;
     /** What the decision carries: the picked window for an agent's `computer.target.select` (W15). */
-    decisionOptions: Readonly<{ narrowedInput?: unknown }>;
+    decisionOptions: ComputerApprovalDecisionOptions;
     /** Approving an agent's window choice needs an exact window first: Approve opens the picker. */
     needsChoiceBeforeApprove: boolean;
 }>;
+
+function readChoiceDecisionOptions(actionArgs: unknown, target: ComputerTargetV1, access: ComputerAccessV1 | null): ComputerApprovalDecisionOptions {
+    return { narrowedInput: { ...(actionArgs && typeof actionArgs === 'object' ? actionArgs : {}), target, access: resolveComputerAccess(access) } };
+}
 
 /**
  * The one owner of a computer approval's person-side choice, for the chat card and the approval page:
  * the request's own display facts (frozen at creation) with the person's pick applied, the picker, and
  * the decision options. For an agent's `computer.target.select` the picker opens on its suggestion and
  * the pick returns here, so approving shares exactly that window with the agent's provenance; for any
- * other computer Action the pick is shared directly by the person.
+ * other computer Action the pick is shared directly by the person. Share is the person's yes, so it also
+ * answers a request that waited for a window (`answer`); a request that could not be answered then keeps
+ * the pick for Approve. A click or a key made for another picture is never sent by choosing a window.
  */
 export function useComputerApprovalChoice(input: Readonly<{
     /** The canonical approval Artifact; choices never transfer to another request. */
@@ -43,6 +51,8 @@ export function useComputerApprovalChoice(input: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** The picker opener, resolved on the press (surfaces that render without the store pass a require). */
     resolveOpenPicker: () => OpenComputerTargetPicker;
+    /** Approves this request with the pick, through the surface's own decision path. */
+    answer: (options: ComputerApprovalDecisionOptions) => void;
 }>): ComputerApprovalChoice {
     const borrowedLifetime = useSessionViewerSourceAccountLifetime();
     const accountLifetime = input.accountLifetime === undefined ? borrowedLifetime : input.accountLifetime;
@@ -50,7 +60,7 @@ export function useComputerApprovalChoice(input: Readonly<{
         () => describeComputerActionApproval({ actionId: input.actionId, actionArgs: input.approvedInput ?? input.actionArgs, preview: input.preview, result: input.executionResult }),
         [input.actionArgs, input.actionId, input.approvedInput, input.executionResult, input.preview],
     );
-    const { sessionId, resolveOpenPicker } = input;
+    const { sessionId, resolveOpenPicker, answer } = input;
     const serverId = input.serverId ?? accountLifetime?.scope.serverId ?? null;
     const machineId = described?.machineId ?? null;
     const owner = React.useMemo(() => ({ accountLifetime, artifactId: input.artifactId, serverId, sessionId, machineId }),
@@ -112,15 +122,17 @@ export function useComputerApprovalChoice(input: Readonly<{
                             ...(entry.appName ? { appName: entry.appName } : {}),
                             target: { kind: entry.target.kind, title: entry.target.kind === 'display' ? entry.label ?? entry.title ?? '' : entry.title ?? '' },
                         } });
+                        answer(readChoiceDecisionOptions(input.actionArgs, entry.target, access));
                     },
                 }
                 : {}),
             onSelected: (selection) => {
                 if (currentOwner.current !== owner || !accountLifetime.isCurrent()) return;
                 setChoice({ owner, display: selection.approvalDisplay, target: null, access: null });
+                if (described.access === 'see' && described.requiresTargetSelection) answer({});
             },
         });
-    }, [accountLifetime, described, owner, presentation?.access, resolveOpenPicker, serverId, sessionId]);
+    }, [accountLifetime, answer, described, input.actionArgs, owner, presentation?.access, resolveOpenPicker, serverId, sessionId]);
 
     const share = described?.act === 'share';
     const exactTargetInRequest = share && Boolean(
@@ -128,10 +140,7 @@ export function useComputerApprovalChoice(input: Readonly<{
         && (input.actionArgs as { target?: unknown }).target,
     );
     const decisionOptions = React.useMemo(
-        () => (share && chosenTarget ? { narrowedInput: {
-            ...(input.actionArgs && typeof input.actionArgs === 'object' ? input.actionArgs : {}),
-            target: chosenTarget, access: resolveComputerAccess(chosenAccess),
-        } } : {}),
+        () => (share && chosenTarget ? readChoiceDecisionOptions(input.actionArgs, chosenTarget, chosenAccess) : {}),
         [chosenAccess, chosenTarget, input.actionArgs, share],
     );
     return {

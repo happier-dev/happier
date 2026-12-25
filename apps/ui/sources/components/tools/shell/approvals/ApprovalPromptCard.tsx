@@ -54,7 +54,7 @@ import {
     readProjectCommandApproval,
     useProjectCommandApprovalTitle,
 } from '@/components/approvals/ProjectCommandApprovalFacts';
-import { useComputerApprovalChoice } from '@/components/approvals/useComputerApprovalChoice';
+import { useComputerApprovalChoice, type ComputerApprovalDecisionOptions } from '@/components/approvals/useComputerApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from '@/components/approvals/useEnvironmentBindingApprovalChoice';
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from '@/components/approvals/actionApprovalReview';
 import { ResourceProposalBody, ResourceProposalModeChip } from '@/components/approvals/resourceProposal/ResourceProposalBody';
@@ -439,7 +439,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const docEditProposal = review.docEditProposal;
     const capabilityEnable = review.capabilityEnable;
     const sessionId = props.sessionId;
+    // The picker outlives the render it was opened from, so a pick is answered by the card as it is then.
+    const answerWithComputerChoice = React.useRef<(options: ComputerApprovalDecisionOptions) => void>(() => undefined);
+    const answerComputerRequest = React.useCallback((options: ComputerApprovalDecisionOptions) => answerWithComputerChoice.current(options), []);
     const computerChoice = useComputerApprovalChoice({
+        answer: answerComputerRequest,
         artifactId: props.artifact.id,
         actionId: String(props.approval.actionId),
         actionArgs: props.approval.actionArgs,
@@ -515,7 +519,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         navigateWithBlurOnWeb(() => transcriptSource.navigate?.(resolveHref(href)));
     }, [transcriptSource]);
 
-    const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean }>) => {
+    const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
+        computer?: ComputerApprovalDecisionOptions }>) => {
         if (decisionDisabled || isDeciding || (decision === 'approve' && approvalWithheld)) return;
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
@@ -535,14 +540,14 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 await bindingChoice.choose();
                 return;
             }
-            if (decision === 'approve' && computerChoice.needsChoiceBeforeApprove) {
+            if (decision === 'approve' && !choice?.computer && computerChoice.needsChoiceBeforeApprove) {
                 computerChoice.chooseTarget();
                 return;
             }
             // The card leaves with its answer, so "Always" is saved first. A save that fails still approves this once.
             if (decision === 'approve') await sessionConsentChoice.saveChoice();
             const existingOptions = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-                : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
+                : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
             const ok = await decide(decision, {
                 ...existingOptions,
                 onExecution: (execution) => {
@@ -561,6 +566,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             setIsDeciding(false);
         }
     }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
+    answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.

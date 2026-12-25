@@ -80,7 +80,7 @@ describe('describeComputerActionApproval', () => {
             let pickerInput: Parameters<typeof import('@/components/computer/openComputerTargetPickerForSession').openComputerTargetPickerForSession>[0] | undefined;
             const hook = await renderHook((executionResult: unknown) => useComputerApprovalChoice({
                 ...request, preview: { computerApprovalDisplay: unchosen }, executionResult, sessionId: 'session_1',
-                accountLifetime, resolveOpenPicker: () => (params) => { pickerInput = params; },
+                accountLifetime, resolveOpenPicker: () => (params) => { pickerInput = params; }, answer: () => {},
             }), { initialProps: undefined });
             await act(async () => { hook.getCurrent().chooseTarget(); });
             await act(async () => { pickerInput?.onSelected?.({ consentGranted: true, approvalDisplay: {
@@ -120,7 +120,7 @@ describe('describeComputerActionApproval', () => {
             actionId: 'computer.target.select', actionArgs,
             approvedInput: { ...actionArgs, access: 'see' },
             preview: { computerApprovalDisplay: unchosen }, sessionId: 'session_1',
-            accountLifetime: null, resolveOpenPicker: () => () => {},
+            accountLifetime: null, resolveOpenPicker: () => () => {}, answer: () => {},
         }));
         expect(hook.getCurrent().presentation?.access).toBe('see');
         expect(hook.getCurrent().decisionOptions).toEqual({});
@@ -149,22 +149,48 @@ describe('describeComputerActionApproval', () => {
         const accountLifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home-1', accountId: 'account-a' },
             isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
         let pickerInput: Parameters<typeof import('@/components/computer/openComputerTargetPickerForSession').openComputerTargetPickerForSession>[0] | undefined;
+        const answer = vi.fn();
         const hook = await renderHook(() => useComputerApprovalChoice({
             actionId: 'computer.target.select', actionArgs: { machineId: 'machine_1', requestedTarget: 'Lumen' },
             preview: { computerApprovalDisplay: unchosen }, sessionId: 'session_1',
-            accountLifetime,
+            accountLifetime, answer,
             resolveOpenPicker: () => (params) => { pickerInput = params; },
         }));
         await act(async () => { hook.getCurrent().chooseTarget(); });
+        // Opening the picker, or leaving it, answers nothing.
+        expect(answer).not.toHaveBeenCalled();
         const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
         await act(async () => { pickerInput?.onChosen?.({ target, title: 'Sign in to Lumen', appName: 'Lumen' }, 'see'); });
         expect(hook.getCurrent().decisionOptions).toEqual({ narrowedInput: {
             machineId: 'machine_1', requestedTarget: 'Lumen', target, access: 'see',
         } });
+        // Share is the person's yes to this request: there is no second Approve for the same choice.
+        expect(answer.mock.calls).toEqual([[hook.getCurrent().decisionOptions]]);
         expect(hook.getCurrent().presentation).toMatchObject({ access: 'see', appName: 'Lumen', requiresTargetSelection: false });
         const screen = await renderScreen(<ComputerActionApprovalCard presentation={hook.getCurrent().presentation!} />);
         expect(screen.getTextContent()).toContain('computerUse.approval.seeConsequence');
         expect(screen.getTextContent()).not.toContain('computerUse.picker.description');
+    });
+
+    it.each([
+        ['computer.capture', { machineId: 'machine_1' }, unchosen, 1],
+        ['computer.capture', { machineId: 'machine_1' }, shared, 0],
+        ['computer.input', typeInput, unchosen, 0],
+    ] as const)('lets sharing a window answer a request to see one, and no other: %s', async (actionId, actionArgs, display, answers) => {
+        const accountLifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home-1', accountId: 'account-a' },
+            isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
+        let pickerInput: Parameters<typeof import('@/components/computer/openComputerTargetPickerForSession').openComputerTargetPickerForSession>[0] | undefined;
+        const answer = vi.fn();
+        const hook = await renderHook(() => useComputerApprovalChoice({
+            actionId, actionArgs, preview: { computerApprovalDisplay: display }, sessionId: 'session_1', accountLifetime, answer,
+            resolveOpenPicker: () => (params) => { pickerInput = params; },
+        }));
+        await act(async () => { hook.getCurrent().chooseTarget(); });
+        await act(async () => { pickerInput?.onSelected({ consentGranted: true, sourceId: 'computer:1',
+            selectedTarget: { kind: 'window', displayId: ':77', pid: 123, windowId: 456 },
+            approvalDisplay: { machineDisplayName: 'Studio laptop', requiresTargetSelection: false, target: { kind: 'window', title: 'Mail' } } }); });
+        expect(hook.getCurrent().presentation?.target?.title).toBe('Mail');
+        expect(answer).toHaveBeenCalledTimes(answers);
     });
 
     it('reads where it lands from the computer owner’s display facts, never from the agent’s arguments', () => {

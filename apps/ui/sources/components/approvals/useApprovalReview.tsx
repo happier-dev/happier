@@ -70,7 +70,7 @@ import { SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1
 import { isResetCreditNotUsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from './actionApprovalReview';
-import { useComputerApprovalChoice } from './useComputerApprovalChoice';
+import { useComputerApprovalChoice, type ComputerApprovalDecisionOptions } from './useComputerApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from './useEnvironmentBindingApprovalChoice';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -442,7 +442,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       })
     : null, [approvalServerId, audiencePresentation, contextServerProfile, homeObservation, requesterHomeDir, session, askingSessionId]);
   const sessionContext = React.useMemo(() => sessionContextFacts ? projectSessionContextPresentation(sessionContextFacts) : null, [sessionContextFacts]);
+  // The picker outlives the render it was opened from, so a pick is answered by the page as it is then.
+  const answerWithComputerChoice = React.useRef<(options: ComputerApprovalDecisionOptions) => void>(() => undefined);
+  const answerComputerRequest = React.useCallback((options: ComputerApprovalDecisionOptions) => answerWithComputerChoice.current(options), []);
   const computerChoice = useComputerApprovalChoice({
+    answer: answerComputerRequest,
     artifactId: artifact?.id ?? props.artifactId,
     actionId: parsed?.kind === 'built_in' ? String(parsed.request.actionId) : '',
     actionArgs: parsed?.kind === 'built_in' ? parsed.request.actionArgs : null,
@@ -505,7 +509,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   });
   const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
   const decide = React.useCallback(
-    async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
+    async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean; computer?: ComputerApprovalDecisionOptions;
       triggerConsent?: ApprovalDecisionOptions['triggerConsent']; cancelingChecks?: true }>) => {
       const cancelingChecks = decision === 'cancel' && choice?.cancelingChecks === true;
       const runningApproved = approvedRun && decision === 'approve';
@@ -548,12 +552,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             await bindingChoice.choose();
             return;
           }
-          if (decision === 'approve' && computerChoice.needsChoiceBeforeApprove) {
+          if (decision === 'approve' && !choice?.computer && computerChoice.needsChoiceBeforeApprove) {
             computerChoice.chooseTarget();
             return;
           }
           const options = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-            : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
+            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
             onExecution: (execution, delivery) => recordAnswer(delivery, execution?.ok === false),
@@ -608,6 +612,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     },
     [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
+  answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
   const resultResend = useApprovalResultResend({
     artifactId: props.artifactId,
