@@ -668,6 +668,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     lockDirectory: factories.resolveRootOwnershipDirectory(),
   });
   let runtime: ReturnType<typeof createDaemonWorkspaceSyncRuntime> | null = null;
+  const waitingPrivateLinks = new Set<string>();
   const executionRegistry = () => runtime?.handoffAdapter.executionRegistry;
   const resolvePrivateExecutionByOperationOrRelationship = (id: string) =>
     runtime?.handoffAdapter.resolvePrivateExecution?.({ operationId: id })
@@ -755,6 +756,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const retained = retainManagedExecution({ operationId: recovered.relationship.relationshipId, ...recovered });
         return retained.execution;
       } } : {}),
+      waitingLinks: waitingPrivateLinks,
       ...(relationshipId ? { relationshipId } : {}), ...(requesterRows ? { requesterRows } : {}) });
   };
   const carrierReadiness: WorkspaceSyncRuntimeReadinessV1['carrier'] = input.openMachineCarrierTunnel
@@ -2447,6 +2449,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   };
 
   runtime = factories.createDaemonRuntime({
+    isPrivateLinkWaiting: relationshipId => waitingPrivateLinks.has(relationshipId),
     resolveHandoffRelationshipOwner: async (request, context) => {
       const retained = findRetainedHandoffExecution(request);
       if (!retained) {

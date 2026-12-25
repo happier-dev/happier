@@ -29,6 +29,8 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
   adapter: WorkspaceSyncHandoffAdapter;
   readProjectRows: ProductionDaemonWorkspaceSyncFactories['refreshProjectRows'];
   relationshipId?: string;
+  /** Links whose record stays although they could not be recovered this time. */
+  waitingLinks?: Set<string>;
   /** The rows an encrypted guest's device just sent for this link, for a record that holds none. */
   requesterRows?: Readonly<{ accountId: string; rows: WorkspaceSyncRequestRowsV1 }>;
   recoverManagedExecution?(request: Readonly<{ source: WorkspaceRefV1; target: ManagedWorkspaceRefV2;
@@ -50,10 +52,13 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
       ...(input.relationshipId ? { sessionId: input.relationshipId } : {}),
       scope: 'workspace_sync_relationship', ...(endpointRole ? { endpointRole } : {}) });
     if (listed.status !== 'ready') throw Object.assign(new Error(listed.reason), { code: listed.reason });
+    for (const { sessionId } of listed.unreadable ?? []) input.waitingLinks?.add(sessionId);
     for (const binding of listed.bindings) {
       const relationshipId = binding.sessionId;
       matched = true;
       if (input.adapter.resolvePrivateExecution?.({ relationshipId })) continue;
+      // Until it runs again or is gone from the rows, its session waits.
+      let waits = true;
       try {
         const scope = { happyHomeDir: input.happyHomeDir, relationshipId, attribution: binding.attribution,
           serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmissionBoundary: input.boundary,
@@ -91,6 +96,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
         }
         const relationship = snapshot.relationships.find(value => value.relationshipId === relationshipId);
         if (!relationship) {
+          waits = false;
           await retireRequesterSessionCredentialCustody({ happyHomeDir: input.happyHomeDir, ...binding });
           continue;
         }
@@ -158,12 +164,16 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
         }
         input.adapter.retainPrivateExecution?.({ input: executionInput, execution, phase: 'relationship' });
         await input.adapter.bindPrivateExecutionRelationship?.(relationshipId, relationshipId);
+        waits = false;
       } catch (error) {
         input.boundary.signal?.throwIfAborted();
         if (input.relationshipId) throw error;
         // One link that can't start must not hold back anybody else's. Its record stays for a later start.
         logger.warn('[Workspace Sync] A Sync link stays stopped because it could not be recovered', {
           relationshipId, failureCause: projectActionFailureCauseV1(error) });
+      } finally {
+        if (waits) input.waitingLinks?.add(relationshipId);
+        else input.waitingLinks?.delete(relationshipId);
       }
     }
   }

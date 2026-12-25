@@ -560,6 +560,82 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     await runtime.stop();
   });
 
+  it('keeps a guest link that could not be read at start, paused, until it is read or gone', async () => {
+    const harness = boundaries();
+    const waiting = new Set([relationship.relationshipId]);
+    const runtime = createDaemonWorkspaceSyncRuntime({ ...harness.deps,
+      isPrivateLinkWaiting: relationshipId => waiting.has(relationshipId) });
+    await runtime.start();
+    harness.activateRelationships();
+    await runtime.whenProjectsSettled();
+    harness.command.mockClear();
+
+    harness.publishSnapshot(snapshot([], 2));
+    await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
+    expect(harness.command.mock.calls.map(([command]) => command.t).filter(t => t !== 'list')).toEqual(['pause']);
+    await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([]);
+
+    waiting.clear();
+    harness.command.mockClear();
+    const elsewhere = { ...relationship, relationshipId: 'elsewhere', controllerMachineId: 'machine-2' };
+    harness.publishSnapshot(snapshot([elsewhere], 3));
+    await runtime.whenProjectsSettled({ graphRevision: 3, scopeKey: 'account-1' });
+    expect(harness.command.mock.calls.map(([command]) => command.t)).toContain('terminate');
+    await runtime.stop();
+  });
+
+  it('keeps a saved link whose folders are not known yet and resumes the same session', async () => {
+    const harness = boundaries();
+    let foldersKnown = false;
+    const runtime = createDaemonWorkspaceSyncRuntime({ ...harness.deps,
+      resolveWorkspaceRef: id => foldersKnown ? harness.deps.resolveWorkspaceRef(id) : null });
+    harness.activateRelationships();
+    await runtime.start();
+    expect(harness.command.mock.calls.map(([command]) => command.t).filter(t => t !== 'list')).toEqual(['pause']);
+
+    foldersKnown = true;
+    harness.command.mockClear();
+    harness.publishSnapshot(snapshot([relationship], 2));
+    await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
+    const sent = harness.command.mock.calls.map(([command]) => command.t);
+    expect(sent).toContain('resume');
+    expect(sent).not.toContain('create');
+    await runtime.stop();
+  });
+
+  it('keeps the Account links while only a guest link could be read', async () => {
+    const harness = boundaries();
+    const runtime = createDaemonWorkspaceSyncRuntime({ ...harness.deps, resolveWorkspaceRef: id => id.startsWith('guest-')
+      ? { serverId: 'server-1', machineId: id === 'guest-alpha' ? 'machine-1' : 'machine-2', rootPath: `/guest/${id}` }
+      : harness.deps.resolveWorkspaceRef(id) });
+    await runtime.start();
+    harness.activateRelationships();
+    await runtime.whenProjectsSettled();
+    const guest = { ...relationship, relationshipId: 'guest-link', controllerMachineId: 'machine-2',
+      alphaWorkspaceRefId: 'guest-alpha', betaWorkspaceRefId: 'guest-beta' };
+    const guestSnapshot = snapshot([guest]);
+    runtime.handoffAdapter.retainPrivateExecution?.({ phase: 'relationship',
+      input: { operationId: guest.relationshipId, accountServerId: 'server-1',
+        action: { kind: 'relationship', relationshipId: guest.relationshipId, flushBeforeCommit: false },
+        sourceMachineId: 'machine-1', targetMachineId: 'machine-2', sourceWorkspaceRefId: 'guest-alpha', targetWorkspaceRefId: 'guest-beta',
+        sourceRootPath: '/guest/guest-alpha', targetRootPath: '/guest/guest-beta' },
+      execution: { credentials: { token: 'guest', encryption: null }, assertTransferCurrent: async () => undefined,
+        accountRowsCustody: { serverId: 'server-1', accountId: 'guest', serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true },
+        getSnapshot: () => guestSnapshot, replaceSnapshot: async () => undefined, release: async () => undefined } });
+    await runtime.handoffAdapter.bindPrivateExecutionRelationship?.(guest.relationshipId, guest.relationshipId);
+    harness.command.mockClear();
+
+    harness.publishSnapshot(null);
+    await runtime.whenProjectsSettled();
+    expect(harness.command.mock.calls.map(([command]) => command.t).filter(t => t !== 'list')).toEqual(['pause']);
+
+    harness.publishSnapshot(snapshot([relationship], 2));
+    await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
+    expect(harness.command.mock.calls.map(([command]) => command.t)).not.toContain('create');
+    await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId)).resolves.toMatchObject({ state: 'watching' });
+    await runtime.stop();
+  });
+
   it('waits for the requested graph revision even when its subscription callback is queued later', async () => {
     const harness = boundaries();
     const runtime = createDaemonWorkspaceSyncRuntime(harness.deps);

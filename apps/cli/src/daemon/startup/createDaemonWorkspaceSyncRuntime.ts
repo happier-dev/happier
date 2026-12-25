@@ -80,6 +80,8 @@ export type DaemonWorkspaceSyncRuntimeDependencies = Readonly<{
     release(reason: 'abort' | 'commit'): Promise<void>;
   }>>;
   borrowLinkedSourceRoot?: WorkspaceSyncControllerOptions['borrowLinkedSourceRoot'];
+  /** A guest's link on this computer whose rows could not be read yet. */
+  isPrivateLinkWaiting?(relationshipId: string): boolean;
   bootstrap: WorkspaceSyncHandoffAdapterDeps['bootstrap'];
   createBroker: WorkspaceSyncSidecarLifecycleDependencies['createBroker'];
   spawnSidecar: SpawnWorkspaceSyncSidecar;
@@ -161,6 +163,7 @@ export function createDaemonWorkspaceSyncRuntime(
   const getSnapshot = dependencies.getProjectSnapshot ?? getActiveProjectAccountRowsSnapshot;
   const subscribeSnapshot = dependencies.subscribeProjectSnapshot ?? subscribeActiveProjectAccountRowsSnapshot;
   let acceptedRelationships: readonly WorkspaceSyncRelationshipV1[] = [];
+  let accountRowsRead = false;
 
   let verifiedRuntime: Promise<Readonly<{
     managerPath: string;
@@ -216,6 +219,10 @@ export function createDaemonWorkspaceSyncRuntime(
     resolveWorkspaceRef: (id, operationId) => controller
       ? controller.resolveWorkspaceRef(id, operationId)
       : dependencies.resolveWorkspaceRef(id, operationId),
+    // A link still in the rows but left out by the controller waits too: its folders are not known yet.
+    isDefinitionUnreadable: relationshipId => !accountRowsRead || dependencies.isPrivateLinkWaiting?.(relationshipId) === true
+      || acceptedRelationships.some(relationship => relationship.relationshipId === relationshipId
+        && relationship.controllerMachineId === dependencies.localMachineId),
   });
   const openRootedAgent: WorkspaceSyncLocalAgentStreamOpen = async (input) => {
     const runtime = await resolveRuntime();
@@ -330,6 +337,7 @@ export function createDaemonWorkspaceSyncRuntime(
       reconciliationRequired = true;
       const relationships = readRelationships(snapshot);
       acceptedRelationships = relationships;
+      accountRowsRead = snapshot !== null;
       const statuses = await lifecycle.runReconciliation(async () => await controller.rehydrateFromSettings(relationships));
       reconciledSnapshot = snapshot;
       reconciliationRequired = statuses.some(status => status.state === 'error' || status.errorCode !== undefined);

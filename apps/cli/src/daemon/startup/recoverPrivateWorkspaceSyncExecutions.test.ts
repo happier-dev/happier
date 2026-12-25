@@ -94,11 +94,12 @@ async function fixture() {
     rowsByBearer.set(bearer, rows);
     return { custody, attribution };
   };
+  const waitingLinks = new Set<string>();
   const recover = (relationshipId?: string, signal?: AbortSignal) => recoverPrivateWorkspaceSyncExecutions({ happyHomeDir,
     localProfileId: 'home', serverId: 'home', serverHttpBaseUrl: 'https://sync-home.test',
     boundary: { ...boundary, ...(signal ? { signal } : {}) }, adapter,
-    readProjectRows: readProjectAccountRows, ...(relationshipId ? { relationshipId } : {}) });
-  return { happyHomeDir, add, recover, adapter, httpReads, useAccounts, setAgentIsolation: (next: typeof agentIsolation) => { agentIsolation = next; } };
+    readProjectRows: readProjectAccountRows, waitingLinks, ...(relationshipId ? { relationshipId } : {}) });
+  return { happyHomeDir, waitingLinks, add, recover, adapter, httpReads, useAccounts, setAgentIsolation: (next: typeof agentIsolation) => { agentIsolation = next; } };
 }
 
 it('recovers a shared Source under its exact Use admission and refuses a changed link or a Manage downgrade', async () => {
@@ -159,6 +160,8 @@ it('recovers an exact private Sync relationship with zero directory scans and re
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'unrelated' })).toBeNull();
   expect(scans.mock.calls.filter(([path]) => String(path).includes('requester-session-credentials'))).toHaveLength(0);
   await replacePrivateBearerFile({ path: unrelated.custody.path, contents: '{unreadable' });
+  await f.recover();
+  expect([...f.waitingLinks]).toEqual(['unrelated']);
   expect(await f.recover('wanted')).toBe(true);
   expect(await f.recover('absent')).toBe(false);
   expect(await listRequesterSessionCredentialBindings({ happyHomeDir: f.happyHomeDir, ...wanted.attribution,
@@ -211,9 +214,11 @@ it('recovers every other link when one person\'s access cannot be checked, and t
 
   expect(await f.recover()).toBe(true);
   expect(stopped()).toHaveLength(1);
+  expect([...f.waitingLinks]).toEqual(stopped());
 
   expect(await f.recover()).toBe(true);
   expect(stopped()).toEqual([]);
+  expect([...f.waitingLinks]).toEqual([]);
 });
 
 it('stops at a cancelled start instead of treating it as an unreadable Account', async () => {

@@ -29,6 +29,8 @@ export type WorkspaceSyncMutagenCommandTransport = (
 export type WorkspaceSyncMutagenAdapterOptions = Readonly<{
   send: WorkspaceSyncMutagenCommandTransport;
   resolveWorkspaceRef(id: string, copyOperationId?: string): WorkspaceSyncResolvedRef | null | Promise<WorkspaceSyncResolvedRef | null>;
+  /** A saved link whose definition can't be read right now. Its session waits, paused, instead of being ended. */
+  isDefinitionUnreadable?(relationshipId: string): boolean;
   createRequestId?: () => string;
   nowMs?: () => number;
 }>;
@@ -303,6 +305,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   private readonly activeCopyOnceIds = new Set<string>();
   /** Runtime-only Mutagen identity, discovered from create/list responses and never persisted. */
   private readonly sessionIdentifiers = new Map<string, string>();
+  private readonly waitingSessionIds = new Set<string>();
   private readonly successfulCycles = new Map<string, number>();
   private readonly lastCycleObservedAtMs = new Map<string, number>();
   /** Actual clean flush completion in this adapter lifetime, never recovered from cycle observations. */
@@ -579,6 +582,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   ): Promise<readonly WorkspaceSyncStatusV1[]> {
     this.replaceDefinitions(definitions);
     const value = await this.listAllSessions(signal);
+    this.waitingSessionIds.clear();
     const results: WorkspaceSyncStatusV1[] = [];
     for (const item of value) {
       const generic = item.generic;
@@ -602,6 +606,14 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         throw definitionConflict('Mutagen session identity is not owned by workspace sync');
       }
       const definition = this.definitions.get(id);
+      if (!definition && this.options.isDefinitionUnreadable?.(id)) {
+        // Its session holds what both folders last agreed on. Ended, files deleted meanwhile would come back.
+        this.waitingSessionIds.add(generic.identifier);
+        if (!generic.paused) await this.options.send({
+          t: 'pause', requestId: this.requestId(), sessionIdentifier: generic.identifier,
+        }, signal);
+        continue;
+      }
       if (!definition || !('relationshipId' in definition)) {
         await this.terminateRuntimeSession(id, generic.identifier, signal);
         continue;
@@ -732,6 +744,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       const generic = item.generic;
       const id = generic.labels['external.relationship_id'];
       const definition = id ? this.definitions.get(id) : undefined;
+      if (!definition && this.waitingSessionIds.has(generic.identifier)) continue;
       if (!definition || !('relationshipId' in definition)) throw definitionConflict('Mutagen session has no exact workspace sync settings owner');
       results.push(await this.project(item.raw, definition, 'none'));
     }
