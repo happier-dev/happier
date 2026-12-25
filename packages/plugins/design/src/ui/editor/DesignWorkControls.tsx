@@ -753,12 +753,13 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const [starting, setStarting] = useState(false);
   const [startFailed, setStartFailed] = useState<string>();
   const failed = startFailed ?? models.failed;
-  // Until the person picks, the sheet opens on the model that drew the design and the Session's own as the reviewer.
+  // Until the person picks, the sheet opens on the model that drew the design, or the Session's own when
+  // nothing says which one did, and the Session's own as the reviewer.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
   const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? (usable.find(isDesignPanelEngineReady) ?? usable[0])?.value ?? '';
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
-  const engine = picked || pick(drew?.value);
   const sessionRow = engines?.find((row) => row.session);
+  const engine = picked || pick(drew?.value ?? sessionRow?.value);
   const judge = pickedJudge || pick(sessionRow?.value);
   const detail = (row: DesignPanelEngine) => row.description ? row.description
     : row.value === drew?.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : row.session ? say('plugins.design.ui.thisSessionsAgent', 'This session’s agent') : undefined;

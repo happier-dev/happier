@@ -629,9 +629,9 @@ export async function mountDesignPage(context: RenderContext) {
                 const result = await regenerateDesignPanel(executeAction, runId, sessionId, options);
                 if (signal.aborted) return;
                 if (isPluginActionApprovalRequestCreated(result)) {
-                    status.textContent = say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.');
+                    showOutcome(say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.'));
                 } else if (isRecord(result) && isRecord(result.run) && typeof result.run.id === 'string') {
-                    status.textContent = say('plugins.design.ui.designPanelStarted', 'Design panel started.');
+                    showOutcome(say('plugins.design.ui.designPanelStarted', 'Design panel started.'));
                 } else {
                     throw new Error(say('plugins.design.ui.theDesignPanelCouldNot', 'The Design panel could not be started.'));
                 }

@@ -68,4 +68,15 @@ describe('Keep improving setup', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         await act(async () => root.unmount());
     });
+
+    it('starts from the Session’s model when nothing says which one drew the design', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        await act(async () => root.render(<controls.DesignImproveSheet onClose={vi.fn()} models={{ engines: ENGINES, failed: undefined, retry: vi.fn() }}
+            setup={{ name: 'Plan picker', start: vi.fn() }} />));
+        expect(button(`Improve with: ${ENGINES[2]!.label}`)).toBeDefined();
+        await act(async () => root.unmount());
+    });
 });

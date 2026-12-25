@@ -554,7 +554,7 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     expect(readSession).toHaveBeenCalledOnce();
     await act(async () => sheet?.querySelector<HTMLButtonElement>('button[type=submit]')?.click());
     expect(starts).toEqual([expect.objectContaining({
-        sessionId: 'session', engines: ['agent:happier.agent.claude/claude'], judgeEngine: sessionEngine,
+        sessionId: 'session', engines: [sessionEngine], judgeEngine: sessionEngine,
         improve: { ref: { serverId: 'home', artifactId: 'work' }, revision: artifact.revision, frameId, rounds: 3 },
     })]);
 });

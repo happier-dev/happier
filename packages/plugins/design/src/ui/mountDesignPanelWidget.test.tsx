@@ -704,6 +704,9 @@ describe('mounted Design panel result', () => {
         await act(async () => element.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!.click());
         await act(async () => button('Regenerate')!.click());
         await vi.waitFor(() => expect(element.querySelector('#status')?.textContent).toBe('Design panel started.'));
+        // It lies over the page, so the next press puts it away.
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        expect(element.querySelector('#status')?.textContent).toBe('');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({
             ...panelInput, brief, sessionId: session.sessionId, runId: expect.any(String),
         }), expect.anything());
