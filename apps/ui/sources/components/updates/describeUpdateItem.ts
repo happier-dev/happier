@@ -58,6 +58,8 @@ function describeStatus(item: UpdateItem): string {
             if (item.skipped && item.latestVersion) return t('updates.row.skipped', { version: item.latestVersion });
             if (isApp && !versions) return Platform.OS === 'web' ? t('updates.row.webNewBuild') : t('updates.row.ready');
             if (item.managedBy === 'user') return [t('updates.row.installedByYou'), versions].filter(Boolean).join(' · ');
+            // Another build with the same version number: the number alone would not say what the button is for.
+            if (item.currentVersion && item.currentVersion === item.latestVersion) return [versions, t('updates.row.webNewBuild')].join(' · ');
             return versions ?? t('updates.row.ready');
         case 'required':
             return isApp ? t('updates.row.requiredApp') : (versions ?? t('updates.summary.required'));

@@ -66,7 +66,7 @@ describe('Machine Updates projections', () => {
         const completions = phase === 'completed' ? new Map([['mini:happier-cli', 'done' as const]]) : new Map();
         const detail = buildMachineUpdateGroups({ ...params, accountScope, machines: [row] });
         const closed = buildMachineUpdateSummaryFacts({ ...params, appItem, machineFacts: [{ id: row.id,
-            metadataPresent: true, happyCliVersion: '0.2.12', platform: 'darwin', cliUpdate: null,
+            metadataPresent: true, happyCliVersion: '0.2.12', platform: 'darwin', cliUpdate: null, guestCli: null,
             online: fleetPresence.online, fleetPresence, executionEligible: fleetPresence.online === true,
         }] });
         const summary = buildUpdatesSummary(closed.items, completions, closed);
@@ -114,6 +114,38 @@ describe('Machine Updates projections', () => {
         });
         const answered = buildMachineUpdateGroups({ ...params, machines: [updatedGuest] });
         expect(answered.groups[0]!.items[0]).toMatchObject({ state: 'available', action: { kind: 'run', verb: 'update' } });
+    });
+
+    it.each([
+        ['the same Happier', { folder: 'a' }, 'upToDate', 'none'],
+        ['another build of the same version', { folder: 'b' }, 'available', 'run'],
+        ['an older version', { folder: 'b', version: '0.2.9' }, 'available', 'run'],
+        ['a newer version', { folder: 'b', version: '0.4.0' }, 'upToDate', 'none'],
+        ['a Happier that a person put there', { path: '/srv/happier/apps/cli' }, 'unknown', 'run'],
+        ['another build, on a computer that Happier did not make', { folder: 'b', own: true }, 'unknown', 'run'],
+    ] as const)('compares a computer that Happier made with its Home, without a release check: %s', (_name, options, state, action) => {
+        const { folder, version = '0.3.0', path, own } = { folder: undefined, path: undefined, own: false, version: undefined, ...options };
+        const accountScope = { serverId: 'home-a', accountId: 'updates-account' };
+        const happyLibDir = path ?? `/root/.happier/cli-dev/versions/local-${folder!.repeat(64)}`;
+        const guest: Machine = { ...machine('cloud', { platform: 'linux', arch: 'x64', happyCliVersion: version, happyLibDir, cliUpdate: {
+            currentVersion: version, latestVersion: null, channel: 'dev', installSource: 'managed',
+            updateCommand: 'hdev self update', canUpdateRemotely: true, lastUpdate: null,
+        } }), managedMachineRef: own ? null : { homeId: 'home-a', managedId: 'managed-1' } };
+        const params = { thisMachineId: null, thisComputerItem: null, runs: NO_RUNS, machineAgents: new Map(), snapshots: new Map(), installables: [],
+            home: { version: '0.3.0', guestCli: { source: 'home-payload' as const, line: '0.3', channel: 'publicdev' as const, payloads: [
+                { target: { os: 'linux' as const, arch: 'x64' as const }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/a' }] } } };
+        const item = buildMachineUpdateGroups({ ...params, accountScope, machines: [guest] }).groups[0]!.items[0]!;
+        expect(item).toMatchObject({ state, action: { kind: action } });
+        const { subtitle } = describeUpdateItem(item);
+        expect(subtitle.includes('updates.row.latestUnknown')).toBe(state === 'unknown');
+        // Two builds with the same number still say what the button is for.
+        if (state === 'available') expect(subtitle).toContain(version === '0.3.0' ? 'updates.row.webNewBuild' : 'updates.row.versionChange');
+        // The closed pill says the same.
+        const fleetPresence = resolveMachineFleetPresence(accountScope, guest);
+        const closed = buildMachineUpdateSummaryFacts({ ...params, appItem: { ...item, id: 'app' }, machineFacts: [{ id: guest.id, metadataPresent: true,
+            platform: 'linux', happyCliVersion: version, cliUpdate: guest.metadata!.cliUpdate!, guestCli: own ? null : { arch: 'x64', happyLibDir },
+            online: fleetPresence.online, fleetPresence, executionEligible: true }] });
+        expect(closed.items[1]).toMatchObject({ state, action: { kind: action } });
     });
 
     it('retains unknown update facts before the Account scope is available without claiming offline or admitting updates', () => {

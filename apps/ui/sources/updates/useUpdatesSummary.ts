@@ -10,6 +10,7 @@ import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { useMachineUpdateRuns, useUnseenUpdateCompletions } from './machineUpdateRuns';
 import { buildMachineUpdateSummaryFacts, readUpdatableInstallables } from './buildMachineUpdateGroups';
 import { useAppUpdateStatus } from './useAppUpdateStatus';
+import { useHomeGuestCliFacts } from './useHomeGuestCliFacts';
 import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
 
 const SUMMARY_SNAPSHOT_READING = { ignoreCheckTimes: true } as const;
@@ -37,6 +38,7 @@ export function useUpdatesSummary(): UpdatesSummary {
         alwaysOnlineMachineId: thisComputer.machineId }, selectMachineAgentUpdateFacts);
     // The summary shows no check time, so a re-detect that only moved one does not re-render the shell.
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, updateScope?.accountId, SUMMARY_SNAPSHOT_READING);
+    const home = useHomeGuestCliFacts(serverId);
     const installables = React.useMemo(readUpdatableInstallables, []);
     const summary = React.useMemo(() => {
         const { items, uncheckedMachineCount } = buildMachineUpdateSummaryFacts({
@@ -47,10 +49,11 @@ export function useUpdatesSummary(): UpdatesSummary {
             runs,
             machineAgents,
             snapshots,
+            home,
             installables,
         });
         return buildUpdatesSummary(items, completions, { uncheckedMachineCount });
-    }, [app.model.item, completions, installables, machineAgents, machineFacts, runs, snapshots, thisComputer.item, thisComputer.machineId]);
+    }, [app.model.item, completions, home, installables, machineAgents, machineFacts, runs, snapshots, thisComputer.item, thisComputer.machineId]);
     // Rows change far more often than what the entries show (a newer release of a tool that is
     // already behind, a re-detect with a new check time): same values → same object, for every
     // field, so the always-mounted entries re-render only when something they show changed.

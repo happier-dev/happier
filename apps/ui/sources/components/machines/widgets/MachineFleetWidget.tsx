@@ -87,7 +87,8 @@ import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/fr
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnapshots';
 import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
-import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
+import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, readGuestCliFacts, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
+import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
 import { useThisComputerCliUpdate } from '@/updates/useThisComputerCliUpdate';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -886,6 +887,7 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
     { serverId: target.serverId, enabled: remote });
   const snapshots = useMachinesCapabilitySnapshots(target.serverId, machineIds, props.accountScope?.accountId);
   const snapshot = snapshots.get(target.machineId) ?? null;
+  const home = useHomeGuestCliFacts(target.serverId);
   const run = useMachineUpdateRun(remote ? props.accountScope : null, remoteCliUpdateItemId(target.machineId));
   const hasUpdate = React.useMemo(() => {
     if (!remote || !hasRemoteMachineUpdateItems(Boolean(entry.machine.metadata), entry.fleetPresence)) return false;
@@ -896,9 +898,10 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
       platform: entry.machine.metadata?.platform ?? null,
       happyCliVersion: happyCliVersion || null,
       cliUpdate,
-    }, run, snapshot);
+      guestCli: readGuestCliFacts(entry.machine),
+    }, run, snapshot, home);
     return UPDATE_WAITING.has(cliItem.state);
-  }, [cliUpdate, entry, happyCliVersion, props.accountScope, remote, run, snapshot, target.machineId]);
+  }, [cliUpdate, entry, happyCliVersion, home, props.accountScope, remote, run, snapshot, target.machineId]);
   const working = useMachineWorkingCount(target);
   const line = (props.metrics.length === 0 ? entry.nativeWord : null) ?? (entry.online === null ? t('common.unknown') : entry.online
     ? t('systemStatus.machine.online')

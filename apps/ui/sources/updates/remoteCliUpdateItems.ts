@@ -1,3 +1,5 @@
+import { compareHomeGuestCliV1, readHomeGuestCliOfferV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
+
 import type { MachineCapabilitiesSnapshot } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -27,13 +29,29 @@ export function hasRemoteMachineUpdateItems(metadataPresent: boolean, fleetPrese
     return metadataPresent || fleetPresence.member;
 }
 
+/** What a Home says about the Happier it puts on the computers it makes. */
+export type HomeGuestCliFacts = Parameters<typeof readHomeGuestCliOfferV1>[0];
+
+/** What a computer that Happier made says about the Happier it runs; `null` for every other computer. */
+export function readGuestCliFacts(machine: Pick<Machine, 'managedMachineRef' | 'metadata'>): MachineCliUpdateFact['guestCli'] {
+    return machine.managedMachineRef
+        ? { arch: machine.metadata?.arch ?? null, happyLibDir: machine.metadata?.happyLibDir ?? null } : null;
+}
+
+function resolveHomeOffer(machine: Pick<MachineCliUpdateFact, 'platform' | 'happyCliVersion' | 'guestCli'>, home: HomeGuestCliFacts | null | undefined) {
+    const offer = home && machine.guestCli ? readHomeGuestCliOfferV1(home, { os: machine.platform, arch: machine.guestCli.arch }) : undefined;
+    const running = offer && compareHomeGuestCliV1({ happyLibDir: machine.guestCli?.happyLibDir, happyCliVersion: machine.happyCliVersion }, offer);
+    return running ? { state: running === 'older' ? 'available' as const : 'upToDate' as const, version: offer.version } : null;
+}
+
 export const remoteCliUpdateItemId = (machineId: string) => buildUpdateItemId(machineId, { kind: 'happier-cli' });
 
 /** Shared CLI classification; names and full Machine rows belong to presented detail only. */
 export function buildRemoteMachineUpdateItem(
-    machine: Pick<MachineCliUpdateFact, 'id' | 'online' | 'executionEligible' | 'platform' | 'happyCliVersion' | 'cliUpdate'>,
+    machine: Pick<MachineCliUpdateFact, 'id' | 'online' | 'executionEligible' | 'platform' | 'happyCliVersion' | 'cliUpdate' | 'guestCli'>,
     run: RunRecord | undefined,
     snapshot: MachineCapabilitiesSnapshot | null,
+    home: HomeGuestCliFacts | null | undefined,
 ): Readonly<{ cliItem: UpdateItem; lastUpdateSignature: string; executionOnline: boolean | null }> {
     const facts = machine.cliUpdate;
     const lastUpdateSignature = signatureOfLastUpdate(facts?.lastUpdate ?? null);
@@ -45,6 +63,7 @@ export function buildRemoteMachineUpdateItem(
         platform: machine.platform,
         happyCliVersion: machine.happyCliVersion,
         facts,
+        homeOffer: resolveHomeOffer(machine, home),
         remoteUpdateAdvertised: facts?.canUpdateRemotely === true ? readRemoteCliUpdateAdvertised(snapshot) : false,
         task: observeMachineUpdateRecord(run, { lastUpdateSignature }),
     });
@@ -64,6 +83,7 @@ export function buildRemoteMachineUpdateFacts(
     /** Cached capability detects (never fetched here) — the `tool.systemTasks` kinds live there. */
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>,
     accountScope: ServerAccountScope | null,
+    home?: HomeGuestCliFacts | null,
 ): RemoteMachineUpdateFacts[] {
     const result: RemoteMachineUpdateFacts[] = [];
     // The one owner of names shown together: two machines that share a name get "· f98b".
@@ -77,7 +97,8 @@ export function buildRemoteMachineUpdateFacts(
         const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online, executionEligible,
             platform: machine.metadata?.platform ?? null,
             happyCliVersion: machine.metadata?.happyCliVersion || null, cliUpdate: machine.metadata?.cliUpdate ?? null,
-        }, runs.get(remoteCliUpdateItemId(machine.id)), snapshots.get(machine.id) ?? null);
+            guestCli: readGuestCliFacts(machine),
+        }, runs.get(remoteCliUpdateItemId(machine.id)), snapshots.get(machine.id) ?? null, home);
         result.push({ machine, name: names.get(machine.id) ?? machine.id, online, fleetPresence, executionOnline, cliItem, lastUpdateSignature });
     }
     return result.sort((a, b) => a.name.localeCompare(b.name));

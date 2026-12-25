@@ -13,7 +13,7 @@ import { buildAgentCliUpdateItem, buildInstallableUpdateItem, buildProbeFailedIt
 import type { UpdateItem } from './items/updateItem';
 import { readCapabilityResultData } from './machineCapabilitySnapshots';
 import { observeMachineUpdateRun, type useMachineUpdateRuns } from './machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId } from './remoteCliUpdateItems';
+import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId, type HomeGuestCliFacts } from './remoteCliUpdateItems';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 
 export type UpdatesGroup = Readonly<{
@@ -48,6 +48,8 @@ type MachineUpdateItemInputs = Readonly<{
     runs: ReturnType<typeof useMachineUpdateRuns>;
     machineAgents: ReadonlyMap<string, readonly MachineAgentUpdateFact[]>;
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>;
+    /** The Home these machines belong to; absent while its answer has not arrived. */
+    home?: HomeGuestCliFacts | null;
     installables?: readonly InstallableEntry[];
 }>;
 
@@ -126,7 +128,7 @@ export function buildMachineUpdateSummaryFacts(params: MachineUpdateItemInputs &
     for (const machine of params.machineFacts) {
         if (machine.id === thisMachineId || !hasRemoteMachineUpdateItems(machine.metadataPresent, machine.fleetPresence)) continue;
         const snapshot = snapshots.get(machine.id) ?? null;
-        const { cliItem, executionOnline } = buildRemoteMachineUpdateItem(machine, params.runs.get(remoteCliUpdateItemId(machine.id)), snapshot);
+        const { cliItem, executionOnline } = buildRemoteMachineUpdateItem(machine, params.runs.get(remoteCliUpdateItemId(machine.id)), snapshot, params.home);
         items.push(cliItem);
         appendMachineTools(items, machine.id, executionOnline, snapshot, tools);
         if (isUncheckedMachine(executionOnline, snapshot, requestedIds)) uncheckedMachineCount += 1;
@@ -173,7 +175,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             items,
         });
     }
-    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope);
+    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope, params.home);
     for (const remote of remotes) {
         const id = remote.machine.id;
         const activeAt = readMachineActivity(remote.machine).activeAt;

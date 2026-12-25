@@ -16,6 +16,7 @@ import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { useMachineUpdateRuns } from './machineUpdateRuns';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
 import { useInstalledUpdates } from './useInstalledUpdates';
+import { useHomeGuestCliFacts } from './useHomeGuestCliFacts';
 
 const EMPTY_AGENTS_MAP: ReadonlyMap<string, readonly MachineAgentUpdateFact[]> = new Map();
 const EMPTY_INSTALLABLES: readonly [] = Object.freeze([]);
@@ -70,6 +71,7 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const runs = useMachineUpdateRuns(updateScope);
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, activeHomeScope?.accountId);
 
+    const home = useHomeGuestCliFacts(serverId);
     const { groups } = React.useMemo(() => buildMachineUpdateGroups({
         accountScope: updateScope,
         storeUpdates: installed.view,
@@ -79,8 +81,9 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
         runs,
         machineAgents: EMPTY_AGENTS_MAP,
         snapshots,
+        home,
         installables: EMPTY_INSTALLABLES,
-    }), [installed.view, machines, runs, snapshots, updateScope]);
+    }), [home, installed.view, machines, runs, snapshots, updateScope]);
 
     const runItem = React.useCallback(async (item: UpdateItem) => {
         if (item.action.kind !== 'run' || item.subject.kind !== 'happier-cli') return;

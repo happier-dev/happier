@@ -399,6 +399,8 @@ export type MachineCliUpdateFact = Readonly<{
     platform: string | null;
     happyCliVersion: string | null;
     cliUpdate: CliUpdateFacts | null;
+    /** What a computer that Happier made says about its installed Happier; `null` for every other computer. */
+    guestCli: Readonly<{ arch: string | null; happyLibDir: string | null }> | null;
     online: boolean | null;
     fleetPresence: MachineFleetPresence;
     executionEligible: boolean;
@@ -467,15 +469,18 @@ export function useMachineCliUpdateFacts(
                 const platform = metadata?.platform ?? null;
                 const happyCliVersion = metadata?.happyCliVersion || null;
                 const cliUpdate = projectCliUpdateFacts(metadata?.cliUpdate ?? null, before?.cliUpdate ?? null);
+                const arch = metadata?.arch ?? null, happyLibDir = metadata?.happyLibDir ?? null;
+                const guestCli = !machine.managedMachineRef ? null
+                    : before?.guestCli?.arch === arch && before.guestCli.happyLibDir === happyLibDir ? before.guestCli : { arch, happyLibDir };
                 const presence = connection.presence;
                 const fleetPresence = before?.fleetPresence.member === presence.member && before.fleetPresence.online === presence.online
                     && before.fleetPresence.reachability === presence.reachability ? before.fleetPresence : presence;
                 const online = fleetPresence.online;
                 const { executionEligible } = connection;
                 const fact = before && before.metadataPresent === metadataPresent && before.platform === platform
-                    && before.happyCliVersion === happyCliVersion && before.cliUpdate === cliUpdate && before.online === online
+                    && before.happyCliVersion === happyCliVersion && before.cliUpdate === cliUpdate && before.guestCli === guestCli && before.online === online
                     && before.fleetPresence === fleetPresence && before.executionEligible === executionEligible
-                    ? before : { id: machine.id, metadataPresent, platform, happyCliVersion, cliUpdate, online, fleetPresence, executionEligible };
+                    ? before : { id: machine.id, metadataPresent, platform, happyCliVersion, cliUpdate, guestCli, online, fleetPresence, executionEligible };
                 projected.set(machine, { connection, fact });
                 return fact;
             },

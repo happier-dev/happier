@@ -28,6 +28,7 @@ import type { UpdateItem } from './items/updateItem';
 import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { markUpdateCompletionsSeen, refreshMachineUpdateFacts, runMachineItemUpdate, useMachineUpdateRuns, useUnseenUpdateCompletions, useUpdateBatch, useUpdateCheck, type UpdateAllProgress } from './machineUpdateRuns';
 import { useAppUpdateStatus } from './useAppUpdateStatus';
+import { useHomeGuestCliFacts } from './useHomeGuestCliFacts';
 import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
 
 export type { UpdatesGroup };
@@ -104,6 +105,7 @@ export function useUpdatesContentModel(options: Readonly<{
     const releaseNotes = useReleaseNotesUnread();
     const releaseNotesLauncher = useReleaseNotesLauncher();
 
+    const home = useHomeGuestCliFacts(serverId);
     const installables = React.useMemo(readUpdatableInstallables, []);
 
     // The Updates surface refreshes online Machines. Offline Machines keep their last-known rows.
@@ -128,11 +130,12 @@ export function useUpdatesContentModel(options: Readonly<{
             runs,
             machineAgents,
             snapshots,
+            home,
             installables,
         });
         const app: UpdatesGroup = { id: 'app', kind: 'app', machineName: null, machineId: null, online: true, lastSeenAt: null, items: [appItem] };
         return { groups: only === null ? [app, ...built.groups] : built.groups, uncheckedMachineCount: built.uncheckedMachineCount, factsCheckedAt: built.checkedAt };
-    }, [appItem, installed.view, installables, machineAgents, machines, only, ownsThisComputer, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs, presence]);
+    }, [appItem, home, installed.view, installables, machineAgents, machines, only, ownsThisComputer, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs, presence]);
 
     const allItems = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
     // Open Updates shows every result, so the pill's "Updated" is seen; a completion that lands

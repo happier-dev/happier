@@ -156,6 +156,8 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
      * `null` while no detect is cached. Only a known `false` withholds the action.
      */
     remoteUpdateAdvertised: boolean | null;
+    /** The Happier that its Home puts on a computer it made, compared with the running one. No release check decides there. */
+    homeOffer?: Readonly<{ state: 'upToDate' | 'available'; version: string }> | null;
     task: UpdateRunObservation;
 }>): UpdateItem {
     const facts = params.facts;
@@ -166,9 +168,9 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
             subject: { kind: 'happier-cli' },
             title: params.title,
             currentVersion,
-            latestVersion: facts?.latestVersion ?? null,
+            latestVersion: params.homeOffer ? params.homeOffer.version : facts?.latestVersion ?? null,
         }),
-        cachedRelease: { channel: facts?.channel ?? null },
+        ...(params.homeOffer ? {} : { cachedRelease: { channel: facts?.channel ?? null } }),
     };
 
     if (!facts) {
@@ -216,7 +218,7 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
         return { ...item, state: 'ready', restartRequiredVersion: facts.restartRequiredVersion };
     }
 
-    const resolved = resolveRow(item, { online: params.online, task: params.task, canRun, manual: canRun ? null : manual });
+    const resolved = resolveRow(item, { online: params.online, task: params.task, canRun, manual: canRun ? null : manual, state: params.homeOffer?.state });
     const updateCompleted = params.online === true && !params.task.running
         && (last?.outcome === 'pendingReconnect' || last?.outcome === 'succeeded')
         && last.targetVersion === currentVersion;
