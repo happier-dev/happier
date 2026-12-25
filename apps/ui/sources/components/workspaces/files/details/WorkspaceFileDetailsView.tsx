@@ -1121,13 +1121,13 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     React.useEffect(() => { if (!isEditorSelected) setEditorFindSeed(null); }, [isEditorSelected]);
     const applyDisplayMode = React.useCallback(async (mode: FileDisplayMode) => {
         if (isEditingFile) {
-            if (!await editorState.prepareEditorTransition()) return false;
+            if (!await editorState.flushEditor()) return false;
             if (!mountedRef.current || !editorState.readSnapshot().isEditingFile) return false;
         }
         patchFileView({ mode });
         setDisplayMode(mode);
         return true;
-    }, [editorState.prepareEditorTransition, editorState.readSnapshot, isEditingFile, mountedRef, patchFileView]);
+    }, [editorState.flushEditor, editorState.readSnapshot, isEditingFile, mountedRef, patchFileView]);
     React.useEffect(() => { setDiffWhileEditing(isEditingFile); }, [isEditingFile]);
     // Ask reads the mounted editor's selection; the handle exists once the engine reports ready.
     const [readyEditorHandle, setReadyEditorHandle] = React.useState<typeof editorHandleRef.current>(null);

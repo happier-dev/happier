@@ -129,6 +129,14 @@ describe('file editor notice line', () => {
     expect(resolve(editor({ refusal: { kind: 'awaitingApproval' } }))?.actions).toEqual([]);
   });
 
+  it('names why a save failed when the owner knows', () => {
+    const reason = resolve(
+      editor({ refusal: { kind: 'failed', message: 'No space left on device' } }),
+    )?.reason;
+    expect(reason).toContain('files.editing.saveFailed');
+    expect(reason).toContain('No space left on device');
+  });
+
   it('falls back to the quiet notes only when no cause needs the person', () => {
     expect(
       resolve(

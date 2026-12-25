@@ -52,7 +52,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
                 const editor = latest.current.editor;
                 if (!editor.isEditingFile) return { status: 'unavailable' };
                 if (editor.conflict) return { status: 'conflict' };
-                if (!await editor.prepareEditorTransition()) return { status: 'unavailable' };
+                if (!await editor.flushEditor()) return { status: 'unavailable' };
                 const text = editor.editorHandleRef.current?.getValue() ?? editor.getEditorText();
                 if (text === editor.editorOriginalText) return { status: 'clean' };
                 const saved = await editor.saveFileEdits();

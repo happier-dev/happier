@@ -4,6 +4,8 @@ import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/worksp
 import { Modal } from '@/modal';
 import type { IModal } from '@/modal';
 import { TransferFinalizeRecoveryModal } from '@/components/transfers/recovery/TransferFinalizeRecoveryModal';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { workspaceWriteFile } from './fileReadWrite';
 
 type ModalShowInput = Parameters<IModal['show']>[0];
@@ -28,6 +30,26 @@ describe('workspaceWriteFile finalize recovery composition', () => {
         expect(await workspaceWriteFile(harness.scope, 'large.txt', 'hello', expectedHash)).toMatchObject({ success: true });
         expect(harness.uploads[0]?.input).toMatchObject({ expectedHash, overwrite: expectedHash !== null });
         expect(harness.uploads[0]?.bytes).toEqual(new TextEncoder().encode('hello'));
+    });
+
+    it('calls a large save the person discarded failed, not a Machine that is away', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+        harness = await createWorkspaceFileDownloadHarness();
+        harness.requireNextUploadFinalizeRecovery();
+        const originalShow = Modal.show;
+        const prompts: ModalShowInput[] = [];
+        vi.spyOn(Modal, 'show').mockImplementation(config => {
+            if (config.component !== TransferFinalizeRecoveryModal) return originalShow(config);
+            prompts.push(config);
+            return 'workspace-finalize-recovery';
+        });
+        const result = workspaceWriteFile(harness.scope, 'large.txt', 'hello');
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        requireModalProps(prompts[0]).onResolve('discard_staged');
+        const response = await result;
+        expect(response).toMatchObject({ success: false, kind: 'failed', error: t('transferRecovery.discarded') });
+        // The editor's words for it are the cause itself, not a general failure.
+        expect(resolveActionExecutionFailureMessage({ ...response, ok: false }, t('transferRecovery.discarded'))).toBe(t('transferRecovery.discarded'));
     });
 
     it('waits for explicit same-session retries and re-presents an indeterminate finalize until terminal success', async () => {

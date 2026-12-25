@@ -562,6 +562,46 @@ describe('useWorkspaceFileEditorState autosave', () => {
         expect(hook.getCurrent()).toMatchObject({ editorDirty: true, draftPersistenceFailed: true });
     });
 
+    it('saves to the Machine when this device has no room for the draft', async () => {
+        const hook = await createHarness({ autoSave: false, persistDraft: () => { throw new Error('quota'); } });
+        await act(async () => hook.getCurrent().onEditorChange('saved anyway'));
+        writeRpcSpy.mockResolvedValueOnce({ success: true, hash: 'saved-hash' });
+        await act(async () => { expect(await hook.getCurrent().saveFileEdits()).toBe(true); });
+        expect(writtenRequests()[0]).toMatchObject({ content: 'saved anyway', expectedHash: 'h1' });
+        expect(hook.getCurrent()).toMatchObject({ editorDirty: false, refusal: null });
+        // Leaving for another window still needs the stored draft.
+        await act(async () => hook.getCurrent().onEditorChange('not stored'));
+        await act(async () => { expect(await hook.getCurrent().prepareEditorTransition()).toBe(false); });
+    });
+
+    it('offers Undo of Use mine again after a failed write, and never against a newer disk version', async () => {
+        const hook = await createHarness({ autoSave: false });
+        await act(async () => hook.getCurrent().onEditorChange('mine'));
+        hook.disk.text = 'theirs'; hook.disk.hash = 'theirs-hash';
+        await hook.rerender();
+        writeRpcSpy.mockResolvedValueOnce({ success: true, hash: 'mine-hash' });
+        await act(async () => { await hook.getCurrent().resolveConflict('useMine'); });
+        // The notice host retires the notice as it runs its control.
+        const pressUndo = async () => {
+            const notice = readPresentationNotice();
+            expect(notice?.undo).toBeDefined();
+            const writes = writeRpcSpy.mock.calls.length;
+            await act(async () => {
+                notice!.undo!.run(); retirePresentationNotice(notice!.key);
+                await vi.waitFor(() => expect(writeRpcSpy.mock.calls.length).toBe(writes + 1));
+                await vi.waitFor(() => expect(hook.getCurrent().isSavingEdits).toBe(false));
+            });
+        };
+        writeRpcSpy.mockResolvedValueOnce({ success: false, error: 'No space left on device', errorCode: 'ENOSPC' });
+        await pressUndo();
+        expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: expect.stringContaining('No space left on device') });
+        expect(hook.getCurrent().getEditorText()).toBe('mine');
+        writeRpcSpy.mockResolvedValueOnce({ success: false, error: 'changed', errorCode: 'hash_mismatch' });
+        await pressUndo();
+        expect(writtenRequests()[2]).toMatchObject({ content: 'theirs', expectedHash: 'mine-hash' });
+        expect(readPresentationNotice()?.undo).toBeUndefined();
+    });
+
     it('uses the shown disk hash for Use mine and restores that disk version with a guarded Undo', async () => {
         const refreshed = createDeferred<void>();
         let refreshCount = 0;

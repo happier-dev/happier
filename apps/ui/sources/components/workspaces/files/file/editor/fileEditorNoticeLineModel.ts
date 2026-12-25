@@ -121,7 +121,7 @@ export function resolveFileEditorNoticeLine(
     return {
       key: 'failed',
       tone: 'warning',
-      reason: t('files.editing.saveFailed'),
+      reason: [t('files.editing.saveFailed'), editor.refusal.message].filter(Boolean).join(' '),
       actions: [
         {
           label: t('common.retry'),

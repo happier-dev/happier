@@ -182,14 +182,6 @@ export function classifyWorkspaceWriteFileFailure(
     return { ...failure, kind };
 }
 
-function normalizeWorkspaceWriteFileErrorCode(errorCode: string | undefined): string {
-    const trimmed = typeof errorCode === 'string' ? errorCode.trim() : '';
-    if (!trimmed) {
-        return RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;
-    }
-    return trimmed;
-}
-
 export async function workspaceWriteFile(
     target: WorkspaceFileSystemTarget,
     path: string,
@@ -268,7 +260,7 @@ export async function workspaceWriteFile(
                 return {
                     success: false,
                     error: upload.error,
-                    errorCode: normalizeWorkspaceWriteFileErrorCode(upload.errorCode),
+                    ...(upload.errorCode ? { errorCode: upload.errorCode } : {}),
                 };
             }
 
@@ -277,10 +269,11 @@ export async function workspaceWriteFile(
                 hash: upload.sha256,
             };
         } catch (error) {
+            const errorCode = readRpcErrorCode(error);
             return {
                 success: false,
                 error: error instanceof Error ? error.message : 'Unknown error',
-                errorCode: normalizeWorkspaceWriteFileErrorCode(readRpcErrorCode(error)),
+                ...(errorCode ? { errorCode } : {}),
             };
         } finally { recoveryObservation.dispose(); }
     } } : {}) });
@@ -291,8 +284,7 @@ export async function workspaceWriteFile(
                 scope: { serverId: account.serverId, accountId: account.accountId }, signal,
                 onApprovalPending: options.onApprovalPending! }));
     }
-    if (!result.ok) return classifyWorkspaceWriteFileFailure({ ...projectWorkspaceFileSystemActionFailure(result),
-        errorCode: normalizeWorkspaceWriteFileErrorCode(result.errorCode) });
+    if (!result.ok) return classifyWorkspaceWriteFileFailure(projectWorkspaceFileSystemActionFailure(result));
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) return classifyWorkspaceWriteFileFailure({ success: false, error: 'The Action awaits approval.', errorCode: 'approval_required', approvalArtifactId: approval.data.artifactId });
     const response = FilesystemWriteFileOutputSchema.safeParse(result.result);
