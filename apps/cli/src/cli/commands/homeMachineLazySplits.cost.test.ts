@@ -1,14 +1,12 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { projectPath } from '@/projectPath';
+import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 
 const cliRoot = projectPath();
 const repoRoot = resolve(cliRoot, '../..');
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
 
 function resolveTs(base: string): string | null {
   if (existsSync(`${base}.ts`)) return `${base}.ts`;
@@ -43,74 +41,38 @@ type EntryPoint = (typeof ENTRY_POINTS)[number];
 let eagerGraphsByEntry: ReadonlyMap<EntryPoint, readonly string[]>;
 
 beforeAll(async () => {
-  const outdir = mkdtempSync(join(tmpdir(), 'happier-cli-w8a-cost-'));
-  try {
-    const { metafile } = await build({
-      absWorkingDir: cliRoot,
-      entryPoints: [...ENTRY_POINTS],
-      outdir,
-      platform: 'node',
-      format: 'esm',
-      bundle: true,
-      splitting: true,
-      write: false,
-      metafile: true,
-      conditions: ['happier-source'],
-      packages: 'external',
-      external: ['onnxruntime-node', '*.node'],
-      logLevel: 'silent',
-      plugins: [{
-        name: 'bundle-workspace-sources',
-        setup(pluginBuild) {
-          pluginBuild.onResolve({ filter: /^@happier-dev\/protocol(?:\/.+)?$/ }, (args) => {
-            if (args.path === '@happier-dev/protocol') {
-              return { path: join(repoRoot, 'packages/protocol/src/index.ts') };
-            }
-            const subpath = args.path.slice('@happier-dev/protocol/'.length);
-            const found = resolveTs(join(repoRoot, 'packages/protocol/src', subpath));
-            return found ? { path: found } : undefined;
-          });
-          pluginBuild.onResolve({ filter: /^@happier-dev\/sync-client$/ }, () => ({
-            path: join(repoRoot, 'packages/sync-client/src/index.ts'),
-          }));
-          pluginBuild.onResolve({ filter: /^@happier-dev\/cli-common(?:\/.+)?$/ }, (args) => {
-            if (args.path === '@happier-dev/cli-common') {
-              return { path: join(repoRoot, 'packages/cli-common/src/index.ts') };
-            }
-            const subpath = args.path.slice('@happier-dev/cli-common/'.length);
-            const found = resolveTs(join(repoRoot, 'packages/cli-common/src', subpath));
-            return found ? { path: found } : undefined;
-          });
-          pluginBuild.onResolve(
-            { filter: /[/\\]generated[/\\](?:sqlite|mysql)-client(?:[/\\]|$)/ },
-            (args) => ({ path: resolve(args.resolveDir, args.path), external: true }),
-          );
-          pluginBuild.onResolve({ filter: /^bun:/ }, (args) => ({ path: args.path, external: true }));
-        },
-      }],
-    });
-
-    const inputs = metafile!.inputs;
-    const graphs = new Map<EntryPoint, readonly string[]>();
-    for (const entry of ENTRY_POINTS) {
-      const eager = new Set<string>();
-      const pending: string[] = [entry];
-      while (pending.length > 0) {
-        const current = pending.pop()!;
-        if (eager.has(current)) continue;
-        eager.add(current);
-        for (const dep of inputs[current]?.imports ?? []) {
-          if (!dep.external && dep.kind !== 'dynamic-import') {
-            pending.push(dep.path);
+  eagerGraphsByEntry = await readEagerSourceModules(ENTRY_POINTS, {
+    packages: 'external',
+    plugins: [{
+      name: 'bundle-workspace-sources',
+      setup(pluginBuild) {
+        pluginBuild.onResolve({ filter: /^@happier-dev\/protocol(?:\/.+)?$/ }, (args) => {
+          if (args.path === '@happier-dev/protocol') {
+            return { path: join(repoRoot, 'packages/protocol/src/index.ts') };
           }
-        }
-      }
-      graphs.set(entry, [...eager].map((path) => path.replaceAll('\\', '/')));
-    }
-    eagerGraphsByEntry = graphs;
-  } finally {
-    rmSync(outdir, { recursive: true, force: true });
-  }
+          const subpath = args.path.slice('@happier-dev/protocol/'.length);
+          const found = resolveTs(join(repoRoot, 'packages/protocol/src', subpath));
+          return found ? { path: found } : undefined;
+        });
+        pluginBuild.onResolve({ filter: /^@happier-dev\/sync-client$/ }, () => ({
+          path: join(repoRoot, 'packages/sync-client/src/index.ts'),
+        }));
+        pluginBuild.onResolve({ filter: /^@happier-dev\/cli-common(?:\/.+)?$/ }, (args) => {
+          if (args.path === '@happier-dev/cli-common') {
+            return { path: join(repoRoot, 'packages/cli-common/src/index.ts') };
+          }
+          const subpath = args.path.slice('@happier-dev/cli-common/'.length);
+          const found = resolveTs(join(repoRoot, 'packages/cli-common/src', subpath));
+          return found ? { path: found } : undefined;
+        });
+        pluginBuild.onResolve(
+          { filter: /[/\\]generated[/\\](?:sqlite|mysql)-client(?:[/\\]|$)/ },
+          (args) => ({ path: resolve(args.resolveDir, args.path), external: true }),
+        );
+        pluginBuild.onResolve({ filter: /^bun:/ }, (args) => ({ path: args.path, external: true }));
+      },
+    }],
+  }) as ReadonlyMap<EntryPoint, readonly string[]>;
 }, 60_000);
 
 describe('CLI heavy subcommand lazy-split cost contracts', () => {

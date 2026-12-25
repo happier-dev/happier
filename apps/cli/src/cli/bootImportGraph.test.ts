@@ -1,12 +1,6 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { Metafile } from 'esbuild';
 
-import { projectPath } from '@/projectPath';
-
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
+import { eagerSourceModules, readSourceModuleInputs, type SourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
 // What the shipped daemon and session host evaluate at start: the static closure of their role
 // modules (P03-RUNTIME-SHAPE: 85-93 % of the code each process loads). V8 precise coverage
@@ -57,34 +51,17 @@ const MEASURED_START: Record<Role, { modules: number; sourceBytes: number }> = {
 const HOST_DAEMON_MODULE_BUDGET = 201;
 
 const normalize = (path: string) => path.replaceAll('\\', '/');
-let inputs: Metafile['inputs'];
+let inputs: SourceModuleInputs;
 const eagerGraphs = new Map<StartRole, readonly string[]>();
 
 beforeAll(async () => {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot, entryPoints: Object.values(START_ROOTS).flat(), outdir: 'unused-boot-import-graph',
-    platform: 'node', format: 'esm', bundle: true, splitting: true, write: false, metafile: true,
-    conditions: ['happier-source'], external: ['onnxruntime-node', '*.node'], logLevel: 'silent',
-  });
-  inputs = metafile!.inputs;
+  inputs = await readSourceModuleInputs(Object.values(START_ROOTS).flat());
   for (const [role, roots] of Object.entries(START_ROOTS) as [StartRole, readonly string[]][]) {
-    const eager = new Set<string>();
-    const pending = [...roots];
-    if (role === 'preload') {
-      // Every direct import() is awaited by preloadSessionRunner's Promise.all.
-      for (const dependency of inputs[SESSION_RUNNER_PRELOAD]!.imports) {
-        if (dependency.kind === 'dynamic-import' && !dependency.external) pending.push(dependency.path);
-      }
-    }
-    while (pending.length > 0) {
-      const path = pending.pop()!;
-      if (eager.has(path)) continue;
-      eager.add(path);
-      for (const dependency of inputs[path]?.imports ?? []) {
-        if (!dependency.external && dependency.kind !== 'dynamic-import') pending.push(dependency.path);
-      }
-    }
-    eagerGraphs.set(role, [...eager]);
+    // Every direct import() of the preload is awaited by preloadSessionRunner's Promise.all.
+    const preloaded = role === 'preload' ? inputs[SESSION_RUNNER_PRELOAD]!.imports
+      .filter((dependency) => dependency.kind === 'dynamic-import' && !dependency.external)
+      .map((dependency) => dependency.path) : [];
+    eagerGraphs.set(role, [...eagerSourceModules(inputs, [...roots, ...preloaded])]);
   }
 }, 240_000);
 

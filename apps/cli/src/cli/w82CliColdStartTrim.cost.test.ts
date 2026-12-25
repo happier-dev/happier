@@ -11,6 +11,7 @@ import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/
 import { staticCommandDescriptors } from './commandDescriptors';
 import { projectPath } from '@/projectPath';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
+import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 import {
   copyCliBinRuntimeFiles,
   createCliBinPreflightSandbox,
@@ -21,47 +22,9 @@ import {
 const cliRoot = projectPath();
 const repoRoot = resolve(cliRoot, '../..');
 const requireFromCli = createRequire(join(cliRoot, 'package.json'));
-const { build } = requireFromCli('esbuild') as typeof import('esbuild');
 const cliDistBuildManifest: typeof import('@happier-dev/cli-common/cliDistBuildManifest') =
   requireFromCli('@happier-dev/cli-common/cliDistBuildManifest');
 const execFileAsync = promisify(execFile);
-
-async function readEagerStaticGraphs(
-  entryPoints: readonly string[],
-): Promise<ReadonlyMap<string, readonly string[]>> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot,
-    entryPoints: [...entryPoints],
-    outdir: 'unused-w82-cold-start-cost',
-    platform: 'node',
-    format: 'esm',
-    bundle: true,
-    splitting: true,
-    write: false,
-    metafile: true,
-    conditions: ['happier-source'],
-    external: ['onnxruntime-node', '*.node'],
-    logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const result = new Map<string, readonly string[]>();
-  for (const entryPoint of entryPoints) {
-    const eager = new Set<string>();
-    const pending = [entryPoint];
-    while (pending.length > 0) {
-      const current = pending.pop()!;
-      if (eager.has(current)) continue;
-      eager.add(current);
-      for (const dep of inputs[current]?.imports ?? []) {
-        if (!dep.external && dep.kind !== 'dynamic-import') {
-          pending.push(dep.path);
-        }
-      }
-    }
-    result.set(entryPoint, [...eager].map((p) => p.replaceAll('\\', '/')));
-  }
-  return result;
-}
 
 describe('CLI cold-start trims (bin preflight, index fast dispatch, help lazy load, slim controlClient)', () => {
   afterEach(() => {
@@ -225,7 +188,7 @@ describe('CLI cold-start trims (bin preflight, index fast dispatch, help lazy lo
       'src/daemon/controlClientCore.ts',
       'src/daemon/controlClient.ts',
     ] as const;
-    const graphs = await readEagerStaticGraphs(entries);
+    const graphs = await readEagerSourceModules(entries);
 
     const familyHelp = graphs.get('src/cli/familyHelp.ts')!;
     expect(familyHelp.filter((p) => p.includes('generatedBundledPluginManifests'))).toEqual([]);

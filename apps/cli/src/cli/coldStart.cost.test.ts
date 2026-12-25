@@ -1,48 +1,6 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { projectPath } from '@/projectPath';
-
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
-
-async function readEagerStaticGraphs(
-  entryPoints: readonly string[],
-): Promise<ReadonlyMap<string, readonly string[]>> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot,
-    entryPoints: [...entryPoints],
-    outdir: 'unused-cold-start-cost',
-    platform: 'node',
-    format: 'esm',
-    bundle: true,
-    splitting: true,
-    write: false,
-    metafile: true,
-    conditions: ['happier-source'],
-    external: ['onnxruntime-node', '*.node'],
-    logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const result = new Map<string, readonly string[]>();
-  for (const entryPoint of entryPoints) {
-    const eager = new Set<string>();
-    const pending = [entryPoint];
-    while (pending.length > 0) {
-      const current = pending.pop()!;
-      if (eager.has(current)) continue;
-      eager.add(current);
-      for (const dep of inputs[current]?.imports ?? []) {
-        if (!dep.external && dep.kind !== 'dynamic-import') {
-          pending.push(dep.path);
-        }
-      }
-    }
-    result.set(entryPoint, [...eager].map((path) => path.replaceAll('\\', '/')));
-  }
-  return result;
-}
+import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 
 describe('CLI cold-start eager import graph cost contracts', () => {
   it('keeps heavy runtime, plugin, marketplace, and monolithic barrels out of hot CLI command static graphs', async () => {
@@ -60,7 +18,7 @@ describe('CLI cold-start eager import graph cost contracts', () => {
       'src/cli/commands/agents.ts',
       'src/cli/actions/adapters/agentsArgv.ts',
     ] as const;
-    const graphs = await readEagerStaticGraphs(entries);
+    const graphs = await readEagerSourceModules(entries);
 
     const forbiddenByEntry: ReadonlyArray<readonly [typeof entries[number], readonly string[]]> = [
       ['src/cli/bootstrap.ts', [

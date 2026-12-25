@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { Metafile } from 'esbuild';
 
 import { projectPath } from '@/projectPath';
+import { eagerSourceModules, readSourceModuleInputs, type SourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
 const cliRoot = projectPath();
 const repoDir = join(cliRoot, '../..');
@@ -79,41 +79,26 @@ const COLD_OWNERS = [
   'apps/cli/src/cli/commands/resume.ts',
 ] as const;
 
-let inputs: Metafile['inputs'];
+let inputs: SourceModuleInputs;
 let startGraph: ReadonlySet<string>;
 
 beforeAll(async () => {
   type SourceEntries = { readCliSourceEntries(input: object): Promise<{ entries: Record<string, string> }>;
     readWorkspacePackages(dir: string): Promise<Map<string, unknown>>; createWorkspaceSourceResolver(input: object): import('esbuild').Plugin;
-    SOURCE_CONDITION: string; SOURCE_RUNTIME_OUTPUT_OPTIONS: object };
+    SOURCE_CONDITION: string };
   const owner = await import(pathToFileURL(join(repoDir, 'packages/cli-common/sourceRuntimeEntries.mjs')).href) as SourceEntries;
   const manifest = JSON.parse(await readFile(join(cliRoot, 'package.json'), 'utf8'));
   const { entries } = await owner.readCliSourceEntries({ repoDir, manifest, transform: esbuild.transform });
-  // The single CLI graph every shipped process loads from (every entry, one split graph).
-  const { metafile } = await esbuild.build({
-    absWorkingDir: repoDir, entryPoints: entries, outdir: 'unused-daemon-start-graph', write: false, metafile: true,
-    bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node20', logLevel: 'silent',
-    ...owner.SOURCE_RUNTIME_OUTPUT_OPTIONS, conditions: [owner.SOURCE_CONDITION],
+  // Every entry the shipped processes load from, in one graph.
+  inputs = await readSourceModuleInputs(Object.values(entries), {
+    absWorkingDir: repoDir, target: 'node20', conditions: [owner.SOURCE_CONDITION], external: [],
     plugins: [owner.createWorkspaceSourceResolver({ workspacePackages: await owner.readWorkspacePackages(repoDir),
       requireFromProject: requireFromCli })],
   });
-  inputs = metafile.inputs;
   startGraph = eagerClosure(DAEMON_START_ROOTS);
 }, 600_000);
 
-function eagerClosure(roots: readonly string[]): ReadonlySet<string> {
-  const eager = new Set<string>();
-  const pending = [...roots];
-  while (pending.length > 0) {
-    const path = pending.pop()!;
-    if (eager.has(path) || !inputs[path]) continue;
-    eager.add(path);
-    for (const edge of inputs[path].imports ?? []) {
-      if (!edge.external && edge.kind !== 'dynamic-import') pending.push(edge.path);
-    }
-  }
-  return eager;
-}
+const eagerClosure = (roots: readonly string[]) => eagerSourceModules(inputs, roots.filter((root) => inputs[root]));
 
 describe('daemon start graph in the single CLI graph', () => {
   it('starts from modules that exist in the graph', () => {

@@ -1,58 +1,30 @@
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { projectPath } from '@/projectPath';
+import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 
 const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
 
-async function readEagerStaticGraph(entryPoint: string): Promise<readonly string[]> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot,
-    entryPoints: [entryPoint],
-    outdir: 'unused-lazy-splits-cost',
-    platform: 'node',
-    format: 'esm',
-    bundle: true,
-    write: false,
-    metafile: true,
-    conditions: ['happier-source'],
-    packages: 'external',
-    external: ['onnxruntime-node', '*.node'],
-    logLevel: 'silent',
-    plugins: [{
-      name: 'bundle-workspace-sources',
-      setup(pluginBuild) {
-        pluginBuild.onResolve({ filter: /^@happier-dev\/sync-client$/ }, () => ({
-          path: join(cliRoot, '../../packages/sync-client/src/index.ts'),
-        }));
-        pluginBuild.onResolve({ filter: /^@happier-dev\/protocol\/actions\// }, (args) => {
-          const subpath = args.path.slice('@happier-dev/protocol/'.length);
-          return { path: join(cliRoot, '../../packages/protocol/src', `${subpath}.ts`) };
-        });
-        pluginBuild.onResolve({ filter: /^@happier-dev\/protocol\/deployments\// }, (args) => {
-          const subpath = args.path.slice('@happier-dev/protocol/'.length);
-          return { path: join(cliRoot, '../../packages/protocol/src', `${subpath}.ts`) };
-        });
-      },
-    }],
-  });
-  const inputs = metafile!.inputs;
-  const eager = new Set<string>();
-  const pending = [entryPoint];
-  while (pending.length > 0) {
-    const current = pending.pop()!;
-    if (eager.has(current)) continue;
-    eager.add(current);
-    for (const dep of inputs[current]?.imports ?? []) {
-      if (!dep.external && dep.kind !== 'dynamic-import') {
-        pending.push(dep.path);
-      }
-    }
-  }
-  return [...eager].map((path) => path.replaceAll('\\', '/'));
-}
+const readEagerStaticGraphs = (entryPoints: readonly string[]) => readEagerSourceModules(entryPoints, {
+  packages: 'external',
+  plugins: [{
+    name: 'bundle-workspace-sources',
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /^@happier-dev\/sync-client$/ }, () => ({
+        path: join(cliRoot, '../../packages/sync-client/src/index.ts'),
+      }));
+      pluginBuild.onResolve({ filter: /^@happier-dev\/protocol\/actions\// }, (args) => {
+        const subpath = args.path.slice('@happier-dev/protocol/'.length);
+        return { path: join(cliRoot, '../../packages/protocol/src', `${subpath}.ts`) };
+      });
+      pluginBuild.onResolve({ filter: /^@happier-dev\/protocol\/deployments\// }, (args) => {
+        const subpath = args.path.slice('@happier-dev/protocol/'.length);
+        return { path: join(cliRoot, '../../packages/protocol/src', `${subpath}.ts`) };
+      });
+    },
+  }],
+});
 
 describe('CLI/session-host lazy-split import cost contracts', () => {
   it('keeps generatedBundledActionCliHelp (1.89 MB) out of non-help command static graphs', async () => {
@@ -65,7 +37,7 @@ describe('CLI/session-host lazy-split import cost contracts', () => {
       'src/cli/commands/mcp.ts',
       'src/cli/commands/mcp/help.ts',
     ] as const;
-    const graphs = await Promise.all(entries.map(async (entry) => [entry, await readEagerStaticGraph(entry)] as const));
+    const graphs = await readEagerStaticGraphs(entries);
     for (const [entry, eager] of graphs) {
       expect(
         eager.filter((path) => path.includes('generatedBundledActionCliHelp')),
@@ -87,7 +59,7 @@ describe('CLI/session-host lazy-split import cost contracts', () => {
       'src/cli/actions/skillsNameArgAdapter.ts',
       'src/cli/commands/agents.ts',
     ] as const;
-    const graphs = await Promise.all(entries.map(async (entry) => [entry, await readEagerStaticGraph(entry)] as const));
+    const graphs = await readEagerStaticGraphs(entries);
     for (const [entry, eager] of graphs) {
       expect(
         eager.filter((path) => path.endsWith('/actions/actionSpecs.ts') || path.endsWith('/actions/compiledCommands.ts')),
@@ -124,10 +96,9 @@ describe('CLI/session-host lazy-split import cost contracts', () => {
         'src/cli/commands/service/repair/handleServiceRepairCliCommand.ts',
       ]],
     ];
-    const graphs = await Promise.all(
-      assertions.map(async ([entry, forbidden]) => [entry, forbidden, await readEagerStaticGraph(entry)] as const),
-    );
-    for (const [entry, forbidden, eager] of graphs) {
+    const graphs = await readEagerStaticGraphs(assertions.map(([entry]) => entry));
+    for (const [entry, forbidden] of assertions) {
+      const eager = graphs.get(entry)!;
       for (const target of forbidden) {
         expect(
           eager.filter((path) => path.endsWith(target)),

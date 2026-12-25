@@ -1,34 +1,15 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-import { projectPath } from '@/projectPath';
-
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
+import { eagerSourceModules, readSourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
 // Every Runner evaluates this static graph at start, and each module stays resident.
 // HTTP servers (Fastify) and the Undici client belong to rare paths (a shared Provider
 // run, the Session MCP client side, API-token automation custody); they load on first use.
 it('keeps server and client HTTP stacks out of the Runner start graph', async () => {
   const entryPoint = 'src/agent/runtime/session/loop/runHostSessionRuntime.ts';
-  const { metafile } = await build({
-    absWorkingDir: cliRoot, entryPoints: [entryPoint], outdir: 'unused-runner-graph',
-    platform: 'node', format: 'esm', bundle: true, write: false, metafile: true,
-    // Workspace packages are part of the Runner bundle, so their edges count too.
-    conditions: ['happier-source'], external: ['onnxruntime-node', '*.node'], logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const eager = new Set<string>();
-  const pending = [entryPoint];
-  while (pending.length > 0) {
-    const path = pending.pop()!;
-    if (eager.has(path)) continue;
-    eager.add(path);
-    for (const dependency of inputs[path]?.imports ?? []) {
-      if (!dependency.external && dependency.kind !== 'dynamic-import') pending.push(dependency.path);
-    }
-  }
+  // Workspace packages are part of the Runner bundle, so their edges count too.
+  const inputs = await readSourceModuleInputs([entryPoint]);
+  const eager = eagerSourceModules(inputs, [entryPoint]);
   const startupUnrelatedEntries = [
     'src/daemon/agentIsolation/agentIsolationNativeIdentity.ts',
     'src/rpc/handlers/fileSystem/filesystemEffectChannel.ts',

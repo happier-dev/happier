@@ -1,56 +1,18 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { projectPath } from '@/projectPath';
+import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
 
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
-
-async function readEagerStaticGraphs(
-  entryPoints: readonly string[],
-): Promise<ReadonlyMap<string, readonly string[]>> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot,
-    entryPoints: [...entryPoints],
-    outdir: 'unused-w30c-cold-start-cost',
-    platform: 'node',
-    format: 'esm',
-    bundle: true,
-    splitting: true,
-    write: false,
-    metafile: true,
-    conditions: ['happier-source'],
-    external: ['onnxruntime-node', '*.node', 'fsevents', 'cpu-features', 'ssh2', '@napi-rs/*', 'better-sqlite3', 'esbuild', 'tsx', 'electron'],
-    plugins: [{
-      name: 'skip-dynamic-imports',
-      setup(buildContext) {
-        buildContext.onResolve({ filter: /.*/ }, (args) => (
-          args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
-        ));
-      },
-    }],
-    logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const result = new Map<string, readonly string[]>();
-  for (const entryPoint of entryPoints) {
-    const eager = new Set<string>();
-    const pending = [entryPoint];
-    while (pending.length > 0) {
-      const current = pending.pop()!;
-      if (eager.has(current)) continue;
-      eager.add(current);
-      for (const dep of inputs[current]?.imports ?? []) {
-        if (!dep.external && dep.kind !== 'dynamic-import') {
-          pending.push(dep.path);
-        }
-      }
-    }
-    result.set(entryPoint, [...eager].map((path) => path.replaceAll('\\', '/')));
-  }
-  return result;
-}
+const readEagerStaticGraphs = (entryPoints: readonly string[]) => readEagerSourceModules(entryPoints, {
+  external: ['onnxruntime-node', '*.node', 'fsevents', 'cpu-features', 'ssh2', '@napi-rs/*', 'better-sqlite3', 'esbuild', 'tsx', 'electron'],
+  plugins: [{
+    name: 'skip-dynamic-imports',
+    setup(buildContext) {
+      buildContext.onResolve({ filter: /.*/ }, (args) => (
+        args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
+      ));
+    },
+  }],
+});
 
 describe('W30-C CLI & MCP cold-start and hot-loop cost contracts', () => {
   it('keeps heavy daemon, plugin, auth, workflow, and configuration trees out of CLI & MCP bridge static graphs', async () => {

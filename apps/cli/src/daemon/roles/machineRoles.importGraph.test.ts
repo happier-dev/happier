@@ -1,11 +1,6 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-import { projectPath } from '@/projectPath';
-
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
+import { eagerSourceModules, readSourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
 // Machine core = what every daemon evaluates at start: the daemon entry and the Machine client it
 // loads at registration. A split role's modules load only through that role's entry, by import()
@@ -43,25 +38,8 @@ const ROLE_RPC_FAMILY: Readonly<Record<keyof typeof ROLE_ENTRIES, RegExp>> = {
 };
 
 it('keeps split Machine roles out of machine core and out of each other', async () => {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot, entryPoints: [...CORE_ROOTS, ...Object.values(ROLE_ENTRIES)], outdir: 'unused-machine-role-graph',
-    platform: 'node', format: 'esm', bundle: true, splitting: true, write: false, metafile: true,
-    conditions: ['happier-source'], external: ['onnxruntime-node', '*.node'], logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const eager = (roots: readonly string[]) => {
-    const seen = new Set<string>();
-    const pending = [...roots];
-    while (pending.length > 0) {
-      const path = pending.pop()!;
-      if (seen.has(path)) continue;
-      seen.add(path);
-      for (const dependency of inputs[path]?.imports ?? []) {
-        if (!dependency.external && dependency.kind !== 'dynamic-import') pending.push(dependency.path);
-      }
-    }
-    return seen;
-  };
+  const inputs = await readSourceModuleInputs([...CORE_ROOTS, ...Object.values(ROLE_ENTRIES)]);
+  const eager = (roots: readonly string[]) => eagerSourceModules(inputs, roots);
   const core = eager(CORE_ROOTS);
   for (const [roleId, owned] of Object.entries(ROLE_OWNED)) {
     // The role's own modules are still bundled, behind the role entry.

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { projectPath } from '@/projectPath';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { eagerSourceModules, readSourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
 const cliRoot = projectPath();
 const repoRoot = resolve(cliRoot, '../..');
@@ -30,42 +31,12 @@ const leaveLazyCodeOut: import('esbuild').Plugin = {
 async function readEagerStaticGraphs(
   entryPoints: readonly string[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot,
-    entryPoints: [...entryPoints],
-    outdir: 'unused-preload-runner-cost',
-    platform: 'node',
-    format: 'esm',
-    bundle: true,
-    splitting: true,
-    write: false,
-    metafile: true,
-    conditions: ['happier-source'],
-    external: ['onnxruntime-node', '*.node'],
-    logLevel: 'silent',
-    plugins: [leaveLazyCodeOut],
-  });
-  const inputs = metafile!.inputs;
-  const result = new Map<string, readonly string[]>();
-  for (const entryPoint of entryPoints) {
-    const eager = new Set<string>();
-    const pending = [entryPoint];
-    if (entryPoint === SESSION_RUNNER_PRELOAD) {
-      for (const dep of inputs[SESSION_RUNNER_PRELOAD]?.imports ?? []) {
-        if (dep.kind === 'dynamic-import' && !dep.external) pending.push(dep.path);
-      }
-    }
-    while (pending.length > 0) {
-      const current = pending.pop()!;
-      if (eager.has(current)) continue;
-      eager.add(current);
-      for (const dep of inputs[current]?.imports ?? []) {
-        if (!dep.external && dep.kind !== 'dynamic-import') pending.push(dep.path);
-      }
-    }
-    result.set(entryPoint, [...eager].map((p) => p.replaceAll('\\', '/')));
-  }
-  return result;
+  const inputs = await readSourceModuleInputs(entryPoints, { plugins: [leaveLazyCodeOut] });
+  return new Map(entryPoints.map((entryPoint) => [entryPoint, [...eagerSourceModules(inputs, [
+    entryPoint,
+    ...(entryPoint === SESSION_RUNNER_PRELOAD ? inputs[SESSION_RUNNER_PRELOAD]?.imports ?? [] : [])
+      .filter((dep) => dep.kind === 'dynamic-import' && !dep.external).map((dep) => dep.path),
+  ])]]));
 }
 
 describe('session runner preload module graph and lazy-boundary cost contracts', () => {
