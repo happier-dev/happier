@@ -481,17 +481,18 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
 
 /**
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
- * them, so they must already name where the Session runs, or the person's own devices can't reach it, the model
- * with its source, or those devices take it for one of the Agent's own, and the Role, or they show none.
+ * them, so they must already name where the Session runs, or the person's own devices can't reach it, the permission
+ * mode, or those devices send 'default' with every message, the model with its source, or they take it for one of the
+ * Agent's own, and the Role, or they show none.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
-        & Pick<CommittedLaunchMetadataOptionsV1, 'modelSelection' | 'teamCredentialBindings'>
+        & BirthChoices
         & Readonly<{ roleId?: string; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
 ) {
     const { directory, roleId } = start;
-    const birth = applyInitialSessionCreationFactsToMetadata(applyBirthModelSelection({ machineId,
+    const birth = applyInitialSessionCreationFactsToMetadata(applyBirthChoices({ machineId,
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
     }, start), start);
     return { ...birth, work: { ...birth.work, ...(roleId ? { sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) } : {}) } };
@@ -551,11 +552,16 @@ export function generateConnectedServiceMaterializationIdentityV1(params: Readon
     return { v: 1, id: `csm_${now}_${hex}`, createdAt: now, source: 'first_spawn' };
 }
 
-/** Commits the selected source with its binding, so no later reader has to guess a native one. */
-function applyBirthModelSelection(
-    metadata: SessionMetadata,
-    { modelSelection: model, teamCredentialBindings }: Pick<CommittedLaunchMetadataOptionsV1, 'modelSelection' | 'teamCredentialBindings'>,
+type BirthChoices = Pick<CommittedLaunchMetadataOptionsV1, 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'teamCredentialBindings'>;
+
+/** The mode, and the selected source with its binding, so no later reader has to guess a native one. */
+function applyBirthChoices(
+    started: SessionMetadata,
+    { permissionMode, permissionModeUpdatedAt, modelSelection: model, teamCredentialBindings }: BirthChoices,
 ): SessionMetadata {
+    const metadata = permissionMode ? applyPermissionModeIntentSessionMetadata(started, {
+        v: 1, permissionMode, updatedAt: permissionModeUpdatedAt ?? Date.now(),
+    }) : started;
     if (!model) return metadata;
     const teamBinding = teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
     return model.v === 2 ? { ...metadata, modelSelectionIntentV2: model }
@@ -614,10 +620,7 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     if (agentModeId) metadata = applyAcpSessionModeIntentSessionMetadata(metadata, {
         v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),
     });
-    if (options.permissionMode) metadata = applyPermissionModeIntentSessionMetadata(metadata, {
-        v: 1, permissionMode: options.permissionMode, updatedAt: options.permissionModeUpdatedAt ?? Date.now(),
-    });
-    metadata = applyBirthModelSelection(metadata, options);
+    metadata = applyBirthChoices(metadata, options);
     return applySessionConfigOptionOverridesToMetadata(
         applyInitialSessionCreationFactsToMetadata(metadata, {
             ...options, accountSettings: input.accountSettings,

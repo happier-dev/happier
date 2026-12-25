@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as metadataWriters from './metadataWriters.js';
+import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
@@ -48,6 +49,14 @@ describe('metadataWriters', () => {
     };
     expect(roleOf({ roleId: 'role-dock-reader' })).toMatchObject({ roleId: 'role-dock-reader', sessionRoles: {} });
     expect(roleOf({})).toBeUndefined();
+  });
+
+  it.each(['read-only', 'yolo'] as const)('keeps the permission mode %s a Session starts in on another person\'s Machine', permissionMode => {
+    const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+      directory: { kind: 'path', path: '/work/shared' }, permissionMode }) });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+    expect(resolvePermissionIntentFromSessionMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata })))
+      .toEqual({ intent: permissionMode, updatedAt: expect.any(Number) });
   });
 
   it('names only the manager a Session starts under, never the one of the Session it was copied from', () => {
