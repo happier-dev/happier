@@ -4603,6 +4603,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.saving'
     | 'plugins.design.ui.savingCopy'
     | 'plugins.design.ui.savingImage'
+    | 'plugins.design.ui.savingLetsTheTeamUseIt'
     | 'plugins.design.ui.sayWhatToChange'
     | 'plugins.design.ui.scale'
     | 'plugins.design.ui.screen'
@@ -16303,6 +16304,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.saving",
   "plugins.design.ui.savingCopy",
   "plugins.design.ui.savingImage",
+  "plugins.design.ui.savingLetsTheTeamUseIt",
   "plugins.design.ui.sayWhatToChange",
   "plugins.design.ui.scale",
   "plugins.design.ui.screen",

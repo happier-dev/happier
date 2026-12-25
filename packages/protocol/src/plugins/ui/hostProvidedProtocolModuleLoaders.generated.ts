@@ -1024,6 +1024,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/browser/recording/reverseCaptureV1': () => require('@happier-dev/protocol/browser/recording/reverseCaptureV1'),
     '@happier-dev/protocol/browser/recording/v1': () => require('@happier-dev/protocol/browser/recording/v1'),
     '@happier-dev/protocol/browser/session/index': () => require('@happier-dev/protocol/browser/session/index'),
+    '@happier-dev/protocol/browser/session/surfaceId': () => require('@happier-dev/protocol/browser/session/surfaceId'),
     '@happier-dev/protocol/browser/session/v1': () => require('@happier-dev/protocol/browser/session/v1'),
     '@happier-dev/protocol/browser/sidecar/chromiumForTesting': () => require('@happier-dev/protocol/browser/sidecar/chromiumForTesting'),
     '@happier-dev/protocol/browser/sidecar/index': () => require('@happier-dev/protocol/browser/sidecar/index'),
