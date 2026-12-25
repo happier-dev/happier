@@ -1577,8 +1577,6 @@ export const zhHans = {
     machines_localHistory_status_get: "读取本地智能体历史设置",
     machines_localHistory_due_list: "查看即将到期的保留会话",
     machines_localHistory_sessions_list: "列出本地智能体会话",
-    machines_localHistory_cleanup_preview: "预览智能体会话清理",
-    machines_localHistory_cleanup_set: "设置智能体会话自动清理",
     machines_localHistory_keep: "延长本地智能体会话的保留时间",
     machines_localHistory_letGo: "取消保留智能体会话",
     machines_localHistory_retention_set: "设置智能体日志保留期限",

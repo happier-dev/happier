@@ -1577,8 +1577,6 @@ export const ru = {
     machines_localHistory_status_get: "Получить настройки истории локальных агентов",
     machines_localHistory_due_list: "Показать сохранённые сессии, срок хранения которых скоро истечёт",
     machines_localHistory_sessions_list: "Показать локальные сессии агентов",
-    machines_localHistory_cleanup_preview: "Просмотреть, какие сессии агентов будут удалены",
-    machines_localHistory_cleanup_set: "Настроить автоматическую очистку сессий агентов",
     machines_localHistory_keep: "Продлить хранение локальных сессий агентов",
     machines_localHistory_letGo: "Отменить продлённое хранение сессий агентов",
     machines_localHistory_retention_set: "Задать срок хранения журналов агентов",

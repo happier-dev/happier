@@ -186,13 +186,6 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         await vi.waitFor(() => expect(published.at(-1)).toBe(oldNotice));
         expect(await readFile(logPath, 'utf8')).toBe(original);
         expect(await readFile(olderLogPath, 'utf8')).toBe(original.replaceAll(remoteSessionId, olderSessionId));
-        const cleanup = { ...request, agentId: 'codex', olderThanDays: 30 };
-        await expect(handlers.get(LOCAL_HISTORY_ACTION.preview)!(cleanup, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
-        await expect(handlers.get(LOCAL_HISTORY_ACTION.setCleanup)!(cleanup, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_review_required' });
-        await expect(handlers.get(LOCAL_HISTORY_ACTION.setCleanup)!({ ...cleanup, expectedCurrentDays: null }, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
         const newNotice = Math.floor(keptAtMs + (30 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs);
         now = newNotice;
         await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":30}');

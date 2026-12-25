@@ -1577,8 +1577,6 @@ export const zhHant = {
     machines_localHistory_status_get: "讀取本機代理程式歷史記錄設定",
     machines_localHistory_due_list: "讀取即將移出的已保留工作階段",
     machines_localHistory_sessions_list: "列出本機代理程式工作階段",
-    machines_localHistory_cleanup_preview: "預覽代理程式工作階段清理",
-    machines_localHistory_cleanup_set: "設定自動清理代理程式工作階段",
     machines_localHistory_keep: "延長本機代理程式工作階段的保留時間",
     machines_localHistory_letGo: "停止保留代理程式工作階段",
     machines_localHistory_retention_set: "設定代理程式記錄的保留期限",

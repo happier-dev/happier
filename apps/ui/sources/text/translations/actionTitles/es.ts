@@ -1577,8 +1577,6 @@ export const es = {
     machines_localHistory_status_get: "Consultar los ajustes del historial local de agentes",
     machines_localHistory_due_list: "Consultar las sesiones conservadas que se retirarán pronto",
     machines_localHistory_sessions_list: "Listar sesiones locales de agentes",
-    machines_localHistory_cleanup_preview: "Previsualizar la limpieza de sesiones de agentes",
-    machines_localHistory_cleanup_set: "Configurar la limpieza automática de sesiones de agentes",
     machines_localHistory_keep: "Conservar más tiempo las sesiones locales de agentes",
     machines_localHistory_letGo: "Dejar de conservar sesiones de agentes",
     machines_localHistory_retention_set: "Configurar la retención de registros de agentes",

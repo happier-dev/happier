@@ -1577,8 +1577,6 @@ export const fr = {
     machines_localHistory_status_get: "Consulter les paramètres d’historique local des agents",
     machines_localHistory_due_list: "Consulter les sessions conservées qui arrivent à expiration",
     machines_localHistory_sessions_list: "Lister les sessions locales des agents",
-    machines_localHistory_cleanup_preview: "Prévisualiser le nettoyage des sessions d’agent",
-    machines_localHistory_cleanup_set: "Configurer le nettoyage automatique des sessions d’agent",
     machines_localHistory_keep: "Garder plus longtemps les sessions locales des agents",
     machines_localHistory_letGo: "Cesser de conserver les sessions d’agent locales",
     machines_localHistory_retention_set: "Définir la durée de conservation des journaux d’agent",

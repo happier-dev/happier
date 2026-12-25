@@ -1590,8 +1590,6 @@ const en = {
         machines_localHistory_status_get: "Read local Agent history settings",
         machines_localHistory_due_list: "Read kept Sessions leaving soon",
         machines_localHistory_sessions_list: "List local Agent Sessions",
-        machines_localHistory_cleanup_preview: "Preview Agent Session cleanup",
-        machines_localHistory_cleanup_set: "Set automatic Agent Session cleanup",
         machines_localHistory_keep: "Keep local Agent Sessions longer",
         machines_localHistory_letGo: "Let kept Agent Sessions go",
         machines_localHistory_retention_set: "Set Agent log retention",

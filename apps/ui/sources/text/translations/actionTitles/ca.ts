@@ -1577,8 +1577,6 @@ export const ca = {
     machines_localHistory_status_get: "Consulta la configuració de l’historial local de l’agent",
     machines_localHistory_due_list: "Consulta les sessions conservades que s’eliminaran aviat",
     machines_localHistory_sessions_list: "Llista les sessions locals de l’agent",
-    machines_localHistory_cleanup_preview: "Previsualitza la neteja de sessions de l’agent",
-    machines_localHistory_cleanup_set: "Configura la neteja automàtica de sessions de l’agent",
     machines_localHistory_keep: "Conserva més temps les sessions locals de l’agent",
     machines_localHistory_letGo: "Deixa de conservar sessions de l’agent",
     machines_localHistory_retention_set: "Defineix la retenció dels registres de l’agent",

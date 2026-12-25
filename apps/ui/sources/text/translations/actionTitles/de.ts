@@ -1577,8 +1577,6 @@ export const de = {
     machines_localHistory_status_get: "Einstellungen für lokalen Agent-Verlauf lesen",
     machines_localHistory_due_list: "Lokal aufbewahrte Sessions mit baldigem Ablauf prüfen",
     machines_localHistory_sessions_list: "Lokale Agent-Sessions auflisten",
-    machines_localHistory_cleanup_preview: "Vorschau der Bereinigung von Agent-Sessions anzeigen",
-    machines_localHistory_cleanup_set: "Automatische Bereinigung von Agent-Sessions festlegen",
     machines_localHistory_keep: "Lokale Agent-Sessions länger aufbewahren",
     machines_localHistory_letGo: "Aufbewahrung von Agent-Sessions beenden",
     machines_localHistory_retention_set: "Aufbewahrung von Agent-Protokollen festlegen",

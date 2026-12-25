@@ -464,7 +464,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     if (!resolved.ok) return resolved.result.ok ? null : resolved.result;
     usageCoachRemedy = resolved.remedy;
   }
-  if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
+  if (params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
     const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
     if (review) return review;
   }

@@ -32,7 +32,7 @@ import type { ActionId } from '@happier-dev/protocol/actions';
 import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
-    LocalHistoryCleanupPreviewInputV1Schema, LocalHistoryCleanupSetInputV1Schema, LocalHistoryDueListInputV1Schema,
+    LocalHistoryDueListInputV1Schema,
     LocalHistoryItemsInputV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
     LocalHistoryStatusInputV1Schema, type LocalHistorySessionRowV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
@@ -326,15 +326,6 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     registerOperation(LOCAL_HISTORY_ACTION.list, LocalHistorySessionsListInputV1Schema,
         async (service, request, { actor, signal }) =>
             projectLocalHistoryRows(await (await requireLocalHistory(service)).list(request, signal), actor), true);
-    registerOperation(LOCAL_HISTORY_ACTION.preview, LocalHistoryCleanupPreviewInputV1Schema,
-        async () => { throw new RpcError('Agent session cleanup is unavailable', 'local_history_cleanup_safety_unavailable'); }, true);
-    registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
-        async (_service, request) => {
-            if (request.expectedCurrentDays === undefined) {
-                throw new RpcError('Review the current cleanup period first', 'local_history_cleanup_review_required');
-            }
-            throw new RpcError('Agent session cleanup is unavailable', 'local_history_cleanup_safety_unavailable');
-        }, true, true);
     registerOperation(LOCAL_HISTORY_ACTION.keep, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).keep(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,

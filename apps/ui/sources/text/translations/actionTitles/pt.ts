@@ -1577,8 +1577,6 @@ export const pt = {
     machines_localHistory_status_get: "Ler configurações do histórico local do agente",
     machines_localHistory_due_list: "Ler sessões mantidas que serão removidas em breve",
     machines_localHistory_sessions_list: "Listar sessões locais do agente",
-    machines_localHistory_cleanup_preview: "Visualizar limpeza de sessões do agente",
-    machines_localHistory_cleanup_set: "Configurar limpeza automática de sessões do agente",
     machines_localHistory_keep: "Manter sessões locais do agente por mais tempo",
     machines_localHistory_letGo: "Parar de adiar a remoção de sessões do agente",
     machines_localHistory_retention_set: "Definir retenção de logs do agente",

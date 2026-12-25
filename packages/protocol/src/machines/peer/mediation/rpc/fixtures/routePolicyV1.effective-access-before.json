@@ -146,8 +146,6 @@
   ["machines.localHistory.status.get","manage"],
   ["machines.localHistory.due.list","manage"],
   ["machines.localHistory.sessions.list","manage"],
-  ["machines.localHistory.cleanup.preview","manage"],
-  ["machines.localHistory.cleanup.set","manage"],
   ["machines.localHistory.keep","manage"],
   ["machines.localHistory.letGo","manage"],
   ["machines.localHistory.retention.set","manage"],

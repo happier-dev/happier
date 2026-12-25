@@ -4473,7 +4473,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (listed.input !== admittedInput) parsed = { success: true as const, data: admittedInput = listed.input };
     }
     if (!existingAdmission && !options?.approvalReplay
-      && (actionId === LOCAL_HISTORY_ACTION.setCleanup || actionId === LOCAL_HISTORY_ACTION.setRetention)) {
+      && actionId === LOCAL_HISTORY_ACTION.setRetention) {
       const serverId = readRecord(admittedInput).serverId;
       if (ctx.serverId && typeof serverId === 'string' && !isSameHome(serverId, ctx.serverId, ctx)) {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };

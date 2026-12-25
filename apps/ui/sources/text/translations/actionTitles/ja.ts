@@ -1577,8 +1577,6 @@ export const ja = {
     machines_localHistory_status_get: "ローカルのエージェント履歴の設定を確認",
     machines_localHistory_due_list: "保存期限が近い保持済みセッションを確認",
     machines_localHistory_sessions_list: "ローカルのエージェントセッションを一覧表示",
-    machines_localHistory_cleanup_preview: "エージェントセッションの整理内容をプレビュー",
-    machines_localHistory_cleanup_set: "エージェントセッションの自動整理を設定",
     machines_localHistory_keep: "ローカルのエージェントセッションの保存期間を延長",
     machines_localHistory_letGo: "エージェントセッションの保持を解除",
     machines_localHistory_retention_set: "エージェントログの保存期間を設定",

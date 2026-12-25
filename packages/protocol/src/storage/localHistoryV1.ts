@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { PileApplyResultV1Schema, StorageItemRefV1Schema, StorageItemV1Schema } from './storageV1.js';
+import { StorageItemRefV1Schema, StorageItemV1Schema } from './storageV1.js';
 import { ExternalSessionsSourceSchema } from '../sessions/external/sourceCatalog.js';
 
 export const LOCAL_HISTORY_NOTICE_DAYS = 7;
@@ -86,18 +86,6 @@ export const LocalHistoryRetentionSetInputV1Schema = lazyZodSchema(() => z.stric
 export type LocalHistoryRetentionSetInputV1 = z.infer<typeof LocalHistoryRetentionSetInputV1Schema>;
 export const LocalHistoryRetentionSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     currentDays: z.nullable(days()), never: z.boolean(),
-}));
-export const LocalHistoryCleanupPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
-    ...target(), agentId: text(), olderThanDays: days(),
-}));
-export const LocalHistoryCleanupPreviewResultV1Schema = lazyZodSchema(() => z.strictObject({
-    count: count(), bytes: count(), annotationsIncomplete: z.optional(z.boolean()),
-}));
-export const LocalHistoryCleanupSetInputV1Schema = lazyZodSchema(() => z.strictObject({
-    ...target(), agentId: text(), olderThanDays: z.nullable(days()), expectedCurrentDays: z.optional(z.nullable(days())),
-}));
-export const LocalHistoryCleanupSetResultV1Schema = lazyZodSchema(() => z.strictObject({
-    olderThanDays: z.nullable(days()), applied: z.nullable(PileApplyResultV1Schema),
 }));
 
 /** A shorter policy admits sessions that were previously kept. */

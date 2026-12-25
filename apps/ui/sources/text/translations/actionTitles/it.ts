@@ -1577,8 +1577,6 @@ export const it = {
     machines_localHistory_status_get: "Visualizza le impostazioni della cronologia locale dell’agente",
     machines_localHistory_due_list: "Elenca le sessioni conservate prossime alla rimozione",
     machines_localHistory_sessions_list: "Elenca le sessioni locali dell’agente",
-    machines_localHistory_cleanup_preview: "Mostra l’anteprima della pulizia delle sessioni dell’agente",
-    machines_localHistory_cleanup_set: "Configura la pulizia automatica delle sessioni dell’agente",
     machines_localHistory_keep: "Conserva più a lungo le sessioni locali dell’agente",
     machines_localHistory_letGo: "Interrompi la conservazione delle sessioni dell’agente",
     machines_localHistory_retention_set: "Imposta la conservazione dei log dell’agente",

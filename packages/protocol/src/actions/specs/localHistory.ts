@@ -1,9 +1,5 @@
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import {
-  LocalHistoryCleanupPreviewInputV1Schema,
-  LocalHistoryCleanupPreviewResultV1Schema,
-  LocalHistoryCleanupSetInputV1Schema,
-  LocalHistoryCleanupSetResultV1Schema,
   LocalHistoryDueListInputV1Schema,
   LocalHistoryDueListResultV1Schema,
   LocalHistoryItemsInputV1Schema,
@@ -22,8 +18,6 @@ export const LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1 = {
   [ids.status]: LocalHistoryStatusInputV1Schema,
   [ids.due]: LocalHistoryDueListInputV1Schema,
   [ids.list]: LocalHistorySessionsListInputV1Schema,
-  [ids.preview]: LocalHistoryCleanupPreviewInputV1Schema,
-  [ids.setCleanup]: LocalHistoryCleanupSetInputV1Schema,
   [ids.keep]: LocalHistoryItemsInputV1Schema,
   [ids.letGo]: LocalHistoryItemsInputV1Schema,
   [ids.setRetention]: LocalHistoryRetentionSetInputV1Schema,
@@ -33,19 +27,12 @@ export const LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1 = {
   [ids.status]: LocalHistoryStatusResultV1Schema,
   [ids.due]: LocalHistoryDueListResultV1Schema,
   [ids.list]: LocalHistorySessionsListResultV1Schema,
-  [ids.preview]: LocalHistoryCleanupPreviewResultV1Schema,
-  [ids.setCleanup]: LocalHistoryCleanupSetResultV1Schema,
   [ids.keep]: LocalHistoryItemsResultV1Schema,
   [ids.letGo]: LocalHistoryItemsResultV1Schema,
   [ids.setRetention]: LocalHistoryRetentionSetResultV1Schema,
 } as const;
 
 /** Direct default only against the observed value carried to the effect owner. */
-function cleanupReview(input: unknown): boolean {
-  const parsed = LocalHistoryCleanupSetInputV1Schema.safeParse(input);
-  return !parsed.success || localHistoryCleanupNeedsReview(parsed.data.olderThanDays, parsed.data.expectedCurrentDays);
-}
-
 function retentionReview(input: unknown): boolean {
   const parsed = LocalHistoryRetentionSetInputV1Schema.safeParse(input);
   return !parsed.success || (parsed.data.days !== 'never'
@@ -73,7 +60,7 @@ function define<const Id extends LocalHistoryActionId>(
       approvalPolicy: { agentDefaultForInput: review, uiConfirmationForInput: id === ids.letGo ? () => false : review },
     } : {}),
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
-    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: id !== ids.setCleanup, rpc: true },
+    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true },
     inputSchema, outputSchema: LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1[id],
     inputHints: { description, fields: [] },
     invocationServerIdForInput: (input: unknown) => inputSchema.safeParse(input).data?.serverId,
@@ -88,8 +75,6 @@ export const LOCAL_HISTORY_ACTION_SPECS = [
   define(ids.status, 'Read local Agent history settings', 'Read retention and optional session totals for the selected Machine.', 'read'),
   define(ids.due, 'Read kept Sessions leaving soon', 'List kept native sessions that are due for another decision.', 'read'),
   define(ids.list, 'List local Agent Sessions', 'Read a page of native Agent session logs on the selected Machine.', 'read'),
-  define(ids.preview, 'Preview Agent Session cleanup', 'Count eligible sessions and bytes before changing automatic cleanup.', 'read'),
-  define(ids.setCleanup, 'Set automatic Agent Session cleanup', 'Turn cleanup off or choose when old sessions move to Trash. Read a cleanup preview before enabling or shortening it.', 'write', cleanupReview),
   define(ids.keep, 'Keep local Agent Sessions longer', 'Snooze the removal of selected native sessions.', 'write'),
   define(ids.letGo, 'Let kept Agent Sessions go', 'Stop snoozing the selected sessions. Their Agent may remove them at its normal cleanup.', 'write', () => true),
   define(ids.setRetention, 'Set Agent log retention', 'Change an Agent’s built-in log retention. Read the current period and shortening count before proposing the change.', 'write', retentionReview),

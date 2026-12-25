@@ -82,7 +82,7 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'sessions.external.operation.status.get': true,
   'machines.vitals.get': true, 'machines.vitals.history.get': true, 'machines.work.summary.get': true, 'machines.runs.list': true,
   'machines.scheduled.list': true, 'machines.scheduled.watch': true, 'machines.localHistory.status.get': true,
-  'machines.localHistory.due.list': true, 'machines.localHistory.sessions.list': true, 'machines.localHistory.cleanup.preview': true,
+  'machines.localHistory.due.list': true, 'machines.localHistory.sessions.list': true,
   'machines.guard.get': true, 'machines.guard.activity.list': true, 'machines.agents.list': true, 'machines.agents.signIn.status': true,
   'machines.doctor.snapshot': true, 'machines.security.inspect': true, 'machines.setup.adminAccess.inspect': true,
   'machines.processes.list': true, 'machines.terminal.list': true, 'machines.terminal.read': true, 'workflow.events.list': true, 'paths.list_recent': true,
