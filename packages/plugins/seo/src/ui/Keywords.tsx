@@ -244,7 +244,7 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
   ).length;
   return (
     <Stack gap="large" testID="seo-site-keywords">
-      <Row gap="small" align="center">
+      <Row gap="small" align="center" wrap>
         <Text
           variant="meta"
           tone="secondary"
