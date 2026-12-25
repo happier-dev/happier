@@ -1224,6 +1224,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0',
     '@happier-dev/protocol/crypto/qrProvisioningV2',
     '@happier-dev/protocol/crypto/remoteAssistantConsentProof',
+    '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1',
     '@happier-dev/protocol/crypto/serializedJsonValue',
     '@happier-dev/protocol/crypto/sessionDataKeyBundleV0',
     '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto',

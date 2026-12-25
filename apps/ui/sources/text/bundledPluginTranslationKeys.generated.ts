@@ -7741,11 +7741,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.settings.chooseEnvironment'
     | 'plugins.posthog.ui.settings.chooseOrganization'
     | 'plugins.posthog.ui.settings.description'
-    | 'plugins.posthog.ui.settings.detail'
+    | 'plugins.posthog.ui.settings.detailDays'
+    | 'plugins.posthog.ui.settings.detailWindow'
     | 'plugins.posthog.ui.settings.environments'
     | 'plugins.posthog.ui.settings.exactWindow'
     | 'plugins.posthog.ui.settings.heading'
-    | 'plugins.posthog.ui.settings.invalidWindow'
     | 'plugins.posthog.ui.settings.loadMoreEnvironments'
     | 'plugins.posthog.ui.settings.loadMoreOrganizations'
     | 'plugins.posthog.ui.settings.organization'
@@ -7753,13 +7753,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.settings.readFailed'
     | 'plugins.posthog.ui.settings.relativeWindow'
     | 'plugins.posthog.ui.settings.save'
-    | 'plugins.posthog.ui.settings.scan'
+    | 'plugins.posthog.ui.settings.scanDays'
+    | 'plugins.posthog.ui.settings.scanWindow'
     | 'plugins.posthog.ui.settings.selectionTooLarge'
     | 'plugins.posthog.ui.settings.unavailable'
     | 'plugins.posthog.ui.settings.verifyFailed'
-    | 'plugins.posthog.ui.settings.windowDays'
     | 'plugins.posthog.ui.settings.windowEnd'
-    | 'plugins.posthog.ui.settings.windowMode'
     | 'plugins.posthog.ui.settings.windowStart'
     | 'plugins.posthog.ui.shortened'
     | 'plugins.posthog.ui.shortened.description'
@@ -10452,6 +10451,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.control.update'
     | 'plugins.triage.sourceSettings.control.updateLabel'
     | 'plugins.triage.sourceSettings.empty.description'
+    | 'plugins.triage.sourceSettings.empty.notUsed'
     | 'plugins.triage.sourceSettings.empty.title'
     | 'plugins.triage.sourceSettings.failure.authentication'
     | 'plugins.triage.sourceSettings.failure.permission'
@@ -19424,11 +19424,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.settings.chooseEnvironment",
   "plugins.posthog.ui.settings.chooseOrganization",
   "plugins.posthog.ui.settings.description",
-  "plugins.posthog.ui.settings.detail",
+  "plugins.posthog.ui.settings.detailDays",
+  "plugins.posthog.ui.settings.detailWindow",
   "plugins.posthog.ui.settings.environments",
   "plugins.posthog.ui.settings.exactWindow",
   "plugins.posthog.ui.settings.heading",
-  "plugins.posthog.ui.settings.invalidWindow",
   "plugins.posthog.ui.settings.loadMoreEnvironments",
   "plugins.posthog.ui.settings.loadMoreOrganizations",
   "plugins.posthog.ui.settings.organization",
@@ -19436,13 +19436,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.settings.readFailed",
   "plugins.posthog.ui.settings.relativeWindow",
   "plugins.posthog.ui.settings.save",
-  "plugins.posthog.ui.settings.scan",
+  "plugins.posthog.ui.settings.scanDays",
+  "plugins.posthog.ui.settings.scanWindow",
   "plugins.posthog.ui.settings.selectionTooLarge",
   "plugins.posthog.ui.settings.unavailable",
   "plugins.posthog.ui.settings.verifyFailed",
-  "plugins.posthog.ui.settings.windowDays",
   "plugins.posthog.ui.settings.windowEnd",
-  "plugins.posthog.ui.settings.windowMode",
   "plugins.posthog.ui.settings.windowStart",
   "plugins.posthog.ui.shortened",
   "plugins.posthog.ui.shortened.description",
@@ -22135,6 +22134,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.control.update",
   "plugins.triage.sourceSettings.control.updateLabel",
   "plugins.triage.sourceSettings.empty.description",
+  "plugins.triage.sourceSettings.empty.notUsed",
   "plugins.triage.sourceSettings.empty.title",
   "plugins.triage.sourceSettings.failure.authentication",
   "plugins.triage.sourceSettings.failure.permission",
