@@ -4864,6 +4864,19 @@ precedence over user and project settings for Provider-owned environment keys.
 Keys cleared by the binding remain cleared in the native process. The existing
 launch cleanup owns the private file's lifetime.
 
+For managed gateway launches, Happier can supply the key after writing the
+private settings file. Claude reads the gateway address and credential from the
+started process's environment through `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`.
+This switch also filters proxy and TLS environment variables from Claude's
+settings files. Happier carries the affected network values into the launch
+environment from the enabled user settings source and the local managed files.
+For the same variable name, the local managed files take precedence over user
+settings, which take precedence over the inherited environment. Direct Provider
+connections use the private settings file for their endpoint and credential.
+
+For a gateway, Happier adds `127.0.0.1` to `NO_PROXY` and `no_proxy`, alongside
+any existing exclusions, so a configured proxy doesn't get its requests.
+
 For Claude SDK turns using a Provider binding, the first foreground native
 `api_retry` event carrying HTTP 401 settles the turn with
 `claude_authentication_failed`. The shared failure cause carries the HTTP

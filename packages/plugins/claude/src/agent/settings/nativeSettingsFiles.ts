@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { resolveClaudeManagedConfigDir } from '../environment.js';
@@ -27,15 +27,38 @@ export async function resolveClaudeProjectSettingsDirectories(directory: string)
   return canonicalAbsolutePathsEqual(settingsRoot, workspaceRoot) ? [workspaceRoot] : [settingsRoot, workspaceRoot];
 }
 
-/** Claude's settings files, a later one above an earlier one: user, project, local, managed. */
-export function listClaudeSettingsFiles(input: Readonly<{
+export function claudeManagedSettingsPaths(systemSettingsDir: string) {
+  return {
+    settingsFile: join(systemSettingsDir, 'managed-settings.json'),
+    dropInsDir: join(systemSettingsDir, 'managed-settings.d'),
+  };
+}
+
+export async function listClaudeManagedSettingsDropIns(dropInsDir: string): Promise<readonly string[]> {
+  const entries = await readdir(dropInsDir).catch((error: unknown) => {
+    if (isMissingFile(error)) return [];
+    throw error;
+  });
+  return entries
+    .filter((name) => !name.startsWith('.') && name.endsWith('.json'))
+    .sort()
+    .map((name) => join(dropInsDir, name));
+}
+
+export function resolveClaudeSettingsFiles(input: Readonly<{
   configDir: string;
   projectDirectories: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
-}>): readonly string[] {
-  return [
-    join(input.configDir, 'settings.json'),
-    ...['settings.json', 'settings.local.json'].flatMap(name => input.projectDirectories.map(project => join(project, '.claude', name))),
-    join(resolveClaudeManagedConfigDir(process.platform, input.env), 'managed-settings.json'),
-  ];
+}>) {
+  return {
+    user: join(input.configDir, 'settings.json'),
+    project: ['settings.json', 'settings.local.json'].flatMap(name => input.projectDirectories.map(project => join(project, '.claude', name))),
+    managed: claudeManagedSettingsPaths(resolveClaudeManagedConfigDir(process.platform, input.env)),
+  };
+}
+
+/** Claude's settings files, a later one above an earlier one: user, project, local, managed. */
+export function listClaudeSettingsFiles(input: Parameters<typeof resolveClaudeSettingsFiles>[0]): readonly string[] {
+  const { user, project, managed } = resolveClaudeSettingsFiles(input);
+  return [user, ...project, managed.settingsFile];
 }

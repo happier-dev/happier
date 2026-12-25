@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { CLAUDE_MCP_DIRECT_HTTP_ENV_KEY } from '../mcp/materializeConfigArgs.js';
 import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '../../protocol/sessionRetention.js';
 import { readClaudeCleanupPeriodDays } from '../settings/sessionRetention.js';
-import { listClaudeSettingsFiles, readClaudeJsonFile, resolveClaudeProjectSettingsDirectories } from '../settings/nativeSettingsFiles.js';
+import { listClaudeManagedSettingsDropIns, readClaudeJsonFile, resolveClaudeProjectSettingsDirectories, resolveClaudeSettingsFiles } from '../settings/nativeSettingsFiles.js';
 import { CLAUDE_CONFIG_DIR_ENV_KEYS, CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY, resolveClaudeConfigDir, resolveClaudeConfigDirOverride } from '../environment.js';
 import {
   isSessionPermissionShellToolName,
@@ -388,15 +388,61 @@ export function buildClaudeSettingSourcesArgs(sources: readonly ClaudeSettingSou
   return sources === undefined ? [] : ['--setting-sources', sources.join(',')];
 }
 
-/** The names in the environment and the person's Claude settings that turn Claude to a cloud, also those only a later Claude knows. */
-async function readClaudeCloudSwitchNames(launchEnv: Readonly<Record<string, string | undefined>>, cwd: string | undefined) {
-  // Claude reads the settings of the folder it starts in, also below a repository's root (2.1.358).
-  // It starts without a settings file it can't read, and so does this start.
+// Network settings Claude 2.1.358 filters when the host manages the provider.
+const CLAUDE_MANAGED_GATEWAY_NETWORK_ENV_KEYS = new Set([
+  'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+  'CLAUDE_CODE_PROXY_RESOLVES_HOSTS', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'CLAUDE_CODE_CERT_STORE', 'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+]);
+
+async function readClaudeProviderLaunchOverlays(
+  launchEnv: Readonly<Record<string, string | undefined>>,
+  source: NonNullable<ReturnType<typeof readClaudeOtherVendorSource>>,
+  cwd: string | undefined,
+  gatewaySettingSources?: readonly ClaudeSettingSourceV2[],
+): Promise<{ providerSettingsEnv: ClaudeProviderSettingsEnv; gatewayNetworkEnv: Readonly<Record<string, string>> }> {
+  // Claude reads settings from its starting directory as well as the repository root.
   const projectDirectories = cwd ? [cwd, ...await resolveClaudeProjectSettingsDirectories(cwd).catch(() => [])] : [];
-  const files = await Promise.all(listClaudeSettingsFiles({ configDir: resolveClaudeConfigDir(launchEnv), projectDirectories, env: process.env })
-    .map(path => readClaudeJsonFile(path).catch(() => null)));
-  return [launchEnv, ...files.map(file => file?.env)].flatMap(env => env && typeof env === 'object' ? Object.keys(env) : [])
-    .filter((name): name is `CLAUDE_CODE_USE_${string}` => CLAUDE_CLOUD_SWITCH_NAME.test(name));
+  const { user, project, managed } = resolveClaudeSettingsFiles({
+    configDir: resolveClaudeConfigDir(launchEnv), projectDirectories, env: process.env,
+  });
+  const readSettingsEnv = async (path: string) => {
+    const settings = await readClaudeJsonFile(path).catch(() => null);
+    const env = settings?.env;
+    return env && typeof env === 'object' && !Array.isArray(env) ? Object.entries(env as Record<string, unknown>) : [];
+  };
+  const [userEnv, projectEnvs, managedEnv, dropInEnvs] = await Promise.all([
+    readSettingsEnv(user),
+    Promise.all(project.map(readSettingsEnv)),
+    readSettingsEnv(managed.settingsFile),
+    gatewaySettingSources === undefined ? [] : listClaudeManagedSettingsDropIns(managed.dropInsDir)
+      .catch(() => []).then(files => Promise.all(files.map(readSettingsEnv))),
+  ]);
+  const providerSettingsEnv: Record<string, string> = {};
+  const settingEntries = [userEnv, ...projectEnvs, managedEnv, ...dropInEnvs].flat();
+  for (const name of [...Object.keys(launchEnv), ...settingEntries.map(([key]) => key)]) {
+    if (CLAUDE_CLOUD_SWITCH_NAME.test(name)) providerSettingsEnv[name] = '';
+  }
+  for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
+    // An empty value suppresses a competing credential or route from native settings.
+    providerSettingsEnv[key] = launchEnv[key] ?? '';
+  }
+  if (source.pinsHelperModels) {
+    for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
+      const value = launchEnv[key];
+      if (typeof value === 'string') providerSettingsEnv[key] = value;
+    }
+  }
+  const gatewayNetworkEnv: Record<string, string> = {};
+  if (gatewaySettingSources !== undefined) {
+    // Managed files apply after user settings, which override matching environment variables.
+    // Project settings stay in Claude's own trust and settings flow.
+    const networkEntries = [gatewaySettingSources.includes('user') ? userEnv : [], managedEnv, ...dropInEnvs].flat();
+    for (const [name, value] of networkEntries) {
+      if (CLAUDE_MANAGED_GATEWAY_NETWORK_ENV_KEYS.has(name) && typeof value === 'string') gatewayNetworkEnv[name] = value;
+    }
+  }
+  return { providerSettingsEnv, gatewayNetworkEnv };
 }
 
 /** The settings of every Claude start on a connected address: that address with its own credential. */
@@ -405,19 +451,7 @@ export async function readClaudeProviderSettingsEnv(
   source: NonNullable<ReturnType<typeof readClaudeOtherVendorSource>>,
   cwd: string | undefined,
 ): Promise<ClaudeProviderSettingsEnv> {
-  const settingsEnv: Record<string, string> = {};
-  for (const name of await readClaudeCloudSwitchNames(launchEnv, cwd)) settingsEnv[name] = '';
-  for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
-    // An empty value suppresses a competing credential or route from native settings.
-    settingsEnv[key] = launchEnv[key] ?? '';
-  }
-  if (source.pinsHelperModels) {
-    for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
-      const value = launchEnv[key];
-      if (typeof value === 'string') settingsEnv[key] = value;
-    }
-  }
-  return settingsEnv;
+  return (await readClaudeProviderLaunchOverlays(launchEnv, source, cwd)).providerSettingsEnv;
 }
 
 /**
@@ -430,6 +464,24 @@ function projectTerminalProviderSettingsEnv(settingsEnv: ClaudeProviderSettingsE
     // A connection with a second credential already uses the token for that one.
     ANTHROPIC_AUTH_TOKEN: settingsEnv.ANTHROPIC_AUTH_TOKEN || key,
     ANTHROPIC_CUSTOM_HEADERS: [settingsEnv.ANTHROPIC_CUSTOM_HEADERS, `x-api-key: ${key}`].filter(Boolean).join('\n') };
+}
+
+/**
+ * The host puts a gateway's key into the environment when the process starts; until then every value here is a
+ * stand-in, also the one in the settings file. With this switch Claude (2.1.358) takes address, key and cloud
+ * switches from its environment only, so the cloud switches turned off in the settings are turned off there too.
+ */
+function projectManagedGatewayEnv(settingsEnv: ClaudeProviderSettingsEnv): Readonly<Record<string, string>> {
+  return { ...Object.fromEntries(Object.keys(settingsEnv).filter(name => CLAUDE_CLOUD_SWITCH_NAME.test(name)).map(name => [name, ''])),
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1' };
+}
+
+/** The gateway runs on this computer, so a proxy the person set never gets its requests. */
+function projectGatewayProxyExclusion(env: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string>> {
+  const names = [env.NO_PROXY, env.no_proxy].flatMap(value => value?.split(/[\s,]+/).filter(Boolean) ?? []);
+  if (names.includes('*')) return { NO_PROXY: '*', no_proxy: '*' };
+  const noProxy = [...new Set([...names, '127.0.0.1'])].join(',');
+  return { NO_PROXY: noProxy, no_proxy: noProxy };
 }
 
 export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
@@ -454,11 +506,18 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
   const otherVendor = input.request ? readClaudeOtherVendorSource(input.request) : null;
-  const providerSettingsEnv = otherVendor && await readClaudeProviderSettingsEnv(input.launchEnv, otherVendor, input.request?.cwd);
+  const usesManagedGateway = input.request?.providerBinding?.upstream.normalizedUrl === null;
+  const settingSources = readClaudeSettingSourcesV2(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, settingsSnapshot.values);
+  const provider = otherVendor && await readClaudeProviderLaunchOverlays(
+    input.launchEnv, otherVendor, input.request?.cwd, usesManagedGateway ? settingSources : undefined,
+  );
   return {
-    ...(providerSettingsEnv ? { providerSettingsEnv } : {}),
+    ...(provider ? { providerSettingsEnv: provider.providerSettingsEnv } : {}),
     launchEnv: {
       ...input.launchEnv,
+      ...(provider && usesManagedGateway ? { ...provider.gatewayNetworkEnv,
+        ...projectGatewayProxyExclusion({ ...process.env, ...input.launchEnv, ...provider.gatewayNetworkEnv }),
+        ...projectManagedGatewayEnv(provider.providerSettingsEnv) } : {}),
       ...(input.idleCompaction?.minContextTokens === undefined ? {} : {
         CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: String(input.idleCompaction.minContextTokens),
       }),
@@ -466,7 +525,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
       // Claude Code 2.1.283/2.1.296 rewrite cli to sdk-cli; happier remains distinct.
       ...(includeInNativeHistory ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
     },
-    settingSources: readClaudeSettingSourcesV2(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, settingsSnapshot.values),
+    settingSources,
     advancedOptions: input.includeAdvancedOptions
       ? parseClaudeRemoteAdvancedOptionsJson(advancedOptionsJson)
       : {},

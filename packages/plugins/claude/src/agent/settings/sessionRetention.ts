@@ -12,7 +12,8 @@ import {
 } from '../../protocol/sessionRetention.js';
 
 import { resolveClaudeSettingsFilePath, withClaudeSettingsWriteLock } from '../runtime/terminal/unified/tuiControls/settingsGuard.js';
-import { claudeManagedRetentionPaths, readClaudeManagedRetention } from './managedRetention.js';
+import { readClaudeManagedRetention } from './managedRetention.js';
+import { claudeManagedSettingsPaths } from './nativeSettingsFiles.js';
 
 const CLAUDE_NEVER_CLEANUP_PERIOD_DAYS = 36500;
 const CLAUDE_RETENTION_PRESETS = [30, 90, 365, 3650] as const;
@@ -106,7 +107,7 @@ export async function readClaudeLocalHistoryRetention(
   const managed = await readClaudeManagedRetention(target.systemDir);
   const nativeSettings = resolve(target.configDir, 'settings.json');
   const nativeTarget = await resolveClaudeSettingsFilePath(target.configDir).catch(() => nativeSettings);
-  const { settingsFile, dropInsDir } = claudeManagedRetentionPaths(target.systemDir);
+  const { settingsFile, dropInsDir } = claudeManagedSettingsPaths(target.systemDir);
   const facts = {
     defaultDays: CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS,
     minDays: 1,

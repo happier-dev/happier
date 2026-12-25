@@ -229,6 +229,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         launchEnv: {
           ANTHROPIC_DEFAULT_HAIKU_MODEL: 'managed-helper',
           ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
+          CLAUDE_CODE_USE_EXPORTED_CLOUD: '1',
         },
         includeAdvancedOptions: false,
         request: { providerBinding: {
@@ -241,8 +242,61 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       });
       expect(result.providerSettingsEnv?.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         .toBe(normalizedUrl === null ? 'managed-helper' : undefined);
+      // The settings hold only a stand-in for a gateway's key, so there Claude must read its environment.
+      expect(result.launchEnv).toMatchObject(normalizedUrl === null
+        ? { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1', CLAUDE_CODE_USE_EXPORTED_CLOUD: '', ANTHROPIC_AUTH_TOKEN: 'selected-provider-token' }
+        : { CLAUDE_CODE_USE_EXPORTED_CLOUD: '1' });
+      expect('CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST' in result.launchEnv).toBe(normalizedUrl === null);
     },
   );
+
+  it.each([
+    { sources: ['user', 'project', 'local'], normalizedUrl: null, forwardsUserNetwork: true },
+    { sources: ['project', 'local'], normalizedUrl: null, forwardsUserNetwork: false },
+    { sources: ['user', 'project', 'local'], normalizedUrl: 'https://direct.example.test', forwardsUserNetwork: false },
+  ])('preserves personal networking only for a gateway with the user settings source enabled ($sources, $normalizedUrl)', async ({
+    sources, normalizedUrl, forwardsUserNetwork,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-gateway-network-'));
+    const configDir = join(root, 'config');
+    const cwd = join(root, 'project');
+    const network = {
+      HTTPS_PROXY: 'http://personal.example.test',
+      NO_PROXY: 'internal.example.test',
+      CLAUDE_CODE_PROXY_RESOLVES_HOSTS: '1',
+      NODE_EXTRA_CA_CERTS: join(root, 'personal-ca.pem'),
+    };
+    const launchEnv = {
+      CLAUDE_CONFIG_DIR: configDir,
+      HTTPS_PROXY: 'http://ambient.example.test',
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:8123',
+      ANTHROPIC_AUTH_TOKEN: 'selected-token',
+      ANTHROPIC_MODEL: 'selected-model',
+    };
+    try {
+      await mkdir(configDir);
+      await mkdir(join(cwd, '.claude'), { recursive: true });
+      await writeFile(join(configDir, 'settings.json'), JSON.stringify({ env: {
+        ...network, ANTHROPIC_BASE_URL: 'https://personal.example.test', ANTHROPIC_AUTH_TOKEN: 'personal-token',
+        ANTHROPIC_MODEL: 'personal-model', API_TIMEOUT_MS: '1234',
+      } }));
+      await writeFile(join(cwd, '.claude', 'settings.json'), JSON.stringify({ env: {
+        HTTPS_PROXY: 'http://project.example.test', http_proxy: 'http://project.example.test',
+      } }));
+      const result = await resolveClaudeNativeLaunchSettings({
+        settings: { snapshot: async () => ({ values: { claudeRemoteSettingSourcesV2: sources } }) },
+        launchEnv,
+        includeAdvancedOptions: false,
+        request: { cwd, providerBinding: { upstream: { protocol: 'anthropic', normalizedUrl, credential: 'apiKey' } } },
+      });
+      const noProxy = forwardsUserNetwork ? 'internal.example.test,127.0.0.1' : '127.0.0.1';
+      expect(result.launchEnv).toMatchObject({ ...launchEnv, ...(forwardsUserNetwork ? network : {}),
+        ...(normalizedUrl === null ? { NO_PROXY: noProxy, no_proxy: noProxy } : {}) });
+      expect(result.launchEnv).not.toHaveProperty('http_proxy');
+      expect(result.launchEnv).not.toHaveProperty('API_TIMEOUT_MS');
+      if (normalizedUrl !== null) expect(result.launchEnv).not.toHaveProperty('NO_PROXY');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it.each([
     ['a Provider', { providerBinding: { upstream: { protocol: 'anthropic' as const, normalizedUrl: 'https://vendor.example.test', credential: 'apiKey' as const } } }],
