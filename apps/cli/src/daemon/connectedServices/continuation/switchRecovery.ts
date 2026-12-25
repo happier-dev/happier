@@ -1,3 +1,4 @@
+import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
@@ -57,6 +58,7 @@ export function createConnectedServiceContinuationHandler(
     resumePromptMode: SessionContinuationResumePromptModeV1;
     resolveResumePromptMode?: () => Promise<SessionContinuationResumePromptModeV1>;
     customResumePrompt?: string | null;
+    pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
     recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
     runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
     resolveInterruption: (
@@ -107,6 +109,7 @@ export function createConnectedServiceContinuationHandler(
       }),
       resumePromptMode: endedWait?.resumePromptMode ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
+      ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
       recoveryKind: params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
       // Work that went on, or an archived Session, has nothing left to continue.

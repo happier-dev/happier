@@ -466,6 +466,17 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(postedModes()).toEqual(['queued_user_input_only']);
     });
 
+    it('continues another person\u2019s turn in their name while the queued message waits for helpers', async () => {
+      const input = fixture({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: 90, runtimeActivityRevision: 3 },
+        [storedInput(guestAccountId)]);
+      const read = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
+        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+      expect(await continueSessionAfterUsageLimitReset({ ...input, pendingQueueDeliveryTiming: 'after_runtime_idle' })).toEqual({ status: 'continued' });
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(http.post).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
       ['nothing says whom the turn worked for', []],
@@ -874,6 +885,47 @@ describe('continueSessionAfterUsageLimitReset', () => {
     const input = fixture();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+  });
+
+  describe('while helpers of the stopped turn still work', () => {
+    const helpersWork = { runtimeActivityState: 'active', runtimeActivityActiveCount: 2, runtimeActivityObservedAt: 90, runtimeActivityRevision: 3 } as const;
+    const noHelpers = { ...helpersWork, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 } as const;
+    const queued = (kind: 'enqueue' | 'steer_if_active') => ({ localId: 'waiting-message', status: 'queued', createdAt: 95, requestedAction: { v: 1, kind } });
+    const withQueue = (session: Partial<RawSessionRecord>, pending: readonly unknown[]) => {
+      const input = fixture(session);
+      const read = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.endsWith('/pending') ? { status: 200, data: { pending } } : read(url));
+      return input;
+    };
+
+    it('goes on although a message waits for the helpers, once', async () => {
+      const input = { ...withQueue(helpersWork, [queued('enqueue')]), pendingQueueDeliveryTiming: 'after_runtime_idle' as const };
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction])).toEqual([
+        [undefined, { v: 1, kind: 'send_now' }], [undefined, { v: 1, kind: 'send_now' }]]);
+      expect(new Set(http.post.mock.calls.map(([, body]) => body.localId)).size).toBe(1);
+    });
+
+    it.each([
+      ['the helpers are done', noHelpers, [queued('enqueue')], 'after_runtime_idle'],
+      ['messages don\u2019t wait for helpers', helpersWork, [queued('enqueue')], 'after_foreground_ready'],
+      ['the message may join the helpers\u2019 work', helpersWork, [queued('steer_if_active')], 'after_runtime_idle'],
+      ['the Session is stopped', { ...helpersWork, active: false }, [queued('enqueue')], 'after_runtime_idle'],
+      ['nothing is queued', helpersWork, [], 'after_runtime_idle'],
+    ] as const)('leaves the start to the Home when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
+      await continueSessionAfterUsageLimitReset({ ...withQueue(session, pending), pendingQueueDeliveryTiming });
+      expect(postedModes()).toEqual(['continuation_if_no_queued_user_input']);
+    });
+
+    it('goes on after an account switch, too', async () => {
+      withQueue(helpersWork, [queued('enqueue')]);
+      const result = await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: 'interrupted-turn', resumePromptMode: 'standard',
+        pendingQueueDeliveryTiming: 'after_runtime_idle', resolveInterruption: () => 'provider_failed_turn',
+      })({ sessionId, attemptId: 'switch', action: 'hot_applied', switchReason: 'automatic_runtime_failure' });
+      expect(result).toMatchObject({ status: 'enqueued' });
+      expect(postedModes()).toEqual([undefined]);
+    });
   });
 
   it('honors continuation turned off during an owned usage-limit wait', async () => {

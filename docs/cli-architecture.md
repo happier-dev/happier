@@ -763,6 +763,9 @@ switch still succeeds with a warning. A suppressed continuation for an inactive
 Session arms the start of the first queued input that its sender may still start.
 With resume prompts off, the daemon asks for only that start
 (`queued_user_input_only`), which stores no input of its own.
+Queued input that waits for the Session's helpers (`after_runtime_idle`, helpers still active) starts nothing,
+so the daemon then sends the continuation without that condition: the stopped turn goes on and the queue keeps waiting.
+`sendSessionContinuationMessage` decides this once for account switches and resets.
 A wait run by a connected account's own recovery is projected the same way; every
 settlement of that recovery wakes the delivery that writes its end to the Home. A
 recovery that its computer no longer has, or that was superseded, ends its wait

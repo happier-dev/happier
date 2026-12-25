@@ -9505,6 +9505,8 @@ export async function startDaemonSessionControlRuntime(
             resolveResumePromptMode: () => readRuntimeAuthContinuationPolicy(),
             customResumePrompt:
               interruptedContinuation?.customResumePrompt ?? null,
+            pendingQueueDeliveryTiming: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
+              ?.settings.sessionPendingQueueDeliveryTiming,
             recoveryKind: input.classification.kind,
             ...(input.recoveryInvocationSource === 'scheduler_retry' || continuationRecovery ? { runtimeAuthRecovery: {
               armedAtMs: continuationRecovery?.armedAtMs ?? Number.NaN,
@@ -9919,6 +9921,8 @@ export async function startDaemonSessionControlRuntime(
                 }),
                 customResumePrompt: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
                   ?.settings.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
+                pendingQueueDeliveryTiming: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
+                  ?.settings.sessionPendingQueueDeliveryTiming,
                 isCurrent,
               },
             });
@@ -16775,6 +16779,7 @@ export async function startDaemonSessionControlRuntime(
                   customResumePrompt: readContinuationCustomResumePrompt(
                     readSessionSettings(),
                   ),
+                  pendingQueueDeliveryTiming: readSessionSettings()?.sessionPendingQueueDeliveryTiming,
                   resolveInterruption: ({ sessionId, action, switchReason }) =>
                     resolveConnectedServiceContinuationInterruptionForSwitch({
                       sessionId,

@@ -130,6 +130,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
             sessionId: deps.sessionId, rawSession, metadata, recovery: parsed.data, readiness,
             ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
             nowMs: nowMs(), customResumePrompt: deps.getAccountSettings()?.usageLimitRecoverySettingsV1?.customResumePrompt,
+            pendingQueueDeliveryTiming: deps.getAccountSettings()?.sessionPendingQueueDeliveryTiming,
             isCurrent: () => {
               const fresh = readOwn();
               return !disposed && Boolean(fresh && fresh.status !== 'cancelled' && fresh.status !== 'exhausted'

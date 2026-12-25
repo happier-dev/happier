@@ -6930,6 +6930,7 @@ describe("pendingMessageService (shared sessions)", () => {
         ["steer_now", "active_steerable", "steer"],
         ["steer_now", "active_unsteerable", "steer"],
         ["steer_if_active", "ready", "send"],
+        ["send_now", "ready", "send"],
     ] as const)("claims a later %s row with %s foreground while leaving its ordinary FIFO neighbor queued", async (kind, foregroundState, providerAction) => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);

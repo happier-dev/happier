@@ -3,6 +3,9 @@ import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttrib
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
+import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -156,19 +159,38 @@ async function startQueuedInput(params: SendParams & Readonly<{ localId: string 
 }
 
 /**
+ * The person lets queued messages wait until the Session's helpers are done, and helpers still work: nothing in the
+ * queue goes out now, so nothing there would start the stopped turn again. The queue keeps waiting.
+ * When the last helper ends right here, the queued message goes out as well, after the turn that goes on.
+ */
+async function queuedInputWaitsForHelpers(params: SendParams, timing: SessionPendingQueueDeliveryTiming | undefined): Promise<boolean> {
+  if (timing !== 'after_runtime_idle') return false;
+  const { rawSession } = await openContinuedSession(params);
+  if (rawSession.active !== true || readSessionRuntimeActivityProjectionForPendingDrain(rawSession)?.state !== 'active') return false;
+  const queued = (await listPendingQueueV2DeliveryStatusesFromServer({ token: params.credentials.token, sessionId: params.idOrPrefix }))
+    .filter(entry => entry.status === 'queued');
+  return queued.length > 0
+    && !queued.some(({ requestedAction }) => requestedAction && resolvePendingPriorityInvocation(requestedAction.kind, 'ready', true));
+}
+
+/**
  * Sends "Continue where you left off" for the person whose turn stopped. The owner's turn continues as
  * the owner's message; another person's names them, so what was refused to their message stays refused.
  */
-export async function sendSessionContinuationMessage(params: SendParams & Readonly<{ localId: string }>): ReturnType<typeof sendSessionMessage> {
+export async function sendSessionContinuationMessage({ pendingQueueDeliveryTiming, ...params }: SendParams & Readonly<{
+  localId: string;
+  pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
+}>): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, localId, credentials } = params;
   if (params.pendingAdmissionMode === 'queued_user_input_only') return await startQueuedInput(params);
   const requester = await readContinuedTurnRequester(params);
-  if (requester.kind === 'owner') return await sendSessionMessage(params);
   if (requester.kind === 'unknown') {
     logger.infoFile('[ConnectedServices] Continuation not sent: the stopped turn has no single known requester', { sessionId });
     return await startQueuedInput(params);
   }
-  const { pendingAdmissionMode, canAdmitPendingInput, ...message } = params;
+  const { pendingAdmissionMode: requestedMode, canAdmitPendingInput, ...message } = params;
+  const pendingAdmissionMode = await queuedInputWaitsForHelpers(params, pendingQueueDeliveryTiming) ? undefined : requestedMode;
+  if (requester.kind === 'owner') return await sendSessionMessage({ ...params, pendingAdmissionMode });
   const machineAdmissionTransport = params.machineAdmissionTransport ?? getDaemonMachineAdmissionTransport(configuration.activeServerId);
   const sent = await sendSessionMessage({
     ...message,

@@ -1,3 +1,4 @@
+import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY,
@@ -89,6 +90,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   /** What the person chose with this Check now; the Home's copy of the wait may still show the earlier choice. */
   requestedResumePromptMode?: SessionUsageLimitRecoveryV1['resumePromptMode'];
   customResumePrompt?: string | null;
+  pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
   readiness?: 'provider_ready';
   /** Before the reset the account itself decides; it is asked only while this Session still waits. */
   checkAccount?: () => Promise<ConnectedServiceAccountLimitAnswer>;
@@ -149,6 +151,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     interruption: 'provider_failed_turn',
     resumePromptMode,
     customResumePrompt: input.customResumePrompt,
+    ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
     recoveryKind: 'usage_limit',
     afterUsageLimitReset: true,
     isCurrent: async ({ rawSession, metadata }) => {
