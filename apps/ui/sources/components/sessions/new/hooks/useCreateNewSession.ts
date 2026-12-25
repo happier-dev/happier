@@ -2565,7 +2565,12 @@ export function useCreateNewSession(params: Readonly<{
                     && !launchOutlivesSurfaceRef.current
                     && (!presentsInPlaceRef.current || opensDestination);
                 const presentCommittedSession = async (receipt: SessionSpawnNewCommittedReceipt): Promise<void> => {
-                    if (!canOpenCommittedSession()) return;
+                    if (!canOpenCommittedSession()) {
+                        // The composer's line leads to it if the start stops to ask its person something.
+                        if (launchOutlivesSurfaceRef.current && isLaunchScopeStillActive()) newSessionBackgroundLaunches.presented(
+                            buildScopedSessionRouteHref({ sessionId: receipt.sessionId, serverId: resolvedTargetServerId }));
+                        return;
+                    }
                     // Creation now belongs to the committed Session. Route unmount
                     // retires the launcher, while its Account still owns settlement.
                     launchAbortRef.current = null;

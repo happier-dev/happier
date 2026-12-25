@@ -3206,6 +3206,70 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it('says in the docked composer that a start left to the background waits for its person, and opens that Session', async () => {
+    const context = await setupTaskHarness();
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+    const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const { t } = await import('@/text');
+    const sessionId = 'background-setup-session';
+    context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    const address = { serverId: context.scope.serverId, machineId: 'm1', operationId: 'background-setup-operation' };
+    const terminal = createDeferred<unknown>();
+    context.additionalBoundary.rpc = async (method) => method === ACTION_OPERATION_RPC_METHODS_V2.get ? await terminal.promise : undefined;
+    context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => (
+      { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId, operation: address }));
+    const publish = (revision: number, held: boolean) => actionOperationStore.mergeSnapshots({ serverId: context.scope.serverId, snapshots: [{
+      version: 1, operationId: address.operationId, revision, actionId: 'session.spawn_new', state: 'running',
+      scope: { accountId: context.scope.accountId, machineId: 'm1' }, title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported',
+      domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: context.scope.serverId, machineId: 'm1', workspaceRefId: 'checkout',
+        cwd: '/repo', destinationSessionId: sessionId },
+      ...(held ? { setupReview: { kind: 'pendingApproval' as const, code: 'project_setup_consent_required' as const,
+        reviewedEffectDigest: 'reviewed', reviewedEffect: {} } } : {}) }] });
+    const host = { kind: 'docked' as const, params: {}, demanded: true,
+      createdSessionPresentation: 'inPlace' as const, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {} };
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const onStartAnother = vi.fn();
+    newSessionBackgroundLaunches.resetForTests();
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], launchUserAttemptId: 'background-setup-attempt',
+      selectedMachine: createMachineFixture({ id: 'm1',
+        operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 }),
+      promptStore: createNewSessionPromptStore('Start here'), router, onStartAnother,
+    })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
+    const openSession = vi.fn();
+    const line = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession, openDraft: () => {} }));
+    let createPromise: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        createPromise = hook.getCurrent().handleCreateSession();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+      });
+      await vi.waitFor(() => expect(onStartAnother).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      await act(async () => { await flushHookEffects({ cycles: 4, turns: 4 }); publish(1, false); });
+      expect(line.getCurrent()).toMatchObject({ text: t('sessionDrafts.startingInBackground') });
+      expect(line.getCurrent()?.action).toBeUndefined();
+      await act(async () => { publish(2, true); });
+      expect(line.getCurrent()?.text).toBe(t('approvals.waitingForYou'));
+      act(() => { line.getCurrent()?.action?.onPress(); });
+      expect(openSession).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`));
+      await act(async () => { publish(3, false); });
+      expect(line.getCurrent()).toMatchObject({ text: t('sessionDrafts.startingInBackground') });
+      // The composer stays where it is: only the person opens the Session.
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      terminal.resolve({ kind: 'not_found' });
+      await act(async () => { await createPromise?.catch(() => undefined); });
+      await line.unmount();
+      await hook.unmount();
+      newSessionBackgroundLaunches.resetForTests();
+      actionOperationStore.reset();
+    }
+  });
+
   it.each(['accepted', 'refused'] as const)('keeps a sent message out of Drafts from the moment its Session exists until the start is %s', async (outcome) => {
     const context = await setupTaskHarness();
     const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');

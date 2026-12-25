@@ -8,15 +8,15 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import { useActiveServerAccountScope, useSession } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSession, useSessionOpenApproval } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 const EMPTY_PENDING: readonly PendingMessage[] = [];
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 /**
- * The composer's line about launches that left it behind: starting, the Session just started with its
- * title once it has one and Open, or why one failed and the way back to its draft.
+ * The composer's line about launches that left it behind: starting, one that waits for its person, the
+ * Session just started with its title once it has one and Open, or why one failed and the way back to its draft.
  */
 export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     openSession: (href: string) => void;
@@ -27,6 +27,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     const serverId = useActiveServerAccountScope()?.serverId;
     const sessionId = (latest?.kind === 'started' && readRouteSessionId(latest.href)) || '';
     const session = useSession(sessionId, serverId);
+    const waitsForPerson = useSessionOpenApproval(serverId, sessionId) !== null;
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
     // and the row says why instead of a success it never had (R75), with the way back to its kept draft.
@@ -70,6 +71,19 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                 } } : {}),
             };
         }
+        if (waitsForPerson && latest?.kind === 'started') {
+            return {
+                text: t('approvals.waitingForYou'),
+                color: theme.colors.text.primary,
+                dotColor: theme.colors.state.attention.foreground,
+                transitionKey: `waiting:${latest.href}`,
+                action: {
+                    label: t('common.open'),
+                    onPress: () => openSession(latest.href),
+                    testID: 'new-session-docked-open',
+                },
+            };
+        }
         if (starting > 0) {
             return {
                 text: t('sessionDrafts.startingInBackground'),
@@ -97,5 +111,5 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
             };
         }
         return undefined;
-    }, [failureText, latest, launchFailure, openDraft, openSession, startFailure, starting, theme, title, unsettledFirstTurn]);
+    }, [failureText, latest, launchFailure, openDraft, openSession, startFailure, starting, theme, title, unsettledFirstTurn, waitsForPerson]);
 }

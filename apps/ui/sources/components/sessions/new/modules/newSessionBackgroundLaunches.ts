@@ -36,7 +36,7 @@ export const newSessionBackgroundLaunches = {
     started(href: string): void {
         publish({ starting: Math.max(0, snapshot.starting - 1), latest: { kind: 'started', href } });
     },
-    /** A Session this composer presented in place, with no background launch to settle. */
+    /** A Session this composer presented in place, or one a background launch committed but still starts. */
     presented(href: string): void {
         publish({ ...snapshot, latest: { kind: 'started', href } });
     },
