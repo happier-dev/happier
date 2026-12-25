@@ -1332,6 +1332,27 @@ it('asks the model once more when a reply has neither words nor a tool call', as
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
 });
 
+it.each([[1, 1], [1.5, 2]])('accounts empty and retried text replies toward the $%s budget', async (maxDollars, attempts) => {
+  const prices = { inputPerMillionTokens: 100_000, cachedInputPerMillionTokens: 100_000,
+    outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
+  const f = await fixture(10_000, false, {}, false, { maxDollars, prices }, undefined, false, { emptyReplies: 1 });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send({ type: 'response.create', response: { output_modalities: ['text'] } });
+  if (attempts === 2) {
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.release();
+  }
+  expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests).toHaveLength(attempts);
+  expect(f.synthesis).toEqual([]);
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 10 * attempts, outputTokens: 5 * attempts, llmUsageIncomplete: false,
+  }));
+});
+
 it.each([
   { end: undefined, cause: 'empty reply, finish unknown' },
   { end: { finish_reason: 'stop' }, cause: 'empty reply, finish stop' },
