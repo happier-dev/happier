@@ -238,8 +238,10 @@ in, and may ask them to approve this computer from a device where they are
 already signed in. That approval and any account key or password stay with
 them.
 
-Do not run it yourself. Without a terminal, `happier setup` changes nothing,
-and `--yes` saves only an explicitly named Home and then stops before sign-in.
+Do not run it yourself. Without a terminal, `happier setup` changes nothing.
+With `--yes` and an explicitly named Home it finishes only when this computer
+is already signed in to that Home; otherwise it saves the Home and stops before
+sign-in.
 If your tool lets the person run a command in their own interactive session,
 they can use that.
 

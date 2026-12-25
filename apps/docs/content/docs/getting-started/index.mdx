@@ -124,11 +124,12 @@ around it. The full flag set is
 `[--home <saved>] [--home-url <https-url>] [--home-descriptor-file <path|->] [--provider <id> …] [--skip-daemon] [--skip-providers] [--yes|--non-interactive]`.
 
 <Callout>
-  `--yes` is not "do everything without asking". It performs the deterministic
-  target metadata for a Home you named explicitly, prints the interactive
-  continuation, and exits nonzero as incomplete. It does not finish sign-in,
-  registration, or service setup. Without an explicit target, `--yes` writes
-  nothing; `--non-interactive` and no-TTY setup always write nothing.
+  `--yes` with an explicitly named Home finishes without questions when this
+  computer is already signed in to it. Otherwise it saves that Home, prints the
+  command that finishes in a terminal, and exits nonzero, because a person has
+  to approve the sign-in. Without a named Home, `--yes` writes nothing. Setup
+  with `--non-interactive`, or without a terminal and without `--yes`, also
+  writes nothing.
 </Callout>
 
 An **Iroh-only Home** (a Home reached over peer-to-peer Iroh networking instead of a public HTTPS URL) does not need a public address. Use its strict descriptor so
