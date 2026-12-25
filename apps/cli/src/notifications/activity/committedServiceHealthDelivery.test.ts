@@ -39,13 +39,35 @@ import { PLUGIN_MANIFEST as discordManifest, activate as activateDiscord } from 
 import { PLUGIN_MANIFEST as telegramManifest, activate as activateTelegram } from '@happier-dev/plugins-channel-telegram';
 import { PLUGIN_MANIFEST as emailManifest } from '@happier-dev/plugins-channel-email';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import { ConversationNotificationDestinationSetupResultV1Schema } from '@happier-dev/channels-protocol';
+import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+  ConversationNotificationDestinationSetupResultV1Schema,
+} from '@happier-dev/channels-protocol';
 import type { NotificationSendRequest } from '@happier-dev/plugin-sdk/notifications';
 import { createEmailTransportFixture, connection as emailConnection } from '../../../../../packages/plugins/channel-email/testkit/emailTransportFixture';
 import { parseEmail } from '../../../../../packages/plugins/channel-email/src/email/parse';
 
 type Provider = 'Discord' | 'Telegram' | 'Email';
 type HostHttpRequest = Parameters<PluginInvocationContext['services']['http']['request']>[0];
+
+/** The Action service of a sending chat plugin: Channels answers with the connection, the plugin's own delivery runs for real. */
+function routeChatPluginActions(options: Readonly<{
+  kit: Awaited<ReturnType<typeof createPluginTestkit>>;
+  connection: Readonly<{ connectionId: string }>;
+  context: () => PluginInvocationContext;
+}>) {
+  return { execute: async (action: Readonly<{ pluginId: string; localId: string }>, input: unknown) => {
+    if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+      return { [options.connection.connectionId]: options.connection };
+    }
+    const context = options.context();
+    const deliver = options.kit.registration('actions', CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1);
+    if (action.pluginId !== context.plugin.id || action.localId !== CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 || !deliver) {
+      throw new Error(`Unexpected Action ${action.pluginId}/${action.localId}`);
+    }
+    return deliver(input, { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution } });
+  } };
+}
 
 async function prepareHealthChannel(provider: Provider) {
   const selector = 'notifications/setup';
@@ -116,10 +138,10 @@ async function prepareHealthChannel(provider: Provider) {
     };
     // These are host-service boundaries. Destination parsing, provider selection, credentials
     // use and message delivery execute the registered plugin code.
-    const context = { plugin: { id: manifest.id, version: manifest.version }, surface: 'plugin',
+    const context: PluginInvocationContext = { plugin: { id: manifest.id, version: manifest.version }, surface: 'plugin',
       contribution: { id: channel, qualifiedId: `${manifest.id}/notificationChannels/${channel}` },
       invokedAtMs: 1, signal: new AbortController().signal, services: {
-        actions: { execute: async () => ({ [connection.connectionId]: connection }) },
+        actions: routeChatPluginActions({ kit, connection, context: () => context }),
         connectedAccounts: { materialize: async () => ({ kind: 'environment', env: discord
           ? { DISCORD_BOT_TOKEN: 'bot-token' } : { TELEGRAM_BOT_TOKEN: '123:bot-token' } }) },
         http: { request },
@@ -425,10 +447,10 @@ describe('committed service health receiver admission', () => {
           credentialRef: { service: { pluginId: 'happier.channel.slack', localId: 'slack-bot' }, accountId: 'slack-test' },
           authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false };
         // Plugin host-service RPC, credential materialization and Slack HTTP are boundaries.
-        const context = { plugin: { id: slackManifest.id, version: '0.0.0' }, surface: 'plugin', invokedAtMs: 1,
+        const context: PluginInvocationContext = { plugin: { id: slackManifest.id, version: '0.0.0' }, surface: 'plugin', invokedAtMs: 1,
           contribution: { id: 'alerts', qualifiedId: `${slackManifest.id}/notificationChannels/alerts` },
           signal: new AbortController().signal, services: {
-            actions: { execute: async () => ({ [connection.connectionId]: connection }) },
+            actions: routeChatPluginActions({ kit, connection, context: () => context }),
             connectedAccounts: { materialize: async () => ({ kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test-bot', SLACK_APP_TOKEN: 'xapp-test-app' } }) },
             http: { request: async (request: Readonly<{ url: string; body?: Uint8Array }>) => {
               const url = new URL(request.url);
