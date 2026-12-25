@@ -152,7 +152,7 @@ it('names the script itself when an external MCP agent files the request with a 
 describe('the tab that opened a package script', () => {
   /** One accepted Project with a script, and the presses its person makes on tabs of their own app. */
   async function scriptTabs(machine: Readonly<{ machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
-    additionalActionIds?: readonly ActionId[] }> = {}) {
+    additionalActionIds?: readonly ActionId[]; allowedActionIds?: readonly ActionId[] }> = {}) {
     resetServerFeaturesClientForTests();
     const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
       { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [PROJECT_PREPARE_ACTION_ID_V1], ...machine });
@@ -232,6 +232,18 @@ describe('the tab that opened a package script', () => {
         expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { ok: true } } } });
       }
       expect((await listed('tab-a')).filter(terminal => !terminal.ended)).toHaveLength(answer === 'approve' ? 0 : 1);
+    } finally { await h.close(); }
+  });
+
+  it('lets an Agent close the script without a question when the person allowed that before', async () => {
+    const { h, openFirst, listed } = await scriptTabs({ additionalActionIds: ['machines.terminal.close'],
+      allowedActionIds: [PROJECT_PREPARE_ACTION_ID_V1, 'machines.terminal.close'] });
+    try {
+      const terminalId = await openFirst('tab-a');
+      const closed = await h.runSavedProfileMcp({ serverId: 'srv_n2', machineId: 'machine', terminalId }, 'machines.terminal.close', true);
+      expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true });
+      expect(h.hasApproval()).toBe(false);
+      expect((await listed('tab-a')).filter(terminal => !terminal.ended)).toEqual([]);
     } finally { await h.close(); }
   });
 

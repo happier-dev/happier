@@ -565,13 +565,11 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     return stopped.ok ? getSessionManager().close({ terminalId }) : stopped;
   };
 
-  /** Finite work ends by itself. Only the person who opened a script in a tab may stop it from there, by their own press or by allowing the Agent that asked. */
+  /** Finite work ends by itself; a script opened in a tab may also be stopped for the Account that opened it. Whether to ask first was the Action's own decision. */
   const mayStopTabScript = (terminalId: string, context: RpcHandlerContext | undefined): boolean => {
     const tabKey = getSessionManager().get(terminalId)?.terminalKey;
     const requesterAccountId = context?.machineAdmission?.actorAccountId;
-    const allowedActionId = context?.localActionContext?.presentUserApproval?.actionId;
-    return (context?.callerAuthority === 'present_user' || allowedActionId === 'machines.terminal.close'
-      || allowedActionId === 'machines.terminal.restart') && !!tabKey && !!requesterAccountId
+    return !!tabKey && !!requesterAccountId
       && getSessionManager().getTabCommand({ tabKey, requesterAccountId })?.terminalId === terminalId;
   };
 
