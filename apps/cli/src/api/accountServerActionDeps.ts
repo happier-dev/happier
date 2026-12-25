@@ -1431,18 +1431,16 @@ export function createAccountServerActionDeps(input: Readonly<{
           const fallbackCatalog = admittedCatalog ?? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog;
           const result = resolveUsagePageAggregation(aggregation, fallbackCatalog);
           if (!result.results.some(slice => slice.coach)) return result;
-          const [{ admitUsageCoachRemedies, applyUsageCoachPreferences }, { buildUsageCoachRemedies }] = await Promise.all([
+          const [{ admitUsageCoachRemedies, applyUsageCoachPreferences }, { buildUsageCoachRemedies }, { withoutUsageCoach }] = await Promise.all([
             import('@happier-dev/protocol/usage/coach/evaluateUsageCoach'), import('@happier-dev/protocol/usage/coach/buildUsageCoachRemedies'),
+            import('@happier-dev/protocol/usage/projectUsageQueryDelivery'),
           ]);
           const nowMs = accountingNowMs;
           return { ...result, results: result.results.map(slice => {
             const coach = slice.coach;
             if (!coach) return slice;
             // Unread dismissals and snoozes cannot make findings actionable again.
-            if (coachFailure && coachQueryKeys.has(slice.key)) {
-              const { coach: _withheld, ...withoutCoach } = slice;
-              return withoutCoach;
-            }
+            if (coachFailure && coachQueryKeys.has(slice.key)) return withoutUsageCoach(slice);
             const evidence = detail.howYouWork.find(row => getUsageQueryKey(row.query) === slice.key)?.detail.coach;
             const admitted = admitUsageCoachRemedies(coach, buildUsageCoachRemedies({ findings: coach.findings,
               composition: evidence?.composition ?? [], mcpUsage: evidence?.detail?.mcpUsage,

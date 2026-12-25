@@ -326,6 +326,30 @@ describe('CLI and MCP personal usage Account transport', () => {
     }
   });
 
+  it.each(['today', 'year'] as const)('names the failure of a %s read while the Home fails accounting and Coach dismissals alike', async relative => {
+    const app = fastify();
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v1/account/profile', async () => ({ id: 'account' }));
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v1/kv/:key', async (_request, reply) => reply.code(503).send({ error: 'unavailable' }));
+    registerAccountingRoutes(app, async (_request, reply) => reply.code(503).send({ error: 'usage_query_failed' }));
+    const serverHttpBaseUrl = 'http://usage-failed-home.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl }),
+    });
+    try {
+      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{ period: { relative } }] },
+        { surface: 'cli', serverId: 'home' });
+      expect(result).toMatchObject({ ok: true, result: { results: [{ sources: expect.arrayContaining([
+        expect.objectContaining({ source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }),
+      ]) }] } });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('starts no more cold quota registry reads after returning a terminal Accounting refusal', async () => {
     const fs = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');

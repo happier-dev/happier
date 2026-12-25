@@ -423,6 +423,13 @@ function projectAccounting(value: Accounting, includeRows: boolean, summaryDeliv
   };
 }
 
+/** A comparison that only Coach dates leaves with it: without that period nobody can check its range. */
+export function withoutUsageCoach({ coach: _coach, ...slice }: UsageQueryResultSlice): UsageQueryResultSlice {
+  if (!('relative' in slice.shownQuery.period) || readBoundedAccountingPeriod(slice.accounting)) return slice;
+  const { comparison: _comparison, ...facts } = slice;
+  return facts;
+}
+
 function omitEvidence(slice: UsageQueryResultSlice, section: EvidenceSection): UsageQueryResultSlice {
   const incomplete = { reason: 'response_size_limit' as const, recovery: 'narrow_query' as const,
     omittedSections: [
@@ -442,8 +449,7 @@ function omitEvidence(slice: UsageQueryResultSlice, section: EvidenceSection): U
     return { ...facts, incomplete };
   }
   if (section === 'coach') {
-    const { coach: _coach, ...facts } = slice;
-    return { ...facts, incomplete };
+    return { ...withoutUsageCoach(slice), incomplete };
   }
   throw new Error(`Cannot omit Usage evidence section: ${section}`);
 }

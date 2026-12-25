@@ -5,8 +5,8 @@ import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../actio
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { mergeUsageAccountingSessionMembership, projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
-import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema } from './resolveUsagePageAggregation.js';
-import { projectUsageQueryDelivery } from './projectUsageQueryDelivery.js';
+import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot } from './resolveUsagePageAggregation.js';
+import { projectUsageQueryDelivery, withoutUsageCoach } from './projectUsageQueryDelivery.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { composeUsageRecap } from './composeUsageRecap.js';
@@ -185,5 +185,24 @@ describe('agent Usage coverage delivery', () => {
       expect(recovered.work?.allocations.length).toBeGreaterThan(0);
     }
     expect(rich.results[0]?.accounting?.coverage?.sources).toHaveLength(288);
+  });
+
+  it('withdraws a comparison that only Coach dates, and keeps one that accounting dates', () => {
+    const query = normalizeUsageQuery({ period: { relative: 'year' }, includeSessionEvidence: true });
+    const nowMs = 1_700_000_000_000;
+    const read = (accounting: Pick<UsageAccountingSourceSnapshot, 'status' | 'errorCode' | 'value'>) =>
+      resolveUsagePageAggregation({ queries: [query], nowMs, accounting: [{ query, ...accounting }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const failed = read({ status: 'error', errorCode: 'usage_query_failed' });
+    expect(failed).toMatchObject({ coach: expect.anything(), comparison: expect.anything() });
+    const withoutCoach = UsageQueryBatchResultSchema.parse({ v: 1, results: [withoutUsageCoach(failed)] }).results[0]!;
+    expect(withoutCoach).not.toHaveProperty('comparison');
+    expect(withoutCoach.sources).toContainEqual(expect.objectContaining({ source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }));
+
+    const range = { startMs: nowMs - 1000, endMs: nowMs, complete: true };
+    const answered = withoutUsageCoach(read({ status: 'available', value: UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+      totals: { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+      coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range, ranked: [] } }) }));
+    expect(answered.comparison?.query.period).toEqual({ startMs: range.startMs - 1000, endMs: range.startMs });
   });
 });
