@@ -1,7 +1,8 @@
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
   type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -20,6 +21,7 @@ import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -29,10 +31,14 @@ import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
+import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { inTx } from '@/storage/inTx';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -85,7 +91,7 @@ async function askHome(app: App, { machine, target, root, runId }: Awaited<Retur
   { signer = machine, method = 'GET' as 'GET' | 'POST' | 'DELETE', step, body }: Readonly<{ signer?: typeof machine; method?: 'GET' | 'POST' | 'DELETE';
     step?: Readonly<{ actionId: string; target?: ExternalActionTargetV1 }>; body?: Readonly<Record<string, unknown>> }> = {}) {
   const request = { effectActionId: step?.actionId ?? START, target: step?.target ?? target };
-  const response = await app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: {
+  const response = await app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: { ...currentAccountStoredContentCompatibilityHeaders,
     ...(body ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
       keyPair: signer.keys, machineId: signer.id, installationId: signer.installationId, path, body }) } : {}),
     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token, [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: request.effectActionId,
@@ -188,13 +194,14 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
   }
 
   /** The step as the computer runs it: the real Action executor, real HTTP and Home's real message handler. */
-  async function sendFromStep(app: App, run: Awaited<ReturnType<typeof startSteps>>, sessionId: string) {
-    const { machine, root } = run;
+  async function sendFromStep(app: App, run: Pick<Awaited<ReturnType<typeof startSteps>>, 'machine' | 'root' | 'runId'>, sessionId: string, started = true) {
+    const { machine, runId } = run;
+    const root = admitAcceptedWorkflowRunAuthorization(run.root, runId);
     const { accountId, custodianAccountId, serverIdentityId } = root.binding;
     await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
     const serverHttpBaseUrl = app.server.listening ? app.listeningOrigin : await app.listen({ port: 0, host: '127.0.0.1' });
-    const credentials = { token: await auth.createToken(custodianAccountId, undefined,
+    const credentials = { token: await auth.createToken(accountId, undefined,
       { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' }), encryption: null };
     const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
       data: { clientType: 'machine-scoped', machineId: machine.id, verifiedMachineInstallationId: machine.installationId } });
@@ -207,16 +214,16 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
       machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({ machineId: machine.id, request, options,
         readInstallation: () => ({ installationId: machine.installationId, privateKey: machine.keys.secretKey }),
         socket: { emitWithAck: (name: string, payload: unknown) => new Promise(resolve => { void getSocketHandler(socket, name)(payload, resolve); }) } as never }) }));
-    const { runId } = run;
-    admitAcceptedWorkflowRunAuthorization(root, runId);
+    // A Run that nobody started in person, such as a scheduled one, has no signed start: its step has the person's sign-in.
+    const signed = started ? { externalActionExecutionAuthorization: root } : {};
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute(SEND, { sessionId, message: 'From a step' }, {
       surface: 'agent', authority: 'account_automation', serverId: serverIdentityId, runtimeAccountId: accountId,
-      externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target, actionRequestId: crypto.randomUUID(),
+      ...signed, ...(started ? { externalActionTarget: root.binding.target } : {}), actionRequestId: crypto.randomUUID(),
       executionRunWorkflowRunId: runId, workflowSessionInput: { purpose: 'invocation', runId, invocationRecordId: 'step-1' },
       callerPermissionMode: 'default',
       actionCaller: { kind: 'workflowRun', runId, authorization: { admittedPermissionCeiling: 'default',
         principal: 'credentialId' in root.binding ? { kind: 'api', accountId, principalId: root.binding.principalId,
-          credentialId: root.binding.credentialId } : { kind: 'host' }, externalActionExecutionAuthorization: root } } }));
+          credentialId: root.binding.credentialId } : { kind: 'host' }, ...signed } } }));
   }
 
   it.each([['the person', undefined], ['a full token', () => API_TOKEN_FULL_GRANT_V1]] as const)(
@@ -271,16 +278,120 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
     }, { authentication: 'real' });
   });
 
-  it('gives a computer of another person no Action of its own', async () => {
+  /** A guest's own Workflow, on the computer of the person who shared it and a Session there. */
+  async function startGuestSteps({ mode = 'plain', level = 'edit', restrictedTarget, signIn = true, key }: Readonly<{ mode?: 'plain' | 'e2ee'; level?: 'edit' | 'view'; restrictedTarget?: true; signIn?: boolean; key?: true }> = {}) {
+    const createPerson = async () => mode === 'plain' ? { ...await createAccount(), content: null }
+      : await createEnrolledE2eeFixtureAccount().then(async ({ id, content }) => ({ ...await db.account.findUniqueOrThrow({ where: { id } }), content }));
+    const [owner, guest] = [await createPerson(), await createPerson()];
+    const machine = await createMachine(owner.id);
+    if (owner.content) await db.machine.update({ where: { id: machine.id }, data: { metadata: 'encrypted-metadata', dataEncryptionKey:
+      sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+        recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+    await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date(),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: guest.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    const share = async (accessLevel: 'edit' | 'view') => {
+      const sessionId = await createHostedSession(owner.id, machine.id);
+      await db.session.update({ where: { id: sessionId }, data: { encryptionMode: mode, metadataLayoutVersion: 1,
+        runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId, machineId: machine.id, installationId: machine.installationId },
+        ...(mode === 'e2ee' ? { metadata: 'opaque', ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }) } : { metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) }) } });
+      await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, accountId: guest.id, accessLevel, createdByAccountId: owner.id } });
+      return sessionId;
+    };
+    const session = await share(level);
+    const [target, requestId] = [{ kind: 'machine' as const, machineId: machine.id }, crypto.randomUUID()];
+    const signInId = signIn ? await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.id, machine.id)) : null;
+    const token = key && await auth.createApiToken({ accountId: guest.id, tokenId: crypto.randomUUID(), label: plainPrivateLabel('Workflows'), grant: API_TOKEN_FULL_GRANT_V1 });
+    const principal = token ? await auth.verifyPat(token.token) : null;
+    if (principal && !principal.ok) throw new Error('Expected admitted API token');
+    const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      ...(principal ? { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }
+        : { authentication: { kind: 'account' as const, tokenEpoch: guest.tokenEpoch } }), actionId: START, machineId: machine.id, target, requestId,
+      requestEnvelopeDigest: 'a'.repeat(43), ...(restrictedTarget ? { restrictedTarget } : {}) }, { input: {} });
+    const now = new Date();
+    const { id: runId } = await db.automationRun.create({ data: { accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct', causeKind: null,
+      state: 'running', scheduledAt: now, dueAt: now, claimedByMachineId: machine.id, workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending' } });
+    return { owner, guest, machine, target, root, runId, session, signInId };
+  }
+  const countMessages = (sessionId: string) => db.sessionPendingMessage.count({ where: { sessionId } });
+
+  it('sends the message of a guest, on the computer of the Session\'s owner', async () => {
     await withAuthenticatedTestApp(stepRoutes, async app => {
-      const [account, custodian] = [await createAccount(), await createAccount()];
-      const run = await signRun(account, undefined, custodian);
-      const now = new Date();
-      const { id: runId } = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null, state: 'running', scheduledAt: now, dueAt: now,
-        claimedByMachineId: run.machine.id, workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending' } });
-      const session = await createSession(account.id);
-      expect(await askHome(app, { ...run, runId }, DETAIL(session), { step: { actionId: SEND, target: onSession(session) } })).toBe(401);
+      const run = await startGuestSteps();
+      const sent = await sendFromStep(app, run, run.session);
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(await countMessages(run.session)).toBe(1);
     }, { authentication: 'real' });
+  });
+
+  /** The encrypted message as the computer signs it: Home sees its Session and its sealed text only. */
+  async function sendSealed(run: Awaited<ReturnType<typeof startGuestSteps>>) {
+    const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+      data: { clientType: 'machine-scoped', machineId: run.machine.id, verifiedMachineInstallationId: run.machine.installationId } });
+    machineUpdateHandler(run.owner.id, socket as unknown as Socket, {
+      operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+    return await enqueueSessionPendingByMachineOnSocket({ machineId: run.machine.id,
+      request: { v: 1, sessionId: run.session, targetMachineId: run.machine.id, localId: crypto.randomUUID(),
+        content: { t: 'encrypted', c: Buffer.from('sealed').toString('base64') }, requestedAction: { v: 1, kind: 'enqueue' } },
+      options: { callerInputAuthorization: admitAcceptedWorkflowRunAuthorization(run.root, run.runId) },
+      readInstallation: () => ({ installationId: run.machine.installationId, privateKey: run.machine.keys.secretKey }),
+      socket: { emitWithAck: (name: string, payload: unknown) => new Promise(resolve => { void getSocketHandler(socket, name)(payload, resolve); }) } as never });
+  }
+
+  it('does the same for an encrypted guest', async () => {
+    await withAuthenticatedTestApp(stepRoutes, async app => {
+      const run = await startGuestSteps({ mode: 'e2ee' });
+      expect.soft(await askHome(app, run, DETAIL(run.session), { step: { actionId: SEND, target: onSession(run.session) } })).toBe(200);
+      expect.soft(await sendSealed(run)).toMatchObject({ status: 'accepted' });
+      expect(await countMessages(run.session)).toBe(1);
+    }, { authentication: 'real' });
+  });
+
+  it.each([['may only view the Session', { level: 'view' }, { result: { status: 'rejected' } }],
+    ['started it Restricted', { restrictedTarget: true }, { ok: false }]] as const)(
+    'sends nothing for a guest who %s', async (_guest, options, refused) => {
+    await withAuthenticatedTestApp(stepRoutes, async app => {
+      for (const mode of ['plain', 'e2ee'] as const) {
+        const run = await startGuestSteps({ mode, ...options });
+        const sent = mode === 'plain' ? await sendFromStep(app, run, run.session) : await sendSealed(run);
+        expect.soft(sent, mode).toMatchObject(mode === 'plain' ? refused : { status: 'rejected' });
+        expect.soft(await countMessages(run.session), mode).toBe(0);
+      }
+    }, { authentication: 'real' });
+  });
+
+  it('reaches on another person\'s computer no more than the sign-in that computer holds', async () => {
+    await withAuthenticatedTestApp(app => { stepRoutes(app); registerSavedSecretResourceRoutes(app); }, async app => {
+      const archive = (run: Awaited<ReturnType<typeof startGuestSteps>>) => askHome(app, run, DETAIL(run.session), { step: { actionId: 'session.archive', target: onSession(run.session) } });
+      const shareSecret = (run: Pick<Awaited<ReturnType<typeof startSteps>>, 'machine' | 'target' | 'root' | 'runId'>) =>
+        askHome(app, run, homeDomainActionPathForMethod('secrets.shared.grants.set', 'POST'), { method: 'POST', step: { actionId: 'secrets.shared.grants.set' },
+          body: { resourceId: crypto.randomUUID(), expectedRevision: 0, accountGrants: [], teamGrants: [], groupGrants: [] } });
+      const run = await startGuestSteps();
+      expect.soft(await archive(run), 'an ordinary step').toBe(200);
+      expect.soft(await shareSecret(run), 'closed for that sign-in').toBe(403);
+      expect.soft(await shareSecret(await startSteps(app, await createAccount())), 'their own computer: the route itself answers').toBe(400);
+      expect.soft(await archive(await startGuestSteps({ signIn: false })), 'a start that gave no sign-in').toBe(401);
+      expect.soft(await archive(await startGuestSteps({ key: true })), 'a start with an API key').toBe(401);
+      expect(await inTx(tx => revokeAccountSignInInTx(tx, run.guest.id, run.signInId!))).toBe(true);
+      expect.soft(await archive(run), 'signed out').toBe(401);
+      await inTx(tx => ensureOtherComputerSignInInTx(tx, run.guest.id, run.machine.id));
+      expect.soft(await archive(run), 'a sign-in for later work').toBe(401);
+      const sealed = await startGuestSteps({ mode: 'e2ee' });
+      await inTx(tx => revokeAccountSignInInTx(tx, sealed.guest.id, sealed.signInId!));
+      expect.soft(await sendSealed(sealed), 'a message, signed out').toMatchObject({ status: 'rejected' });
+      expect(await countMessages(sealed.session)).toBe(0);
+    }, { authentication: 'real' });
+  });
+
+  it('sends only what a guest may send in a Run without a signed start', async () => {
+    for (const [level, stored] of [['edit', 1], ['view', 0]] as const) {
+      await withAuthenticatedTestApp(stepRoutes, async app => {
+        const run = await startGuestSteps({ level });
+        const sent = await sendFromStep(app, run, run.session, false);
+        expect.soft(await countMessages(run.session), `${level}: ${JSON.stringify(sent)}`).toBe(stored);
+      }, { authentication: 'real' });
+    }
   });
 
   it('acts only while its Run is active', async () => {

@@ -83,6 +83,12 @@ export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, m
     return current?.id ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method });
 }
 
+/** Whether that sign-in, made for work that began at `workBeganAt`, still stands. One made later belongs to later work. */
+export async function hasOtherComputerSignIn(reader: Pick<Tx, "accountSignIn">, accountId: string, machineId: string, workBeganAt: Date): Promise<boolean> {
+    return await reader.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}`,
+        createdAt: { lte: workBeganAt } }, select: { id: true } }) !== null;
+}
+
 /** The stored `method` names the other computer; the public row carries the two apart. */
 function readListedSignInMethod(row: Readonly<{ method: string | null; machineId: string | null }>) {
     return row.method?.startsWith(OTHER_COMPUTER_METHOD_PREFIX)

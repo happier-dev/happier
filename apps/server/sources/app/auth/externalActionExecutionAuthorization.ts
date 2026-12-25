@@ -249,6 +249,7 @@ import { db } from "@/storage/db";
 import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDeliverySubmittedAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
+import { hasOtherComputerSignIn } from "./accountSignIns";
 import { narrowCredentialAuthority } from './effectiveCredentialAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -2188,24 +2189,38 @@ function readGrantedSessionAgentReadinessChild(binding: ExternalActionExecutionA
 }
 
 /**
- * A step of a signed Run does its own Action from the requester's own computer, while the Run it names is active. Which
- * Actions a step may be is decided once, by the step catalog; one that needs the person in front of it stays theirs.
+ * A step of a signed Run does its own Action from the computer that holds the Run it names, while that Run is active. On
+ * another person's computer that takes a start by the signed-in person that isn't Restricted. Which Actions a step may be
+ * is decided once, by the step catalog; one that needs the person in front of it stays theirs.
  * A token keeps its limits: the Action, the computer, and only a Session step when it names targets. The route
  * keeps the requester's own access.
  */
 async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1, workflowRunId: string | undefined): Promise<boolean> {
     if (!workflowRunId || binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || effectActionId === binding.actionId
-        || binding.accountId !== binding.custodianAccountId) return false;
+        || binding.accountId !== binding.custodianAccountId && (binding.restrictedTarget === true || !('authentication' in binding))) return false;
     const spec = findActionSpec(effectActionId);
     if (!spec || !isWorkflowStepActionSpecV1(spec) || spec.requiredAuthority === 'present_user') return false;
     if (!('authentication' in binding) && !((target.kind === 'session' || !isTargetRestrictedTokenBinding(binding))
         && evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId,
             target: binding.target, targetMachineId: binding.machineId }).ok)) return false;
     // A pause lets the running step finish, so it still counts as active.
-    return await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
+    const run = await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
         claimedByMachineId: binding.machineId, workflowCustodyState: 'pending',
-        state: { in: ['claimed', 'running', 'pause_requested'] } }, select: { id: true } }) !== null;
+        state: { in: ['claimed', 'running', 'pause_requested'] } }, select: { createdAt: true } });
+    // Another person's computer acts there with the sign-in it got for this Run, and no longer than that sign-in stands.
+    return run !== null && (binding.accountId === binding.custodianAccountId
+        || await hasOtherComputerSignIn(db, binding.accountId, binding.machineId, run.createdAt));
+}
+
+/** The computer's message connection acts for its own Account, so the requester's access to the Session is asked here. */
+async function maySendWorkflowStepMessage(binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string): Promise<boolean> {
+    const principal = projectAcceptedDeploymentPrincipal(binding);
+    return principal !== null && (await resolveSessionAccessForOperation(db, { accountId: binding.accountId, sessionId,
+        capability: 'submitAgentInput', authentication: { env: process.env, authority: principal.authority,
+            authenticationEvidence: principal.authenticationEvidence,
+            ...('authentication' in principal ? { tokenEpoch: principal.authentication.tokenEpoch } : { apiTokenGrant: principal.grant }) },
+    })).status === 'allowed';
 }
 
 /** The installed root resolves its message child; Session owners retain access decisions. */
@@ -8611,7 +8626,8 @@ export async function verifyExternalActionMachineRpcExecution(
         || request.event === SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2;
     const workflowStepMessage = execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.target.kind === 'session'
         && await isWorkflowStepEffect(binding, execution.effectActionId, execution.target, execution.workflowRunId)
-        && await isExternalActionSessionTargetWithinGrant(binding, execution.target.sessionId);
+        && await isExternalActionSessionTargetWithinGrant(binding, execution.target.sessionId)
+        && await maySendWorkflowStepMessage(binding, execution.target.sessionId);
     const preparePending = (workflowStepMessage || isAdmittedSessionMessageChild(binding, execution.effectActionId, execution.target))
         && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 && request.method === request.event
         ? SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request.params) : null;

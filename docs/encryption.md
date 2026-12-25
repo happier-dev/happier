@@ -425,7 +425,11 @@ identity, register a Machine or a temporary computer, grant or dismiss a plugin
 permission, change who a saved secret is shared with, or ask for another such
 sign-in. The routes that only this mark closes use `requireOwnSignIn`.
 
-A signed Action request doesn't carry the mark. Work the person approved there can
+A step of the person's Workflow that names its Run there carries the mark too. The Home
+takes such a request only while the Run is active and the sign-in made for it still
+stands (`isWorkflowStepEffect`), so signing it out in Devices ends both.
+
+Another signed Action request doesn't carry the mark. Work the person approved there can
 still share a saved secret, disconnect the Account certificate or revoke an API
 token. That computer signs these requests itself. The Home checks its signature, not
 the approval, so the computer's owner could send such a request without asking.

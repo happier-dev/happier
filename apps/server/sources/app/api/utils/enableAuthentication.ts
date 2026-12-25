@@ -436,6 +436,10 @@ export function enableAuthentication(app: Fastify) {
                 return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
+            // A step on another person's computer reaches no more than the sign-in that computer holds for the Run.
+            if (proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
+                request.authOtherComputer = { v: 1, machineId: verified.binding.machineId };
+            }
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
             if (verified.sessionCollectorSource) {
                 request.externalActionSessionCollectorAdmission = { source: verified.sessionCollectorSource, principal: verified.principal };
