@@ -6,6 +6,7 @@ import {
 import { DeploymentChildRoutingV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
   createFilesystemEffectAdmission,
   createFilesystemEffectRpcRegistrar,
@@ -108,6 +109,52 @@ function register(method: string) {
     reached,
   };
 }
+
+// The owner's Agent works in a Session on one computer and addresses its Action to another of his computers.
+describe('an Action a Session addresses to a computer', () => {
+  const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed',
+    controller: { machineId: 'receiver', installationId: 'receiver-installation' }, rootPath: '/workspace' };
+  const list = async (sourceMachineId: string, input: object) => {
+    const method = RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY;
+    const caller = { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 };
+    const address = { kind: 'machine' as const, machineId: 'receiver' };
+    const binding = { ...authorization.binding, machineId: 'receiver', installationId: 'receiver-installation', target: address,
+      sessionActionOrigin: { v: 1, caller }, sessionActionSource: { machineId: sourceMachineId, installationId: 'source-installation' } };
+    const sources: string[] = [];
+    const restored: unknown[] = [];
+    let handler: RpcHandler<unknown, unknown> | undefined;
+    createFilesystemEffectRpcRegistrar({ registerHandler: (_method, registered) => { handler = registered as RpcHandler<unknown, unknown>; } },
+      createFilesystemEffectAdmission({
+        resolveHomeServerIdentityId: async () => 'home',
+        readAgentIsolation: () => ({ enabled: false }) as never,
+        // Only the Session's own computer holds its workspace.
+        readRetainedSessionWorkspace: async () => null,
+        restoreManagedWorkspaceTarget: async requested => { restored.push(requested); return null; },
+      })).registerHandler(method, async () => { sources.push(currentWorkspaceSource().kind); return { ok: true }; });
+    const context = { signal: new AbortController().signal, callerAuthority: 'account_automation',
+      callerInputAuthorization: { ...authorization, binding }, verifyMachineAdmissionCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'receiver',
+        installationId: 'receiver-installation', role: 'manage', encryptionMode: 'plain' } } as unknown as RpcHandlerContext;
+    const answer = await Promise.resolve(handler!({ v: 1, kind: 'targeted_action_rpc', target: address, input }, context))
+      .catch((error: unknown) => ({ refused: Object(error).code }));
+    return { answer, sources, restored };
+  };
+
+  it('reads the disk of the addressed computer when the Session runs on another one', async () => {
+    expect(await list('source', { machineId: 'receiver', path: '/work' }))
+      .toEqual({ answer: { ok: true }, sources: ['local'], restored: [] });
+  });
+
+  it('still refuses a Session of this computer whose workspace it cannot find', async () => {
+    expect(await list('receiver', { machineId: 'receiver', path: '/work' }))
+      .toEqual({ answer: { refused: 'workspace_target_unavailable' }, sources: [], restored: [] });
+  });
+
+  it('never reads the disk in place of a managed workspace the Action names', async () => {
+    expect(await list('source', { machineId: 'receiver', path: '/work', workspace }))
+      .toEqual({ answer: { refused: 'workspace_target_unavailable' }, sources: [], restored: [workspace] });
+  });
+});
 
 describe('filesystem effect RPC registrar', () => {
   it('leaves an admitted deployment archive copy on the receiving Machine to its Action admission', async () => {

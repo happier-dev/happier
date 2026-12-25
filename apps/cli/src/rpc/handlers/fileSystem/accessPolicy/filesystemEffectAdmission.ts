@@ -58,6 +58,13 @@ function readSessionActionOrigin(context: FilesystemEffectSessionContext | undef
     ?? context?.externalActionExecutionAuthorization?.binding.sessionActionOrigin;
 }
 
+/** The signed request names the computer its Session runs on. */
+function runsSessionOnAnotherMachine(context: FilesystemEffectSessionContext | undefined): boolean {
+  const binding = (context?.callerInputAuthorization ?? context?.externalActionExecutionAuthorization)?.binding;
+  const source = binding?.sessionActionSource?.machineId;
+  return source !== undefined && source !== (context?.machineAdmission?.machineId ?? binding?.machineId);
+}
+
 export function readFilesystemEffectRequesterAccountId(context: FilesystemEffectSessionContext | undefined): string | undefined {
   return context?.machineAdmission?.actorAccountId ?? context?.externalActionExecutionAuthorization?.binding.accountId
     ?? context?.callerInputAuthorization?.binding.accountId;
@@ -70,7 +77,11 @@ export function addressesManagedBrowseDirectory(input: unknown): boolean {
 
 /** Placement of an admitted request: its Session (through the one origin reader) and addressed root. */
 function readFilesystemEffectPlacement(context: FilesystemEffectSessionContext | undefined, input: unknown): WorkspaceSourcePlacement {
-  const placement = readWorkspaceSourcePlacement({ sessionActionOrigin: readSessionActionOrigin(context), authorization: context?.authorization }, input);
+  const placement = readWorkspaceSourcePlacement({
+    // A Session on another computer has its workspace there; what it asks of this one is this one's own.
+    ...(runsSessionOnAnotherMachine(context) ? {} : { sessionActionOrigin: readSessionActionOrigin(context) }),
+    authorization: context?.authorization,
+  }, input && typeof input === 'object' && 'kind' in input && input.kind === 'targeted_action_rpc' && 'input' in input ? input.input : input);
   if (!placement.workspace) return placement;
   return { ...placement, requesterAccountId: readFilesystemEffectRequesterAccountId(context) };
 }
