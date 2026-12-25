@@ -204,10 +204,11 @@ describe('retireExactTerminalControlServiceability', () => {
             expect(patch).not.toHaveBeenCalled();
         } else {
             expect(result).toBe('retired');
-            const request = SessionMetadataTuplePatchV1Schema.parse(patch.mock.calls[0]?.[1]);
-            expect(request).toMatchObject({ target: { ownerMetadata: { t: 'plain', v: { runtime: {
+            // A 0.2 row first changes its form with every value kept; the Stop is the write after it.
+            const request = SessionMetadataTuplePatchV1Schema.parse(patch.mock.lastCall?.[1]);
+            expect(request).toMatchObject({ ownerMetadata: { t: 'plain', v: { runtime: {
                 lifecycleState: 'stopped', lifecycleStateSince: 1234,
-            } } } } });
+            } } } });
         }
     });
 
@@ -238,8 +239,8 @@ describe('retireExactTerminalControlServiceability', () => {
             });
             if (scenario === 'explicit-stop') {
                 expect(result).toEqual({ status: 'stopped' });
-                expect(SessionMetadataTuplePatchV1Schema.parse(patch.mock.calls[0]?.[1])).toMatchObject({
-                    target: { ownerMetadata: { t: 'plain', v: { runtime: { lifecycleState: 'stopped', lifecycleStateSince: 1234 } } } },
+                expect(SessionMetadataTuplePatchV1Schema.parse(patch.mock.lastCall?.[1])).toMatchObject({
+                    ownerMetadata: { t: 'plain', v: { runtime: { lifecycleState: 'stopped', lifecycleStateSince: 1234 } } },
                 });
             } else {
                 expect(result).toEqual(scenario === 'observation' ? { status: 'stopped' }
@@ -356,15 +357,18 @@ describe('retireExactTerminalControlServiceability', () => {
         try {
             const startedAt = Date.now();
             const completedAt: number[] = [];
+            const metadata = { path: '/repo', terminal: { mode: 'tmux', controlServiceabilityV1: {
+                v: 1, attachmentId: 'attachment-parallel', state: 'servable', observedAt: 1 } } };
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Expected representable owner metadata');
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const sessionRead = String(url).includes('/v2/sessions/');
                 await new Promise(resolve => setTimeout(resolve, sessionRead ? 2000 : 1000));
                 return { status: 200, data: sessionRead
                     ? { session: createSessionRecordFixture({ id: 'session-parallel-retirement', encryptionMode: 'plain',
-                        metadataLayoutVersion: 0, metadataVersion: 1,
-                        metadata: JSON.stringify({ path: '/repo', terminal: { mode: 'tmux', controlServiceabilityV1: {
-                            v: 1, attachmentId: 'attachment-parallel', state: 'servable', observedAt: 1,
-                        } } }) }) }
+                        metadataLayoutVersion: 1, metadataVersion: 1, share: null,
+                        ownerMetadata: { t: 'plain', v: owner.ownerMetadata },
+                        metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) }) }
                     : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             });
             vi.spyOn(axios, 'patch').mockImplementation(async () => {
@@ -437,8 +441,8 @@ describe('retireExactTerminalControlServiceability', () => {
     });
 
     it('retires a plain Session projection with token-only credentials', async () => {
-        const get = vi.spyOn(axios, 'get')
-            .mockResolvedValueOnce({
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/v2/sessions/')
+            ? {
                 status: 200,
                 data: {
                     session: createSessionRecordFixture({
@@ -464,8 +468,8 @@ describe('retireExactTerminalControlServiceability', () => {
                         dataEncryptionKey: null,
                     }),
                 },
-            } as never)
-            .mockResolvedValueOnce({
+            }
+            : {
                 status: 200,
                 data: {
                     mode: 'plain',
@@ -474,16 +478,11 @@ describe('retireExactTerminalControlServiceability', () => {
                     contentKeyFingerprint: null,
                     updatedAt: 1,
                 },
-            } as never);
-        const patch = vi.spyOn(axios, 'patch').mockResolvedValueOnce({
-            status: 200,
-            data: {
-                success: true,
-                metadataLayoutVersion: 1,
-                sharedMetadata: { version: 5 },
-                agentState: { version: 0 },
-            },
-        } as never);
+            });
+        // The older row changes its form first; the retirement is the write after it.
+        let version = 4;
+        const patch = vi.spyOn(axios, 'patch').mockImplementation(async () => ({ status: 200, data: {
+            success: true, metadataLayoutVersion: 1, sharedMetadata: { version: ++version }, agentState: { version: 0 } } }));
 
         await expect(retireExactTerminalControlServiceability({
             credentials: {
@@ -517,10 +516,8 @@ describe('retireExactTerminalControlServiceability', () => {
                 }),
             }),
         );
-        const request = patch.mock.calls[0]?.[1] as {
-            target?: { ownerMetadata?: { t?: unknown; v?: unknown } };
-        };
-        expect(request.target?.ownerMetadata).toMatchObject({
+        const request = SessionMetadataTuplePatchV1Schema.parse(patch.mock.lastCall?.[1]);
+        expect(request.mode === 'owner' && request.ownerMetadata).toMatchObject({
             t: 'plain',
             v: {
                 runtime: {
