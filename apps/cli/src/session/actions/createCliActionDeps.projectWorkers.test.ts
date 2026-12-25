@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -22,43 +23,50 @@ const installedSettings = { getActionsSettings: () => normalizeActionsSettingsV1
   approvalWaivedSurfaces: { 'projects.worker.copy.retire': ['cli', 'agent', 'mcp'] } }), getAccountSettings: () => null };
 afterEach(() => vi.restoreAllMocks());
 
-function mockOriginalWorkerStatusHome() {
+type WorkerRead = Readonly<{ actionId: 'projects.worker.status' | 'projects.worker.copy.inspect'; input: unknown; machineId: string }>;
+const statusRead: WorkerRead = { actionId: 'projects.worker.status', input, machineId: 'worker' };
+
+function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead]) {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   const admittedParams = { ...params, token, credentials: { token, encryption: null }, serverIdentityId: 'srv_worker_home' };
-  const installed = ExternalActionMachineBootstrapV1Schema.parse({ id: 'worker', installationId: 'worker-installation',
+  const machines = [...new Set(reads.map(read => read.machineId))].map(id => ExternalActionMachineBootstrapV1Schema.parse({ id, installationId: `${id}-installation`,
     kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-    access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } }));
   const reply = (data: unknown) => ({ status: 200, data, statusText: 'OK', headers: {},
     config: { headers: new AxiosHeaders() } });
   // Original CLI reads enter Home admission before delivery. Substitute only
   // that HTTP boundary, retaining the real requester and output validation.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+    if (url === 'https://home.test/v1/account/encryption/currentness') return reply(createAccountEncryptionCurrentnessFixture());
     if (url === 'https://home.test/v1/account/encryption') return reply({ mode: 'plain', updatedAt: 1 });
-    if (url === 'https://home.test/v1/machines') return reply([installed]);
-    expect(url).toBe('https://home.test/v1/machines/worker');
-    return reply({ machine: installed });
+    if (url === 'https://home.test/v1/machines') return reply(machines);
+    const machine = machines.find(candidate => url === `https://home.test/v1/machines/${candidate.id}`);
+    expect(machine, url).toBeDefined();
+    return reply({ machine });
   });
   const receive = vi.fn<() => ActionExecuteResult>();
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
-    expect(request.machineId).toBe(installed.id);
-    expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: installed.id }, input });
+    const read = reads.find(candidate => url.startsWith(`https://home.test/v1/actions/${candidate.actionId}`));
+    if (!read) throw new Error(`Unexpected Home request ${url}`);
+    expect(request.machineId).toBe(read.machineId);
+    expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: read.machineId }, input: read.input });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-worker-status', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 1 },
-      serverIdentityId: admittedParams.serverIdentityId, machineId: installed.id, installationId: installed.installationId,
-      accountEncryptionMode: 'plain', actionId: 'projects.worker.status', requestId: envelope.requestId,
+      serverIdentityId: admittedParams.serverIdentityId, machineId: read.machineId, installationId: `${read.machineId}-installation`,
+      accountEncryptionMode: 'plain', actionId: read.actionId, requestId: envelope.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
     } });
-    if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1('projects.worker.status')}`) {
+    if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1(read.actionId)}`) {
       return reply(authorization);
     }
-    expect(url).toBe('https://home.test/v1/actions/projects.worker.status');
+    expect(url).toBe(`https://home.test/v1/actions/${read.actionId}`);
     expect(request.executionAuthorization).toEqual(authorization);
-    return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.worker.status',
+    return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: read.actionId,
       requestId: envelope.requestId, execution: receive() }));
   });
   return { admittedParams, receive };
@@ -72,14 +80,18 @@ describe('worker Actions through requester CLI composition', () => {
     const preview = { ok: true, preview: { targetMachineId: request.targetMachineId,
       workspaceRefId: request.targetWorkspaceRefId, rootFingerprint: 'b'.repeat(64), sizeBytes: 42 } };
     // Exact Machine RPC and Account HTTP are the only substituted boundaries.
+    const { admittedParams: params, receive } = mockOriginalWorkerReadHome([
+      { actionId: 'projects.worker.copy.inspect', input: request, machineId: request.machineId }]);
+    receive.mockReturnValue({ ok: true, result: preview });
     const transport = vi.spyOn(machineTransport, 'callExactMachineRpc').mockResolvedValue(preview);
     vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.url === 'https://home.test/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (config.url === 'https://home.test/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       expect(config.url).toBe('https://home.test/v1/projects/execution/config/read');
       expect(config.data).toEqual({ address: request.workspace });
       return { status: 200, data: { status: 'absent' } };
     });
-    const installed = createProjectWorkerAction({ machineId: request.machineId, serverId: 'home',
+    const installed = createProjectWorkerAction({ machineId: request.machineId, serverId: 'home', accountId: 'requester',
       serverHttpBaseUrl: 'https://home.test', credentials: params.credentials,
       admission: createProjectWorkerAdmission({ machineId: request.machineId, admissionDrain: createDaemonAdmissionDrain(),
         readPolicy: async () => ({ status: 'unavailable' }) }), isFiniteExecutionLive: () => false });
@@ -89,34 +101,39 @@ describe('worker Actions through requester CLI composition', () => {
     expect(await owner.execute('projects.worker.status', { ...input, destination: { kind: 'machine', machineId: request.machineId } }, context))
       .toMatchObject({ ok: true, result: { eligible: false, explanation: 'unsupported' } });
     expect(await owner.execute('projects.worker.copy.inspect', request, context)).toEqual({ ok: true, result: preview });
-    expect(transport).toHaveBeenCalledWith(expect.objectContaining({ machineId: request.machineId,
+    // A person's own read is admitted by the Home first; an Agent's read keeps its Session's own transport.
+    if (surface === 'agent') expect(transport).toHaveBeenCalledWith(expect.objectContaining({ machineId: request.machineId,
       method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, request }));
+    else expect(receive).toHaveBeenCalledTimes(1);
     expect(await owner.execute('projects.worker.copy.retire', { workspace: request.workspace, machineId: request.machineId,
       expectedRelationship: request.expectedRelationship }, { ...context,
       presentUserConfirmation: { actionId: 'projects.worker.copy.retire' } }))
       .toMatchObject({ ok: false, errorCode: 'workspace_sync_unavailable' });
     expect(await owner.execute('projects.worker.preferences.get', { workspace: request.workspace }, context))
       .toMatchObject({ ok: true, result: { status: 'ready', revision: 'absent' } });
-    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(surface === 'agent' ? 1 : 0);
   });
 
   it('reads the current exact-copy removal identity through the public Action and refuses another target', async () => {
     const retirement = JSON.parse(getActionSpec('projects.worker.copy.retire').examples!.voice!.argsExample!);
     const request = { ...retirement, kind: 'preview', targetMachineId: 'worker', targetWorkspaceRefId: 'copy' };
     const preview = { ok: true, preview: { targetMachineId: 'worker', workspaceRefId: 'copy', rootFingerprint: 'b'.repeat(64), sizeBytes: 42 } };
+    const { admittedParams: params, receive } = mockOriginalWorkerReadHome([
+      { actionId: 'projects.worker.copy.inspect', input: request, machineId: 'controller' }]);
     const transport = vi.spyOn(machineTransport, 'callExactMachineRpc').mockResolvedValueOnce(preview);
     const owner = createCliActionExecutor({ ...params, accountServerActionDeps: createAccountServerActionDeps(params) });
     expect(await owner.execute('projects.worker.copy.inspect', request, { surface: 'agent' }))
       .toEqual({ ok: true, result: preview });
     expect(transport).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'controller',
       method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, request }));
-    transport.mockResolvedValueOnce({ ...preview, preview: { ...preview.preview, workspaceRefId: 'unrelated' } });
+    receive.mockReturnValueOnce({ ok: true, result: { ...preview, preview: { ...preview.preview, workspaceRefId: 'unrelated' } } });
     expect(await owner.execute('projects.worker.copy.inspect', request, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
-    transport.mockResolvedValueOnce({ ok: false, errorCode: 'workspace_copy_not_owned' });
+    receive.mockReturnValueOnce({ ok: true, result: { ok: false, errorCode: 'workspace_copy_not_owned' } });
     expect(await owner.execute('projects.worker.copy.inspect', request, { surface: 'cli' }))
       .toEqual({ ok: true, result: { ok: false, errorCode: 'workspace_copy_not_owned' } });
-    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(receive).toHaveBeenCalledTimes(2);
   });
 
   it('uses exact Machine transport even when Account preference ports are installed and retains unknown load', async () => {
@@ -140,12 +157,12 @@ describe('worker Actions through requester CLI composition', () => {
   });
 
   it('retains receiving access refusal and refuses malformed or mismatched status instead of inventing eligibility', async () => {
-    const { admittedParams, receive } = mockOriginalWorkerStatusHome();
+    const { admittedParams, receive } = mockOriginalWorkerReadHome();
     const owner = createCliActionExecutor({ ...admittedParams, accountServerActionDeps: createAccountServerActionDeps(admittedParams) });
     const context = { surface: 'cli' as const, authority: 'account_automation' as const };
     const failure = { ok: false as const, errorCode: 'project_worker_access_denied', error: 'project_worker_access_denied' };
     receive.mockReturnValueOnce(failure);
-    expect(await owner.execute('projects.worker.status', input, context)).toEqual(failure);
+    expect(await owner.execute('projects.worker.status', input, context)).toEqual({ ...failure, requestId: expect.any(String) });
     receive.mockReturnValueOnce({ ok: true, result: { eligible: true, candidate: { serverId: 'home', machineId: 'other' }, load: { kind: 'unknown' }, explanation: 'load_unknown' } });
     expect(await owner.execute('projects.worker.status', input, context))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
@@ -173,7 +190,7 @@ describe('worker Actions through requester CLI composition', () => {
   });
 
   it('still withdraws a cancelled status read after the receiving Machine responds', async () => {
-    const { admittedParams, receive } = mockOriginalWorkerStatusHome();
+    const { admittedParams, receive } = mockOriginalWorkerReadHome();
     const controller = new AbortController();
     receive.mockImplementationOnce(() => {
       controller.abort();
