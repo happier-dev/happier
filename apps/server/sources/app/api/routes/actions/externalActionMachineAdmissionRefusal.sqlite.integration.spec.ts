@@ -18,6 +18,7 @@ import {
 } from '@happier-dev/protocol/actions';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
+  DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
   DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
   DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -245,7 +246,7 @@ describe('Home relay Machine admission refusal cause', () => {
     });
   });
 
-  it('mints signed Capture Status only for the Account granted Machine Use', async () => {
+  it('mints signed Capture Status, Configure and Clear for the Account granted Machine Use', async () => {
     const { custodian, requester, machine, token } = await fixture();
     const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
     const outsiderToken = await auth.createToken(outsider.id, undefined, {
@@ -272,21 +273,21 @@ describe('Home relay Machine admission refusal cause', () => {
         principal: { kind: 'account', accountId: requester.id }, level: 'view',
       }));
       expect(granted.kind).toBe('saved');
-      const refused = await authorize(outsiderToken, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
-      expect(refused.statusCode).toBe(409);
-      expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
-      const manage = await authorize(token, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true });
-      expect(manage.statusCode).toBe(403);
-      expect(manage.json()).toMatchObject({ error: 'credential_scope_denied', failureCause: {
-        phase: 'execution_authorization', errorCode: 'machine_manage_required',
-      } });
-
-      const admitted = await authorize(token, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
-      expect(admitted.statusCode, admitted.body).toBe(200);
-      expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
-        accountId: requester.id, custodianAccountId: custodian.id, machineId: machine.id,
-        installationId: machine.installationId, admittedMachineRole: 'use',
-      });
+      for (const [actionId, input] of [
+        [DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source }],
+        [DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true }],
+        [DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source }],
+      ] as const) {
+        const refused = await authorize(outsiderToken, actionId, input);
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+        const admitted = await authorize(token, actionId, input);
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+          contributedActionId: actionId, accountId: requester.id, custodianAccountId: custodian.id, machineId: machine.id,
+          installationId: machine.installationId, admittedMachineRole: 'use',
+        });
+      }
     });
   });
 

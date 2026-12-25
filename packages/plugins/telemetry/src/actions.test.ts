@@ -571,4 +571,84 @@ describe('capture Action producer bindings', () => {
             expect(await status(source)).not.toHaveProperty('restartRequired');
         } finally { await selected?.release(); await withoutBinding?.release(); lifetime.abort(); await running; await host.dispose(); fixture.close(); account.close(); }
     });
+
+    it('lets a Machine Use grantee configure and clear only their own capture', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const custodian = { accountId: 'custodian', ...accountStorageFixture() };
+        const guest = { accountId: 'guest', ...accountStorageFixture() };
+        const anotherPerson = { accountId: 'another-person', ...accountStorageFixture() };
+        const accounts = [custodian, guest, anotherPerson];
+        const lifetime = new AbortController();
+        const unusedStorage = async () => { throw new Error('Unused storage scope'); };
+        const unusedScope = {
+            get: unusedStorage,
+            set: unusedStorage,
+            delete: unusedStorage,
+            list: unusedStorage,
+            transaction: unusedStorage,
+            consistency() { throw new Error('Unused storage scope'); },
+        };
+        const storage = {
+            daemon: {
+                ...unusedScope,
+                async get() { return null; },
+                getMany: unusedStorage,
+                async database() { return fixture.db; },
+            },
+            account: custodian.storage,
+            ephemeral: unusedScope,
+            daemonSession: unusedScope,
+        };
+        const services = { storage, events: { host: { subscribe: () => ({ dispose() {} }) } } };
+        const running = localCaptureBackground.run({ signal: lifetime.signal, services });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services });
+        const source = { kind: 'worktree' as const, ...project, workspaceId: 'shared-worktree' };
+        const launches: Awaited<ReturnType<typeof localCaptureBackground.acquireLocalCapture>>[] = [];
+        // The Home admission test covers Can use. This host supplies per-requester KV on the same daemon store.
+        const caller = (account: typeof guest) => ({
+            requesterAccount: { accountId: account.accountId },
+            chosenMachine: { machineId: project.machineId, installationId: 'installed' },
+            services: { storage: { ...storage, account: account.storage } },
+        });
+        const configure = (account: typeof guest, enabled: boolean) => host.invokeAction(
+            databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled }, caller(account));
+        const status = (account: typeof guest) => host.invokeAction(
+            databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source }, caller(account));
+        const samples = (account: typeof guest) => lease.runtime.store.list({
+            worktree: captureSourcePartition(source, account.accountId), kind: 'query', limit: 10,
+        });
+        try {
+            for (const account of accounts) {
+                const partition = captureSourcePartition(source, account.accountId);
+                await expect(configure(account, true)).resolves.toEqual({ ok: true, enabled: true });
+                launches.push(await localCaptureBackground.acquireLocalCapture({ enabled: true, projectScope: project,
+                    ownerAccountId: account.accountId, physicalRootIdentity: '/physical/shared-worktree',
+                    partition, urls: [], otlpPort: 0, signal: lifetime.signal }));
+                expect(launches.at(-1)?.endpoint).toBeDefined();
+                await lease.runtime.store.write([{ id: account.accountId, worktree: partition, kind: 'query', source: 'wire', at: 1 }]);
+                await expect(samples(account)).resolves.toMatchObject([{ id: account.accountId }]);
+            }
+            await expect(configure(guest, false)).resolves.toEqual({ ok: true, enabled: false });
+            await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1), { source }, caller(guest)))
+                .resolves.toEqual({ ok: true });
+            await expect(status(guest)).resolves.toMatchObject({ enabled: false, restartRequired: true });
+            await expect(samples(guest)).resolves.toEqual([]);
+            for (const account of [custodian, anotherPerson]) {
+                const captured = await status(account);
+                expect(captured).toMatchObject({ enabled: true });
+                expect(captured).not.toHaveProperty('restartRequired');
+                await expect(samples(account)).resolves.toMatchObject([{ id: account.accountId }]);
+            }
+        } finally {
+            for (const launch of launches) await launch.release();
+            await lease.release();
+            lifetime.abort();
+            await running;
+            await host.dispose();
+            fixture.close();
+            for (const account of accounts) account.close();
+        }
+    });
 });
