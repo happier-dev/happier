@@ -513,6 +513,49 @@ test('a run with --queue-first gets the next place, also before one that asks mo
   assert.deepEqual(order, ['first', 'other']);
 });
 
+test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  const list = places => writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places }] }));
+  const lines = name => existsSync(join(base, name)) ? readFileSync(join(base, name), 'utf8').trim().split('\n') : [];
+  const until = async check => { while (!check()) await sleep(50, null, { signal: t.signal }); };
+  list(1);
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '80'], { stdio: 'ignore' });
+  writeFileSync(join(base, 'hold'), '');
+  const said = {}, ended = [], children = [];
+  t.after(() => { for (const child of [holder, ...children]) child.kill(); });
+  const wait = (name, ...options) => {
+    const child = spawn(command, ['--worker', ...options, '--', 'sh', '-c', `echo ${name} >>${base}/ran; while [ -e ${base}/hold ]; do sleep 0.1; done`], { cwd: repo, env });
+    children.push(child); said[name] = '';
+    child.stderr.on('data', data => { said[name] += data; });
+    ended.push(once(child, 'close'));
+    return until(() => said[name].includes('w: all 1 places for large runs are taken'));
+  };
+  // One that is killed while it asks keeps nobody waiting.
+  const ssh = readFileSync(join(base, 'bin/ssh'), 'utf8');
+  writeFileSync(join(base, 'bin/ssh'), `#!/bin/bash\ntouch ${base}/asks; exec sleep 80\n`);
+  const killed = spawn(command, ['--worker', '--', 'true'], { cwd: repo, env, detached: true, stdio: 'ignore' });
+  await until(() => existsSync(join(base, 'asks')));
+  process.kill(-killed.pid, 'SIGKILL');
+  writeFileSync(join(base, 'bin/ssh'), ssh);
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  await Promise.all(names.map(name => wait(name)));
+  assert.ok(lines('asked').length <= 2, `${lines('asked').length} logins for one question of six launchers`);
+  await wait('urgent', '--queue-first');
+  holder.kill();
+  await until(() => lines('ran').length);
+  assert.deepEqual(lines('ran'), ['urgent']);
+  // The others go on waiting, again with one question for all of them.
+  const before = lines('asked').length;
+  await sleep(12_000);
+  assert.ok(lines('asked').length - before <= 4, `${lines('asked').length - before} logins while six launchers waited`);
+  assert.deepEqual(lines('ran'), ['urgent']);
+  rmSync(join(base, 'hold'));
+  list(3);
+  for (const [status] of await Promise.all(ended)) assert.equal(status, 0);
+  assert.deepEqual(lines('ran').sort(), [...names, 'urgent']);
+});
+
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));

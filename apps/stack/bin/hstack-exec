@@ -530,7 +530,8 @@ run_there() {
   [ -z "$large" ] || size=large
   needs=$needs${arch:+,$arch}
   # All checkouts of one repository share a mirror: they differ in a few files.
-  id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
+  id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
+  answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
@@ -543,15 +544,20 @@ run_there() {
         t.places ?? "-", t.smallPlaces ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
     if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
     name=$target
-    rm -f "$own"/probe.*
+    rm -f "$own"/probe.* "$own"/answer.*
     if [ -z "$name" ]; then
       while IFS=$'\t' read -r one host ssh_config places small path auto; do
         [ "$auto" = true ] || continue
-        (name=$one; { prelude; [ "$size" = large ] || places=$small; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
-          2>/dev/null >"$own/probe.$one") &
+        ask_worker &
       done <"$own/workers"
       wait
-      name=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed -n '1s/^probe\.\(.*\):.*/\1/p')
+      # A free place is for one launcher: the one that takes the answer away. Who comes too late asks again.
+      free=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
+      while IFS= read -r one; do
+        [ -n "$one" ] && mv "$(cat "$own/file.$one")" "$own/taken" 2>/dev/null && cmp -s "$own/taken" "$own/answer.$one" || continue
+        name=$one; break
+      done <<<"$free"
+      [ -n "$name" ] || [ -z "$free" ] || continue
       if [ -z "$name" ]; then
         why=$(for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done)
         # Said again when a reason changes; numbers do all the time.
@@ -568,6 +574,25 @@ run_there() {
     esac
     connect "$@" && return "$status"
   done
+}
+
+# Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer
+# for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
+ask_worker() {
+  name=$one mine=$own/answer.$one
+  file=$answers/$one.$size.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path" | cksum | cut -d' ' -f1)
+  echo "$file" >"$own/file.$one"
+  exec 5>"$file.lock"; lock 5
+  cp "$file" "$mine" 2>/dev/null
+  if [ $(($(date +%s) - $(head -n 1 "$mine" 2>/dev/null || echo 0))) -ge 10 ]; then
+    [ "$size" = large ] || places=$small
+    { prelude; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null 5>&- \
+      | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=5 "$host" bash 2>/dev/null >"$own/said.$one" 5>&-
+    { date +%s; cat "$own/said.$one"; } >"$mine"
+    # Written aside, so that nobody reads a half one.
+    cp "$mine" "$file.new" && mv "$file.new" "$file"
+  fi
+  tail -n +2 "$mine" >"$own/probe.$one"
 }
 
 # What every script on a worker starts with.
