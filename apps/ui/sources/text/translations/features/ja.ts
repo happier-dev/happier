@@ -25942,6 +25942,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
         placementCannotRunStep: "このワークフローには、アクションまたは別のワークフローを実行するステップがあります。アカウントのキーなしで起動するマシンでは、まだ実行できません。別のマシンを選んでください。",
         placementCannotOpenSetupSecrets: "このプリセットのセットアップは保存済みのシークレットを使います。アカウントのキーなしで起動するマシンでは開けません。セットアップから外すか、別のマシンを選んでください。",
+        placementCannotInstallSetupApps: "このプリセットのセットアップはアプリをインストールします。アカウントのキーなしで起動するマシンでは、まだできません。セットアップからアプリを外すか、別のマシンを選んでください。",
         machineSetupFailed: "マシンのセットアップに失敗しました。セットアップの手順を確認してから、もう一度お試しください。",
         placementRequiresSessionMachine: 'セッションの内容を読み取るステップには、そのセッションのマシンを選んでください。',
         legacyConversionUnsupported: 'このワークフローはまだここでは変更できません。現在のまま動作し続けます。',

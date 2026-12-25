@@ -25882,6 +25882,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         placementCannotReadPrivateSessionPreset: '请选择能够打开此工作流所用私有会话预设的机器。',
         placementCannotRunStep: "此工作流中有一个步骤会运行操作或其他工作流。没有你账户密钥就启动的机器目前还做不到。请选择其他机器。",
         placementCannotOpenSetupSecrets: "此预设的设置使用了已保存的密钥。没有你账户密钥就启动的机器无法打开它们。请从设置中移除，或选择其他机器。",
+        placementCannotInstallSetupApps: "此预设的设置会安装应用。没有你账户密钥就启动的机器暂时做不到。请从设置中移除该应用，或选择其他机器。",
         machineSetupFailed: "机器设置失败。请检查设置步骤，然后重试。",
         placementRequiresSessionMachine: '请为读取会话内容的步骤选择该会话所在的机器。',
         legacyConversionUnsupported: '暂时无法在这里更改此工作流。它会继续按原样运行。',

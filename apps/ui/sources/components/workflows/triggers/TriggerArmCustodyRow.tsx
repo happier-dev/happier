@@ -140,6 +140,10 @@ const STEP_REFUSAL_KEYS = {
   placement_cannot_read_private_session_preset: 'workflows.problem.placementCannotReadPrivateSessionPreset',
   placement_cannot_run_step: 'workflows.problem.placementCannotRunStep',
 } as const satisfies Record<NonNullable<ReturnType<typeof readWorkflowSessionContentPlacementRefusalV1>>['code'], TranslationKeyNoParams>;
+const SETUP_REFUSAL_KEYS = {
+  placement_cannot_open_setup_secrets: 'workflows.problem.placementCannotOpenSetupSecrets',
+  placement_cannot_install_setup_apps: 'workflows.problem.placementCannotInstallSetupApps',
+} as const satisfies Record<NonNullable<ReturnType<typeof readHeldWorkflowSetupRefusalV1>>, TranslationKeyNoParams>;
 const subscribeToNothing = () => () => {};
 
 /** What the Home's own start would refuse in these steps, as a sentence that names the step; `null` when all can run. */
@@ -238,8 +242,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
   // A computer that Happier starts holds no Account key. One started by the person's own computer usually may.
+  const setupRefusal = kind === 'hosted-workflow' ? readHeldWorkflowSetupRefusalV1(preset?.setup) : undefined;
   const readRefusal = () => kind !== 'hosted-workflow' ? null
-    : readHeldWorkflowSetupRefusalV1(preset?.setup) ? t('workflows.problem.placementCannotOpenSetupSecrets')
+    : setupRefusal ? t(SETUP_REFUSAL_KEYS[setupRefusal])
       : readStepRefusal(props.definitionSource?.get() ?? props.definition);
   const refusal = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNothing, readRefusal, readRefusal);
   return refusal === null ? custody

@@ -1302,6 +1302,7 @@ export const en = {
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementCannotRunStep: "This Workflow has a step that runs an Action or another Workflow. A Machine that starts without your Account's keys can't do that yet. Choose another Machine.",
         placementCannotOpenSetupSecrets: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine.",
+        placementCannotInstallSetupApps: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine.",
         machineSetupFailed: "Machine setup failed. Check the setup steps, then try again.",
         placementRequiresSessionMachine: 'Choose the Session’s Machine for steps that read its content.',
         legacyConversionUnsupported: 'This workflow cannot be changed here yet. It keeps running as it is.',

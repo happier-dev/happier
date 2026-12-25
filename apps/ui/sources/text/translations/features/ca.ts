@@ -26023,6 +26023,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         placementCannotReadPrivateSessionPreset: 'Tria una màquina que pugui obrir el preajust privat de sessió que fa servir aquest flux de treball.',
         placementCannotRunStep: "Aquest flux de treball té un pas que executa una acció o un altre flux de treball. Una màquina que s’inicia sense les claus del teu compte encara no ho pot fer. Tria una altra màquina.",
         placementCannotOpenSetupSecrets: "La configuració d’aquest preajust fa servir secrets desats. Una màquina que s’inicia sense les claus del teu compte no els pot obrir. Treu-los de la configuració o tria una altra màquina.",
+        placementCannotInstallSetupApps: "La configuració d’aquest preajust instal·la una app. Una màquina que s’inicia sense les claus del teu compte encara no ho pot fer. Treu l’app de la configuració o tria una altra màquina.",
         machineSetupFailed: "La configuració de la màquina ha fallat. Revisa els passos de configuració i torna-ho a provar.",
         placementRequiresSessionMachine: 'Tria la màquina de la sessió per als passos que en llegeixen el contingut.',
         legacyConversionUnsupported: 'Aquest flux de treball encara no es pot canviar aquí. Continua funcionant tal com està.',

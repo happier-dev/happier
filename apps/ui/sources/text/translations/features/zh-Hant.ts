@@ -25902,6 +25902,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementCannotRunStep: "此工作流程中有一個步驟會執行動作或其他工作流程。沒有你帳號金鑰就啟動的機器目前還做不到。請選擇其他機器。",
         placementCannotOpenSetupSecrets: "此預設的設定使用了已儲存的密鑰。沒有你帳號金鑰就啟動的機器無法開啟它們。請從設定中移除，或選擇其他機器。",
+        placementCannotInstallSetupApps: "此預設的設定會安裝應用程式。沒有你帳號金鑰就啟動的機器目前還做不到。請從設定中移除該應用程式，或選擇其他機器。",
         machineSetupFailed: "機器設定失敗。請檢查設定步驟，然後再試一次。",
         placementRequiresSessionMachine: '請為讀取工作階段內容的步驟選擇該工作階段所在的機器。',
         legacyConversionUnsupported: '暫時無法在這裡變更此工作流程。它會繼續按原樣執行。',

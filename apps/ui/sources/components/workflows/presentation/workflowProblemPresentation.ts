@@ -163,6 +163,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_run_step: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_open_setup_secrets: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_cannot_install_setup_apps: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },

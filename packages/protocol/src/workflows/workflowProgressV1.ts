@@ -1141,6 +1141,8 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_hosted_escrow_not_supported',
   // The preset's setup names saved secrets, and a computer made for a held Workflow has no key to open them.
   'placement_cannot_open_setup_secrets',
+  // Its setup installs an app, which is a deployment with records at the Home.
+  'placement_cannot_install_setup_apps',
   // This Home has no capacity set for scheduled database queries.
   'hosted_sql_concurrency_unavailable',
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
@@ -1219,6 +1221,8 @@ const workflowProblemCopy = {
     text: "This Workflow has a step that runs an Action or another Workflow. A Machine that starts without your Account's keys can't do that yet. Choose another Machine." },
   placementCannotOpenSetupSecrets: { key: 'workflows.problem.placementCannotOpenSetupSecrets',
     text: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine." },
+  placementCannotInstallSetupApps: { key: 'workflows.problem.placementCannotInstallSetupApps',
+    text: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine." },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
@@ -1305,6 +1309,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
   placement_cannot_run_step: workflowProblemCopy.placementCannotRunStep,
   placement_cannot_open_setup_secrets: workflowProblemCopy.placementCannotOpenSetupSecrets,
+  placement_cannot_install_setup_apps: workflowProblemCopy.placementCannotInstallSetupApps,
   legacy_conversion_unsupported: workflowProblemCopy.changeUnavailable,
   native_goal_owner: workflowProblemCopy.nativeGoalOwner,
   session_already_started: workflowProblemCopy.sessionAlreadyStarted,

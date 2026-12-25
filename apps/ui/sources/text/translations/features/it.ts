@@ -26006,6 +26006,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         placementCannotReadPrivateSessionPreset: 'Scegli una macchina che possa aprire il preset di sessione privato usato da questo flusso di lavoro.',
         placementCannotRunStep: "Questo flusso di lavoro ha un passaggio che esegue un’azione o un altro flusso di lavoro. Una macchina che si avvia senza le chiavi del tuo account non può ancora farlo. Scegli un’altra macchina.",
         placementCannotOpenSetupSecrets: "La configurazione di questo preset usa segreti salvati. Una macchina che si avvia senza le chiavi del tuo account non può aprirli. Rimuovili dalla configurazione o scegli un’altra macchina.",
+        placementCannotInstallSetupApps: "La configurazione di questo preset installa un’app. Una macchina che si avvia senza le chiavi del tuo account non può ancora farlo. Rimuovi l’app dalla configurazione o scegli un’altra macchina.",
         machineSetupFailed: "La configurazione della macchina non è riuscita. Controlla i passaggi di configurazione e riprova.",
         placementRequiresSessionMachine: 'Scegli la macchina della sessione per i passaggi che ne leggono il contenuto.',
         legacyConversionUnsupported: 'Questo flusso di lavoro non può ancora essere modificato qui. Continua a funzionare così com’è.',

@@ -112,7 +112,9 @@ export function appendSavedSecretReferencePathV1(path: string, key: string): str
  */
 export function listSavedSecretReferenceCarrierPathsV1(
   value: unknown,
-  options: Readonly<{ secretId?: string; initialPath?: string }> = {},
+  options: Readonly<{ secretId?: string; initialPath?: string;
+    /** Also a picker's choice (`{ ref, resourceRevision }`), which recipe inputs hold under a name of the recipe's own. */
+    selections?: true }> = {},
 ): readonly string[] {
   const paths = new Set<string>();
   const visit = (candidate: unknown, path: string, referenceContainer: boolean): void => {
@@ -122,11 +124,12 @@ export function listSavedSecretReferenceCarrierPathsV1(
     }
     if (candidate === null || typeof candidate !== 'object') return;
     const record = candidate as Record<string, unknown>;
+    const isSelection = options.selections === true && SharedSavedSecretReferenceSelectionV1Schema.safeParse(record).success;
     for (const [key, entry] of Object.entries(record)) {
       const childPath = appendSavedSecretReferencePathV1(path, key);
       const isReference = key === 'secretId' || key === 'savedSecretId' || key === 'secretRef'
         || key === 'bootstrapCredentialRef' || /(?:SecretId|SecretRef)$/u.test(key)
-        || (key === 'ref' && (record.t === 'savedSecret' || record.kind === 'savedSecret'));
+        || (key === 'ref' && (isSelection || record.t === 'savedSecret' || record.kind === 'savedSecret'));
       if (typeof entry === 'string' && (options.secretId === undefined || entry === options.secretId)
         && (referenceContainer || isReference)) {
         paths.add((key === 'savedSecretId' && record.t !== 'savedSecret') || (key === 'secretId' && record.t === 'savedSecret')

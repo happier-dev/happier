@@ -27,6 +27,13 @@ describe('SavedSecret raw reference carrier census', () => {
     })).toEqual(['secretBindings.TOKEN', 'definition.profile.futureCredential', 'managedHost.bootstrapCredentialRef']);
   });
 
+  it('finds a picked secret under any input name only where the caller holds picked values', () => {
+    const inputs = { distribution: 'debian-bookworm', network: { joinCredential: { ref: 'happier:shared-secret:v1:join-key', resourceRevision: 3 } },
+      source: { ref: 'main', resourceRevision: 3 } };
+    expect(references.listSavedSecretReferenceCarrierPathsV1(inputs, { selections: true })).toEqual(['network.joinCredential.ref']);
+    expect(references.listSavedSecretReferenceCarrierPathsV1(inputs)).toEqual([]);
+  });
+
   it('distinguishes Voice identity metadata from actual binding values and supports an exact selected ref', () => {
     expect(references.listSavedSecretReferenceCarrierPathsV1({
       credentialBindings: [{

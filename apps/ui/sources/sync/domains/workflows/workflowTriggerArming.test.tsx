@@ -45,6 +45,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import type { TranslationKeyNoParams } from '@/text/i18n';
 
 const harness = createHomeGovernanceHarness();
 const { prompt } = vi.hoisted(() => ({ prompt: vi.fn<() => Promise<string | null>>() }));
@@ -117,7 +118,7 @@ afterEach(async () => {
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
     controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
     serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true, cloudKeyResourceId?: string,
-    setupSecretRefs?: MachineSetupV1['secretRefs']) {
+    setupAdditions?: Pick<MachineSetupV1, 'items' | 'secretRefs'>) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -156,7 +157,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
     const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }],
-        ...(setupSecretRefs ? { secretRefs: setupSecretRefs } : {}) },
+        ...setupAdditions },
         ...(cloudKeyResourceId ? {
             launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
             hostedProviderSecretRef: { resourceId: cloudKeyResourceId, resourceRevision: 3 },
@@ -395,11 +396,20 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
-    it('refuses a preset whose setup names saved secrets, before the save and at it', async () => {
-        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, undefined,
-            { v: 1, bindings: { NPM_TOKEN: { ref: 'personal-secret' } } });
+    it.each<readonly [string, string, TranslationKeyNoParams, Pick<MachineSetupV1, 'items' | 'secretRefs'>]>([
+        ['names saved secrets', 'placement_cannot_open_setup_secrets', 'workflows.problem.placementCannotOpenSetupSecrets',
+            { secretRefs: { v: 1, bindings: { NPM_TOKEN: { ref: 'personal-secret' } } } }],
+        // A recipe gets its key as the choice the secret picker saves.
+        ['gives a recipe a saved secret', 'placement_cannot_open_setup_secrets', 'workflows.problem.placementCannotOpenSetupSecrets',
+            { items: [{ kind: 'setupRecipe', selection: { ref: { pluginId: 'happier.machine-recipes', recipeId: 'tailscale-server', revision: '2' },
+                inputs: { distribution: 'debian-bookworm', joinCredential: { ref: 'happier:shared-secret:v1:join-key', resourceRevision: 3 } } } }] }],
+        ['installs an app', 'placement_cannot_install_setup_apps', 'workflows.problem.placementCannotInstallSetupApps',
+            { items: [{ kind: 'app', definition: { name: 'Notes', project: { kind: 'create' },
+                definition: { from: 'compose', document: 'services: {}', profiles: [], services: [] }, bindings: [] } }] }],
+    ])('refuses a preset whose setup %s, before the save and at it', async (_name, code, reasonKey, setupAdditions) => {
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, undefined, setupAdditions);
         storeHostedEscrow(home.serverId, true);
-        const reason = t('workflows.problem.placementCannotOpenSetupSecrets');
+        const reason = t(reasonKey);
         const definition = createWorkflowDefinitionFixture({
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
         try {
@@ -412,8 +422,8 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             // An Agent or another screen saves without that row: the same reason, and nothing leaves this device.
             const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition }, project, trigger: schedule })
                 .then(() => null, (error: unknown) => error);
-            expect(refused).toMatchObject({ rawCode: 'placement_cannot_open_setup_secrets' });
-            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'placement_cannot_open_setup_secrets' });
+            expect(refused).toMatchObject({ rawCode: code });
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code });
             expect(home.writes).toEqual([]);
             expectNoMaterialSent();
         } finally {

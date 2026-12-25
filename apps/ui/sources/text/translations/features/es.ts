@@ -25945,6 +25945,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         placementCannotReadPrivateSessionPreset: 'Elige una máquina que pueda abrir el preajuste de sesión privado que usa este flujo de trabajo.',
         placementCannotRunStep: "Este flujo de trabajo tiene un paso que ejecuta una acción u otro flujo de trabajo. Una máquina que se inicia sin las claves de tu cuenta todavía no puede hacerlo. Elige otra máquina.",
         placementCannotOpenSetupSecrets: "La configuración de este preajuste usa secretos guardados. Una máquina que se inicia sin las claves de tu cuenta no puede abrirlos. Quítalos de la configuración o elige otra máquina.",
+        placementCannotInstallSetupApps: "La configuración de este preajuste instala una app. Una máquina que se inicia sin las claves de tu cuenta todavía no puede hacerlo. Quita la app de la configuración o elige otra máquina.",
         machineSetupFailed: "La configuración de la máquina ha fallado. Revisa los pasos de configuración y vuelve a intentarlo.",
         placementRequiresSessionMachine: 'Elige la máquina de la sesión para los pasos que leen su contenido.',
         legacyConversionUnsupported: 'Este flujo de trabajo todavía no se puede cambiar aquí. Sigue ejecutándose como está.',

@@ -26034,6 +26034,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementCannotRunStep: "Ten przepływ pracy ma krok, który uruchamia akcję lub inny przepływ pracy. Maszyna, która startuje bez kluczy Twojego konta, jeszcze tego nie potrafi. Wybierz inną maszynę.",
         placementCannotOpenSetupSecrets: "Konfiguracja tego ustawienia używa zapisanych sekretów. Maszyna, która startuje bez kluczy Twojego konta, nie może ich otworzyć. Usuń je z konfiguracji albo wybierz inną maszynę.",
+        placementCannotInstallSetupApps: "Konfiguracja tego ustawienia instaluje aplikację. Maszyna, która startuje bez kluczy Twojego konta, jeszcze tego nie potrafi. Usuń aplikację z konfiguracji albo wybierz inną maszynę.",
         machineSetupFailed: "Konfiguracja maszyny nie powiodła się. Sprawdź kroki konfiguracji i spróbuj ponownie.",
         placementRequiresSessionMachine: 'Wybierz maszynę sesji dla kroków, które odczytują jej zawartość.',
         legacyConversionUnsupported: 'Tego przepływu pracy nie można jeszcze tutaj zmienić. Nadal działa bez zmian.',
