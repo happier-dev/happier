@@ -1,5 +1,5 @@
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createSessionAccessFixture, createSessionFixture, renderHook } from '@/dev/testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -7,6 +7,7 @@ import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '@happier-dev/pr
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
+import { Modal } from '@/modal';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -19,6 +20,8 @@ describe('useSessionBoardHostActionBindings', () => {
         retirePresentationNotice();
         storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) } });
         const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'action_disabled', error: 'Disabled here' }));
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        onTestFinished(() => alert.mockRestore());
         const hook = await renderHook(() => useSessionBoardHostActionBindings({
             serverId: 'server-a',
             sessionId: 'session-a',
@@ -40,7 +43,9 @@ describe('useSessionBoardHostActionBindings', () => {
             surface: 'ui',
             agentAuthoredContent: true,
         });
-        expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: 'Disabled here' });
+        expect(alert).toHaveBeenCalledOnce();
+        expect(alert.mock.calls[0]?.[1]).toMatch(/\S/);
+        expect(readPresentationNotice()).toBeNull();
         await hook.unmount();
     });
 
@@ -86,7 +91,7 @@ describe('useSessionBoardHostActionBindings', () => {
 
     it('keeps action notice identity distinct for delimiter-colliding Session and item tuples', async () => {
         retirePresentationNotice();
-        const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'action_disabled', error: 'Disabled here' }));
+        const execute = vi.fn(async () => { throw new Error('offline'); });
         const first = await renderHook(() => useSessionBoardHostActionBindings({
             serverId: 'home:a',
             sessionId: 'session',
@@ -136,6 +141,7 @@ describe('useSessionBoardHostActionBindings', () => {
                 adapterKind: 'localPreview', events: [] }));
             const approvals = vi.fn(async () => ({ artifactId: 'board-approval' }));
             const sheet = vi.fn(async () => true);
+            const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({ readActionsSettings: () => settings,
                 isApprovalExecutionOriginCurrent: async () => true, runtimeActionExecute: leaf, approvalsCreate: approvals,
                 presentUserActionConfirmation: sheet }));
@@ -148,27 +154,28 @@ describe('useSessionBoardHostActionBindings', () => {
                 enabled: true, execute }));
             await act(async () => { hook.getCurrent()('item').invoke({ actionId: 'browser.reload', input }); });
             await vi.waitFor(() => expect(hook.getCurrent()('item').pending).toBe(false));
-            const notice = readPresentationNotice();
+            const said = alert.mock.calls.length;
+            alert.mockRestore();
             await hook.unmount();
-            return { ran: leaf.mock.calls.length, approvals: approvals.mock.calls.length, sheets: sheet.mock.calls.length, notice };
+            return { ran: leaf.mock.calls.length, approvals: approvals.mock.calls.length, sheets: sheet.mock.calls.length, said };
         }
 
         it('runs the owner\'s own press as today', async () => {
-            expect(await pressAs('owner', foreign('off'))).toMatchObject({ ran: 1, approvals: 0, sheets: 0, notice: null });
+            expect(await pressAs('owner', foreign('off'))).toMatchObject({ ran: 1, approvals: 0, sheets: 0, said: 0 });
         });
 
         it('does nothing for a viewer who has not turned it on', async () => {
             const viewer = await pressAs('edit', ActionsSettingsV1Schema.parse({ v: 1, actions: {} }));
-            expect(viewer).toMatchObject({ ran: 0, approvals: 0, sheets: 0, notice: { severity: 'error' } });
+            expect(viewer).toMatchObject({ ran: 0, approvals: 0, sheets: 0, said: 1 });
             expect(await pressAs('edit', foreign('off'))).toMatchObject({ ran: 0, approvals: 0, sheets: 0 });
         });
 
         it('asks a viewer who chose Ask first, once, through the approval flow', async () => {
-            expect(await pressAs('edit', foreign('ask_first'))).toMatchObject({ ran: 0, approvals: 1, sheets: 0 });
+            expect(await pressAs('edit', foreign('ask_first'))).toMatchObject({ ran: 0, approvals: 1, sheets: 0, said: 1 });
         });
 
         it('runs as the viewer for a viewer who allowed it', async () => {
-            expect(await pressAs('edit', foreign('allowed'))).toMatchObject({ ran: 1, approvals: 0, sheets: 0, notice: null });
+            expect(await pressAs('edit', foreign('allowed'))).toMatchObject({ ran: 1, approvals: 0, sheets: 0, said: 0 });
         });
 
         // A press that names a plugin Action: that Action's own row decides, as the settings page saves it. The generic
@@ -185,6 +192,7 @@ describe('useSessionBoardHostActionBindings', () => {
                 const contributed = vi.fn(async () => ({ ok: true as const, result: { saved: true } }));
                 const approvals = vi.fn(async () => ({ artifactId: 'board-approval' }));
                 const sheet = vi.fn(async () => true);
+                const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
                 const executor = createActionExecutor(createActionExecutorBoundaryFixture({ readActionsSettings: () => settings,
                     isApprovalExecutionOriginCurrent: async () => true, invokeContributedAction: contributed, approvalsCreate: approvals,
                     presentUserActionConfirmation: sheet }));
@@ -197,24 +205,25 @@ describe('useSessionBoardHostActionBindings', () => {
                 await act(async () => { hook.getCurrent()('item').invoke({ actionId: 'action.invoke',
                     input: { action: plugin, input: { bindingId: 'binding-1' } } }); });
                 await vi.waitFor(() => expect(hook.getCurrent()('item').pending).toBe(false));
-                const notice = readPresentationNotice();
+                const said = alert.mock.calls.length;
+            alert.mockRestore();
                 await hook.unmount();
-                return { ran: contributed.mock.calls.length, approvals: approvals.mock.calls.length, sheets: sheet.mock.calls.length, notice };
+                return { ran: contributed.mock.calls.length, approvals: approvals.mock.calls.length, sheets: sheet.mock.calls.length, said };
             }
 
             it('runs once for a viewer who allowed only that plugin Action', async () => {
                 expect(await pressPluginAs(policies({ [qualified]: 'allowed' })))
-                    .toMatchObject({ ran: 1, approvals: 0, sheets: 0, notice: null });
+                    .toMatchObject({ ran: 1, approvals: 0, sheets: 0, said: 0 });
             });
 
             it('keeps the default for that plugin Action when only the generic row is allowed', async () => {
                 expect(await pressPluginAs(policies({ 'action.invoke': 'allowed' })))
-                    .toMatchObject({ ran: 0, approvals: 0, sheets: 0, notice: { severity: 'error' } });
+                    .toMatchObject({ ran: 0, approvals: 0, sheets: 0, said: 1 });
             });
 
             it('does nothing for a viewer who allowed nothing', async () => {
                 expect(await pressPluginAs(ActionsSettingsV1Schema.parse({ v: 1, actions: {} })))
-                    .toMatchObject({ ran: 0, approvals: 0, sheets: 0, notice: { severity: 'error' } });
+                    .toMatchObject({ ran: 0, approvals: 0, sheets: 0, said: 1 });
             });
         });
     });

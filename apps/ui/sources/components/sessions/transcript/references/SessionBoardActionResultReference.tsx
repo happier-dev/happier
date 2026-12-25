@@ -13,6 +13,7 @@ import {
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resolveSessionBoardItemTitle } from '@/components/sessions/board/sessionBoardItemPresentation';
 import { SESSION_BOARD_SEMANTIC_HEIGHTS } from '@/components/sessions/board/sessionBoardItemHeight';
+import { useSessionBoardHostActionBindings } from '@/components/sessions/board/useSessionBoardHostActionBindings';
 import { SessionWidgetHost } from '@/components/sessions/board/SessionWidgetHost';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -145,6 +146,12 @@ function MountedSessionBoardReference(props: Readonly<{
     const transcriptSeq = useTranscriptRowSeq();
     const readyItem = binding.status !== 'unavailable' && binding.item.state.kind === 'ready'
         ? binding.item.state.item : null;
+    const resolveActionBinding = useSessionBoardHostActionBindings({
+        ...address,
+        enabled: binding.status !== 'unavailable' && binding.reachability === 'reachable',
+        isFromAnotherPerson: () => readyItem?.fromAnotherPerson === true,
+    });
+    const actionBinding = React.useMemo(() => resolveActionBinding(itemId), [itemId, resolveActionBinding]);
     const candidate = contentDemand && readyItem !== null && readyItem.destination !== 'board';
     const reportInlineTranscriptDemand = mounted?.reportInlineTranscriptDemand;
     React.useEffect(() => (
@@ -243,6 +250,7 @@ function MountedSessionBoardReference(props: Readonly<{
         item,
         host: 'inlineTranscript',
         bodyActive,
+        actionBinding,
         density: 'compact',
         frame: 'reply',
         canEdit: canEditItem,

@@ -4,6 +4,7 @@ import type { ActionExecuteResult} from '@happier-dev/protocol/actions/actionExe
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
@@ -62,17 +63,8 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
                     ...(!ownedRef.current ? { callerSurface: 'foreign_session_html' as const }
                         : latest.current.isFromAnotherPerson?.(itemId) ? { contentFromAnotherPerson: true as const } : {}),
                 }).then((result) => {
-                    if (result.ok) return;
-                    publishPresentationNotice({
-                        key: JSON.stringify([
-                            'session-board-action',
-                            sessionAddressKey({ serverId, sessionId: latest.current.sessionId }),
-                            itemId,
-                            invocation.actionId,
-                        ]),
-                        message: result.error || t('sessionBoard.mutation.failed'),
-                        severity: 'error',
-                    });
+                    // The person's own No at the question is an answer, not a failure.
+                    if (result.ok || result.errorCode !== 'approval_canceled') presentActionExecutionResult(result);
                 }).catch(() => {
                     publishPresentationNotice({
                         key: JSON.stringify([

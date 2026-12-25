@@ -14043,24 +14043,23 @@ describe('present-user confirmation for daemon-target Actions', () => {
             press = () => controller.handleRequest({ requestId: 'document-press', method: 'executeAction', payload: { action: identity, input } });
         } else if (from.startsWith('board_button')) {
             const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver },
-                { createSessionFixture }, { createFrontDoorActionExecute }, { retirePresentationNotice }] = await Promise.all([
+                { createSessionFixture }, { createFrontDoorActionExecute }] = await Promise.all([
                     import('@/components/appShell/plugins/committedPluginUiProjection'),
                     import('@/components/sessions/board/useSessionBoardHostActionBindings'),
                     import('@/components/sessions/board/sessionBoardHostActions'),
                     import('@/dev/testkit/fixtures/sessionFixtures'),
                     import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
-                    import('@/components/sessions/presentation/presentationNotices'),
                 ]);
             // The viewer owns the Board's Session, or can only edit someone else's. The viewer's choice for that audience is
             // the plugin Action's own row, as the Action settings page saves it; the generic `action.invoke` row allowing
             // everything does not stand in for it.
             const previous = getStorage().getState();
-            onTestFinished(() => { getStorage().setState(previous); retirePresentationNotice(); });
+            onTestFinished(() => { getStorage().setState(previous); });
             getStorage().setState(state => ({
                 sessions: { ...state.sessions, 'session-1': createSessionFixture({ id: 'session-1', serverId: home.id,
                     accessLevel: viewerMode ? 'edit' : 'owner' }) },
             }));
-            retirePresentationNotice();
+            vi.mocked((await import('@/modal')).Modal.alert).mockClear();
             // An agent caller supplies its own automation authority; the Board never decides authority itself.
             const execute: Parameters<typeof useSessionBoardHostActionBindings>[0]['execute'] = from === 'board_button_agent_caller'
                 ? (actionId, actionInput, context) => createFrontDoorActionExecute()(actionId, actionInput,
@@ -14129,8 +14128,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
             if (declared.personOnly) { if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' }); return; }
             // A page gets the refusal as its answer; the App's own button shows it to the person.
             if (from === 'own_page') { expect(refusal).toMatchObject({ code: 'permission_denied' }); return; }
-            const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
-            expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
+            const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+            expect(vi.mocked(Modal.alert)).toHaveBeenCalledOnce();
+            expect(vi.mocked(Modal.alert).mock.calls[0]?.[0]).toBe(t('common.error'));
             return;
         }
         if (outcome !== 'asks') { expect(approvalRequests).toEqual([]); return; }

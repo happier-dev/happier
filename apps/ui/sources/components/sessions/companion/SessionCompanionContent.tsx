@@ -29,6 +29,7 @@ import type { CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtm
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { SessionBoardBinding } from '@/components/sessions/board/observeSessionBoard';
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
+import { useSessionBoardHostActionBindings } from '@/components/sessions/board/useSessionBoardHostActionBindings';
 
 import { t } from '@/text';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -278,6 +279,15 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const inventory = resolveSessionCompanionBoardInventory(props.boardBinding);
     const board = props.boardBinding?.status === 'ready' ? props.boardBinding.snapshot : null;
     const boardItemsById = board?.itemsById;
+    const resolveActionBinding = useSessionBoardHostActionBindings({
+        serverId: props.serverId ?? null,
+        sessionId: props.session.id,
+        enabled: board?.reachability === 'reachable',
+        isFromAnotherPerson: itemId => {
+            const state = boardItemsById?.get(itemId)?.state;
+            return state?.kind === 'ready' && state.item.fromAnotherPerson === true;
+        },
+    });
     const items = React.useMemo(() => resolveSessionCompanionContentItems({
         refs: controller.preference.items,
         boardItemsById: boardItemsById ?? new Map(),
@@ -598,6 +608,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                 frameStyle={frameStyle}
                 headerAccessory={headerAccessory}
                 bodyActive={!props.measurementOnly}
+                actionBinding={resolveActionBinding(entry.item.itemId)}
                 density={full ? 'full' : 'compact'}
                 expanded={full}
                 // Editing and deleting the shared record happen on the Board; the
