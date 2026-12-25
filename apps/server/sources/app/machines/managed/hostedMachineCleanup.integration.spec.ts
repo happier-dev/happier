@@ -43,6 +43,7 @@ import * as publicFiles from '@/storage/blob/files';
 import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 const homeId = 'srv_hosted_cleanup_test_home_001';
 const initialEnv = snapshotEnv();
@@ -969,4 +970,57 @@ it('reportManagedAcquire rejects a mismatched expectedPresetContentDigest withou
     const updated = await db.managedMachine.findUniqueOrThrow({ where: { id: fixture.row.id } });
     expect(updated.allocation).toBe('bound');
     expect(readStoredOpaquePresetLaunch(updated.launch).content).toEqual(nextPresetContent);
+});
+
+/** The computer a Home made for a scheduled Run of an encrypted Account: it is on, its Happier answers, and nobody uses it. */
+async function createIdleEncryptedComputer(sandboxId: string, retention: Readonly<{ kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' }>) {
+    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId });
+    const idleSince = new Date(Date.now() - 2 * 3_600_000);
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', active: true, lastActiveAt: new Date(),
+        managedActivityKind: 'idle', managedActivityIdleSince: idleSince } });
+    await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: machine.id, retention, createdAt: idleSince,
+        observation: { observedAt: idleSince.getTime(), availability: 'present', power: 'running', storage: 'retained' } } });
+    const deletedIds: string[] = [];
+    const startWorker = () => startHostedPresetWorker({ redisEnabled: false,
+        fetch: createFakeE2bDeleteFetch({ deletedIds, managedIdBySandboxId: new Map([[sandboxId, row.id]]) }) });
+    return { account, row, deletedIds, startWorker, read: () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) };
+}
+
+it('deletes a computer it made for an encrypted Account when its owner presses Delete once', async () => {
+    const { account, row, deletedIds, startWorker, read } = await createIdleEncryptedComputer('encrypted-owner-delete', { kind: 'until-delete' });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(deletedIds).toEqual([]);
+        const admitted = await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: MANAGED_DELETE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
+                intent: 'delete', when: 'now', expectedRevision: row.intentRevision, reviewedDependencies: true } } });
+        // So the App and the CLI leave it to the Home instead of asking the provider themselves.
+        expect.soft(isManagedHomeOwnedControlV1(admitted.machine, MANAGED_DELETE_ACTION_ID_V1, {})).toBe(true);
+        await worker.settled();
+        expect(deletedIds).toEqual(['encrypted-owner-delete']);
+        const after = await read();
+        expect(after.allocation).toBe('confirmed-absent');
+        expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+    } finally { await worker.stop(); }
+});
+
+it('deletes a computer it made for an encrypted Account when nobody has used it for the time that was set', async () => {
+    const { deletedIds, startWorker, read } = await createIdleEncryptedComputer('encrypted-unused-delete', { kind: 'unused', afterMs: 3_600_000, effect: 'delete' });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(deletedIds).toEqual(['encrypted-unused-delete']);
+        expect((await read()).allocation).toBe('confirmed-absent');
+    } finally { await worker.stop(); }
+});
+
+it.each(['stop', 'suspend', 'start', 'resume'] as const)('refuses %s of a computer it can only delete, and leaves the computer as it was', async intent => {
+    const { account, row, read } = await createIdleEncryptedComputer(`encrypted-${intent}`, { kind: 'until-delete' });
+    const before = await read();
+    await expect(admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId: row.id, intent, when: 'now', expectedRevision: row.intentRevision } } }))
+        .rejects.toMatchObject({ code: 'native_intent_unsupported' });
+    expect(await read()).toEqual(before);
 });

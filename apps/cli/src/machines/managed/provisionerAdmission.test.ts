@@ -44,8 +44,8 @@ it.each(['machines.managed.bootstrap.retry', 'machines.managed.delete'] as const
   expect(features).not.toHaveBeenCalled();
 });
 
-it.each([['stop', 'homeStop'], ['start', 'homeStop'], ['stop', 'homePower'], ['start', 'homePower']] as const)('passes Home-managed %s (%s) to admission without opening an encrypted preset', async (intent, homeFact) => {
-  const machine = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', [homeFact]: true as const,
+it.each([['stop', 'homeStop'], ['start', 'homeStop'], ['stop', 'homePower'], ['start', 'homePower'], ['stop', 'homeCreation']] as const)('passes Home-managed %s (%s) to admission without opening an encrypted preset', async (intent, homeFact) => {
+  const machine = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', [homeFact]: homeFact === 'homeCreation' ? {} : true as const,
     preset: { id: 'preset', revision: 0, contentEncryptionMode: 'e2ee' }, enrolledMachineId: 'guest',
     allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;

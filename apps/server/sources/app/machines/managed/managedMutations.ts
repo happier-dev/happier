@@ -52,7 +52,7 @@ import {
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
-import { canHomeStartManagedMachine, hasManagedHomeLifecycle, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isHomeDeleteOnlyManagedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -362,8 +362,9 @@ export async function admitManagedControl(params: Readonly<{
         }
         const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
             && request.input.when === 'now' && request.input.intent === 'stop';
-        const homeLifecycle = hasManagedHomeLifecycle(row, admitted);
         const homePower = canHomeStartManagedMachine(row);
+        // Nobody else would carry it out either, and the computer would only look as if it were being stopped or started.
+        if (request.action === MANAGED_POWER_SET_ACTION_ID_V1 && isHomeDeleteOnlyManagedMachine(row, admitted)) throw new ManagedMachineError('native_intent_unsupported');
         if (!controller && immediateStop && !homePower) {
             throw new ManagedMachineError('controller_unavailable');
         }
@@ -540,7 +541,7 @@ export async function admitManagedControl(params: Readonly<{
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery
             && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
-                || (homeLifecycle || homePower || admitted.homeCreation) && current.desired === 'delete')) {
+                || doesHomeDeleteManagedMachine(row) && current.desired === 'delete')) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
             // Stopped before its setup was done: the Start goes on with that.

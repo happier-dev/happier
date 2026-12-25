@@ -146,8 +146,47 @@ describe('Account managed creation through the app Action executor', () => {
         expect(requests).toEqual([{ action: actionId, input, requestId }]);
     });
 
-    // Funded (`homeStop`), or made by the Home with the person's own provider key (`homePower`).
-    it.each([['delete', 'homeStop'], ['cancel', 'homeStop'], ['delete', 'homePower'], ['cancel', 'homePower']] as const)('leaves %s of a computer the Home made (%s) to Home cleanup without provider access', async (control, homeFact) => {
+    it('leaves Suspend of a computer the Home can only delete to the Home, and passes on its reason', async () => {
+        const serverUrl = 'https://account-managed-delete-only.test';
+        const homeId = 'srv_account_managed_delete_only';
+        const profile = await upsertAndActivateServer({ serverUrl });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+        });
+        const machine = { id: 'for-a-schedule', homeId, custodianAccountId: 'owner', allocation: 'bound', creationState: 'active',
+            enrolledMachineId: 'installation-machine', homeCreation: {}, desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            preset: { id: 'private-preset', revision: 1, contentEncryptionMode: 'e2ee' } };
+        setRuntimeFetch(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/actions/get')) return Response.json({ machine,
+                presetContent: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64)) }, recipientEnvelope: null } });
+            if (path.endsWith('/admit-control')) return Response.json({ code: 'native_intent_unsupported' }, { status: 409 });
+            throw new Error(`Unexpected foreground request: ${path}`);
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(profile.id);
+        onTestFinished(() => account.dispose());
+        const actionId = MANAGED_POWER_SET_ACTION_ID_V1;
+        const input = { homeId, managedId: machine.id, expectedRevision: 4, intent: 'suspend', when: 'now' } as const;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            prepareHostReviewedChildren: request => prepareUiManagedProvisionerAdmission(request, account),
+            managedMachineAction: async request => {
+                const result = await executeManagedMachineNativeAction({ account, ...request });
+                return result.ok ? result.result : result;
+            },
+        }));
+        const context = bindPresentUserActionConfirmation(actionId, input, {
+            surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: profile.id, serverIdentityId: homeId,
+            actionRequestId: 'suspend-delete-only', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        });
+        await expect(executor.execute(actionId, input, context)).resolves.toMatchObject({ ok: false, errorCode: 'native_intent_unsupported' });
+    });
+
+    // Funded (`homeStop`), made by the Home with the person's own provider key (`homePower`), or for a Run of an encrypted Account (`homeCreation`).
+    // `neverMade`: nothing was made at the provider yet, so the Delete itself ends it, and its answer no longer calls it the Home's.
+    it.each([['delete', 'homeStop'], ['cancel', 'homeStop'], ['delete', 'homePower'], ['cancel', 'homePower'], ['delete', 'homeCreation'], ['cancel', 'homeCreation'], ['delete', 'neverMade']] as const)('leaves %s of a computer the Home made (%s) to Home cleanup without provider access', async (control, homeFact) => {
         const serverUrl = `https://account-managed-${homeFact.toLowerCase()}-${control}.test`;
         const homeId = `srv_account_managed_${homeFact}_${control}`;
         const profile = await upsertAndActivateServer({ serverUrl });
@@ -156,8 +195,8 @@ describe('Account managed creation through the app Action executor', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
         });
         // A Broker-funded row whose bootstrap failed: no enrollment, possible allocation, no receipt.
-        const machine = { id: 'funded', homeId, custodianAccountId: 'owner', allocation: 'may-exist', creationState: 'active',
-            [homeFact]: true, desired: 'start', desiredWhen: 'now', intentRevision: 4,
+        const machine = { id: 'funded', homeId, custodianAccountId: 'owner', allocation: homeFact === 'neverMade' ? 'unsubmitted' : 'may-exist', creationState: 'active',
+            ...(homeFact === 'homeCreation' || homeFact === 'neverMade' ? { homeCreation: {} } : { [homeFact]: true }), desired: 'start', desiredWhen: 'now', intentRevision: 4,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             preset: { id: 'private-preset', revision: 1, contentEncryptionMode: 'e2ee' } };
         const presetContent = { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64)) }, recipientEnvelope: null };
@@ -167,7 +206,7 @@ describe('Account managed creation through the app Action executor', () => {
             if (path.endsWith('/actions/get')) return Response.json({ machine, presetContent });
             if (path.endsWith('/admit-control')) {
                 effects.push('admit-control');
-                return Response.json({ machine: { ...machine, desired: 'delete', intentRevision: 5 },
+                return Response.json({ machine: { ...machine, desired: 'delete', intentRevision: 5, ...(homeFact === 'neverMade' ? { allocation: 'confirmed-absent', homeCreation: undefined } : {}) },
                     presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
             }
             if (path.endsWith('/actions/cancel')) {

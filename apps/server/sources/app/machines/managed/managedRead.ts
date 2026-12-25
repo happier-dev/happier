@@ -1,5 +1,5 @@
 import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
-import { canHomeStartManagedMachine, hasManagedHomeLifecycle, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { doesHomeDeleteManagedMachine, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -495,7 +495,7 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
         if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
         // Home's hosted worker owns cleanup of a funded row: its possible allocation, and the hours held for it.
         // Its own cleanup (admittedCreationRecovery) is already that work: waking it would race a second cleanup.
-        if (changed.count === 1 && !options.admittedCreationRecovery && (hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation)) {
+        if (changed.count === 1 && !options.admittedCreationRecovery && doesHomeDeleteManagedMachine(row)) {
             afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
         }
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });

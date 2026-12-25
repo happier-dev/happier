@@ -328,10 +328,10 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
 });
 export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMachineV1Schema>;
 
-/** A structural Home fact: Home performs this control itself, so the Account prepares no native effect. */
+/** A structural Home fact: Home performs or refuses this control itself, so the Account prepares no native effect. */
 export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
-  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true || machine.homePower === true || machine.homeCreation !== undefined;
-  return (machine.homeStop === true || machine.homePower === true) && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start' || input.intent === 'suspend' || input.intent === 'resume')
+  if (machine.homeStop !== true && machine.homePower !== true && machine.homeCreation === undefined) return false;
+  return actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1 || actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start' || input.intent === 'suspend' || input.intent === 'resume')
     && 'when' in input && input.when === 'now';
 }
 

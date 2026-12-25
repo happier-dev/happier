@@ -176,6 +176,18 @@ export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManag
         || (row.launch as { contentEncryptionMode?: unknown } | null)?.contentEncryptionMode === 'plain');
 }
 
+/** The Home made it for a Run of an encrypted Account and holds the key of its sealed content only to delete it. */
+export function isHomeDeleteOnlyManagedMachine(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'hostedTeardownCopyDataKeySealed'>): boolean {
+    return row.controllerMachineId === null && admitted.hostedTeardownCopyDataKeySealed !== undefined;
+}
+
+/** The Home's own worker deletes these, so whoever asks for it leaves the provider to the Home. */
+export function doesHomeDeleteManagedMachine(row: Parameters<typeof canHomeStartManagedMachine>[0]): boolean {
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row)
+        || admitted.homeCreation !== undefined || isHomeDeleteOnlyManagedMachine(row, admitted);
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;
@@ -219,7 +231,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment.
     const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
-        homeCreation: admission.homeCreation,
+        homeCreation: admission.homeCreation ?? (isHomeDeleteOnlyManagedMachine(row, admission) ? {} : undefined),
         startRefusal: admission.refusedStart?.intentRevision === row.intentRevision ? admission.refusedStart.errorCode : undefined,
         ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
 }

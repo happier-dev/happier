@@ -59,8 +59,8 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         const admission = await post('admit-control', ManagedControlAdmissionInputV1Schema.parse({ ...control, requestId }),
             ManagedAdmissionOutputV1Schema);
         const admittedMachine = admission.machine;
-        // Home's hosted worker performs a funded row's Start, Stop and cleanup.
-        if (isManagedHomeOwnedControlV1(admittedMachine, control.action, control.input)) {
+        // Home's hosted worker performs a funded row's Start, Stop and cleanup. A computer nobody made yet is gone with the Delete itself.
+        if (control.action === MANAGED_DELETE_ACTION_ID_V1 && admittedMachine.allocation === 'confirmed-absent' || isManagedHomeOwnedControlV1(admittedMachine, control.action, control.input)) {
             return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
                 ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } };
         }
