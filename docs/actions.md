@@ -2798,8 +2798,9 @@ by default. Set `includeOutputSchema: false` for input-only discovery. A
 `/outputSchema/...` section read includes outputs automatically.
 UI/API retain full, self-contained schemas and outputs by default.
 
-The default Agent and MCP core contains search, describe, execute, change title,
-Session list/activity/send, and approval list/decide. Other Actions remain
+The default Agent core contains search, describe, execute, change title,
+Session tasks and asking the user. Standalone MCP adds Session list/activity/send
+and approval list/decide. Other Actions remain
 discoverable and executable through the same approval routing. Explicit Account
 exposure choices and required Session memory tools retain their existing policy.
 
