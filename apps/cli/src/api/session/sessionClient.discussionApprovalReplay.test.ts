@@ -9,6 +9,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema,
   DiscussionAgentPostPublicationV1Schema, DiscussionAgentApprovedReplayPublicationV1Schema,
   DiscussionAgentPublisherResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionSummaryV1Schema, DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -236,11 +237,11 @@ it.each([
     if (path.startsWith('/v2/sessions/')) return reply({ session: createSessionRecordFixture({ id: sessionId, share: null }) });
     if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return discussionReadable
       ? reply({ discussion: summary }) : reply({ error: 'discussion_read_denied' }, 403);
-    if (path === '/v1/discussions/created-discussion' && request.method === 'GET') return reply({ discussion: createdDiscussion });
-    if (path === '/v1/discussions/created-discussion/messages' && request.method === 'GET') return reply({
+    if (createdDiscussion && path === `/v1/discussions/${createdDiscussion.id}` && request.method === 'GET') return reply({ discussion: createdDiscussion });
+    if (createdDiscussion && path === `/v1/discussions/${createdDiscussion.id}/messages` && request.method === 'GET') return reply({
       messages: createdFirstMessage ? [createdFirstMessage] : [], hasMoreOlder: false, messageSeq: 1 });
-    if (path === '/v1/discussions/created-discussion/participants' && request.method === 'GET') return reply({
-      discussionId: 'created-discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
+    if (createdDiscussion && path === `/v1/discussions/${createdDiscussion.id}/participants` && request.method === 'GET') return reply({
+      discussionId: createdDiscussion.id, ownerAccountId: 'owner', access: 'owner', grants: [],
       participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 }],
     });
     if (path === '/v1/discussions/discussion-1/participants' && request.method === 'GET') return reply({
@@ -251,7 +252,7 @@ it.each([
     if (path === '/v1/discussions/discussion-1/data-key/recipients') return reply({ discussionId: summary.id,
       ownerAccountId: 'owner', encryptionMode: mode, access: 'owner', dataEncryptionKey: key.dataEncryptionKey,
       callerDataEncryptionKey: key.dataEncryptionKey, recipients: [] });
-    if (path === '/v1/discussions/created-discussion/data-key/recipients' && createdDiscussion) return reply({ discussionId: createdDiscussion.id,
+    if (createdDiscussion && path === `/v1/discussions/${createdDiscussion.id}/data-key/recipients`) return reply({ discussionId: createdDiscussion.id,
       ownerAccountId: 'owner', encryptionMode: mode, access: 'owner', dataEncryptionKey: createdDiscussion.dataEncryptionKey,
       callerDataEncryptionKey: createdDiscussion.dataEncryptionKey, recipients: [] });
     if (path.startsWith('/v1/artifacts')) {
@@ -314,7 +315,8 @@ it.each([
     if (payload && typeof payload === 'object' && 'operation' in payload) {
       const parsed = DiscussionAgentCreateRequestV1Schema.parse(payload);
       publications.push(parsed);
-      createdDiscussion = DiscussionSummaryV1Schema.parse({ ...summary, id: 'created-discussion',
+      createdDiscussion = DiscussionSummaryV1Schema.parse({ ...summary,
+        id: deriveDiscussionIdV1({ createdByAccountId: 'owner', creationLocalId: parsed.request.creationLocalId }),
         creationLocalId: parsed.request.creationLocalId, titleContent: parsed.request.titleContent,
         anchor: parsed.request.anchor ?? null,
         dataEncryptionKey: parsed.request.dataEncryptionKey ?? null,
@@ -1156,7 +1158,7 @@ it.each([
       }
       await client.postAgentDiscussionMessage({ operation: 'create', request: wireCreate.request,
         sourceSession: request.executionOriginV1.sessionInputSource ?? undefined });
-      const expectedQuestion = prepareSecondOpinionQuestionV1({ discussionId: 'created-discussion',
+      const expectedQuestion = prepareSecondOpinionQuestionV1({ discussionId: createdDiscussion!.id,
         sessionId: reviewer.selection.session.sessionId, question: secondOpinion.question,
         questionLocalId: secondOpinion.retry.questionLocalId, quoteMessageId: 'created-first' });
       expect(await producer({ actionId: 'discussion.post', input: expectedQuestion, context: opinionPublicationContext }))
