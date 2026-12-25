@@ -183,6 +183,28 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.executionTarget).toEqual(projectTarget);
         expect(inventoryTargets).toEqual([projectTarget]);
     });
+    it.each([
+        ['nobody chose an Agent', {}, undefined, 'glm-4.7'],
+        ['the Home names a model for it', {}, 'home-model', 'home-model'],
+        ['the start names its own Agent', { agentTarget: projectAgent }, undefined, undefined],
+    ] as const)('starts the Agent used last with the model used last: %s', async (_case, authored, homeModel, expected) => {
+        const key = buildBackendTargetKeyV2(projectAgent);
+        const model = (modelId: string, providerConnectionId: string | null) => ({ v: 1 as const, updatedAt: 1,
+            ref: { agentTargetKey: key, providerConnectionId, modelId } });
+        const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }),
+            resolveDefaultAgentTarget: async () => projectAgent,
+            readRememberedModelSelection: (target, home) => buildBackendTargetKeyV2(target) === key && home === 'home'
+                ? model('glm-4.7', 'my-connection') : null,
+        });
+        const prepared = await prepare({ executionTarget, directory: { kind: 'path', path: '/repo' }, ...authored }, {
+            surface: 'ui', sessionCreationDefaults: { authoredChoices: { executionTarget, ...authored },
+                context: buildManagedSessionDefaultsContext(homeModel
+                    ? { home: { modelByAgentTargetKey: { [key]: model(homeModel, null) } } } : {}) },
+        });
+        expect(prepared.input.agentTarget).toEqual(projectAgent);
+        expect(prepared.input.modelSelection?.ref.modelId).toBe(expected);
+    });
     it('keeps the selected Muse Agent and model when sending a Project build draft', async () => {
         const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
         const modelSelection = { v: 1, updatedAt: 5, ref: {

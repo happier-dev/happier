@@ -478,6 +478,7 @@ import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { teleportVoiceAgentToSessionRoot } from '@/voice/agent/teleportVoiceAgentToSessionRoot';
 import { storage } from '@/sync/domains/state/storage';
+import { readRememberedEngineSelection } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { chooseSharedSessionQuestionMachine, resolveSharedSessionQuestionRunner } from './sharedSessionSideQuestion';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
@@ -4439,6 +4440,11 @@ function deferActionPort<T>(create: () => T): () => T {
           details: { reason: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, recoveryAction: 'open_settings' }, effectAttempted: false });
         return selected;
       },
+      readRememberedModelSelection: (backendTarget, serverId) => readRememberedEngineSelection({
+        enabled: readAccountSettingsSnapshot().rememberLastEngineSelectionsV1 !== false,
+        selectionsByScope: storage.getState().authoringMemory.currentRememberedEngineSelectionsByScopeV1,
+        serverId, backendTarget,
+      })?.modelSelection ?? null,
       bindPreset: async (placement, context) => {
         const bound = await prepareUiManagedPresetAcquire({ account: accountContext,
           selection: { kind: 'preset', homeId: placement.homeId, id: placement.presetId,

@@ -7,6 +7,7 @@ import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnN
 import type { AuthoredAgentParticipantSelectionV1 } from './executableParticipants.js';
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1 } from '../profiles/launchProfileRevisionV1.js';
 import { DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../teams/credentials/sessionBindingIntentV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -153,6 +154,8 @@ export const DiscussionSecondOpinionStartResultV1Schema = lazyZodSchema(() => z.
   z.strictObject({ status: z.literal('asked'), mode: z.enum(['ask', 'fresh_opinions']), discussion: DiscussionAddressV1Schema,
     messageRef: DiscussionMessageRefV1Schema, grantedAccountIds: z.array(DiscussionLocalIdSchema), runId: z.optional(z.string()) }),
   z.strictObject({ status: z.literal('pending'), stage: z.enum(['grant', 'create', 'invite', 'ask', 'workflow']),
-    errorCode: z.string().check(z.minLength(1)), ...PartialProgressShape }),
+    errorCode: z.string().check(z.minLength(1)),
+    /** The refusal of the step that stopped, as its own owner gave it. */
+    failure: z.optional(ActionExecuteFailureSchema), ...PartialProgressShape }),
 ]));
 export type DiscussionSecondOpinionStartResultV1 = z.infer<typeof DiscussionSecondOpinionStartResultV1Schema>;

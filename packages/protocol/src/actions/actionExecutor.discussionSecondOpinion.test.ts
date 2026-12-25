@@ -635,6 +635,34 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.posts[0]).toMatchObject({ content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'allocated-reviewer' } },
       { t: 'text', text: ` ${request.question}` }] } });
   });
+  it.each(['answered', 'refused before it began'] as const)('says why a reviewer could not start and asks once after another choice (%s)', async refusal => {
+    const reviewer = (id: string): DiscussionSecondOpinionReviewerV1 => ({ participantSlotId: `slot-${id}`, selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${id}`, localId: id } }, permissionMode: 'read-only' } } });
+    const signedOut = { type: 'error', code: 'agent_signed_out', retryable: false, agentId: 'claude' } as const;
+    const missing = { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' };
+    const chosen = [reviewer('claude')];
+    let births = 0;
+    const f = fixture({ reviewers: chosen, deps: { sessionSpawnNew: async args => {
+      births += 1;
+      if (births === 1 && refusal === 'answered') return signedOut;
+      if (births === 1) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: missing } as never;
+      return { type: 'success', disposition: 'created', sessionId: 'answering', executionTarget: args.executionTarget,
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } as never;
+    } } });
+    const ask = () => f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [...chosen], intent: 'ask',
+      confirmedPreview: f.preview() }, f.context);
+    const refused = await ask();
+    expect(refused).toMatchObject({ ok: true, result: { status: 'pending', stage: 'invite', discussion: { discussionId: 'opinion' },
+      ...(refusal === 'answered' ? { errorCode: 'agent_signed_out', failure: { details: signedOut } }
+        : { errorCode: 'target_unavailable', failure: { details: missing } }) } });
+    expect(f.posts).toHaveLength(0);
+    chosen[0] = reviewer('codex');
+    expect(await ask()).toMatchObject({ ok: true, result: { status: 'asked' } });
+    expect(new Set(f.creates.map(create => (create as { creationLocalId: string }).creationLocalId)).size).toBe(1);
+    expect(f.posts).toHaveLength(1);
+  });
+
   it('starts a saved Role reviewer read-only and accepts only the launch its slot stored', async () => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const directory = { kind: 'path', path: '/work' } as const;

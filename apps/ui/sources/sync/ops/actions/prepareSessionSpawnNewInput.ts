@@ -7,6 +7,7 @@ import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/cr
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
@@ -24,6 +25,8 @@ type PreparationPorts = Readonly<{
     readDefaultSubagentsCrewId?: () => Settings['defaultSubagentsCrewId'];
     readMultiProviderPoolSettings?: () => Pick<Settings, 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
     resolveDefaultAgentTarget?: (executionTarget: SessionSpawnNewInputV2['executionTarget'] | null, context: ActionExecutorContext) => Promise<AgentExecutionTargetV1 | null>;
+    /** The model this person used last with an Agent, as New Session preselects it. */
+    readRememberedModelSelection?: (agentTarget: AgentExecutionTargetV1, serverId: string) => SessionModelSelection | null;
     bindPreset?: (placement: Extract<NonNullable<SessionSpawnNewInputV2['sessionPlacement']>, { kind: 'preset' }>, context: ActionExecutorContext) => Promise<Readonly<{
         input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
     }>>;
@@ -135,11 +138,19 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const setupConnectedServiceFacts = choices === undefined ? undefined
             : ports.readSetupConnectedServiceFacts ? await ports.readSetupConnectedServiceFacts(choices, agentTarget, executionTarget, context, input)
                 : unavailable('connected_services_unavailable');
-        const selection = selected.complete({
+        const complete = (modelSelection?: SessionModelSelection) => selected.complete({
+            ...(modelSelection ? { modelSelection } : {}),
             setupConnectedServiceFacts,
             selectedTarget: target, accountTarget: target,
             member: { memberDefaults: defaultsContext.memberDefaults, memberApprovalProfileSource: defaultsContext.memberApprovalProfileSource },
         });
+        let selection = complete();
+        // An Agent the start doesn't name comes with the model used last, as in New Session. An own model of the Preset,
+        // the Project or the Home goes first.
+        if (selection.ok && !input.agentTarget && !documents?.parent && selection.fields.modelSelection === undefined) {
+            const remembered = ports.readRememberedModelSelection?.(agentTarget, executionTarget.serverId);
+            if (remembered) selection = complete(remembered);
+        }
         if (!selection.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selection.refusal.code,
             error: selection.refusal.code, details: selection.refusal, effectAttempted: false });
         // The same refusal the receiving Machine gives, so the asker can choose a folder.
