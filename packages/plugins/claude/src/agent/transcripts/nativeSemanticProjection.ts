@@ -365,11 +365,12 @@ function readSingleTextContentBlock(value: unknown): string | null {
   return typeof block.text === 'string' ? block.text : null;
 }
 
-function isClaudeSyntheticNoResponseRow(row: RawJSONLines): boolean {
+/** The closure Claude writes itself when it resumes a turn that was stopped. The model name stands in the message. */
+export function isClaudeSyntheticNoResponseRow(row: Readonly<Record<string, unknown>>): boolean {
   if (row.type !== 'assistant') return false;
-  if (readString((row as Record<string, unknown>).model) !== '<synthetic>') return false;
-  const message = readMessageRecord(row);
+  const message = isRecord(row.message) ? row.message : null;
   if (!message) return false;
+  if ((readString(message.model) ?? readString(row.model)) !== '<synthetic>') return false;
   return readSingleTextContentBlock(message.content)?.trim() === CLAUDE_SYNTHETIC_NO_RESPONSE_TEXT;
 }
 
@@ -532,6 +533,13 @@ export function classifyClaudeNativeTranscriptRow(
     });
   }
 
+  if (isClaudeSyntheticNoResponseRow(row)) {
+    return {
+      ...createBaseClassification({ rawObject, rawType, row, visibility: 'hidden', messageRole: 'event', content: { kind: 'none' } }),
+      lifecycle: { kind: 'synthetic_no_response' },
+    };
+  }
+
   const base = createBaseClassification({
     rawObject,
     rawType,
@@ -551,9 +559,6 @@ export function classifyClaudeNativeTranscriptRow(
   }
 
   if (row.type === 'assistant') {
-    if (isClaudeSyntheticNoResponseRow(row)) {
-      return { ...base, lifecycle: { kind: 'synthetic_no_response' } };
-    }
     if ((row as Readonly<Record<string, unknown>>).isApiErrorMessage === true) {
       return {
         ...base,

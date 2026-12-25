@@ -1,5 +1,6 @@
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import { readClaudeNativeSlashCommands } from './nativeCommands.js';
+import { isClaudeSyntheticNoResponseRow } from './nativeSemanticProjection.js';
 import { isSlashCommandSupported } from '@happier-dev/plugin-sdk/sessions';
 import type { SessionWorkStateV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
@@ -98,8 +99,6 @@ function readEstablishingClaudeSessionIdFromMessage(message: unknown): string | 
   return readClaudeProviderIdentityValue(record.sessionId);
 }
 
-const SYNTHETIC_NO_RESPONSE_TEXT = 'No response requested.';
-
 /**
  * Read the additive per-message token cost from a raw `assistant` transcript row's `message.usage`.
  * G-3/E accumulates NEW tokens billed per turn — `input_tokens + output_tokens + cache_creation` —
@@ -138,22 +137,6 @@ function isTranscriptRowNewerThanMs(message: unknown, basisMs: number): boolean 
   return Number.isFinite(timestampMs) && timestampMs > basisMs;
 }
 
-function firstTextContent(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (!Array.isArray(value)) return null;
-  for (const item of value) {
-    const record = asRecord(item);
-    if (record && typeof record.text === 'string') return record.text;
-  }
-  return null;
-}
-
-function isSyntheticNoResponseAssistantRow(record: Record<string, unknown>): boolean {
-  if (record.model !== '<synthetic>') return false;
-  const inner = asRecord(record.message);
-  return firstTextContent(inner?.content)?.trim() === SYNTHETIC_NO_RESPONSE_TEXT;
-}
-
 /**
  * G-3/E turn-boundary detector for live goal-usage folding. Returns true only on a COMPLETED turn
  * boundary — a non-sidechain assistant row whose `message.stop_reason` is `end_turn` (excluding the
@@ -169,7 +152,7 @@ function isCompletedTurnBoundaryRow(message: unknown): boolean {
   if (record.type === 'assistant') {
     const inner = asRecord(record.message);
     const stopReason = inner && typeof inner.stop_reason === 'string' ? inner.stop_reason : '';
-    return stopReason === 'end_turn' && !isSyntheticNoResponseAssistantRow(record);
+    return stopReason === 'end_turn' && !isClaudeSyntheticNoResponseRow(record);
   }
   if (record.type === 'system') {
     if (record.subtype !== 'compact_boundary') return false;

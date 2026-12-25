@@ -293,8 +293,11 @@ describe('Claude native transcript semantic projection', () => {
     const syntheticNoResponse = {
       type: 'assistant',
       uuid: 'synthetic-no-response-row',
-      model: '<synthetic>',
+      isApiErrorMessage: false,
       message: {
+        role: 'assistant',
+        model: '<synthetic>',
+        stop_reason: 'stop_sequence',
         content: [{ type: 'text', text: 'No response requested.' }],
       },
     } as const;
@@ -383,15 +386,17 @@ describe('Claude native transcript semantic projection', () => {
       turnId: 'stop-feedback-row',
     });
 
+    // Claude writes it to close a turn it resumes after a stop: nobody said it, so nobody reads it.
     expect(classifyClaudeNativeTranscriptRow(syntheticNoResponse)).toMatchObject({
-      visibility: 'visible',
+      visibility: 'hidden',
+      knownNonTranscriptRecord: true,
       lifecycle: { kind: 'synthetic_no_response' },
     });
     expect(projectClaudeJsonlLineToDirectMessages({
       fileRelPath: 'projects/session.jsonl',
       lineStartOffsetBytes: 17,
       lineValue: syntheticNoResponse,
-    })).toHaveLength(1);
+    })).toEqual([]);
     expect(projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: 'claude-session',
       row: syntheticNoResponse,
