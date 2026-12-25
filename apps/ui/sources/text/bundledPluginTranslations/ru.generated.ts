@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Введите целое число миллисекунд.",
   "plugins.channels.surface.bindingEditDebounceNone": "Без задержки",
   "plugins.channels.surface.bindingEditEnabled": "Включить этот разговор",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Проверьте текущего поставщика перед изменением этого разговора.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Этот разговор удаляется, поэтому изменить его нельзя.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Время ожидания обновления коллекции истекло. Черновик сохранён. Попробуйте сохранить ещё раз.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Получаем текущие настройки.",

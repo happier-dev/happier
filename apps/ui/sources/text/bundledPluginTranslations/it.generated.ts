@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Inserisci un numero intero di millisecondi.",
   "plugins.channels.surface.bindingEditDebounceNone": "Nessun ritardo",
   "plugins.channels.surface.bindingEditEnabled": "Attiva questa conversazione",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Cerca il fornitore corrente prima di modificare questa conversazione.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Questa conversazione è in fase di rimozione e non può essere modificata.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’aggiornamento della raccolta ha superato il tempo limite. La bozza è ancora qui. Riprova a salvarla.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Recupero delle impostazioni attuali.",

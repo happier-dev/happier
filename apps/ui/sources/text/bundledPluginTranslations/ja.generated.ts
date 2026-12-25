@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "ミリ秒を整数で入力してください。",
   "plugins.channels.surface.bindingEditDebounceNone": "遅延なし",
   "plugins.channels.surface.bindingEditEnabled": "この会話をオンにする",
-  "plugins.channels.surface.bindingEditEndpointReselection": "この変更をする前に、現在のプロバイダーを検索してください",
   "plugins.channels.surface.bindingEditFinalizingDescription": "この会話は削除中のため、変更できません。",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "コレクションの更新がタイムアウトしました。下書きは残っています。もう一度保存してください。",
   "plugins.channels.surface.bindingEditLoadingDescription": "現在の設定を取得しています。",

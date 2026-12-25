@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Enter a whole number of milliseconds.",
   "plugins.channels.surface.bindingEditDebounceNone": "No delay",
   "plugins.channels.surface.bindingEditEnabled": "Turn this conversation on",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Search the current provider before changing this conversation.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "This conversation is being removed, so you can’t change it.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "The collection update timed out. Your draft is still here. Try saving again.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Getting its current settings.",

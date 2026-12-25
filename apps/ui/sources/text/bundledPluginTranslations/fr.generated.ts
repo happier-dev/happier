@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Saisis un nombre entier de millisecondes.",
   "plugins.channels.surface.bindingEditDebounceNone": "Aucun délai",
   "plugins.channels.surface.bindingEditEnabled": "Activer cette conversation",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Recherche le fournisseur actuel avant de modifier cette conversation.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Cette conversation est en cours de suppression et ne peut plus être modifiée.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "La mise à jour de la collection a dépassé le délai. Ton brouillon est toujours là. Réessaie de l’enregistrer.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Récupération de ses réglages actuels.",

@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "请输入毫秒数的整数。",
   "plugins.channels.surface.bindingEditDebounceNone": "无延迟",
   "plugins.channels.surface.bindingEditEnabled": "开启此对话",
-  "plugins.channels.surface.bindingEditEndpointReselection": "在更改此对话之前，请搜索当前提供程序",
   "plugins.channels.surface.bindingEditFinalizingDescription": "此对话正在移除，无法更改。",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "集合更新超时。草稿仍在，请再次尝试保存。",
   "plugins.channels.surface.bindingEditLoadingDescription": "正在获取当前设置。",
