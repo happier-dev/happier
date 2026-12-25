@@ -133,7 +133,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
 
   // The person who linked the folders is admitted at the target computer as themselves, by its encrypted
   // owner's own share record, whether or not the source computer belongs to the same owner.
-  it.each(['target-owner', 'source-owner'])('admits a linked copy\'s review and retirement as the person who asked (source of %s)', async sourceOwner => {
+  it.each(['target-owner', 'source-owner'])('admits a linked copy\'s review, retirement and closing release as the person who asked (source of %s)', async sourceOwner => {
     const home = 'home', sourceRoot = '/source', targetRoot = '/target';
     const source = { actorAccountId: 'borrower', custodianAccountId: sourceOwner, machineId: 'source-writer',
       installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
@@ -194,7 +194,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
         target: { v: 1, phase, operationId: options.link ?? relationshipId, accountServerId: home,
           targetMachineId: target.machineId, targetRootPath: options.targetRootPath ?? targetRoot } }),
     }, boundary, 'authenticated_home_socket');
-    const asked = [['inspect', review], ['dependencies', retire], ['remove', retire]] as const;
+    const asked = [['inspect', review], ['dependencies', retire], ['remove', retire], ['release', create]] as const;
     // The Home alone names this person; the owner's own record doesn't.
     for (const [phase, signed] of asked) {
       expect(await ask(phase, signed), phase).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
@@ -221,6 +221,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
       ['remove', create], ['dependencies', create], ['release', retire]] as const) {
       expect(await ask(phase, signed), `${phase} ${signed.root.binding.actionId}`).toMatchObject({ ok: false });
     }
+    expect(await ask('release', create, { targetRootPath: '/another/folder' })).toMatchObject({ ok: false });
   });
 
   // Owner ruling 2026-11-15: without the requester's own member capture, a Can use

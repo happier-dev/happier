@@ -282,7 +282,8 @@ describe('isSignedWorkspaceSyncRequesterPhaseV1', () => {
 
   it('lets each signed request of a guest carry only its own steps', () => {
     expect(phasesOf('session.handoff')).toEqual(['release']);
-    expect(phasesOf('workspace.sync.relationship.create')).toEqual([]);
+    expect(phasesOf('workspace.sync.relationship.create')).toEqual(['release']);
+    expect(phasesOf('workspace.sync.relationship.replace')).toEqual(['release']);
     expect(phasesOf('projects.worker.copy.inspect')).toEqual(['inspect']);
     expect(phasesOf('projects.worker.copy.retire')).toEqual(['inspect', 'dependencies', 'remove']);
     expect(phasesOf('approval.request.decide', { decision: 'approve' })).toEqual(['inspect', 'dependencies', 'remove']);

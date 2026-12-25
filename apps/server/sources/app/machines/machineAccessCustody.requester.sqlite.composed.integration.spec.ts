@@ -658,7 +658,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         // Looking at conflicts still reads the TARGET in the SOURCE owner's name, which needs their access there.
-        if (targetHasOwnCustodian) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+        if (conflictInspect) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: custodian.id }, level: 'admin',
         }))).toMatchObject({ kind: 'saved' });
@@ -692,9 +692,6 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         }));
         expect(created, JSON.stringify({ created, bootstrapRequests, home: homeVerifications.filter(entry => entry.status !== 200),
             sent: forwarded.map(packet => packet.method) })).toMatchObject({ ok: true, result: { created: true } });
-        // Only making the link needs the SOURCE owner at the TARGET; the review and the removal don't.
-        if (separateTargetOwner) await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id,
-            machineId: target.id, principal: { kind: 'account', accountId: custodian.id } }));
         expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
         const graphRow = setup.rows.find(row => row.key.kind === 'relationship-graph');
         if (!graphRow || graphRow.content.t !== 'plain') throw new Error('Missing committed requester relationship');
