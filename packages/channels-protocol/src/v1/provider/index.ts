@@ -8,6 +8,7 @@ export type { ConversationProviderMessageObservationSourcesResultV1 } from './au
 
 export {
     assertConversationChannelsCoreCallerV1,
+    classifyConversationProviderAdmissionFailureV1,
     classifyConversationProviderMaterializationFailureV1,
     rethrowConversationProviderLifecycleFailureV1,
 } from './invocation.js';

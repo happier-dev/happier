@@ -2,6 +2,7 @@ import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationProviderConnectionsSnapshotV1Schema,
   ConversationTransportFactReportResultV1Schema,
+  classifyConversationProviderAdmissionFailureV1,
   type ConversationProviderConnectionReconciliationSnapshotV1,
   type ConversationTransportFactReportInputV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -587,10 +588,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
             phase: 'workerAdmissionFailed', connectionId: snapshot.connectionId,
             errorCode: isPluginError(error) ? error.code : 'unknown',
           });
-          recordWorkerResult(entry, {
-            kind: 'notReady',
-            failure: { kind: 'notReady', reason: 'network', diagnostic: 'Discord Gateway worker could not be initialized.' },
-          });
+          recordWorkerResult(entry, { kind: 'notReady', failure: classifyConversationProviderAdmissionFailureV1(error) });
         }
       } finally {
         context.services.logger.info('[Discord Gateway] Worker attempt settled', {

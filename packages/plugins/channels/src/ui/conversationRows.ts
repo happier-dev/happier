@@ -744,7 +744,7 @@ export function providerReadinessLabel(
     return t('plugins.channels.surface.providerPermissionMissing', 'Provider permission needs attention');
   }
   if (providerReadiness.code === 'providerCredentialInvalid') {
-    return t('plugins.channels.surface.providerCredentialInvalid', 'Connected Account credential needs attention');
+    return t('plugins.channels.surface.providerCredentialInvalid', 'Sign-in needed');
   }
   return t('plugins.channels.surface.providerConfigurationInvalid', 'Provider configuration needs attention');
 }

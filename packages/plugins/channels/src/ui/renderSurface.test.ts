@@ -326,6 +326,8 @@ const connectionsResourceWithoutSharedAllMessages: ResourceContent = jsonResourc
 function connectionsResourceWithProviderReadiness(input: Readonly<{
   code: 'providerPermissionMissing' | 'providerConfigurationInvalid' | 'providerCredentialInvalid';
   diagnostic?: string;
+  /** The connection's own account, as its saved recommendation carries it. */
+  account?: JsonValue;
 }>): ResourceContent {
   return jsonResource({
     connections: [{
@@ -336,6 +338,10 @@ function connectionsResourceWithProviderReadiness(input: Readonly<{
       selectedMachineId: 'machine-1',
       selectedTransport: 'checkpointedPull',
       integrationPrincipalLabel: 'Example conversation',
+      ...(input.account === undefined ? {} : { recommendedRecovery: {
+        action: 'connectedServices.authentication.beginReconnect',
+        input: { account: input.account, machineId: 'machine-1' }, reason: input.code,
+      } }),
       enabled: true,
       deletionState: 'none',
       attention: {
@@ -5022,7 +5028,7 @@ describe('Channels mounted binding creation', () => {
       await vi.waitFor(() => expect(row('connection-aaaa1111')).not.toBeNull());
       // The broken bot carries the same health fact the bot's settings show.
       expect(document.querySelector('[data-testid="channels-binding-create-connection-status-connection-bbbb2222"]')?.textContent)
-        .toContain('Connected Account credential needs attention');
+        .toContain('Sign-in needed');
       expect(document.querySelector('[data-testid="channels-binding-create-connection-status-connection-aaaa1111"]')).toBeNull();
       // Every row carries its provider's mark.
       for (const id of ['connection-aaaa1111', 'connection-bbbb2222', 'connection-cccc3333']) {
@@ -5035,7 +5041,7 @@ describe('Channels mounted binding creation', () => {
 
       await pressByTestId('channels-binding-create-connection-connection-bbbb2222');
       const attention = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-connection-attention"]');
-      expect(attention?.textContent).toContain('Connected Account credential needs attention');
+      expect(attention?.textContent).toContain('Sign-in needed');
       await fixture.press(await fixture.getByRole('button', { name: 'Manage bot' }));
       // The repair is the bot's own settings row, opened where it stands.
       await vi.waitFor(() => {
@@ -10735,7 +10741,7 @@ describe('Channels Session destination', () => {
     const mount = await mountSessionDestination(attentionResource, openSurface);
     try {
       await vi.waitFor(() => {
-        expect(mount.container.textContent).toContain('Connected Account credential needs attention');
+        expect(mount.container.textContent).toContain('Sign-in needed');
       });
       expect(mount.container.querySelector(
         '[data-testid="channels-session-conversation-attention:binding-session-1"]',
@@ -10801,7 +10807,7 @@ describe('Channels Session destination', () => {
     try {
       await vi.waitFor(() => {
         expect(mount.container.textContent).toContain('Example conversation');
-        expect(mount.container.textContent).toContain('Connected Account credential needs attention');
+        expect(mount.container.textContent).toContain('Sign-in needed');
       });
 
       // The surface needs both the visible binding and its attention reason.
@@ -11018,7 +11024,7 @@ describe('Channels Session tab (round 2)', () => {
       await expect(fixture.getByText('1 needs you · 3 conversations')).resolves.toBeDefined();
       await expect(fixture.getByText('Live')).resolves.toBeDefined();
       await expect(fixture.getByText('Paused')).resolves.toBeDefined();
-      await expect(fixture.getByText('Connected Account credential needs attention')).resolves.toBeDefined();
+      await expect(fixture.getByText('Sign-in needed')).resolves.toBeDefined();
       // The healthy rows say who they are and nothing else; what they hear and get waits for the row to open.
       expect(document.body.textContent).toContain('@happier_ops_bot');
       expect(document.body.textContent).not.toContain('Mentions and replies to the bot');
@@ -11874,7 +11880,8 @@ describe('Channels collapsed row identity', () => {
 });
 
 describe('Channels Connected Services handoff', () => {
-  it('sends an invalid Connected Account credential to its canonical owner instead of re-collecting it', async () => {
+  it('signs in again to the connection’s own account in the host’s sheet', async () => {
+    const account = { service: { pluginId: 'happier.channel.slack', localId: 'slack-bot' }, accountId: 'team:T1' };
     const openConnectedAccountsRequests: unknown[] = [];
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
@@ -11893,7 +11900,7 @@ describe('Channels Connected Services handoff', () => {
           const localId = resourceFixtureLocalId(resource);
           if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
           if (localId === CONNECTIONS_RESOURCE.localId) {
-            return connectionsResourceWithProviderReadiness({ code: 'providerCredentialInvalid' });
+            return connectionsResourceWithProviderReadiness({ code: 'providerCredentialInvalid', diagnostic: 'raw provider text', account });
           }
           throw new Error(`Unexpected Resource: ${localId}`);
         },
@@ -11901,7 +11908,8 @@ describe('Channels Connected Services handoff', () => {
     });
 
     try {
-      await pressButtonWithAccessibleLabelFragment('Example conversation');
+      // The list row leads to the repair, and the opened row holds exactly one.
+      await fixture.press(await fixture.getByRole('button', { name: 'Fix: Example conversation' }));
       // The collapsed row summarizes the same readiness fact, so this asserts
       // the expanded disclosure by its own identity rather than by a text
       // query that legitimately matches both zoom levels.
@@ -11909,15 +11917,16 @@ describe('Channels Connected Services handoff', () => {
         const disclosure = document.querySelector<HTMLElement>(
           '[data-testid="channels-provider-readiness-disclosure"]',
         );
-        expect(disclosure?.textContent).toContain('Connected Account credential needs attention');
+        expect(disclosure?.textContent).toContain('Happier can’t sign in to this account any more');
+        expect(disclosure?.textContent).not.toContain('raw provider text');
       });
 
       // The credential owner is Connected Services. This surface names that
       // destination in words and hands over; it never grows a second place to
       // replace or re-enter the credential.
-      await fixture.press(await fixture.getByRole('button', { name: 'Open Connected Services' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Sign in again' }));
       await vi.waitFor(() => {
-        expect(openConnectedAccountsRequests).toHaveLength(1);
+        expect(openConnectedAccountsRequests).toEqual([account]);
       });
       expect(executeAction).not.toHaveBeenCalled();
     } finally {

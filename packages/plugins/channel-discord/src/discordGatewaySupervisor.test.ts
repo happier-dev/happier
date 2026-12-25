@@ -951,6 +951,35 @@ describe('Discord Gateway supervisor', () => {
     }
   });
 
+  it('asks for the account again when the bot account of a connection was removed', async () => {
+    const reported: unknown[] = [];
+    const supervisor = createDiscordGatewaySupervisor();
+    const { actions, background } = supervisorBackgroundHarness({
+      supervisor, connectedAccounts: {}, http: {},
+      executeCore: async (action, input) => {
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) return { [snapshot().connectionId]: snapshot() };
+        reported.push(input);
+        return { kind: 'recorded' };
+      },
+    });
+    const throughHost = actions.execute.getMockImplementation()!;
+    actions.execute.mockImplementation(async (action, input, options) => {
+      // The host refuses the attempt before it runs while the connection's saved account is gone.
+      if (action.localId === DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID) {
+        throw new PluginError({ code: 'plugin_action_form_connected_account_options_unavailable', message: 'gone' });
+      }
+      return await throughHost(action, input, options);
+    });
+    await supervisor.reconcile(background);
+    await vi.waitFor(async () => {
+      await supervisor.reconcile(background);
+      expect(reported).toContainEqual(expect.objectContaining({
+        fact: expect.objectContaining({ kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid' }),
+      }));
+    });
+    await supervisor.dispose();
+  });
+
   it('projects a role-proof admission loss before a changed strict demand can create a fresh Identify worker', async () => {
     let current = snapshot({ requiresFullSharedMessageContent: false });
     const lifecycle: string[] = [];

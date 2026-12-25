@@ -3390,6 +3390,22 @@ describe('retestConversationConnectionForInvocation', () => {
     expect(fixture.readRow().value.payload.providerReadiness).toBeNull();
   });
 
+  it('answers a test of a connection whose saved account is gone with its reason', async () => {
+    const fixture = retestFixture();
+    const context = invocationContext({
+      actions: { executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(async () => {
+        throw new PluginError({ code: 'plugin_action_form_connected_account_options_unavailable', message: 'gone' });
+      }) } as unknown as ActionsService,
+      targetedContributions: targetedContributionsFixture({
+        contributorImmutableGenerationId: providerSelection.contributor.sourceCustody.immutableGenerationId,
+        operations: { setup: setupAction, connectionTest: admittedProviderOperation({ role: 'connectionTest' }) },
+      }),
+      stateCollection: fixture.stateCollection,
+    });
+    await expect(retestConversationConnectionForInvocation({ connectionId: fixture.connectionId }, context))
+      .resolves.toEqual({ kind: 'notReady', reason: 'credentialInvalid' });
+  });
+
   it('reports a still-failing probe without writing any Account state or superseding the retained attention', async () => {
     const fixture = retestFixture();
     const connectionTest = admittedProviderOperation({ role: 'connectionTest' });

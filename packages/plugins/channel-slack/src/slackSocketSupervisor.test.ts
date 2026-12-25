@@ -55,7 +55,7 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   let socketsClosed = 0;
   const listed = !input.empty;
   let current = snapshot;
-  const unavailable = { list: false, read: input.unreadable ?? false };
+  const unavailable = { list: false, read: input.unreadable ?? false, account: false };
   let rateLimitedOnce = input.retryAfterSeconds !== undefined;
   let resyncCredentials = (_event: ConnectedAccountBindingEvent) => {};
   let background!: BackgroundServiceContext;
@@ -72,6 +72,8 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
     if (action === 'automation.event.source.status.report') { sourceStatuses.push(value); return {}; }
     if (typeof action === 'string') throw new Error('Unexpected host Action.');
     if (action.pluginId === 'happier.channel.slack' && action.localId === SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID) {
+      // The host refuses the attempt before it runs while the connection's saved account is gone.
+      if (unavailable.account) throw new PluginError({ code: 'plugin_action_form_connected_account_options_unavailable', message: 'gone' });
       await supervisor.runWorkerAttempt(ConversationProviderConnectionReconciliationSnapshotV1Schema.parse(value), {
         ...background, surface: 'plugin', signal: options?.signal ?? controller.signal,
         contribution: { id: SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID, qualifiedId: `happier.channel.slack/actions/${SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID}` },
@@ -287,6 +289,21 @@ describe('Slack socket supervisor through real target worker Action', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(h.lists).toBe(recovered);
       expect(vi.getTimerCount()).toBe(0);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('asks for the account again when it was removed, and is ready once it is back', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.unavailable.account = true;
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.facts.at(-1)?.fact).toMatchObject({ kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid' });
+      h.unavailable.account = false;
+      h.resyncCredentials();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.facts.at(-1)?.fact).toEqual({ kind: 'providerReadiness', status: 'ready' });
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 

@@ -105,6 +105,7 @@ import {
   type ConversationResolvedPrincipalV1,
   type ConversationTransportFactReportResultV1,
   type ConversationTransportKindV1,
+  classifyConversationProviderAdmissionFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 
 import {
@@ -2804,7 +2805,11 @@ export async function retestConversationConnectionForInvocation(
     connectionTest,
     testRequest,
     { signal: context.signal, expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId) },
-  ).catch(cause => retainOriginRefusal(cause, { row, current }));
+  ).catch(async cause => {
+    const refusal = classifyConversationProviderAdmissionFailureV1(cause);
+    return refusal.reason === 'credentialInvalid'
+      ? { result: refusal } : await retainOriginRefusal(cause, { row, current });
+  });
   assertNotAborted(context.signal);
   let testResult: ReturnType<typeof ConversationConnectionTestResultV1Schema.parse>;
   try {

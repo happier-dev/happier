@@ -492,6 +492,9 @@ describe('Channels connection creation to registered provider journey', () => {
       await fixture.invoke('journey/poll', {});
       const approved = ConversationConnectionListResultV1Schema.parse(JSON.parse(await fixture.connectionsResource())).connections[0]!;
       expect(approved.attention.pollFailure?.phase).toBe('blocked');
+      // The saved account is gone, so the row names that and offers its repair.
+      expect(approved.attention.providerReadiness?.code).toBe('providerCredentialInvalid');
+      expect(approved.recommendedRecovery?.reason).toBe('providerCredentialInvalid');
       fixture.clearPollFailure();
       const request = { connectionId: created.connectionId };
       await expect(fixture.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry, request))

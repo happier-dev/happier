@@ -108,6 +108,7 @@ describe('Channels V1 provider barrel', () => {
             'NotificationDestinationSelectionV1Schema',
             'areConversationEndpointIdentitiesEqual',
             'assertConversationChannelsCoreCallerV1',
+            'classifyConversationProviderAdmissionFailureV1',
             'classifyConversationProviderMaterializationFailureV1',
             'compareCanonicalConversationResolutionCandidatesV1',
             'createConversationAttachmentIdV1',

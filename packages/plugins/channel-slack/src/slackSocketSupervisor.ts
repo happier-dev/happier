@@ -7,6 +7,7 @@ import {
   ConversationTransportFactReportResultV1Schema,
   type ConversationProviderConnectionReconciliationSnapshotV1,
   type ConversationTransportFactReportInputV1,
+  classifyConversationProviderAdmissionFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 import { materializeExactSlackCredentials, readSlackConnectionConfiguration } from './slackActions.js';
 import { createSlackApi } from './slackApi.js';
@@ -310,8 +311,8 @@ export function createSlackSocketSupervisor() {
       next.completion = (async () => {
         try {
           await context.services.actions.execute({ pluginId: SLACK_PLUGIN_ID, localId: SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID }, snapshot, { signal: controller.signal });
-        } catch {
-          if (!controller.signal.aborted) recordResult(next, { kind: 'notReady', failure: { kind: 'notReady', reason: 'network' } });
+        } catch (error) {
+          if (!controller.signal.aborted) recordResult(next, { kind: 'notReady', failure: classifyConversationProviderAdmissionFailureV1(error) });
         } finally {
           if (workers.get(snapshot.connectionId) === next) workers.delete(snapshot.connectionId);
           if (!controller.signal.aborted && !retryAt.has(snapshot.connectionId)) retryAt.set(snapshot.connectionId, Date.now() + RECOVERY_INTERVAL_MS);

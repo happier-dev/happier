@@ -76,6 +76,7 @@ import {
   ConversationProviderAutomationEventAdmitResultV1Schema,
   type ConversationProviderObservationIngestInputV1,
   ConversationProviderObservationIngestInputV1Schema,
+  classifyConversationProviderAdmissionFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 
 import {
@@ -6650,6 +6651,8 @@ function boundedPollActionText(value: unknown, maximumUtf8Bytes: number, fallbac
 const UNTYPED_POLL_ACTION_FAILURE_CODE = 'channels_checkpointed_poll_action_failed';
 
 function pollActionFailureEvidence(cause: unknown): ConversationConnectionPollFailureEvidenceV1 {
+  const refusal = classifyConversationProviderAdmissionFailureV1(cause);
+  if (refusal.reason === 'credentialInvalid') return { kind: 'provider', reason: refusal.reason };
   const code = isPluginError(cause)
     ? cause.code
     : UNTYPED_POLL_ACTION_FAILURE_CODE;

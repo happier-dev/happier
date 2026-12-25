@@ -1603,17 +1603,18 @@ function providerReadinessDescription(
   providerReadiness: NonNullable<ConnectionProviderReadiness>,
   t: Translate,
 ): string {
+  // A lost sign-in has one repair, whatever the app answered.
+  if (providerReadiness.code === 'providerCredentialInvalid') {
+    return t(
+      'plugins.channels.surface.providerCredentialInvalidDescription',
+      'Sign in again and messages arrive here as before.',
+    );
+  }
   if (providerReadiness.diagnostic !== undefined) return providerReadiness.diagnostic;
   if (providerReadiness.code === 'providerPermissionMissing') {
     return t(
       'plugins.channels.surface.providerPermissionMissingDescription',
       'The provider reports that a required remote permission is unavailable for this connection.',
-    );
-  }
-  if (providerReadiness.code === 'providerCredentialInvalid') {
-    return t(
-      'plugins.channels.surface.providerCredentialInvalidDescription',
-      'The provider rejected the Connected Account credential this connection uses. Replace or resynchronize it to restore the connection.',
     );
   }
   return t(
@@ -1705,13 +1706,15 @@ function connectionContinuityDescriptions(connection: ChannelsConnection, t: Tra
  * The one route from a rejected credential to the owner that can replace it.
  *
  * Connected Services owns every Connected Account credential, so this surface
- * hands over rather than growing a second place to re-enter one. The handoff is
- * the provider-neutral overview the public Host API already exposes: Channels
- * names no service, no Connected Account id, and never touches the credential.
+ * hands over rather than growing a second place to re-enter one. A connection's
+ * repair names the account its saved recommendation carries, so the host's sheet
+ * opens on it; Channels never touches the credential.
  * Hosts that do not serve the method simply do not advertise it, and the
  * disclosure stays a plain explanation.
  */
 function ConnectedAccountsHandoffAction(props: Readonly<{
+  /** The connection to sign in again for; without it the sheet opens on every service. */
+  connection?: ChannelsConnection;
   variant?: 'secondary' | 'plain';
   testID?: string;
   t: Translate;
@@ -1720,18 +1723,17 @@ function ConnectedAccountsHandoffAction(props: Readonly<{
   const [unavailable, setUnavailable] = React.useState(false);
   const open = React.useCallback(() => {
     setUnavailable(false);
-    void hostApi.openConnectedAccounts().catch(() => { setUnavailable(true); });
-  }, [hostApi]);
+    void hostApi.openConnectedAccounts(connectionAccountToSignIn(props.connection)).catch(() => { setUnavailable(true); });
+  }, [hostApi, props.connection]);
   if (!hostApi.version().methods.includes('openConnectedAccounts')) return null;
   return (
     <Stack gap="small">
       <Button
         testID={props.testID ?? 'channels-provider-credential-invalid-open-connected-accounts'}
         {...(props.variant === undefined ? {} : { variant: props.variant })}
-        title={props.t(
-          'plugins.channels.surface.providerCredentialInvalidOpenConnectedAccounts',
-          'Open Connected Services',
-        )}
+        title={props.connection === undefined
+          ? props.t('plugins.channels.surface.providerCredentialInvalidOpenConnectedAccounts', 'Open Connected Services')
+          : props.t('plugins.channels.surface.reconnectAccount', 'Sign in again')}
         onPress={open}
       />
       {unavailable ? (
@@ -1768,10 +1770,12 @@ function ConnectionContinuityDisclosures(props: Readonly<{
         <Banner
           testID="channels-provider-readiness-disclosure"
           tone="warning"
-          title={providerReadinessLabel(providerReadiness, props.t)}
+          title={providerReadiness.code === 'providerCredentialInvalid'
+            ? props.t('plugins.channels.surface.providerCredentialInvalidTitle', 'Happier can’t sign in to this account any more')
+            : providerReadinessLabel(providerReadiness, props.t)}
           description={providerReadinessDescription(providerReadiness, props.t)}
           action={providerReadiness.code === 'providerCredentialInvalid'
-            ? <ConnectedAccountsHandoffAction t={props.t} />
+            ? <ConnectedAccountsHandoffAction connection={props.connection} t={props.t} />
             : undefined}
         />
       ) : null}
@@ -10483,17 +10487,12 @@ function ConnectionRow(props: Readonly<{
   });
 
   const recommendedControl = connectionRecoveryControlOf(props.connection.recommendedRecovery);
+  const retest = useConnectionRetest({
+    connection: props.connection, resource: props.resource, onRefresh: requestRefresh, t: props.t,
+  });
   // While the bot is being moved, the transfer is the row's one task: its other actions wait for Cancel.
   const [transferOpen, setTransferOpen] = React.useState(false);
   const controlElements: ReadonlyArray<readonly [ConnectionRecoveryControl, React.ReactNode]> = [
-    ['reconnect', recommendedControl === 'reconnect' && props.connection.recommendedRecovery ? (
-      <ConnectionReconnectControl
-        key="reconnect"
-        recommendation={props.connection.recommendedRecovery}
-        onRefresh={requestRefresh}
-        t={props.t}
-      />
-    ) : null],
     ['transfer', providerDependentOperationsAvailable
       && props.targetPluginId !== undefined
       && isConversationConnectionSelectableTransportV1(props.connection.selectedTransport) ? (
@@ -10524,9 +10523,7 @@ function ConnectionRow(props: Readonly<{
     ['retest', providerDependentOperationsAvailable ? (
       <ConnectionRetestControls
         key="retest"
-        connection={props.connection}
-        resource={props.resource}
-        onRefresh={requestRefresh}
+        retest={retest}
         primary={recommendedControl === 'retest'}
         t={props.t}
       />
@@ -10560,7 +10557,7 @@ function ConnectionRow(props: Readonly<{
   const others = controlElements.filter(([control]) => control !== recommendedControl);
   const recoveryControls = {
     recommended: controlElements.find(([control]) => control === recommendedControl)?.[1] ?? null,
-    // Reconnect and delivery decisions are blocks of their own; the connection's operations share one
+    // Delivery decisions are blocks of their own; the connection's operations share one
     // wrapping action row (each control's flow opens on a line of its own), destructive last.
     blocks: others.filter(([control]) => !CONNECTION_ACTION_ROW_CONTROLS.has(control)).map(([, element]) => element),
     actions: others.filter(([control]) => CONNECTION_ACTION_ROW_CONTROLS.has(control)
@@ -10573,8 +10570,9 @@ function ConnectionRow(props: Readonly<{
       showGithubPermissionRefusal={props.showGithubPermissionRefusal}
       {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
       expanded={props.expanded}
-      repairable={recoveryControls.recommended !== null && recommendedControl !== undefined
-        && connectionRecoveryControlDraws(recommendedControl, props.connection)}
+      repairable={connectionAccountToSignIn(props.connection) !== undefined
+        || (recoveryControls.recommended !== null && recommendedControl !== undefined
+          && connectionRecoveryControlDraws(recommendedControl, props.connection))}
       waiting={waiting}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       onExpand={props.onExpand}
@@ -10598,6 +10596,7 @@ function ConnectionRow(props: Readonly<{
             t={props.t}
           />
           {recoveryControls.recommended}
+          {recommendedControl === 'retest' ? retest.feedback : null}
           {providerDependentOperationsAvailable || waiting !== null ? null : (
             <Banner
               testID="channels-connection-provider-actions-unavailable"
@@ -10625,6 +10624,7 @@ function ConnectionRow(props: Readonly<{
               {recoveryControls.actions}
             </Row>
           ) : null}
+          {recommendedControl === 'retest' || transferOpen ? null : retest.feedback}
         </Stack>
       )}
       t={props.t}
@@ -10709,7 +10709,7 @@ function ConnectionPolicy(props: Readonly<{
   );
 }
 
-type ConnectionRecoveryControl = 'reconnect' | 'transfer' | 'lifecycle' | 'pollRetry' | 'retest' | 'delivery';
+type ConnectionRecoveryControl = 'transfer' | 'lifecycle' | 'pollRetry' | 'retest' | 'delivery';
 
 /*
  * When each recovery control draws something. The control reads its own rule, and `ConnectionRow` reads the same one
@@ -10735,7 +10735,6 @@ function connectionRecoveryControlDraws(control: ConnectionRecoveryControl, conn
     case 'retest': return connectionRetestable(connection);
     case 'lifecycle': return connectionMayDelete(connection);
     case 'delivery': return connectionDeliveryAmbiguous(connection);
-    case 'reconnect':
     case 'transfer': return true;
   }
 }
@@ -10759,9 +10758,8 @@ function connectionRecoveryControlOf(
   recommendation: ChannelsConnection['recommendedRecovery'],
 ): ConnectionRecoveryControl | undefined {
   if (recommendation === undefined || recommendation === null) return undefined;
-  if (typeof recommendation.action === 'string') {
-    return recommendation.action === 'connectedServices.authentication.beginReconnect' ? 'reconnect' : undefined;
-  }
+  // A lost sign-in is repaired from its own notice.
+  if (typeof recommendation.action === 'string') return undefined;
   switch (recommendation.action.localId) {
     case CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer: return 'transfer';
     case CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete: return 'lifecycle';
@@ -10772,36 +10770,12 @@ function connectionRecoveryControlOf(
   }
 }
 
-/**
- * Reconnecting an expired account is the host's own Connected Accounts flow; the
- * recommendation carries its exact account reference and machine, never a secret.
- */
-function ConnectionReconnectControl(props: Readonly<{
-  recommendation: NonNullable<ChannelsConnection['recommendedRecovery']>;
-  onRefresh: () => void;
-  t: Translate;
-}>): React.ReactElement {
-  const reconnect = useExecutePluginAction('connectedServices.authentication.beginReconnect');
-  const busy = reconnect.execution.status === 'pending';
-  // The host Action admits this input against its own schema before anything runs.
-  const input = props.recommendation.input as PluginActionInputById['connectedServices.authentication.beginReconnect'];
-  return (
-    <Stack testID="channels-connection-reconnect-controls" gap="small">
-      <Button
-        testID="channels-connection-reconnect"
-        title={props.t('plugins.channels.surface.reconnectAccount', 'Reconnect account')}
-        busy={busy}
-        disabled={busy}
-        onPress={async () => {
-          const settled = await reconnect.execute(input);
-          if (settled.status === 'success') props.onRefresh();
-        }}
-      />
-      {reconnect.execution.status === 'error' ? (
-        <Action.Failure execution={reconnect.execution} />
-      ) : null}
-    </Stack>
-  );
+/** The account a lost sign-in concerns, from the connection's saved recommendation. */
+function connectionAccountToSignIn(connection: ChannelsConnection | undefined) {
+  const input = connection?.recommendedRecovery?.action === 'connectedServices.authentication.beginReconnect'
+    ? connection.recommendedRecovery.input as PluginActionInputById['connectedServices.authentication.beginReconnect']
+    : undefined;
+  return input?.account;
 }
 
 /**
@@ -11922,8 +11896,6 @@ type ConnectionRetestProps = Readonly<{
   connection: ChannelsConnection;
   resource: ResourcePresentation;
   onRefresh: () => void;
-  /** The connection's one recommended recovery: drawn as the row's primary action. */
-  primary?: boolean;
   t: Translate;
 }>;
 
@@ -12046,22 +12018,27 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
   };
 }
 
-function ConnectionRetestControls(props: ConnectionRetestProps): React.ReactElement | null {
-  const { retestable, busy, outcomeUnknown, retest, feedback } = useConnectionRetest(props);
+/** Its answer is drawn by the row, on a line of its own, so the buttons beside it stay where they are. */
+function ConnectionRetestControls(props: Readonly<{
+  retest: ReturnType<typeof useConnectionRetest>;
+  /** The connection's one recommended recovery: drawn as the row's primary action. */
+  primary: boolean;
+  t: Translate;
+}>): React.ReactElement | null {
+  const { retestable, busy, outcomeUnknown, retest } = props.retest;
   if (!retestable) return null;
   return (
     <Stack testID="channels-connection-retest-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
         testID="channels-connection-retest"
         size="small"
-        variant={props.primary === true ? 'primary' : 'secondary'}
+        variant={props.primary ? 'primary' : 'secondary'}
         title={props.t('plugins.channels.page.test', 'Test')}
         accessibilityLabel={props.t('plugins.channels.surface.connectionRetest', 'Test connection')}
         busy={busy}
         disabled={busy || outcomeUnknown}
         onPress={retest}
       />
-      {feedback}
     </Stack>
   );
 }
@@ -12076,7 +12053,7 @@ function providerFailureReasonDescription(reason: string, t: Translate): string 
     case 'credentialInvalid':
       return t(
         'plugins.channels.surface.providerFailureCredentialInvalid',
-        'The provider rejected the saved credential for this connection.',
+        'Happier can’t sign in to its account. Sign in again first.',
       );
     case 'permissionMissing':
       return t(
@@ -14897,7 +14874,7 @@ function sessionBindingAttentionTitle(
     case 'providerCredentialInvalid':
       return t(
         'plugins.channels.surface.providerCredentialInvalid',
-        'Connected Account credential needs attention',
+        'Sign-in needed',
       );
     case 'providerPermissionMissing':
       return t(

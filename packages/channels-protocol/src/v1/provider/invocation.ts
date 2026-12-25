@@ -38,6 +38,26 @@ export function rethrowConversationProviderLifecycleFailureV1(
   }
 }
 
+/**
+ * The host refuses a provider Action before it runs when the connection's saved
+ * account was removed or has to sign in again. Only the person can repair that,
+ * so it is a credential failure; every other refused start is worth a retry.
+ */
+export function classifyConversationProviderAdmissionFailureV1(
+  error: unknown,
+): ConversationProviderFailureV1 {
+  return {
+    kind: 'notReady',
+    reason:
+      isPluginError(error) &&
+      (error.code ===
+        'plugin_action_form_connected_account_options_unavailable' ||
+        error.code === 'connected_service_credential_reconnect_required')
+        ? 'credentialInvalid'
+        : 'network',
+  };
+}
+
 /** Classify only failures before credential materialization reaches provider I/O. */
 export function classifyConversationProviderMaterializationFailureV1(
   error: unknown,
