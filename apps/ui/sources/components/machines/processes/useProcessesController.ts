@@ -691,7 +691,8 @@ export function useProcessesController(
                 cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
               }),
             },
-            ...(session
+            // Only its own person can write to it: the owner of the computer has no next message there.
+            ...(session && !item.owner.requester
               ? [
                   {
                     label: t('machineProcesses.kill.facts.gentler'),

@@ -1320,6 +1320,23 @@ describe('MachineProcessesTab', () => {
     expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
   });
 
+  it("doesn't tell the owner of a computer that a guest's Session resumes on their own next message", async () => {
+    const openKillTree = async (answer: ReturnType<typeof createProcessesAnswer>) => {
+      const { screen } = await mount({ answer, askBeforeKill: true });
+      await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
+      const text = textOf(screen.findByTestId('machine-processes-kill-tree'));
+      await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
+      return text;
+    };
+    const base = createProcessesAnswer();
+    expect(await openKillTree(base)).toContain(t('machineProcesses.kill.treeGentler'));
+    const guest = await openKillTree({ ...base, owners: base.owners.map(owner => owner.rowId === 'session:refactor'
+      ? { ...owner, requester: { accountId: 'guest', displayName: 'Ben' } } : owner) });
+    expect(guest).toContain(t('machineProcesses.kill.guest', { name: 'Ben' }));
+    expect(guest).not.toContain(t('machineProcesses.kill.treeGentler'));
+  });
+
   it("promises a continuing Session only when killing a Session's own process", async () => {
     const { screen } = await mount({ answer: terminalPortsAnswer(), askBeforeKill: true });
     const openKill = async (owner: string, process: string) => {
