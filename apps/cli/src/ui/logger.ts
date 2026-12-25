@@ -564,6 +564,10 @@ class Logger {
     }
   }
 
+  isConsoleMuted(): boolean {
+    return this.consoleMuteHolders.size > 0
+  }
+
   /**
    * Synchronously drain buffered log lines to disk. Wired to exit/fatal handlers;
    * also useful in tests and right before intentional hard exits. Never throws.

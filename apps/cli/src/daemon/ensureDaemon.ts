@@ -49,6 +49,14 @@ export function applyDaemonAutostartEnvForSession(params: Readonly<{
   params.env.HAPPIER_SESSION_AUTOSTART_DAEMON = '1';
 }
 
+function emitSessionAutostartNoticeLine(line: string): void {
+  if (logger.isConsoleMuted?.() === true) {
+    logger.infoFile?.(line);
+    return;
+  }
+  console.log(line);
+}
+
 export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   const ownership = await evaluateCurrentDaemonOwner();
   if (ownership.kind === 'compatible') {
@@ -59,9 +67,9 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
       intent: 'session-autostart',
       owner: ownership.owner,
     });
-    console.log(message.title);
+    emitSessionAutostartNoticeLine(message.title);
     for (const line of message.lines) {
-      console.log(`  ${line}`);
+      emitSessionAutostartNoticeLine(`  ${line}`);
     }
     return;
   }
@@ -82,9 +90,9 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
         action: 'session-autostart',
         services: startupServiceConflict.services,
       });
-      console.log(message.title);
+      emitSessionAutostartNoticeLine(message.title);
       for (const line of message.lines) {
-        console.log(line.startsWith('  ') ? line : `  ${line}`);
+        emitSessionAutostartNoticeLine(line.startsWith('  ') ? line : `  ${line}`);
       }
       return;
     }
