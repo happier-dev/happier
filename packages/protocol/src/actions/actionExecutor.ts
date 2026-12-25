@@ -5978,7 +5978,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 reviewRecovery: {
                   failure: initialReview,
                   retry: async () => {
-                    policyReview = await prepareCurrentApproval() ?? initialReview;
+                    const retried = await prepareCurrentApproval() ?? initialReview;
+                    // Deleting an Account always has its question, so a retry never ends as already done.
+                    policyReview = 'ok' in retried && retried.ok ? initialReview : retried;
                     return policyReview;
                   },
                 },
