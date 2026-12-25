@@ -81,6 +81,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
+    : rawCode === 'action_home_signed_out' ? 'not_authenticated'
     : rawCode === 'invalid_parameters' ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'

@@ -1,6 +1,7 @@
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
@@ -3609,6 +3610,36 @@ describe('UI Workflow Action front door', () => {
                 patch: { enabled: false } }, h.context)).resolves.toMatchObject({ ok: true });
             expect(machineRpc).toHaveBeenCalledOnce();
             expect(h.transport).not.toHaveBeenCalled();
+        } finally { h.account.dispose(); }
+    });
+
+    it('tells the person why a shared schedule stays off and lets them enable it after sign-in', async () => {
+        const h = await createHarness('plain', { sharedMachine: true });
+        const { writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const lifetime = h.account.accountLifetime;
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const off = await writeAccountTriggerEnabled(set, triggerId ?? null, false, lifetime);
+            const request = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => new URL(String(url)).pathname === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1
+                ? json({ error: 'not_authenticated' }, 401)
+                : request(url, init));
+
+            const refused = await writeAccountTriggerEnabled(off.set, triggerId ?? null, true, lifetime).catch((error: unknown) => error);
+            expect(refused).toMatchObject({ code: 'not_authenticated', actionFailure: { effectAttempted: false,
+                failureCause: { errorCode: 'action_home_signed_out' } } });
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'not_authenticated', repair: 'none' });
+            expect(h.automationRows.get(set.automationId)?.triggers[0]?.enabled).toBe(false);
+
+            runtimeFetch.mockImplementation(request);
+            await expect(writeAccountTriggerEnabled(off.set, triggerId ?? null, true, lifetime)).resolves.toMatchObject({
+                set: { triggers: [{ id: triggerId, enabled: true }] },
+            });
         } finally { h.account.dispose(); }
     });
 
