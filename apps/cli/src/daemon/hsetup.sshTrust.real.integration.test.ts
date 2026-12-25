@@ -22,9 +22,13 @@ import { findAvailableLoopbackPort } from '@/cloud/loopbackPort';
 const nativeBinary = process.env.HAPPIER_TEST_HSETUP_BINARY;
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/sbin/sshd')).each([false, true])(`keeps first-use trust answerable, saves the key, then Connect serves HTTP through the daemon SSH lease (custom store: %s, ${nativeBinary ? 'native transport' : 'source'})`, async (customStore) => {
   const home = await createTempDir('ssh-trust-');
-  const env = createEnvKeyScope(['HOME', 'HAPPIER_HOME_DIR', 'HAPPIER_BOOTSTRAP_CLI_PATH', 'HAPPIER_STACK_REPO_DIR']);
+  const env = createEnvKeyScope(['HOME', 'PATH', 'HAPPIER_HOME_DIR', 'HAPPIER_BOOTSTRAP_CLI_PATH', 'HAPPIER_STACK_REPO_DIR']);
   const repo = resolve(import.meta.dirname, '../../../..');
-  env.patch({ HOME: home, HAPPIER_HOME_DIR: home, HAPPIER_BOOTSTRAP_CLI_PATH: join(repo, 'apps/cli/bin/happier.mjs'), HAPPIER_STACK_REPO_DIR: repo });
+  // hsetup starts the CLI as a program of its own; this one runs its sources.
+  const cli = join(home, 'happier');
+  await writeFile(cli, `#!/bin/sh\nexec '${process.execPath}' --conditions=happier-source --import '${join(repo, 'packages/cli-common/registerSourceRuntime.mjs')}' '${join(repo, 'apps/cli/src/index.ts')}' "$@"\n`, { mode: 0o755 });
+  // The shared setup leaves only a few chosen programs on PATH; the task runs the system's own ssh and ssh-keyscan.
+  env.patch({ HOME: home, PATH: `${process.env.PATH}:/usr/bin`, HAPPIER_HOME_DIR: home, HAPPIER_BOOTSTRAP_CLI_PATH: cli, HAPPIER_STACK_REPO_DIR: repo });
   reloadConfiguration();
   const key = join(home, 'identity');
   const hostKey = join(home, 'host');

@@ -2,15 +2,13 @@ import { relative } from 'node:path'
 
 import type { TestProject } from 'vitest/node'
 
-import { setup, type CliTestBuildMode } from './test-setup'
+import { setup } from './test-setup'
 
 /**
- * Integration tests run from source. These few also read built files: of the packages named here,
- * or of the CLI itself (`cli`).
+ * Integration tests run from source. These few also read built files of the packages named here.
  */
-export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[] | 'cli'>> = {
+export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = {
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk'],
-  'src/daemon/hsetup.sshTrust.real.integration.test.ts': 'cli',
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/bundleDaemonRuntime.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],
@@ -21,9 +19,8 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[] | 'c
   'src/utils/protocolBugReportsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
 }
 
-export function resolveIntegrationBuild(files: readonly string[]): CliTestBuildMode {
-  const needs = files.map(file => BUILT_FILES_READ_BY[file] ?? [])
-  return needs.includes('cli') ? 'full' : [...new Set(needs.flat())]
+export function resolveIntegrationBuild(files: readonly string[]): readonly string[] {
+  return [...new Set(files.flatMap(file => BUILT_FILES_READ_BY[file] ?? []))]
 }
 
 export default async function globalSetup(project: TestProject) {

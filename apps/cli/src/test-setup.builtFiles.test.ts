@@ -18,10 +18,6 @@ describe('what an integration run builds first', () => {
     ])).toEqual(['@happier-dev/protocol'])
   })
 
-  it('builds the CLI for a test that starts the built one', () => {
-    expect(resolveIntegrationBuild(['src/daemon/hsetup.sshTrust.real.integration.test.ts'])).toBe('full')
-  })
-
   it('names only tests that exist', () => {
     expect(Object.keys(BUILT_FILES_READ_BY).filter(file => !existsSync(resolve(file)))).toEqual([])
   })
