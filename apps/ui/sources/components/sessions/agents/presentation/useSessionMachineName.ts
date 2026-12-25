@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerHostName } from '@/utils/sessions/sessionUtils';
@@ -14,8 +14,8 @@ const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
  * owner's sentence rule), so a line wraps before "NLDW4-5-40-40" rather than inside it.
  */
 export function useSessionMachineName(sessionId: string, serverId?: string | null): string | null {
-    const target = useSessionReachableMachineTarget(sessionId, serverId);
-    const machineId = target?.machineId ?? '';
+    // The binding, not the reachable target: a machine keeps its name while it sleeps or is out of reach.
+    const machineId = useSessionMachineDisplayTarget(sessionId, serverId)?.machineId ?? '';
     const scopedMachine = useServerScopedMachine(serverId, serverId ? machineId : '');
     const legacyMachine = useMachine(serverId ? '' : machineId);
     const machine = serverId ? scopedMachine : legacyMachine;

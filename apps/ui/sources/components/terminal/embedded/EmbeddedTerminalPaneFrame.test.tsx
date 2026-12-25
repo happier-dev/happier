@@ -313,16 +313,21 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect(retryConnect).toHaveBeenCalledTimes(1);
     });
 
-    it.each([{ readOnly: false }, { readOnly: true }])('says that a sleeping machine runs nothing, over the output it kept (read-only: $readOnly)', async ({ readOnly }) => {
+    it.each([
+        { readOnly: false, connectionLost: false }, { readOnly: true, connectionLost: false },
+        // The connection of an open terminal drops with the machine it ran on.
+        { readOnly: false, connectionLost: true },
+    ])('says that a sleeping machine runs nothing, over the output it kept (read-only: $readOnly, was connected: $connectionLost)', async ({ readOnly, connectionLost }) => {
         const retryConnect = vi.fn();
         const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="zsh" chrome="none" machineName="E2B"
-            controller={makeController({ status: 'error', error: 'terminal_machine_unreachable', machineAsleep: true, readOnly, retryConnect })}
+            controller={makeController({ status: 'error', error: connectionLost ? null : 'terminal_machine_unreachable', connectionLost, machineAsleep: true, readOnly, retryConnect })}
             surface={React.createElement('TerminalSurface')} testIdPrefix="term" platformOS="web" />);
         expect(screen.findByTestId('term-overlay')).toBeFalsy();
         const line = screen.getTextContent().replace(/\s+/g, ' ');
         expect(line).toContain('E2B · managedPower.asleep · terminalWorkspace.states.asleepNothingRuns');
         expect(line).not.toContain('terminalWorkspace.states.offlineRunning');
         expect(line).not.toContain('projects.checkouts.outOfReach');
+        expect(line).not.toContain('terminalWorkspace.states.connectionLost');
         // Reading a borrowed output never wakes a machine, so only the person's own terminal offers it.
         expect(Boolean(screen.findByTestId('term-state-line-action'))).toBe(!readOnly);
         if (!readOnly) screen.findByTestId('term-state-line-action')?.props.onPress();

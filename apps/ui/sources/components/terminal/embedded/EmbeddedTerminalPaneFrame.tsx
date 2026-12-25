@@ -127,7 +127,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
         }
         case 'error': {
             const failure = projectTerminalSurfaceFailure(controller);
-            if (failure === 'machine-unreachable' && controller.machineAsleep) {
+            if (controller.machineAsleep && (failure === 'machine-unreachable' || failure === 'connection-lost')) {
                 // Whether its commands go on afterwards depends on how the provider stops a machine, so the line doesn't say.
                 const nothingRuns = t('terminalWorkspace.states.asleepNothingRuns');
                 return {

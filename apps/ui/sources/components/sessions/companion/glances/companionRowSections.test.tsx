@@ -223,14 +223,14 @@ describe('Companion Links section', () => {
 });
 
 describe('Companion Environment section', () => {
-  async function renderEnvironment(measurementOnly = false, presentation?: 'frame' | 'body') {
+  async function renderEnvironment(measurementOnly = false, presentation?: 'frame' | 'body', sessionId = 's1') {
     const { EnvironmentGlance } = await import('./EnvironmentGlance');
     const onOpenPane = vi.fn();
     const screen = await renderScreen(
       <runtime.Wrapper>
         <EnvironmentGlance
-          session={session()}
-          sessionId="s1"
+          session={storage.getState().sessions[sessionId]!}
+          sessionId={sessionId}
           serverId={runtime.serverId}
           presentation={presentation}
           frameStyle="plain"
@@ -260,12 +260,12 @@ describe('Companion Environment section', () => {
 
   it('says nothing is known yet inside a Board card, and stays away as a companion section', async () => {
     storage.getState().applySessions([
-      createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true, metadata: null }),
+      createSessionFixture({ id: 'unplaced', serverId: runtime.serverId, active: true, metadata: null }),
     ]);
-    const card = await renderEnvironment(false, 'body');
+    const card = await renderEnvironment(false, 'body', 'unplaced');
     expect(card.screen.getTextContent()).toContain('sessionCompanion.sections.noEnvironment');
     await card.screen.unmount();
-    expect((await renderEnvironment()).screen.getTextContent()).toBe('');
+    expect((await renderEnvironment(false, undefined, 'unplaced')).screen.getTextContent()).toBe('');
   });
 
   it('names the folder from the owner metadata view when the shared metadata carries none', async () => {

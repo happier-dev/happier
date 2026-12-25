@@ -15,5 +15,7 @@ export function useSleepingMachine(serverId: string | null, machineId: string | 
     const word = describeMachinePresenceSummary(presence).nativeWord ?? null;
     const waiting = useWaitingMachine(serverId, word ? machineId : null);
     if (!waiting || !word) return null;
-    return { ...waiting, title: `${presence.sentenceName ?? presence.name ?? t('common.machine')} · ${word}` };
+    // "Starting Docker container…" names the machine itself.
+    return { ...waiting, title: presence.nativeState === 'starting' ? word
+        : `${presence.sentenceName ?? presence.name ?? t('common.machine')} · ${word}` };
 }

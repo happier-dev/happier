@@ -21,6 +21,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -498,6 +500,8 @@ export const SessionSummaryFreshnessLine = React.memo(function SessionSummaryFre
         props.session?.id ?? '', props.serverId ?? props.session?.serverId,
     );
     const offline = machineReachability === 'unreachable';
+    const sleeping = useSleepingMachine(props.serverId ?? props.session?.serverId ?? null,
+        useSessionMachineDisplayIdentity(props.session?.id ?? '', props.serverId ?? props.session?.serverId).machineId || null);
     // The freshness line says when and why (lab companion CSp): the Machine's own presence owner
     // first, else the canonical Session status. Retry re-reads the owner that decided the cause.
     const machineCause = offline && Boolean(props.machineName);
@@ -524,9 +528,9 @@ export const SessionSummaryFreshnessLine = React.memo(function SessionSummaryFre
         <SurfaceFreshnessLine
             testID={props.testID}
             asOf={freshnessAsOf}
-            reason={freshnessReason}
+            reason={sleeping ? joinHappierFacts(sleeping.title, sleeping.reason) : freshnessReason}
             busy={retrying}
-            action={{ label: t('common.retry'), onPress: retryFreshness }}
+            action={sleeping?.action ?? { label: t('common.retry'), onPress: retryFreshness }}
             {...(props.presentation === 'chip' ? { presentation: 'chip' as const } : {})}
         />
     );

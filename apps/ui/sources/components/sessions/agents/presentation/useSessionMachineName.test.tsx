@@ -47,3 +47,15 @@ it('keeps a hyphenated Machine name on one line inside a sentence, so the line w
     // No line-break opportunity after any hyphen inside the name.
     expect(name).not.toMatch(/-(?!\u2060)/);
 });
+
+it('keeps the name the machine goes by while it is out of reach, never the host name its Session recorded', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    storage.getState().activateProfileScope({ serverId, accountId: 'account-1' });
+    storage.getState().applySessions([createSessionFixture({
+        id: 'lead', metadata: { ...createSessionFixture().metadata!, host: '19eff86655d6', machineId: 'm-asleep' },
+    })]);
+    const machine = createMachineFixture({ id: 'm-asleep', active: false, activeAt: 1 });
+    storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, metadata: { ...machine.metadata!, host: '19eff86655d6', displayName: 'Docker container' } }] } });
+    const hook = await renderHook(() => useSessionMachineName('lead', serverId));
+    expect(visible(hook.getCurrent())).toBe('Docker container');
+});
