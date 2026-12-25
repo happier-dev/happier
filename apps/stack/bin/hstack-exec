@@ -7,6 +7,7 @@
 #   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
+# A run on a worker that names its tests, or runs a patch, gets 8 GB of memory, any other 16. --large gives it 16 too.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -16,14 +17,14 @@
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
   for one in "$@"; do
     case "$one" in
       --|--script=*|[!-]*) break ;;
-      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*) ;;
+      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*|--large) ;;
       *) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
     esac
   done
@@ -36,6 +37,7 @@ parse() {
       --patch=?*) one=$(cd "$(dirname "${1#--patch=}")" && pwd -P)/${1##*/}; [ -f "$one" ] || { say "no file $one"; exit 1; }
         patches="$patches$one
 " base=${base:-HEAD} ;;
+      --large) large=1 ;;
       --workers=?*) config=${1#--workers=} ;;
       --cwd=?*) cwd=${1#--cwd=} ;;
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
@@ -241,12 +243,12 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
-# The free disk without what the runs of the last five minutes will still write: up to 3 GB each. Without this,
+# The free disk without what the runs of the last five minutes will still write: up to 3 GB each, 1.5 for small ones. Without this,
 # many runs that start at the same time all see the same free disk and fill it together.
 disk_left_mb() {
   left=$(free_disk_mb "$HOME")
   for start in $(find "$HOME/.happier-stack/run/places" -name '*.start' -mmin -5 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || left=$((left - 3000))
+    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) left=$((left - 1500)) ;; *) left=$((left - 3000)) ;; esac
   done
   echo "$left"
 }
@@ -263,21 +265,21 @@ default_places() { # size
 # What has to be free, in GB, before a run starts.
 needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
-# Prints how much room this worker has when it can take a run now: a place, enough memory, 20 GB of disk. The worker with
-# the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
+# Prints how much room this worker has when it can take a run now: a place, enough memory, 15 GB of disk. The worker with
+# the highest number gets the run. It is the free memory in GB, or four times the disk above those 15 GB if that is less:
 # a run takes up to 3 GB of disk where it takes 12 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size docker|- places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
-  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
+  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 15 ] || { echo "$disk GB of disk free, needs 15"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
   [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   for place in $(seq "${4:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
-      room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
+      room=$(( (disk - 15) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
       echo "$room"; return
     fi
   done
@@ -314,10 +316,10 @@ serve() { # checkout-id folder wait size places command...
     if [ "${memory:-$needed}" -ge "$needed" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
-        # Counted at once, so that runs that start together see each other; this one's own 3 GB don't count against it.
+        # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
         touch "places/$place.start"
-        [ "$wait" = 0 ] && floor=20000 || floor=8600
-        [ $(($(disk_left_mb) + 3000)) -lt "$floor" ] || break 2
+        [ "$wait" = 0 ] && floor=15000 || floor=8600; [ "$size" = small ] && own=1500 || own=3000
+        [ $(($(disk_left_mb) + own)) -lt "$floor" ] || break 2
         exec 5>&-; break
       done
     fi
@@ -459,6 +461,7 @@ run_there() {
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
+  [ -z "$large" ] || size=large
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)

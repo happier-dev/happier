@@ -382,22 +382,36 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   await gone(marker);
 });
 
+test('a named test that needs more memory than a small run gets a large place with --large', { skip }, t => {
+  const { run } = checkout(t);
+  const place = (...options) => run('--worker', ...options, '--', 'sh', '-c', 'pwd', 'a.test.mjs').stdout.match(/runs\/(\w+)-/)?.[1];
+  assert.equal(place(), 'small');
+  assert.equal(place('--large'), 'large');
+});
+
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run } = checkout(t);
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3 }] }));
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 22000000 0% /\n', { mode: 0o755 });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 17000000 0% /\n', { mode: 0o755 });
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
   first.stdout.on('data', data => { said += data; });
-  while (!said.includes('runs')) await sleep(50);
+  t.after(() => first.kill());
+  while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of disk free, needs 20/);
+  assert.match(second.stderr, /w: 14 GB of disk free, needs 15/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
+  // Runs that name their tests write less, so less is kept for them.
+  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 6', 'a.test.mjs');
+  small.stdout.on('data', data => { said += data; });
+  t.after(() => small.kill());
+  while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
+  assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
-  for (const [name, bytes] of [['disk', 17_400_000], ['taken', 500_000_000]]) {
+  for (const [name, bytes] of [['disk', 14_400_000], ['taken', 500_000_000]]) {
     mkdirSync(join(base, name));
     writeFileSync(join(base, name, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${bytes} 0% /\n`, { mode: 0o755 });
   }
@@ -413,7 +427,7 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   t.after(() => waiting.kill());
   let said = '';
   await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/taken: .*\n/.test(said)) resolve(); }));
-  assert.match(said, /full: 17 GB of disk free, needs 20\n/);
+  assert.match(said, /full: 14 GB of disk free, needs 15\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
   // The list is read again at each try: this run goes to a worker that was added while it waited, not to one taken off.

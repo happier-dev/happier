@@ -42,6 +42,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 
 - It takes your open edits along, prints the output here and cleans up after itself. `--target=<name>` picks the computer.
 - `OUT OF MEMORY` (exit code 137) means the run reached its memory limit; it says nothing about your test.
+  Runs that name their tests get 8 GB, others 16. `--large` gives a named test 16 GB as well; it may wait longer for a place.
 - For builds, browsers, containers, whole groups, and once before landing a database, encryption, access or payment change.
 - A patch on a commit, without your open edits and without a worktree of its own:
   `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
