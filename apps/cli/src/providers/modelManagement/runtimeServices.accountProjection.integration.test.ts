@@ -240,7 +240,6 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
     }
     const rpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(input =>
       services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(input.request), input.signal, {
-        signal: input.signal,
         machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', machineId,
           installationId: 'worker-installation', role: 'use', encryptionMode: 'plain' },
       }));

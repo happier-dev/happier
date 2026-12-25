@@ -88,7 +88,11 @@ export async function createNativeCredentialComposerFixture(fixtureOptions: Read
   vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: [source.sharedRow] } });
   // A preset names its accounts without the revision a launch was reviewed at.
   const presetContent = { t: 'plain', v: { v: 1, name: machine.launch.name, launch: { ...machine.launch,
-    ...(machine.launch.credentials ? { credentials: machine.launch.credentials.map(({ configurationRevision: _revision, ...credential }) => credential) } : {}) },
+    ...(machine.launch.credentials ? { credentials: machine.launch.credentials.map(credential => {
+      if (!('configurationRevision' in credential)) return credential;
+      const { configurationRevision: _revision, ...unreviewed } = credential;
+      return unreviewed;
+    }) } : {}) },
     nativeResult: { kind: 'bound', resource: machine.resource } } };
   const readCarrier = (): Readonly<{ machine: ManagedMachineV1; presetContent?: unknown }> => {
     if (!fixtureOptions.preset) return { machine };

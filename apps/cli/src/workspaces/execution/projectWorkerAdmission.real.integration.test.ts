@@ -225,6 +225,7 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
       const firstOutput = installedSessions.readBytes({ terminalId: firstAttachment.terminalId, byteOffset: 0, maxBytes: 1000000, maxChunks: 1000 });
       expect(firstOutput).toMatchObject({ ok: true, done: true });
       if (!firstOutput.ok) throw new Error(firstOutput.errorCode);
+      if (firstOutput.mode !== 'bytes') throw new Error('Expected the retained output bytes');
       expect(Buffer.concat(firstOutput.chunks.map(chunk => chunk.bytes)).toString('utf8')).toContain('finite-ready');
       expect(await invoke('third')).toMatchObject({ ok: true, result: { operation: { operationId: 'process-3', state: 'accepted' } } });
       let retired = false;

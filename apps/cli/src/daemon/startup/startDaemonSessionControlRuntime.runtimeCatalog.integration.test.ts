@@ -17228,8 +17228,6 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('does not construct browser diagnostics/recording owners when those gates are server-disabled', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
-        const onBrowserDiagnosticsRoutesReady = vi.fn();
-        const onBrowserRecordingRoutesReady = vi.fn();
         const registerBrowserDiagnosticsRoutes = vi.fn();
         const registerBrowserRecordingRoutes = vi.fn();
 
@@ -17258,8 +17256,6 @@ describe('startDaemonSessionControlRuntime', () => {
             onHappySessionWebhook: vi.fn(),
             requestShutdown: vi.fn(),
             processEnv: {},
-            onBrowserDiagnosticsRoutesReady,
-            onBrowserRecordingRoutesReady,
             ...({
                 browserDaemonFeatureGate: fakeBrowserGate({
                     'browser.diagnostics': false,
@@ -17270,8 +17266,6 @@ describe('startDaemonSessionControlRuntime', () => {
             } satisfies Record<string, unknown>),
         });
 
-        expect(onBrowserDiagnosticsRoutesReady).not.toHaveBeenCalled();
-        expect(onBrowserRecordingRoutesReady).not.toHaveBeenCalled();
         expect(registerBrowserDiagnosticsRoutes).not.toHaveBeenCalled();
         expect(registerBrowserRecordingRoutes).not.toHaveBeenCalled();
 
@@ -22330,9 +22324,9 @@ describe('startDaemonSessionControlRuntime', () => {
             metadataVersion: 2,
         };
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await controlServerInput?.onHappySessionWebhook('sess-live-runtime-webhook', {
+        await controlServerInput?.onHappySessionWebhook('sess-live-runtime-webhook', createTestMetadata({
             flavor: 'codex', path: '/tmp/project',
-        });
+        }));
 
         await expect(runtime.spawnSession({
             directory: '/tmp/project',

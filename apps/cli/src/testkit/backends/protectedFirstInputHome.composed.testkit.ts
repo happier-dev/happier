@@ -151,7 +151,7 @@ export async function createProtectedFirstInputHomeHarness() {
             async function registerPublisher(sessionId: string) {
                 const binding = { accountId: account.id, sessionId, machineId };
                 const serverSocket = createAuthenticatedFakeSocket({ id: randomUUID(),
-                    nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map() } });
+                    nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map<string, never>() } });
                 const publisher = await presence.registerPublisher({ socket: serverSocket, binding,
                     completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
                 expect(publisher).toMatchObject({ status: 'registered' });
@@ -242,7 +242,7 @@ export async function createProtectedFirstInputHomeHarness() {
                             const receiver = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId,
                                 userId: account.id, authAuthority: 'account_automation',
                                 [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installation.installationId },
-                                nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map() } });
+                                nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map<string, never>() } });
                             machineUpdateHandler(account.id, receiver as unknown as Parameters<typeof machineUpdateHandler>[1], {
                                 operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' },
                             });

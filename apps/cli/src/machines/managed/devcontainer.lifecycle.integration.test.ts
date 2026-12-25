@@ -228,7 +228,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
     }
     if (path.endsWith('/admit')) {
       const admission = ManagedAdmissionInputV1Schema.parse(body);
-      if (admission.input.selection.kind !== 'one-off') throw new Error('This boundary accepts only the reviewed one-off selection');
+      if (admission.input.selection.kind !== 'one-off' || !('reviewedFacts' in admission.input)) throw new Error('This boundary accepts only the reviewed one-off selection');
       row = ManagedMachineFullV1Schema.parse({ ...row, launch: admission.input.selection.launch,
         reviewedFacts: admission.input.reviewedFacts, enrollmentIdentity: readReviewedManagedEnrollmentIdentityV1(admission.input) });
       return { status: 200, data: { machine: row, replayed: false } };

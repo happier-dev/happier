@@ -81,7 +81,7 @@ it('publishes one requester inventory invalidation per Account change and no cur
       credentials: { token: 'custodian-fixture', encryption: null }, registry, trackedSessions, getRequester: () => runtime,
       resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
     admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester',
-      credentials: { token } }, existingSessionId: sessionId,
+      credentials: { token } }, provenRequest: { request: null }, existingSessionId: sessionId,
       boundary: { serverId: 'idle-home', serverHttpBaseUrl: home, happyHomeDir: directory },
       context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'idle-account', custodianAccountId: 'alice',
         machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
