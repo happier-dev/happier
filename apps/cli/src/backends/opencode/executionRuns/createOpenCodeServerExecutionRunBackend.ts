@@ -257,26 +257,24 @@ export function createOpenCodeServerExecutionRunBackend(args: Readonly<{
         };
     };
 
+    const requestedModelId = args.modelId?.trim();
+    const modelId = requestedModelId && requestedModelId !== 'default' ? requestedModelId : undefined;
+    const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, 'reasoning_effort');
+    const variant = reasoningEffort == null ? undefined : String(reasoningEffort).trim() || undefined;
+
     const ensureStarted = async (resumeId?: SessionId): Promise<SessionId> => {
         if (sessionId && (!resumeId || resumeId === sessionId)) {
             return sessionId;
         }
         sessionId = null;
-        await runtime.startOrLoad(resumeId ? { resumeId } : {});
+        await runtime.startOrLoad({
+            ...(resumeId ? { resumeId } : {}),
+            ...(modelId || variant ? { executionRunSelection: { modelId, variant } } : {}),
+        });
         const startedSessionId = runtime.getSessionId();
         if (!startedSessionId) {
             throw new Error('OpenCode server execution run did not return a session id');
         }
-
-        const modelId = args.modelId?.trim();
-        if (modelId && modelId !== 'default') {
-            await runtime.setSessionModel(modelId);
-        }
-        const reasoningEffort = readSpawnConfigOptionOverrideValue(args.sessionConfigOptionOverrides, 'reasoning_effort');
-        if (reasoningEffort !== undefined && reasoningEffort !== null) {
-            await runtime.setSessionConfigOption('reasoning_effort', reasoningEffort);
-        }
-
         sessionId = startedSessionId as SessionId;
         return sessionId;
     };

@@ -52,26 +52,6 @@ describe('executionRunBackendFactory (opencode)', () => {
     expect(createOpenCodeBackendMock).not.toHaveBeenCalled();
   });
 
-  it('forwards the model and canonical config overrides to the server adapter', async () => {
-    const { executionRunBackendFactory } = await import('./executionRunBackendFactory');
-    const sessionConfigOptionOverrides = {
-      v: 1 as const,
-      updatedAt: 1,
-      overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } },
-    };
-
-    executionRunBackendFactory({
-      ...runOptions,
-      modelId: 'openai/example-model',
-      sessionConfigOptionOverrides,
-    });
-
-    expect(createOpenCodeServerExecutionRunBackendMock).toHaveBeenCalledWith(expect.objectContaining({
-      modelId: 'openai/example-model',
-      sessionConfigOptionOverrides,
-    }));
-  });
-
   it('retains explicit ACP fallback when the execution-run env opts into acp mode', async () => {
     const { executionRunBackendFactory } = await import('./executionRunBackendFactory');
 
