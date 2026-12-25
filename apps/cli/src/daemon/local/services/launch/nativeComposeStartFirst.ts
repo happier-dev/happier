@@ -15,7 +15,8 @@ export type NativeComposeRoutingGeneration = Readonly<{
     }>[];
 }>;
 
-/** Every kind except `switched` and `unknown` says that no route was moved. */
+/** Every kind except `switched` and `unknown` is a known refusal: with an `incumbent` every route
+ * points at it again; without one, routes that moved before the refusal stay on the candidate. */
 export type NativeComposeRouteSwitchResult = Readonly<{ kind: 'switched' }>
     | Readonly<{ kind: 'unknown' | 'conflict' | 'unavailable' | 'cancelled'; reason: string;
         details?: unknown; failureCause?: ActionFailureCauseV1 }>;

@@ -482,18 +482,24 @@ describe('native Caddy start-first switch adapter', () => {
         expect((await native.owner.observe({ placement: apiPlacement, route: api })).kind).toBe('active');
     });
 
-    it.each([true, false])('puts an earlier address back when a later address is refused (reply to that arrives: %s)', async replied => {
+    it.each([
+        { name: 'puts an earlier address back while the incumbent runs', running: true, replied: true, kind: 'conflict', serving: oldWeb },
+        { name: 'cannot tell where an earlier address points when putting it back gets no reply', running: true, replied: false, kind: 'unknown' },
+        { name: 'leaves an earlier address on the new version when the old containers were replaced', running: false, replied: true,
+            kind: 'conflict', serving: ['new-web-1', 'new-web-2', 'new-web-3'] as const },
+    ])('$name and a later address is refused', async ({ running, replied, kind, serving }) => {
         const native = caddyBoundary();
         await native.owner.activate({ placement, route: web });
-        await native.owner.activate({ placement: apiPlacement, route: api });
+        await native.owner.activate({ placement: apiPlacement, route: { ...api, upstreams: { kind: 'replicas', containerNames: ['changed-api-1'] } } });
         const adapter = createNativeCaddyStartFirstRoutes({ routes: { ...native.owner, async switchReplicas(request) {
             const result = await native.owner.switchReplicas(request);
             if (result.kind === 'conflict' && !replied) native.loseNextWrite();
             return result;
         } }, legs: [{ placement, route: web, observedReplicaNames: oldWeb },
-            { placement: apiPlacement, route: api, observedReplicaNames: ['not-the-incumbent'] }] });
-        expect(await adapter.switch({ candidate })).toMatchObject({ kind: replied ? 'conflict' : 'unknown', reason: 'route_conflict' });
-        if (replied) expect((await native.owner.observe({ placement, route: web })).kind).toBe('active');
+            { placement: apiPlacement, route: api, observedReplicaNames: oldApi }] });
+        expect(await adapter.switch({ candidate, ...(running ? { incumbent } : {}) })).toMatchObject({ kind, reason: 'route_conflict' });
+        if (serving) expect((await native.owner.observe({ placement, route: { ...web,
+            upstreams: { kind: 'replicas', containerNames: serving } } })).kind).toBe('active');
     });
 
     it('answers unavailable when Caddy does not reply before anything is written', async () => {

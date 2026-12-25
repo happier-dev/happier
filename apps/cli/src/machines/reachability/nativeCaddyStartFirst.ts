@@ -15,9 +15,10 @@ export function createNativeCaddyStartFirstRoutes(input: Readonly<{
     };
     return { async switch({ candidate, incumbent, signal }) {
         const moved: Parameters<typeof input.routes.switchReplicas>[0][] = [];
-        // A refusal means that no address moved, so the earlier ones go back, also after a cancellation.
+        // The earlier addresses go back, also after a cancellation, but only while the incumbent runs.
+        // Without one its containers were replaced: the new version is all they can point at.
         const refused = async (result: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): Promise<NativeComposeRouteSwitchResult> => {
-            if (result.kind === 'unknown') return result;
+            if (result.kind === 'unknown' || !incumbent) return result;
             for (const { placement, route, expectedReplicaNames, candidateReplicaNames } of moved) {
                 const back = await input.routes.switchReplicas({ placement, route,
                     expectedReplicaNames: candidateReplicaNames, candidateReplicaNames: expectedReplicaNames });
