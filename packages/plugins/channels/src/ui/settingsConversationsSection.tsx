@@ -6,6 +6,7 @@ import {
   Item,
   ItemGroup,
   Row,
+  Stack,
   Text,
   useSessionReadTitle,
   useSessionStates,
@@ -58,76 +59,78 @@ export function SettingsConversationsSection(props: Readonly<{
   const nameSession = useSessionReadTitle();
   const ready = props.sectionState.kind === 'ready';
   return (
-    <ItemGroup
-      testID="channels-settings-conversations"
-      // A section that indexes conversations is flat (DESIGN "Materials"; lab r4 ch-list).
-      surface="none"
-      title={t('plugins.channels.settings.conversations', 'Conversations')}
-      description={t('plugins.channels.settings.conversationsDescription', 'Chats linked to your sessions')}
-      action={ready && rows.length > 0 ? (
-        <Button
-          testID="channels-settings-open-channels"
-          variant="secondary"
-          title={t('plugins.channels.settings.openChannels', 'Open Channels')}
-          onPress={() => props.onOpen('')}
-        />
-      ) : undefined}
-    >
-      {props.sectionState.kind === 'loading' ? (
-        // Never claim "none" before the linked conversations are read.
-        <EmptyState layout="line" title={t('plugins.channels.settings.conversationsLoading', 'Reading your linked conversations…')} />
-      ) : props.sectionState.kind === 'error' ? (
-        <EmptyState layout="line" title={props.sectionState.description} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          layout="line"
-          title={props.connections.length === 0
-            ? t('plugins.channels.settings.conversationsNoneYet', 'Once something is connected, link its chats and issues to a session in Channels.')
-            : t('plugins.channels.settings.conversationsNone', 'No chat is linked yet.')}
-        />
-      ) : (
-        <>
-          {shown.map((row) => {
-            const target = row.binding.target;
-            // A Session is named as the Session card names it (untitled, gone or unreadable included). Its target
-            // summary is the bounded Session id (accountLocalBindingPolicy), so it never names the row.
-            // While its read is in flight the row names no Session rather than flashing a loading word.
-            const sessionRead = target.kind === 'session' && target.sessionId !== undefined ? sessions.get(target.sessionId) : undefined;
-            const sessionTitle = target.kind === 'session'
-              ? sessionRead === undefined || sessionRead.status === 'loading'
-                ? undefined
-                : nameSession(sessionRead, sessionRead.state)
-              : target.summary;
-            const account = row.connection === undefined ? undefined : connectionLabel(row.connection);
-            return (
-              <Item
-                key={row.binding.bindingId}
-                testID={`channels-settings-conversation-${row.binding.bindingId}`}
-                title={row.title}
-                titleNumberOfLines={1}
-                {...(sessionTitle === undefined || sessionTitle === '' ? {} : { detail: sessionTitle, detailNumberOfLines: 1 })}
-                accessibilityLabel={[row.title, account, sessionTitle].filter(Boolean).join(', ')}
-                onPress={() => props.onOpen(row.binding.bindingId)}
-              >
-                {row.connection === undefined || account === undefined ? null : (
-                  <Row gap="small" align="center">
-                    <BrandMark pluginId={row.connection.providerPluginId} size="small" externallyLabelled />
-                    <Text tone="secondary" value={account} numberOfLines={1} />
-                  </Row>
-                )}
-              </Item>
-            );
-          })}
-          {rows.length > shown.length ? (
-            <EmptyState
-              testID="channels-settings-conversations-more"
-              layout="line"
-              title={t('plugins.channels.settings.conversationsMore', '{count} more in Channels', { count: rows.length - shown.length })}
-            />
-          ) : null}
-        </>
-      )}
+    <Stack gap="medium">
+      <ItemGroup
+        testID="channels-settings-conversations"
+        // A section that indexes conversations is flat (DESIGN "Materials"; lab r4 ch-list).
+        surface="none"
+        title={t('plugins.channels.settings.conversations', 'Conversations')}
+        description={t('plugins.channels.settings.conversationsDescription', 'Chats linked to your sessions')}
+        action={ready && rows.length > 0 ? (
+          <Button
+            testID="channels-settings-open-channels"
+            variant="secondary"
+            title={t('plugins.channels.settings.openChannels', 'Open Channels')}
+            onPress={() => props.onOpen('')}
+          />
+        ) : undefined}
+      >
+        {props.sectionState.kind === 'loading' ? (
+          // Never claim "none" before the linked conversations are read.
+          <EmptyState layout="line" title={t('plugins.channels.settings.conversationsLoading', 'Reading your linked conversations…')} />
+        ) : props.sectionState.kind === 'error' ? (
+          <EmptyState layout="line" title={props.sectionState.description} />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            layout="line"
+            title={props.connections.length === 0
+              ? t('plugins.channels.settings.conversationsNoneYet', 'Once something is connected, link its chats and issues to a session in Channels.')
+              : t('plugins.channels.settings.conversationsNone', 'No chat is linked yet.')}
+          />
+        ) : (
+          <>
+            {shown.map((row) => {
+              const target = row.binding.target;
+              // A Session is named as the Session card names it (untitled, gone or unreadable included). Its target
+              // summary is the bounded Session id (accountLocalBindingPolicy), so it never names the row.
+              // While its read is in flight the row names no Session rather than flashing a loading word.
+              const sessionRead = target.kind === 'session' && target.sessionId !== undefined ? sessions.get(target.sessionId) : undefined;
+              const sessionTitle = target.kind === 'session'
+                ? sessionRead === undefined || sessionRead.status === 'loading'
+                  ? undefined
+                  : nameSession(sessionRead, sessionRead.state)
+                : target.summary;
+              const account = row.connection === undefined ? undefined : connectionLabel(row.connection);
+              return (
+                <Item
+                  key={row.binding.bindingId}
+                  testID={`channels-settings-conversation-${row.binding.bindingId}`}
+                  title={row.title}
+                  titleNumberOfLines={1}
+                  {...(sessionTitle === undefined || sessionTitle === '' ? {} : { detail: sessionTitle, detailNumberOfLines: 1 })}
+                  accessibilityLabel={[row.title, account, sessionTitle].filter(Boolean).join(', ')}
+                  onPress={() => props.onOpen(row.binding.bindingId)}
+                >
+                  {row.connection === undefined || account === undefined ? null : (
+                    <Row gap="small" align="center">
+                      <BrandMark pluginId={row.connection.providerPluginId} size="small" externallyLabelled />
+                      <Text tone="secondary" value={account} numberOfLines={1} />
+                    </Row>
+                  )}
+                </Item>
+              );
+            })}
+            {rows.length > shown.length ? (
+              <EmptyState
+                testID="channels-settings-conversations-more"
+                layout="line"
+                title={t('plugins.channels.settings.conversationsMore', '{count} more in Channels', { count: rows.length - shown.length })}
+              />
+            ) : null}
+          </>
+        )}
+      </ItemGroup>
       {props.children}
-    </ItemGroup>
+    </Stack>
   );
 }

@@ -3727,6 +3727,7 @@ type BindingCreateFeedback =
   | 'resolverStale'
   | 'resolverNotReady'
   | 'resolverRefused'
+  | ResolverNothingFound
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
@@ -3752,6 +3753,23 @@ function resolverRefusalOf(failure: ConversationProviderFailureV1): ResolverRefu
   return failure.diagnostic === undefined
     ? { reason: failure.reason }
     : { reason: failure.reason, diagnostic: failure.diagnostic };
+}
+
+type ResolverNothingFound = 'endpointNotFound' | 'principalNotFound';
+
+function resolverNothingFoundCopy(t: Translate): Readonly<Record<ResolverNothingFound, readonly [string, string]>> {
+  return {
+    endpointNotFound: [
+      t('plugins.channels.surface.resolverEndpointNotFoundTitle', 'No conversation found'),
+      t('plugins.channels.surface.resolverEndpointNotFoundDescription',
+        'Check what you typed. Some apps find a conversation only by its ID, and the bot must already be in it.'),
+    ],
+    principalNotFound: [
+      t('plugins.channels.surface.resolverPrincipalNotFoundTitle', 'Nobody found'),
+      t('plugins.channels.surface.resolverPrincipalNotFoundDescription',
+        'Check what you typed. Some apps find a person only by their ID, which you copy from their profile there.'),
+    ],
+  };
 }
 
 function resolverRefusalCopy(refusal: ResolverRefusal, t: Translate): readonly [string, string] {
@@ -3824,6 +3842,7 @@ type BindingEditorFeedback =
   | 'resolverStale'
   | 'resolverNotReady'
   | 'resolverRefused'
+  | ResolverNothingFound
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
@@ -6340,6 +6359,7 @@ function BindingCreateJourney(props: Readonly<{
       setFeedback('resolverUnavailable');
     } else if (result.data.kind === 'endpointCandidates') {
       setEndpointCandidates(result.data.candidates);
+      if (result.data.candidates.length === 0) setFeedback('endpointNotFound');
     } else if (result.data.kind === 'stale') {
       setFeedback('resolverStale');
     } else if (result.data.kind === 'notReady') {
@@ -6380,6 +6400,7 @@ function BindingCreateJourney(props: Readonly<{
       setFeedback('resolverUnavailable');
     } else if (result.data.kind === 'principalCandidates') {
       setPrincipalCandidates(result.data.candidates);
+      if (result.data.candidates.length === 0) setFeedback('principalNotFound');
     } else if (result.data.kind === 'unavailable'
       && result.data.reason === 'principalResolveUnsupported') {
       // Pairing is a narrowly authorized fallback only for the missing
@@ -6687,6 +6708,7 @@ function BindingCreateJourney(props: Readonly<{
       return <Banner tone="warning" title={refusedTitle} description={refusedDescription} />;
     }
     const copy: Readonly<Record<Exclude<BindingCreateFeedback, 'created' | 'resolverRefused'>, readonly [string, string]>> = {
+      ...resolverNothingFoundCopy(props.t),
       resolverUnavailable: [
         props.t('plugins.channels.surface.bindingCreateUnavailableTitle', 'The bot couldn’t look this up'),
         props.t('plugins.channels.surface.bindingCreateUnavailableDescription', 'Check the bot in its settings, then try again.'),
@@ -6818,7 +6840,7 @@ function BindingCreateJourney(props: Readonly<{
           )}
         />
       )}
-      {stage === 'closed' ? feedbackContent : (
+      <ContentInset>{stage === 'closed' ? feedbackContent : (
         <Stack gap="medium" testID="channels-binding-create-flow">
           {/* Each step's heading takes focus when the step opens, which names the step once. */}
           {availableConnections.length > 1 ? (
@@ -6927,6 +6949,7 @@ function BindingCreateJourney(props: Readonly<{
                       label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name or address')}
                       value={endpointQuery}
                       onChange={setEndpointQuery}
+                      onSubmitEditing={() => { if (endpointQuery.trim() !== '') void searchEndpoints(); }}
                       disabled={actionLocked}
                     />
                   </Stack>
@@ -6992,6 +7015,7 @@ function BindingCreateJourney(props: Readonly<{
                     label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
                     value={principalQuery}
                     onChange={setPrincipalQuery}
+                    onSubmitEditing={() => { if (principalQuery.trim() !== '') void searchPrincipals(); }}
                     disabled={actionLocked}
                   />
                 </Stack>
@@ -7630,7 +7654,7 @@ function BindingCreateJourney(props: Readonly<{
           ) : null}
           {feedbackInSearchStep ? null : feedbackContent}
         </Stack>
-      )}
+      )}</ContentInset>
     </Stack>
   );
 }
@@ -8243,6 +8267,7 @@ function BindingEditJourney(props: Readonly<{
       return;
     }
     setEndpointCandidates(result.data.candidates);
+    if (result.data.candidates.length === 0) setFeedback('endpointNotFound');
     setAudienceResolution('endpoint');
   }, [actionLocked, currentConnection, endpointQuery, props.signal, resolveAction, showResolverNotReady]);
 
@@ -8294,6 +8319,7 @@ function BindingEditJourney(props: Readonly<{
       return;
     }
     setPrincipalCandidates(result.data.candidates);
+    if (result.data.candidates.length === 0) setFeedback('principalNotFound');
     setAudienceResolution('principal');
   }, [actionLocked, audienceResolution, currentConnection, endpointSelection, principalQuery, props.signal, resolveAction, showResolverNotReady]);
 
@@ -8480,6 +8506,7 @@ function BindingEditJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingEditNotFoundTitle', 'This conversation is no longer linked'),
         props.t('plugins.channels.surface.bindingEditNotFoundDescription', 'Reload the list to see what is linked now.'),
       ],
+      ...resolverNothingFoundCopy(props.t),
       resolverUnavailable: [
         props.t('plugins.channels.surface.bindingEditResolverUnavailableTitle', 'Provider resolution is unavailable'),
         props.t('plugins.channels.surface.bindingEditResolverUnavailableDescription', 'Keep this draft, then reload the current connection before re-resolving the conversation and senders.'),
@@ -8774,6 +8801,7 @@ function BindingEditJourney(props: Readonly<{
             value={endpointQuery}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onChange={setEndpointQuery}
+            onSubmitEditing={() => { if (endpointQuery.trim() !== '') void searchEndpoints(); }}
           />
           <Button
             title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
@@ -8817,6 +8845,7 @@ function BindingEditJourney(props: Readonly<{
             value={principalQuery}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onChange={setPrincipalQuery}
+            onSubmitEditing={() => { if (principalQuery.trim() !== '') void searchPrincipals(); }}
           />
           <Button
             title={props.t('plugins.channels.surface.bindingCreatePrincipalSearch', 'Search people')}
@@ -12018,7 +12047,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
             title={props.t('plugins.channels.surface.connectionRetestReadyTitle', 'The connection is working')}
             description={props.t(
               'plugins.channels.surface.connectionRetestReadyDescription',
-              'The integration provider answered this connection successfully.',
+              'Happier can reach the app with this account.',
             )}
           />
         ) : null}

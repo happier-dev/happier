@@ -4965,6 +4965,7 @@ describe('Channels mounted binding creation', () => {
         result: { kind: 'stale' } as const,
         expectedTitle: 'Something changed in the meantime',
       },
+      { result: { kind: 'principalCandidates', candidates: [] } as const, expectedTitle: 'Nobody found' },
     ] as const;
 
     for (const settlement of settlements) {
@@ -5252,6 +5253,7 @@ describe('Channels mounted binding creation', () => {
         expected: ['Wait for the provider to become ready, then search again.'],
         absent: 'cannot search chats by name',
       },
+      { result: { kind: 'endpointCandidates', candidates: [] } as const, expected: ['No conversation found'], absent: 'Conversations found' },
     ] as const;
 
     for (const [index, settlement] of settlements.entries()) {
