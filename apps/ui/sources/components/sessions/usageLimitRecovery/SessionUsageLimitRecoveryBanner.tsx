@@ -91,7 +91,9 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     } : null;
     const callerActions = props.secondaryActions ?? [];
     const recoveryActions = callerActions.filter(action => action.key !== 'hide');
-    const recoveryAction = accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
+    // Beside a pool switch the wait is the other way on; a second switch would only repeat the first.
+    const waitAction = recoveryActions.find(action => action.key === 'enable');
+    const recoveryAction = waitAction ?? accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
     const checkNow = waiting ? recoveryActions.find(action => action.key === 'check_now') : undefined;
     const secondaryActions = [...callerActions.filter(action => action.key === 'hide'),
         ...(checkNow && checkNow !== recoveryAction ? [{ ...checkNow, variant: 'quiet' as const }] : []),

@@ -2180,7 +2180,6 @@ export function useSessionComposerController({
     const [usageLimitRecoveryPendingAction, setUsageLimitRecoveryPendingAction] = React.useState<SessionUsageLimitRecoveryActionKind | null>(null);
     const usageLimitRecoveryPendingActionRef = React.useRef(false);
     const usageLimitRecoveryActionsDisabled = usageLimitRecoveryPendingAction !== null;
-    const [resolvedUsageLimitRecoveryIssueFingerprint, setResolvedUsageLimitRecoveryIssueFingerprint] = React.useState<string | null>(null);
     const handleUsageLimitRecoveryResumeNowRef = React.useRef<((opts?: { silent?: boolean }) => Promise<boolean>) | null>(null);
     const usageLimitRecoveryOperations = React.useMemo(() => readAgentSessionUsageLimitRecoveryOperations({
         agentId: resolveAgentIdFromFlavor(session.lastRuntimeIssue?.agentId) ?? lifecycleAgentId,
@@ -2325,22 +2324,13 @@ export function useSessionComposerController({
         usageLimitRecoveryGuest,
         usageLimitRecoveryState,
     ]);
-    const usageLimitRecoveryIssueResolved = Boolean(
-        resolvedUsageLimitRecoveryIssueFingerprint
-        && baseUsageLimitRecoveryPresentation?.issueFingerprint === resolvedUsageLimitRecoveryIssueFingerprint
-    );
-    React.useEffect(() => {
-        if (!resolvedUsageLimitRecoveryIssueFingerprint) return;
-        if (baseUsageLimitRecoveryPresentation?.issueFingerprint === resolvedUsageLimitRecoveryIssueFingerprint) return;
-        setResolvedUsageLimitRecoveryIssueFingerprint(null);
-    }, [baseUsageLimitRecoveryPresentation?.issueFingerprint, resolvedUsageLimitRecoveryIssueFingerprint]);
     const activeUsageLimitRecoveryOperationStatus = usageLimitRecoveryOperationStatus
         && baseUsageLimitRecoveryPresentation?.issueFingerprint === usageLimitRecoveryOperationStatus.issueFingerprint
         ? usageLimitRecoveryOperationStatus.status
         : null;
     const usageLimitRecoveryPresentation = React.useMemo(() => buildSessionUsageLimitRecoveryPresentation({
         machineReachable: isMachineReachable,
-        featureEnabled: usageLimitRecoveryFeatureEnabled && !usageLimitRecoveryIssueResolved,
+        featureEnabled: usageLimitRecoveryFeatureEnabled,
         lastRuntimeIssue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
         latestTurnStatus: sessionRuntimeStatusSource.latestTurnStatus ?? null,
         recoveryState: usageLimitRecoveryState,
@@ -2367,7 +2357,6 @@ export function useSessionComposerController({
         canCheckUsageLimitNow,
         canConsumeSessionResetCredit,
         usageLimitRecoveryFeatureEnabled,
-        usageLimitRecoveryIssueResolved,
         usageLimitRecoveryNowMs,
         usageLimitRecoveryCredits,
         usageLimitRecoverySettings,
@@ -2584,15 +2573,6 @@ export function useSessionComposerController({
         staleSessionRunnerPresentation,
         staleSessionRunnerRuntimeState,
     ]);
-    const markUsageLimitRecoveryIssueResolved = React.useCallback(() => {
-        const issueFingerprint = usageLimitRecoveryPresentation?.issueFingerprint
-            ?? baseUsageLimitRecoveryPresentation?.issueFingerprint
-            ?? null;
-        if (issueFingerprint) {
-            setResolvedUsageLimitRecoveryIssueFingerprint(issueFingerprint);
-        }
-        setUsageLimitRecoveryOperationStatus(null);
-    }, [baseUsageLimitRecoveryPresentation?.issueFingerprint, usageLimitRecoveryPresentation?.issueFingerprint]);
     const markCurrentUsageLimitRecoveryOperationStatus = React.useCallback((status: UsageLimitRecoveryOperationStatus) => {
         if (!usageLimitRecoveryPresentation) return;
         setUsageLimitRecoveryOperationStatus({
@@ -2602,15 +2582,10 @@ export function useSessionComposerController({
     }, [usageLimitRecoveryPresentation]);
     const applyUsageLimitRecoveryOperationStatus = React.useCallback((result: SessionUsageLimitRecoveryOperationResult): boolean => {
         const status = resolveSessionUsageLimitRecoveryOperationStatus(result.status);
-        if (status === 'cancelled') {
-            if (!result.ok) return false;
-            markUsageLimitRecoveryIssueResolved();
-            return true;
-        }
         if (!status) return false;
         markCurrentUsageLimitRecoveryOperationStatus(status);
         return true;
-    }, [markCurrentUsageLimitRecoveryOperationStatus, markUsageLimitRecoveryIssueResolved]);
+    }, [markCurrentUsageLimitRecoveryOperationStatus]);
     const executeRecoveryAction = resumeActions.execute;
     const executeUsageLimitRecoveryAction = React.useCallback(async (
         actionId: 'session.usageLimit.checkNow' | 'session.usageLimit.waitResume.enable'
@@ -2879,7 +2854,6 @@ export function useSessionComposerController({
         }
     }, [
         markCurrentUsageLimitRecoveryOperationStatus,
-        markUsageLimitRecoveryIssueResolved,
         applyUsageLimitRecoveryOperationStatus,
         connectedQuotaResetOffer,
         connectedServiceQuotaProfileKey,

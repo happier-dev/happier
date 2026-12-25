@@ -1,5 +1,4 @@
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
-import type { SessionUsageLimitRecoveryPresentationV1 } from '../state/valueSchemas/usageLimitRecovery.js';
 import type { SessionManagerV1, SessionManagedSessionsV1 } from '../follow/sessionManagerV1.js';
 import type { SessionRuntimeActivityState, SessionRuntimeScheduledWake } from '../runtime/activity/sessionRuntimeActivity.js';
 import type { SessionWorkStateV1 } from '../work/state/sessionWorkStateV1.js';
@@ -111,7 +110,6 @@ export type ProjectSessionAwarenessV1Input = Readonly<{
   /** Already decided by the viewer's personal attention owner. */
   viewerUnread?: boolean;
   runtimeIssue?: SessionRuntimeIssueV1 | null;
-  usageLimitRecovery?: SessionUsageLimitRecoveryPresentationV1 | null;
   lifecycle: SessionLifecycleAwarenessInputV1;
   runtime: SessionRuntimeAwarenessInputV1;
   pending: SessionPendingAwarenessInputV1;

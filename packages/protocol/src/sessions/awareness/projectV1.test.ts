@@ -102,26 +102,21 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
       runtimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: NOW },
     })).operational.primary).toBe('working');
   });
-  it('binds cancellation to the current issue and never treats reset time or a control acknowledgement as recovery', () => {
+  it('keeps a usage limit until later work, whatever the runtime reports meanwhile', () => {
     const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: NOW } as const;
     const recovery = SessionUsageLimitRecoveryV1Schema.parse({ v: 1, status: 'waiting',
       issueFingerprint: `usage-limit:unknown-agent:unknown-turn:${NOW}:no-reset`, armedAtMs: NOW,
       resetAtMs: NOW - 1, nextCheckAtMs: null, attemptCount: 1, maxAttempts: 3, lastProbeError: null,
       selectedAuth: { kind: 'native' } });
-    const base = input({ runtimeIssue: issue, usageLimitRecovery: recovery, lifecycle: { latestTurnStatus: 'failed' } });
+    const base = input({ runtimeIssue: issue, lifecycle: { latestTurnStatus: 'failed' } });
     const display = projectSessionUsageLimitRecoveryDisplayV1(recovery);
-    expect(projectSessionAwarenessV1({ ...base, usageLimitRecovery: display })).toEqual(projectSessionAwarenessV1(base));
     expect(projectSessionUsageLimitRecoveryDisplayV1(display)).toBe(display);
     expect(readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: display })).toBeNull();
-    for (const status of ['waiting', 'checking', 'paused', 'exhausted'] as const) {
-      expect(projectSessionAwarenessV1({ ...base, usageLimitRecovery: { ...recovery, status } }).operational.primary).toBe('usage_limited');
-    }
+    expect(projectSessionAwarenessV1(base).operational.primary).toBe('usage_limited');
     expect(projectSessionAwarenessV1({ ...base, lifecycle: { latestTurnStatus: 'in_progress' } }).operational.primary).toBe('usage_limited');
     for (const runtime of [{ ...base.runtime, resumingAtMs: NOW }, { ...base.runtime, controlServiceability: 'recoverable_unservable' as const }]) {
       expect(readSessionAwarenessPresentationV1(projectSessionAwarenessV1({ ...base, runtime }))).toBe('usage_limited');
     }
-    expect(projectSessionAwarenessV1({ ...base, usageLimitRecovery: { ...recovery, status: 'cancelled' } }).operational.primary).toBe('failed');
-    expect(projectSessionAwarenessV1({ ...base, usageLimitRecovery: { ...recovery, status: 'cancelled', issueFingerprint: 'other' } }).operational.primary).toBe('usage_limited');
     expect(projectSessionAwarenessV1({ ...base, runtimeIssue: null }).operational.primary).toBe('failed');
     expect(projectSessionAwarenessV1({ ...base, runtimeIssue: { ...issue, source: 'agent_status_error', code: 'provider_temporary_throttle',
       temporaryThrottle: { v: 1, retryAfterMs: 1_000, recoverability: 'retry' } } }).operational.primary).toBe('failed');

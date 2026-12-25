@@ -171,7 +171,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         });
     });
 
-    it('hides cancellation only for its exact current issue', () => {
+    it('shows a limit whose wait was cancelled like a limit nobody waits for yet', () => {
         const issue = SessionRuntimeIssueV1Schema.parse({
             ...usageLimitIssue, agentId: 'claude', agentTurnId: 'turn-b', occurredAt: 2_000,
             usageLimit: { ...usageLimitIssue.usageLimit, resetAtMs: 5_000 },
@@ -182,10 +182,13 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             resetAtMs: 5_000, nextCheckAtMs: null, attemptCount: 1, maxAttempts: 3,
             lastProbeError: null, selectedAuth: { kind: 'native' },
         } });
-        expect(buildSessionUsageLimitRecoveryPresentation({
-            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
+        const present = (state: typeof recoveryState) => buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState: state,
             settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
-        })).toBeNull();
+        });
+        const cancelled = present(recoveryState);
+        expect(cancelled).toMatchObject({ waiting: false, banner: { mode: 'enable' } });
+        expect({ ...cancelled, runtimeAuthRecoveryAttemptId: undefined }).toEqual({ ...present(null), runtimeAuthRecoveryAttemptId: undefined });
     });
 
     it.each(['cancelled', 'waiting'] as const)('keeps a fresh issue independent of an older %s recovery', (status) => {

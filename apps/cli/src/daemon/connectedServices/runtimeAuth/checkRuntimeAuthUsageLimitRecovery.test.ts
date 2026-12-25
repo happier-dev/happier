@@ -226,6 +226,48 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     }
   });
 
+  it('starts nothing after Cancel, neither at the reset, after a restart nor when an account is free again', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'cancelled-restart-session';
+    const dir = await mkdtemp(join(tmpdir(), 'usage-limit-cancelled-restart-'));
+    const recover = vi.fn(async () => ({ status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] }));
+    const start = () => new RuntimeAuthRecoveryScheduler({ nowMs: () => Date.now(), recover,
+      durableStore: createRecoveryIntentFileStore(join(dir, 'intents.json')) });
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+      profileId: 'work', groupId: 'pool', resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    };
+    const wait = async (scheduler: RuntimeAuthRecoveryScheduler, id: string, cancel: boolean) => {
+      const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: `${id}-report`, sessionId: id, switchesThisTurn: 0, classification });
+      await scheduler.settleResultByKey({ sessionId: id, serviceId: classification.serviceId, profileId: 'work', groupId: 'pool',
+        expectedAttemptId: attemptId, result: { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] },
+        classificationFailureKind: 'usage_limit', classificationResetsAtMs: 5_000 });
+      if (cancel) await scheduler.cancelExact({ sessionId: id, attemptId: attemptId! });
+    };
+    let scheduler = start();
+    try {
+      await wait(scheduler, sessionId, true);
+      scheduler.dispose();
+      scheduler = start();
+      scheduler.hydrate();
+      // A wait that goes on shows that the free account is really announced.
+      await wait(scheduler, 'waiting-session', false);
+      recover.mockClear();
+      vi.setSystemTime(2_000);
+      await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 2_000, matches: () => true, owns: async () => true });
+      expect(recover.mock.calls.map((call: unknown[]) => (call[0] as { sessionId: string }).sessionId)).toEqual(['waiting-session']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(recover.mock.calls.map((call: unknown[]) => (call[0] as { sessionId: string }).sessionId)).not.toContain(sessionId);
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'cancelled', nextRetryAtMs: null })]);
+    } finally {
+      scheduler.dispose();
+      vi.useRealTimers();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('ends the wait and asks for a new sign-in when the account refuses its sign-in before the reset', async () => {
     const sessionId = 'refused-account-session';
     const scheduler = new RuntimeAuthRecoveryScheduler({

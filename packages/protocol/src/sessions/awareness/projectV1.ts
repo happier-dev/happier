@@ -80,7 +80,6 @@ export function projectSessionAwarenessV1(
     lifecycle,
     lifecycleEvidenceUnavailable: lifecycleUnavailable,
     runtimeIssue: input.runtimeIssue,
-    usageLimitRecovery: input.usageLimitRecovery,
   });
   if (!contentReadable) operational.reasons.push('content_locked');
 
@@ -188,14 +187,12 @@ export function projectSessionAwarenessOperationalV1(input: Readonly<{
   lifecycle: SessionLifecycleAwarenessInputV1;
   lifecycleEvidenceUnavailable?: boolean;
   runtimeIssue?: ProjectSessionAwarenessV1Input['runtimeIssue'];
-  usageLimitRecovery?: ProjectSessionAwarenessV1Input['usageLimitRecovery'];
 }>): SessionAwarenessOperationalV1 {
   const { runtime } = input;
   const lifecycleEvidenceUnavailable = input.lifecycleEvidenceUnavailable === true;
   const lifecycle = lifecycleEvidenceUnavailable ? {} : input.lifecycle;
   const usageLimited = isSessionUsageLimitIssueCurrentV1({
     issue: input.runtimeIssue,
-    recovery: input.usageLimitRecovery,
     latestTurnStatus: lifecycle.latestTurnStatus,
     hasActivityAfterRuntimeIssue: input.runtimeIssue != null
       && (lifecycle.meaningfulActivityAtMs ?? 0) > input.runtimeIssue.occurredAt,

@@ -492,14 +492,15 @@ delivery status take over from the usage-limit wait. A queued prompt does not
 confirm that the provider will accept another turn. Cancelling the wait, stopping
 the session or sending newer work takes precedence over automatic continuation.
 Quota readiness, an account switch or a successful runtime launch alone does not
-dismiss the warning. Accepted Pending delivery, explicit cancellation, or
-subsequent Agent activity can end the wait presentation. With one selected account,
+dismiss the warning. Accepted Pending delivery or subsequent Agent activity can
+end the wait presentation. **Cancel wait** ends only the wait: nothing starts by
+itself afterwards, and the notice stays with **Switch account now** and **Resume
+when limit resets** until you hide it or the Agent goes on. With one selected account,
 a finished reply from the provider after the continuation ends the wait. A local
 command such as `/clear` doesn't. If
 **Apply reset** fails, its action becomes available again.
 This integration is unreleased and still being validated.
 
-Cancelling recovery for an earlier failure does not hide a new usage-limit issue.
 If an older saved wait cannot be associated with the current failure, the banner
 shows the current issue's actions without attaching the saved wait's timing or
 cancellation state. A live **Check limit now** reads the current issue from the

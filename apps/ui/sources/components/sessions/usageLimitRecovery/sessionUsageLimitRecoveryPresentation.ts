@@ -46,7 +46,7 @@ export type UsageLimitRecoveryOperationStatus = 'checking' | 'ready' | 'waiting'
 /** Control acknowledgements do not prove that the provider accepted another turn. */
 export function resolveSessionUsageLimitRecoveryOperationStatus(
     status: SessionUsageLimitRecoveryOperationResultV1['status'] | undefined,
-): UsageLimitRecoveryOperationStatus | 'cancelled' | null {
+): UsageLimitRecoveryOperationStatus | null {
     switch (status) {
         case 'ready':
         case 'already_ready':
@@ -63,8 +63,6 @@ export function resolveSessionUsageLimitRecoveryOperationStatus(
             return 'exhausted';
         case 'inactive':
             return 'inactive';
-        case 'cancelled':
-            return 'cancelled';
         default:
             return null;
     }
@@ -83,7 +81,7 @@ export type SessionUsageLimitRecoveryActionKind =
     | 'forget';
 
 export type SessionUsageLimitRecoverySecondaryActionPresentation = Readonly<{
-    kind: Exclude<SessionUsageLimitRecoveryActionKind, 'enable' | 'cancel'>;
+    kind: Exclude<SessionUsageLimitRecoveryActionKind, 'cancel'>;
     label: string;
     accessibilityLabel: string;
     testID: string;
@@ -430,7 +428,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     // A usage limit the daemon is already retrying on its own (a limit not scoped to the account) is
     // presented as that retry: offering an opt-in wait here contradicted the retry already scheduled.
     if (daemonRetry && isActiveRecoveryStatus(daemonRetry.status)) {
-        if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue, recovery: null,
+        if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
             latestTurnStatus: params.latestTurnStatus, hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
         return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: true });
     }
@@ -438,7 +436,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         params = { ...params, recoveryState: null };
     }
     if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
-        recovery: params.recoveryState, latestTurnStatus: params.latestTurnStatus,
+        latestTurnStatus: params.latestTurnStatus,
         hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
 
     const resetAtMs = readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
@@ -485,6 +483,10 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             expiresAt: recoveryCreditSummary.nextExpiresAtMs === null ? null : formatMoment(recoveryCreditSummary.nextExpiresAtMs, Date.now()),
         })}`
         : body;
+    // The daemon keeps a cancelled wait and can take it up again beside the switch.
+    const waitLabel = !ready && !waiting && !params.guest && params.recoveryState?.status === 'cancelled'
+        && params.recoveryState.runtimeAuthRecoveryAttemptId && !params.recoveryState.multiProviderPoolRecoveryV1
+        ? params.translate('session.usageLimitRecovery.actions.enable') : null;
     const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
     const rememberLabel = params.translate(
         rememberActionKind === 'forget'
@@ -519,6 +521,10 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             ...(mayViewerAct(params.guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [
+                ...(waitLabel && mode !== 'enable' ? [{
+                    kind: 'enable' as const, label: waitLabel, accessibilityLabel: waitLabel,
+                    testID: actionTestIdForMode('enable'),
+                }] : []),
                 ...(recoveryCreditSummary && !ready && params.canConsumeResetCredit === true && !params.guest ? [{
                     kind: 'consume_reset_credit' as const,
                     label: consumeResetCreditLabel,

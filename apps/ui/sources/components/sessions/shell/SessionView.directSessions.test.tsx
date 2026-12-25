@@ -3786,6 +3786,43 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionUsageLimitSwitchAccountNowSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps the limit notice and its ways on after its owner cancels the wait', async () => {
+    installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } });
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
+    const resetAtMs = Date.now() + 3_600_000;
+    const recovery = {
+      v: 1, status: 'waiting', issueFingerprint: `usage-limit:codex:unknown-turn:1:${resetAtMs}`,
+      armedAtMs: 1, runtimeAuthRecoveryAttemptId: 'attempt-1', resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0, maxAttempts: 1,
+      lastProbeError: 'no_eligible_member', selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'codex-main', profileId: 'primary' },
+    };
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      active: true,
+      metadata: { ...storageState.sessions.s1.metadata, sessionUsageLimitRecoveryV1: recovery },
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'codex',
+        usageLimit: {
+          v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
+          connectedService: { serviceId: 'openai-codex', profileId: 'primary', groupId: 'codex-main', groupExhausted: false },
+        },
+      },
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    sessionUsageLimitWaitResumeCancelSpy.mockResolvedValueOnce({ ok: true, status: 'cancelled', sessionId: 's1' });
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-cancel'));
+    storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: { ...storageState.sessions.s1.metadata,
+      sessionUsageLimitRecoveryV1: { ...recovery, status: 'cancelled', nextCheckAtMs: null } } };
+    await updateSessionViewAndSettle(screen, { routeServerId: 'server-route-1' });
+
+    expect(screen.findByTestId('session-usageLimit-recovery-cancel')).toBeNull();
+    expect(screen.findByTestId('session-usageLimit-recovery-switchAccountNow')).toBeTruthy();
+    expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-enable'));
+    await settleDirectSessionView();
+    expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ issueFingerprint: recovery.issueFingerprint }), expect.anything());
+  });
+
   it.each([true, false])('shows a guest the running wait, and its buttons only with the computer: %s', async mayUseComputer => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;

@@ -19,7 +19,6 @@ import { readSessionRowPresentationAgentId } from '../presentation/readSessionPr
 import { isOnlyOthersMessageWaiting } from '../readState/sessionViewerAttention';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
 import { readSessionContentAvailability, type SessionContentAvailability, type SessionContentAvailabilitySubject } from '../encryptedContentAvailability';
-import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createSessionListPresentationSource, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField, readSessionListPresentationDisplay, readSessionListPresentationPendingFlags, readSessionListRenderableOwnerMetadataView,
     readSessionListPresentationPendingObservedAt, type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
 
@@ -137,10 +136,6 @@ export function createUiSessionAwarenessInput(
         runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(source ? source.pending.agentState : hydrated ? session.agentState : null) },
         lifecycle,
         runtimeIssue: session.lastRuntimeIssue,
-        usageLimitRecovery: source?.metadataFromRow ? source.row.metadata?.sessionUsageLimitRecoveryV1 ?? null
-            : source ? readSessionUsageLimitRecoveryFromMetadata(metadata)
-            : hydrated ? readSessionUsageLimitRecoveryFromMetadata(metadata)
-            : hasReadableMetadata ? session.metadata?.sessionUsageLimitRecoveryV1 ?? null : null,
         content: toAwarenessContentAvailability(contentAvailability, contentSubject.encryptionMode),
         ...(contentAvailability === 'update_required' ? { contentReadFailure: contentAvailability } : {}),
         ...readSessionAuthoredDisplayV1(ownerWork),

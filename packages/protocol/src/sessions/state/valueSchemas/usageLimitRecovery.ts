@@ -174,7 +174,6 @@ export const SessionUsageLimitRecoveryDisplayV1Schema = lazyZodSchema(() => z.st
   authSelectionKind: z.enum(['native', 'profile', 'group']),
 }));
 export type SessionUsageLimitRecoveryDisplayV1 = z.infer<typeof SessionUsageLimitRecoveryDisplayV1Schema>;
-export type SessionUsageLimitRecoveryPresentationV1 = Pick<SessionUsageLimitRecoveryV1, 'status' | 'issueFingerprint'>;
 
 /** Full readers and display-only readers share one projection, without fabricating full recovery state. */
 export function projectSessionUsageLimitRecoveryDisplayV1(
@@ -242,16 +241,14 @@ export function readSessionUsageLimitRecoveryFromMetadata(metadata: unknown): Se
   return value == null ? null : readSessionUsageLimitRecoveryForIssue(value);
 }
 
-/** The blocking issue is independent of whether automatic recovery is enabled or acknowledged. */
+/** The limit is there whether or not somebody waits for it: cancelling a wait doesn't lift it. */
 export function isSessionUsageLimitIssueCurrentV1(input: Readonly<{
   issue: SessionRuntimeIssueV1 | null | undefined;
-  recovery?: SessionUsageLimitRecoveryPresentationV1 | null;
   latestTurnStatus?: PrimaryTurnStatusV1 | null;
   hasActivityAfterRuntimeIssue?: boolean;
 }>): boolean {
   const issue = input.issue;
   if (!issue || (issue.source !== 'usage_limit' && issue.code !== 'usage_limit')) return false;
-  if (input.recovery?.status === 'cancelled' && isSessionUsageLimitRecoveryForIssue(issue, input.recovery)) return false;
   if (input.latestTurnStatus === 'completed' || input.latestTurnStatus === 'waiting') return false;
   return !(input.latestTurnStatus === 'in_progress' && input.hasActivityAfterRuntimeIssue === true);
 }

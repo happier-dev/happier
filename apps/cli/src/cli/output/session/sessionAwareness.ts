@@ -9,7 +9,6 @@ import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/met
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveAwarenessCurrentnessV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
-import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { AccountEncryptionCurrentnessResponse, ProjectSessionAwarenessV1Input, SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -166,7 +165,6 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     turnRetry: metadata?.sessionTurnProgressV1,
     viewerUnread: row.viewer?.attention.reasons.includes('unread'),
     runtimeIssue: row.lastRuntimeIssue,
-    usageLimitRecovery: readSessionUsageLimitRecoveryFromMetadata(metadata),
     lifecycle,
     runtime,
     pending: {
