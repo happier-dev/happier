@@ -471,6 +471,60 @@ describe('Project terminal through the incumbent pane workspace', () => {
         } finally { await home.dispose(); }
     });
 
+    it.each([
+        { whose: 'their own', isShared: false },
+        { whose: 'somebody else\'s', isShared: true },
+    ])('offers Open on a sleeping computer only to its owner, and one press goes on to the terminal ($whose)', async ({ isShared }) => {
+        const serverId = `srv_asleep_${isShared ? 'shared' : 'own'}`;
+        const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
+        const refs = [{ id: workspace.workspaceId, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 }];
+        const machine = createMachineFixture({ id: workspace.machineId, active: false, activeAt: 1, isShared,
+            managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'onSend', newSessionWake: { kind: 'available' } } });
+        const home = await serveCensusHome(serverId, refs, machine, [], true);
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
+            storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+            publishMachineActivityForTest([machine]);
+            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
+            const terminalId = 'woken-shell';
+            const opened = () => outputRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
+            // Reading what runs never wakes a computer, so its Home refuses the list; opening does wake it.
+            outputRpc.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
+                    details: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId, reused: false };
+                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
+            });
+            const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
+            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
+                workspaceRef={refs[0]!} phone={false} /></AppPaneProvider>);
+            if (isShared) {
+                await vi.waitFor(() => expect(screen!.findByTestId('project-terminal-unreachable-text')?.props.children)
+                    .toContain(t('terminalWorkspace.states.offlineEmpty')));
+                expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
+                return;
+            }
+            await vi.waitFor(() => expect(screen!.findAllByType(SurfaceStateCard)[0]?.props).toMatchObject({
+                kind: 'empty', title: t('terminalWorkspace.states.notOpen'), action: { label: t('common.open') } }));
+            expect(opened()).toBe(0);
+            await act(async () => screen!.findByType(SurfaceStateCard).props.action.onPress());
+            await vi.waitFor(() => expect(screen!.findAllByType('XtermBoundary')).toHaveLength(1));
+            await act(async () => screen!.findByType('XtermBoundary').props.onReady(80, 24));
+            await vi.waitFor(() => expect(opened()).toBe(1));
+            // Drawing the pane again is not a press: it never starts the computer a second time.
+            await screen.unmount();
+            replaceTerminalSurfaceState(buildProjectTerminalKey({ serverId, accountId: 'bob' }, workspace,
+                readSessionTerminalWorkspaceForScope(scopeId)?.tabs[0]?.terminals[0]?.id ?? ''), createEmptyTerminalSurfaceState());
+            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
+                workspaceRef={refs[0]!} phone={false} /></AppPaneProvider>);
+            const again = screen.findAllByType('XtermBoundary')[0];
+            if (again) await act(async () => again.props.onReady(80, 24));
+            expect(opened()).toBe(1);
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
     it('docks actual worker output from a subdirectory and retains its checkout across hide/reopen', async () => {
         const serverId = 'srv_output_checkout';
         const source = { id: 'source-ref', serverId, machineId: 'source-machine', rootPath: '/source', projectKey: 'project', createdAtMs: 1 };
