@@ -2308,6 +2308,9 @@ export async function bootstrapMachineSyncRuntime(
             reason: result.reason,
             failureDetails: result.failureDetails,
           });
+        } else if (result.status === 'not-needed') {
+          logger.infoFile('[DAEMON RUN] A waiting message started nothing', {
+            sessionId: hint.sessionId, requestId: hint.requestId, source: hint.source, reason: result.reason });
         }
       };
       const pendingSessionActivationRecovery = createPendingSessionActivationRecovery({

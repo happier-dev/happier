@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -32,6 +33,14 @@ vi.mock('@/daemon/controlServer', () => ({
     startDaemonControlServer: vi.fn(async () => ({ port: 44322, stop: async () => {} })),
 }));
 
+// A living host's answer comes over its Session socket.
+vi.mock('@/session/transport/rpc/sessionRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/session/transport/rpc/sessionRpc')>(),
+    callSessionRpc: vi.fn(async ({ method }: { method: string }) => method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_V1)
+        ? { ok: true, result: 'wake_published' }
+        : { ok: true, capability: 'pending_queue_wake_v1', protocolVersion: 1, method: SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_V1 }),
+}));
+
 const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
 afterEach(() => { envScope.restore(); reloadConfiguration(); vi.restoreAllMocks(); });
 
@@ -46,24 +55,24 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
  * starts and its decision about each of them are real, wired as the daemon wires them.
  */
 async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult,
-    endedIsGuests = false) {
+    endedIsGuests = false, oldPid = 2147482911) {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
     const { installationId } = readOrCreateInstallationIdentitySync();
     const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
     const host = (pid: number): TrackedSession => ({
-        trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId, processStartTimeMs: 1000,
+        trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId, ...(pid === process.pid ? {} : { processStartTimeMs: 1000 }),
         spawnOptions: { directory: home, existingSessionId: sessionId }, happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: pid },
     });
-    const oldHost = host(2147482911);
+    const oldHost = host(oldPid);
     const tracked = new Map([[oldHost.trackingKey, oldHost]]);
     let status: 'waiting' | 'failed' | null = 'waiting';
     let request = waiting;
     const session = () => createSessionRecordFixture({
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
         encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...request, status,
+        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...request, status, ...(status === 'failed' ? { failureCode: 'runtime_start_failed' } : {}),
             admittedTarget: { homeId: 'home', accountId, sessionId, machineId, installationId } } } : {}),
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -105,9 +114,9 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
         spawnSession: async () => { throw new Error('A waiting start is an internal resume'); },
-        spawnSessionForInternalResume: async options => {
-            // A start is answered "already running" as long as the old host is known here.
-            expect(tracked.size).toBe(0);
+        spawnSessionForInternalResume: async (options, pendingActivation) => {
+            // While a host lives, the daemon itself answers "already running" and refreshes what it keeps about that host.
+            if (tracked.size > 0) return await runtime.spawnSessionForInternalResume(options, pendingActivation);
             starts.push(options);
             return start(options, pid => {
                 const next = { ...host(pid), spawnOptions: options };
@@ -149,6 +158,8 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     connected = true;
     return {
         runtime, tracked, oldHost, starts, checks, refusals, guestReads,
+        /** The Home names the waiting message again, as it does each time a host connects. */
+        messageNamedAgain: async () => await machine.recoverWaitingSessionStart(sessionId),
         messageTaken: () => { status = null; },
         messageSent: (next: typeof waiting) => { request = next; status = 'waiting'; },
         planRestart: (runner: TrackedSession) => { plannedRestarts.add(runner.trackingKey); },
@@ -236,6 +247,27 @@ it.each(['still waits', 'was followed by a newer one'])('starts no second host f
             expect(daemon.starts).toMatchObject([{ executionAuthorization: waiting }, { executionAuthorization: newer }]);
             expect(daemon.refusals).toEqual([]);
         }
+    } finally { await daemon.close(); }
+});
+
+it('ends a waiting start although its host was found "already running" for the same message', async () => {
+    const hosts: TrackedSession[] = [];
+    const daemon = await daemonWithWorkingHost((_options, host) => {
+        hosts.push(host(process.pid));
+        return { type: 'success', sessionId };
+    }, false, process.pid);
+    try {
+        // This host replaced one that crashed, so it was started for no message.
+        await daemon.messageNamedAgain();
+        expect(daemon.starts).toEqual([]);
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.starts).toHaveLength(1), { timeout: 10_000 });
+        await daemon.messageNamedAgain();
+        expect(daemon.starts).toHaveLength(1);
+        await daemon.end(hosts[0]!);
+        await settle();
+        expect(daemon.refusals).toMatchObject([{ ...waiting, failureCode: 'runtime_start_failed' }]);
+        expect(daemon.starts).toHaveLength(1);
     } finally { await daemon.close(); }
 });
 

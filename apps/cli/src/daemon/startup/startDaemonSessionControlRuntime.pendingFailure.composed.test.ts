@@ -808,6 +808,7 @@ it.each((['definite', 'transient', 'replaced', 'wrong-target', 'continuation', '
       requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' } }];
     const get = vi.mocked(axios.get).getMockImplementation()!;
     let sessionReads = 0;
+    const reports: unknown[] = [];
     vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
       if (new URL(String(url)).pathname === `/v2/sessions/${h.sessionId}/pending`) {
         return { status: 200, data: { pending } };
@@ -819,11 +820,13 @@ it.each((['definite', 'transient', 'replaced', 'wrong-target', 'continuation', '
         return { status: 200, data: {
         session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain', metadata: '{}',
           ownerAccountId: 'requester', origin: { kind: 'none' }, pendingCount: 1,
-          pendingActivationAuthorization, latestTurnStatus: 'failed', lastRuntimeIssue: issue }) } };
+          // Home ends a start once; a later read says so.
+          pendingActivationAuthorization: reports.length === 0 ? pendingActivationAuthorization
+            : { ...pendingActivationAuthorization, status: 'failed', failureCode: 'runtime_start_failed' },
+          latestTurnStatus: 'failed', lastRuntimeIssue: issue }) } };
       }
       return get(url, ...args);
     });
-    const reports: unknown[] = [];
     const pendingWrites: string[] = [];
     const post = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, data, config) => {
@@ -866,8 +869,11 @@ it.each((['definite', 'transient', 'replaced', 'wrong-target', 'continuation', '
       await h.daemon.onChildExited(h.tracked.pid, { reason: 'process-exit', code: 78, signal: null });
       expect(spawn).not.toHaveBeenCalled();
     }
-    if (disposition !== 'definite' && disposition !== 'continuation') expect(reports).toEqual([]);
-    const failsActivation = disposition === 'definite' || disposition === 'continuation';
+    // An older failure is not this runner's reason, but its message still ends with it instead of starting the next one.
+    if (disposition === 'continuation-stale') await expect.poll(() => reports, { timeout: 10_000 }).toEqual([{ body: { requestId,
+      requestedAt, failureCode: 'runtime_start_failed' }, details: { reason: 'ineligible' } }]);
+    else if (disposition !== 'definite' && disposition !== 'continuation') expect(reports).toEqual([]);
+    const failsActivation = ['definite', 'continuation', 'continuation-stale'].includes(disposition);
     expect(pendingWrites).toEqual(failsActivation ? [`/v2/sessions/${h.sessionId}/pending/activation/fail`] : []);
     // Home keeps the original queue row: supervision may report failure, never
     // consume, rewrite or replace the input that a person can retry later.

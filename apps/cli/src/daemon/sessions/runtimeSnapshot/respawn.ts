@@ -45,7 +45,9 @@ export async function refreshTrackedSessionsRuntimeSnapshot(
       trackedSpawnOptions,
       trackedVendorResumeId: tracked.vendorResumeId ?? null,
     });
-    tracked.spawnOptions = runtimeSnapshot.spawnOptions;
+    // What a later start may reuse carries no request; the runner that lives still answers for the message it was started for.
+    const startedFor = tracked.spawnOptions?.executionAuthorization;
+    tracked.spawnOptions = { ...runtimeSnapshot.spawnOptions, ...(startedFor ? { executionAuthorization: startedFor } : {}) };
     const vendorResumeId = runtimeSnapshot.snapshot.vendorResumeId?.value;
     if (vendorResumeId) {
       tracked.vendorResumeId = vendorResumeId;

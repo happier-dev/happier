@@ -5961,20 +5961,23 @@ export async function startDaemonSessionControlRuntime(
     failureDetails: PendingActivationFailureDetailsV1;
   }>): Promise<void> => {
     const { sessionId, context, pending } = input;
+    const log = (outcome: string) => logger.infoFile('[DAEMON RUN] Report about a waiting start', { sessionId, requestId: pending?.requestId, outcome });
     const target = pending?.admittedTarget;
-    if (pending?.status !== 'waiting' || target?.sessionId !== sessionId
+    if (pending?.status !== 'waiting') return log('not_waiting');
+    if (target?.sessionId !== sessionId
       || target.accountId !== (context?.bootstrap.attribution.accountId ?? params.externalActionAccountId)
       || target.machineId !== params.machineId
-      || target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return;
+      || target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return log(target ? 'other_target' : 'no_target');
     const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-    if (origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return;
+    if (origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return log('other_home');
     await assertSessionProcessCurrent(sessionId, context, input.attribution);
     // Home keeps the managed-compute running guard and request CAS.
-    await withSessionAccountHome(context, () => reportPendingSessionActivationFailure({
+    const { didFail } = await withSessionAccountHome(context, () => reportPendingSessionActivationFailure({
       token: context?.bootstrap.credentials.token ?? params.credentials.token,
       sessionId, requestId: pending.requestId, requestedAt: pending.requestedAt,
       failureCode: 'runtime_start_failed', failureDetails: input.failureDetails,
     }));
+    log(didFail ? 'ended' : 'home_kept_it');
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
   const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined,
@@ -5987,7 +5990,10 @@ export async function startDaemonSessionControlRuntime(
       const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
         token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId }));
       const pending = rawSession?.pendingActivationAuthorization;
-      if (onlyRequest && (pending?.requestId !== onlyRequest.requestId || pending.requestedAt !== onlyRequest.requestedAt)) return;
+      if (onlyRequest && (pending?.requestId !== onlyRequest.requestId || pending.requestedAt !== onlyRequest.requestedAt)) {
+        logger.infoFile('[DAEMON RUN] The ended runner\'s message waits no more', { sessionId, requestId: onlyRequest.requestId, waitingRequestId: pending?.requestId });
+        return;
+      }
       // Not `spawn-rejected`: Home shows that as a setting to change, and nothing was refused here.
       await reportWaitingStartFailure({ sessionId, context, attribution, pending,
         failureDetails: { reason: 'ineligible' } });
@@ -8826,7 +8832,8 @@ export async function startDaemonSessionControlRuntime(
             const { happySessionId: ended, spawnOptions } = trackedBeforeExit;
             const ownRequest = spawnOptions?.executionAuthorization;
             void (async () => {
-              if (ownRequest && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
+              if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
+              else if (!isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
               await params.recoverWaitingSessionStart?.(ended);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
