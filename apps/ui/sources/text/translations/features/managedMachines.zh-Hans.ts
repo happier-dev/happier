@@ -483,7 +483,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             running: "正在删除此机器…",
             mayStillExist: "这台电脑可能仍然存在。",
             manualCause: "Happier 无法确认此机器是否已删除。",
-            manualDetail: ({ provider }: { provider: string }) => `如果它在 ${provider} 中仍然存在，请在那里删除它。`,
+            manualDetail: ({ provider }: { provider: string }) => `Happier 已不再尝试删除。如果它在 ${provider} 中仍然存在，请在那里删除它。`,
         },
         billing: {
             monthlyCap: "每月上限",

@@ -171,7 +171,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 ...(after ? { id: { gt: after } } : {}) },
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
             select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
-                admittedInput: true, observation: true,
+                admittedInput: true, observation: true, cleanup: true, allocation: true,
                 presetId: true, machinePoolId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, desiredWhen: true, intentRevision: true,
                 enrolledMachine: { select: { accountId: true, accessClass: true, active: true, lastActiveAt: true, daemonStateVersion: true,
@@ -347,6 +347,12 @@ function noteProviderRefusal(refusals: ProviderRefusals, row: Pick<StoredManaged
     refusals.set(row.id, { intentRevision: row.intentRevision, since, askAgainAt: now + Math.max(retryDelayMs, Math.min(now - since, LONGEST_REFUSAL_WAIT_MS)) });
 }
 
+/** The Home tried long enough to delete it. Only another Delete by its person makes it ask again. */
+function isGivenUp(row: Pick<StoredManagedMachine, 'cleanup' | 'allocation'>): boolean {
+    // One that is gone still has its hold to end, also when its person removed it.
+    return row.allocation !== 'confirmed-absent' && (row.cleanup as { reason?: unknown } | null)?.reason === 'manual_responsibility';
+}
+
 /** Reap an allocation, or the hold left of one that is gone, whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number; providerRefusals: ProviderRefusals;
@@ -372,7 +378,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
         });
         if (rows.length === 0) return nextTryAt;
         const erasing = await readErasingAccounts(db, rows.map(row => row.custodianAccountId));
-        const eligible = rows.filter(row => !erasing.has(row.custodianAccountId));
+        const eligible = rows.filter(row => !erasing.has(row.custodianAccountId) && !isGivenUp(row));
         const runs: Array<{ id: string; accountId: string; state: string }> = [];
         for (const chunk of portableQueryChunks({ values: eligible.map(row => row.admittedActionRequestId), bindingsPerValue: 1 })) {
             runs.push(...await db.automationRun.findMany({
@@ -712,7 +718,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     do {
         const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
         const erasing = await readErasingAccounts(db, page.map(row => row.custodianAccountId));
-        const eligible = page.filter(row => !erasing.has(row.custodianAccountId));
+        const eligible = page.filter(row => !erasing.has(row.custodianAccountId) && !isGivenUp(row));
         const now = Date.now();
         const leaseNow = (input.now ?? (() => new Date()))().getTime();
         const fundedByRowId = new Map<string, boolean>();

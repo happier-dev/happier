@@ -1422,7 +1422,9 @@ computer's identity there leave it, through `readHostedNativeTarget`; the key is
 afterwards and the opened content isn't kept. The Home never uses the key to make a computer, start a Run, work inside the computer or
 rewrite its report, and never where a private Broker holds the computer. If the copy can't be opened,
 Stop and Start are refused with `computer_unreadable`. The cleanup owner erases the key with
-the terminal record.
+the terminal record: when the computer is deleted, or when the Home gives up at most 30 days after the first
+failed try. Two rows have no such end: a creation that was never confirmed (`may-exist`), and one where the try
+stops before it asks the provider, for example because the row names no provider key.
 
 The provider's own key is a separate permission. A token saved as a Saved Secret stays usable. When the
 key belongs to a connected account, the Home takes it from the saved trigger to make the computer, and in

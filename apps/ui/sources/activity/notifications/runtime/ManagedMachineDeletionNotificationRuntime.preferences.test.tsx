@@ -51,6 +51,10 @@ describe('managed Machine deletion reminder Account preference', () => {
                     rule: { kind: 'after-stop', afterMs: 14 * day }, consequence: 'disk-deleted' }] },
         });
         const sibling = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_sibling_reminders', custodianAccountId: 'sibling-owner' });
+        // Its day is over and the Home is still trying to delete it: nobody is reminded of that day.
+        const deleting = ManagedMachineV1Schema.parse({ ...machine, id: 'deleting', desired: 'delete', intentRevision: 2,
+            cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            hostedLifecycle: { state: 'stopped', deleteAt: now - day } });
         const homes = await serveActionHomes({ homes: [{ key: 'sibling', serverUrl: 'https://sibling-reminders.test', serverIdentityId: sibling.homeId,
             accountId: sibling.custodianAccountId, currentAccount: true,
             settings: { managedMachineDeletionReminderLeadTimeMs: 2 * day },
@@ -60,7 +64,7 @@ describe('managed Machine deletion reminder Account preference', () => {
         }], route: request => {
             if (request.path === '/v1/machines/managed/actions/list') {
                 const archivedOnly = request.body && typeof request.body === 'object' && 'archived' in request.body && request.body.archived === true;
-                return Response.json({ machines: archivedOnly ? [] : [request.home === 'sibling' ? sibling : machine] });
+                return Response.json({ machines: archivedOnly ? [] : request.home === 'sibling' ? [sibling] : [machine, deleting] });
             }
             return undefined;
         } });

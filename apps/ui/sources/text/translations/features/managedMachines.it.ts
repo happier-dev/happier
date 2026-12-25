@@ -483,7 +483,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             running: "Eliminazione di questa macchina…",
             mayStillExist: "Il computer potrebbe esistere ancora.",
             manualCause: "Happier non è riuscito a confermare che questa macchina sia stata eliminata.",
-            manualDetail: ({ provider }: { provider: string }) => `Se esiste ancora su ${provider}, eliminala lì.`,
+            manualDetail: ({ provider }: { provider: string }) => `Happier non ci prova più. Se esiste ancora su ${provider}, eliminala lì.`,
         },
         billing: {
             monthlyCap: "Limite mensile",

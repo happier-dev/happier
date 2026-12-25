@@ -755,7 +755,7 @@ it('leaves the retiring Account Machine to the erasure sweep while the hosted wo
     }
 });
 
-it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and on +30d unreachable cleanup', async () => {
+it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and after 30 days of failed tries', async () => {
     // 2a: Temporary provider failure BEFORE +30d keeps copyDataKey; subsequent terminal destroy erases it atomically.
     const sandboxA = 'sbx-scoped-copy-proof-2a';
     const fixtureA = await createEncryptedHostedCleanupFixture({ sandboxId: sandboxA });
@@ -785,7 +785,7 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
     expect(afterA.allocation).toBe('confirmed-absent');
     expect(readManagedAdmissionState(afterA.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
 
-    // 2b: At +30d cleanup terminal when provider is unreachable, retires row AND erases copyDataKey in the same transaction.
+    // 2b: 30 days after the day it was to be deleted the Home gives up: the row stays, without copyDataKey.
     const sandboxB = 'sbx-scoped-copy-proof-2b';
     const stoppedAt = Date.parse('2026-11-01T00:00:00Z');
     const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
@@ -803,43 +803,41 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
         managedIdBySandboxId: new Map([[sandboxB, fixtureB.row.id]]),
     });
 
-    // Before +30d: unreachable provider does NOT retire or erase copyDataKey.
+    // Until then the Home goes on trying, also on the day itself.
     expect(await destroyHostedPresetMachine(fixtureB.row, {
         signal: new AbortController().signal,
         fetch: unreachableFetch,
-        now: () => new Date(deleteAt - 60_000),
+        now: () => new Date(deleteAt + HOSTED_SANDBOX_DELETE_AFTER_MS - 60_000),
     })).toBe(false);
     const beforeDeadline = await db.managedMachine.findUniqueOrThrow({ where: { id: fixtureB.row.id } });
     expect(beforeDeadline.archivedAt).toBeNull();
     expect(readManagedAdmissionState(beforeDeadline.admittedInput).hostedTeardownCopyDataKeySealed).toEqual(expect.any(String));
 
-    // At/after +30d: unreachable provider settles terminal retirement AND erases copyDataKey in the same transaction.
     expect(await destroyHostedPresetMachine(beforeDeadline, {
         signal: new AbortController().signal,
         fetch: unreachableFetch,
-        now: () => new Date(deleteAt + 1_000),
+        now: () => new Date(deleteAt + HOSTED_SANDBOX_DELETE_AFTER_MS + 1_000),
     })).toBe(true);
     expect(deletedB).toEqual([]);
     const afterB = await db.managedMachine.findUniqueOrThrow({ where: { id: fixtureB.row.id } });
-    expect(afterB.archivedAt).not.toBeNull();
+    expect(afterB).toMatchObject({ allocation: 'bound', archivedAt: null });
     expect(afterB.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
     expect(readManagedAdmissionState(afterB.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
     // The computer may still exist at its provider; it may no longer act for the Account.
     expect(await db.accountSignIn.count({ where: { id: signInId } })).toBe(0);
 });
 
-it('F3: fallback +30d unreachable cleanup deadline is anchored on immutable createdAt, not updatedAt', async () => {
-    const sandboxId = 'sbx-scoped-copy-f3-created-at';
+it('tries for 30 days after the first Delete that failed, however old the computer is', async () => {
+    const sandboxId = 'sbx-scoped-copy-f3-old';
     const fixture = await createEncryptedHostedCleanupFixture({ sandboxId });
     const createdAtMs = Date.parse('2026-10-01T00:00:00Z');
-    const recentUpdatedAtMs = createdAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS - 60_000;
+    const pressedAtMs = createdAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS + 10 * 24 * 60 * 60_000;
     const row = await db.managedMachine.update({
         where: { id: fixture.row.id },
         data: {
             desired: 'delete',
             desiredWhen: 'now',
             createdAt: new Date(createdAtMs),
-            updatedAt: new Date(recentUpdatedAtMs),
         },
     });
     const unreachableFetch = createFakeE2bDeleteFetch({
@@ -848,19 +846,22 @@ it('F3: fallback +30d unreachable cleanup deadline is anchored on immutable crea
         managedIdBySandboxId: new Map([[sandboxId, row.id]]),
     });
 
-    // Even though updatedAt was 1 minute before +30d, now = createdAt + 30d + 1s MUST trigger terminal retirement.
-    expect(await destroyHostedPresetMachine(row, {
-        signal: new AbortController().signal,
-        fetch: unreachableFetch,
-        now: () => new Date(createdAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS + 1_000),
-    })).toBe(true);
+    const tryAt = async (at: number) => await destroyHostedPresetMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }), {
+        signal: new AbortController().signal, fetch: unreachableFetch, now: () => new Date(at) });
+    for (const at of [pressedAtMs, pressedAtMs + 60_000, pressedAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS - 60_000]) {
+        expect(await tryAt(at)).toBe(false);
+        const waiting = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+        expect(waiting).toMatchObject({ allocation: 'bound', archivedAt: null });
+        expect(readManagedAdmissionState(waiting.admittedInput).hostedTeardownCopyDataKeySealed).toEqual(expect.any(String));
+    }
+    expect(await tryAt(pressedAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS)).toBe(true);
     const after = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-    expect(after.archivedAt).not.toBeNull();
+    expect(after).toMatchObject({ allocation: 'bound', archivedAt: null });
     expect(after.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
     expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
 });
 
-it('F4: undecryptable hostedTeardownCopyDataKeySealed still retires and erases at +30d deadline', async () => {
+it('F4: gives up and erases an undecryptable hostedTeardownCopyDataKeySealed after the same 30 days', async () => {
     const sandboxId = 'sbx-scoped-copy-f4-corrupt-key';
     const stoppedAt = Date.parse('2026-10-01T00:00:00Z');
     const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
@@ -882,26 +883,25 @@ it('F4: undecryptable hostedTeardownCopyDataKeySealed still retires and erases a
         managedIdBySandboxId: new Map([[sandboxId, corrupted.id]]),
     }));
 
-    // Before +30d: undecryptable key fails closed without retiring.
+    // Until then an undecryptable key fails closed.
     expect(await destroyHostedPresetMachine(corrupted, {
         signal: new AbortController().signal,
         fetch: fetchSpy,
-        now: () => new Date(deleteAt - 60_000),
+        now: () => new Date(deleteAt + HOSTED_SANDBOX_DELETE_AFTER_MS - 60_000),
     })).toBe(false);
     expect(fetchSpy).not.toHaveBeenCalled();
     const mid = await db.managedMachine.findUniqueOrThrow({ where: { id: corrupted.id } });
     expect(mid.archivedAt).toBeNull();
     expect(readManagedAdmissionState(mid.admittedInput).hostedTeardownCopyDataKeySealed).toBe('bm90LWEtdmFsaWQtc2VhbGVkLWtleQ==');
 
-    // At +30d: undecryptable key retires row via MANAGED_RETIRE_ACTION_ID_V1 and erases key in DB.
     expect(await destroyHostedPresetMachine(mid, {
         signal: new AbortController().signal,
         fetch: fetchSpy,
-        now: () => new Date(deleteAt + 1_000),
+        now: () => new Date(deleteAt + HOSTED_SANDBOX_DELETE_AFTER_MS + 1_000),
     })).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
     const after = await db.managedMachine.findUniqueOrThrow({ where: { id: corrupted.id } });
-    expect(after.archivedAt).not.toBeNull();
+    expect(after).toMatchObject({ allocation: 'bound', archivedAt: null });
     expect(after.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
     expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
 });

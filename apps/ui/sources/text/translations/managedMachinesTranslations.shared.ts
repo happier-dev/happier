@@ -499,7 +499,7 @@ export const managedMachinesEn = {
             running: "Deleting this machine…",
             mayStillExist: "The computer may still exist.",
             manualCause: "Happier couldn’t confirm this machine was deleted.",
-            manualDetail: ({ provider }: { provider: string }) => `If it still exists at ${provider}, delete it there.`,
+            manualDetail: ({ provider }: { provider: string }) => `Happier has stopped trying. If it still exists at ${provider}, delete it there.`,
         },
         billing: {
             monthlyCap: "Monthly cap",

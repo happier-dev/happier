@@ -334,7 +334,10 @@ export async function admitManagedControl(params: Readonly<{
             && await tx.sessionTeamCredentialBinding.findFirst({ where: { nativeManagedId: row.id }, select: { sessionId: true } })) {
             throw new ManagedMachineError('credential_unavailable');
         }
-        const admitted = readManagedAdmissionState(row.admittedInput);
+        const stored = readManagedAdmissionState(row.admittedInput);
+        // Somebody takes back a Delete that failed: the Home stops counting how long it has tried.
+        const admitted = row.desired === 'delete' && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && stored.hostedLifecycle && !isHomeProvidedMachine(row)
+            ? { ...stored, hostedLifecycle: { ...stored.hostedLifecycle, deleteAt: null } } : stored;
         if (admitted.workspaceAttachment && (request.action === 'machines.managed.delete'
             || request.action === 'machines.managed.rebuild' || request.action === 'machines.managed.retention.update')) {
             throw new ManagedMachineError('native_intent_unsupported');
@@ -393,10 +396,11 @@ export async function admitManagedControl(params: Readonly<{
             intentRevision: { increment: 1 }, admittedInput: { ...admitted, currentAdmission },
         };
         if (request.action === "machines.managed.retire") {
-            data.archivedAt = new Date();
             data.cleanup = { disposition: "unavailable", reason: "manual_responsibility" };
-            // Home gave up reaching a computer it had to delete. A person who takes one over keeps it signed in.
+            // Home gave up reaching a computer it had to delete: it stays listed until its person removes it, but signed out.
+            // A person who takes one over keeps it signed in.
             if (params.admittedCreationRecovery) await revokeManagedGuestSignInInTx(tx, row);
+            else data.archivedAt = new Date();
             data.admittedInput = withoutHostedTeardownCopyDataKey({ ...admitted, currentAdmission });
         } else if (request.action === 'machines.managed.delete'
             && !hasPossibleManagedNativeResource(row)) {

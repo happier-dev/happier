@@ -232,6 +232,8 @@ When a machine is on one of your saved [remote hosts](/apps/remote-hosts), its p
 
 If Happier can't confirm that the machine is gone, the page asks you to delete it at the provider. This can happen after you replace the account's key with one from another team: the provider then no longer finds the machine.
 
+If deleting fails, your Home goes on trying for 30 days. It keeps the key for this until the machine is deleted, at most 30 days after the first failed try. Then it stops, and the page asks you to delete the machine at the provider. The machine stays in your list until you remove it.
+
 If you disconnect the account a machine was made with, your Home can no longer turn off or delete that machine when nobody uses it. Its page then says that it is still on and may go on costing money, and the machine list marks it **Still on**. Connect the account again and stop or delete the machine, or delete it at the provider. Your Home also keeps trying by itself, at least once an hour.
 
 #### Provider notes

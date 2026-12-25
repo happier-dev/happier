@@ -35,7 +35,8 @@ export function useManagedMachineDeletionSource(serverIds: readonly string[]): r
             return [{ key: JSON.stringify([serverId, entry.accountId, machine.id]), serverId, accountId: entry.accountId,
                 managedId: machine.id, name: machine.launch.name,
                 href: INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route({ kind: 'managed_machine', serverId, id: machine.id }),
-                observation: { deletionNotices: machine.archivedAt === undefined ? observation : [] },
+                // Once it is being deleted, there is nothing left to be reminded of.
+                observation: { deletionNotices: machine.archivedAt === undefined && machine.desired !== 'delete' ? observation : [] },
                 retentionCapabilities: { deletionNotices: retentionCapabilities } }];
         }));
         previous.current = retainKeyedRows(previous.current, rows, row => row.key);

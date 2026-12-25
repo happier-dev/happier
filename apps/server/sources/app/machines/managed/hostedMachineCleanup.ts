@@ -30,7 +30,7 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
-import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedIntent } from './managedMutations';
+import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedIntent, updateManagedHostedLifecycleInTx } from './managedMutations';
 import { cancelManagedCreation } from './managedRead';
 import { readPrivateProvisionLifecycleRequest, submitPrivateProvisionLifecycle } from './readPrivateProvisionBrokerReceipt';
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
@@ -260,11 +260,30 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const credentialRef = readHostedCredentialRef(row);
     if (!credentialRef) return false;
     const nowMs = endedAt().getTime();
-    const deleteDeadlineMs = admitted.hostedLifecycle?.deleteAt
-        ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
-    // The Home pays for the one it provides until it is gone, so nobody else takes that over.
-    const cleanupTerminalDue = !io.accountErasure && !isHomeProvidedMachine(row) && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
-    const retireUnreachableCleanup = async (expectedIntentRevision: number): Promise<boolean> => {
+    // From here on the Home tries: the day it was planned for, or else the first try that failed.
+    const plannedAt = admitted.hostedLifecycle?.deleteAt;
+    const failingSince = typeof plannedAt === 'number' && plannedAt <= nowMs ? plannedAt : undefined;
+    /**
+     * After 30 days of trying the Home gives up and erases its key. The computer stays on the person's list, who removes it.
+     * True when it gave up.
+     */
+    const endFailedTry = async (expectedIntentRevision: number): Promise<boolean> => {
+        // The Home pays for the one it provides until it is gone, so nobody else takes that over.
+        if (io.accountErasure || isHomeProvidedMachine(row)) return false;
+        if (failingSince === undefined) {
+            await inTx(async tx => {
+                const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
+                // Its person may have taken the Delete back while it was being tried.
+                if (!current || current.archivedAt !== null || current.allocation === 'confirmed-absent' || current.desired !== 'delete') return;
+                const observation = projectManagedMachine(current).observation;
+                await updateManagedHostedLifecycleInTx(tx, current, {
+                    state: observation?.power === 'stopped' ? 'stopped' : 'running',
+                    ...readManagedAdmissionState(current.admittedInput).hostedLifecycle, deleteAt: nowMs,
+                });
+            });
+            return false;
+        }
+        if (nowMs < failingSince + HOSTED_SANDBOX_DELETE_AFTER_MS) return false;
         await admitManagedControl({
             actorAccountId: row.custodianAccountId,
             custodianAccountId: row.custodianAccountId,
@@ -283,10 +302,8 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
 
     const snapshot = await openHostedPresetSnapshot(row, io.copyDataKey);
     if (!snapshot) {
-        if (cleanupTerminalDue && admitted.hostedTeardownCopyDataKeySealed !== undefined) {
-            return await retireUnreachableCleanup(row.intentRevision);
-        }
-        return false;
+        return (failingSince !== undefined || row.desired === 'delete' && admitted.hostedTeardownCopyDataKeySealed !== undefined)
+            && await endFailedTry(row.intentRevision);
     }
     const { parsed, recipients } = snapshot;
     const opened = io.reconciledNativeResult && snapshot.opened.launch
@@ -332,9 +349,11 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         });
         const { inspect } = native.provisioner.actions;
         // To another team's key every computer is absent, and Delete would say so of one that still runs.
-        // While a Delete is open, only its provider's answers are recorded: the key that saw the computer then may say that it is gone.
+        // Since the first failed try only the provider's answers are recorded: the key that saw the computer then may say that it is gone.
+        // What was recorded before may only say that its daemon was heard.
         const seenAt = cleanup.submittedNativeEffect?.intent === 'delete' && cleanup.observation?.availability === 'present'
-            ? Math.max(row.createdAt.getTime(), cleanup.observation.observedAt) : row.createdAt.getTime();
+            && failingSince !== undefined && cleanup.observation.observedAt >= failingSince
+            ? cleanup.observation.observedAt : row.createdAt.getTime();
         if (!await isKeyUnchangedSince(new Date(seenAt))
             && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
             const reason = 'resource_absent_under_current_key';
@@ -361,18 +380,19 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             // An earlier Delete may still be open there, when its owner pressed again after an outage: it ends under its own request.
             ...buildSubmittedManagedIntentCorrelation(machine, outstanding), presetContent,
             result: projectManagedOpaquePresetIntentResultV1(result),
-            ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
+            // An outage says nothing about the computer, so what was last seen of it stays.
+            ...(deletion.observation && deletion.observation.availability !== 'unavailable'
+                ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
         }, undefined, endedAt());
         if (refusedKey) throw new ManagedMachineNativeRefusal(refusedKey);
     } catch (error) {
-        if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
+        if (await endFailedTry(cleanup.intentRevision)) return true;
         if (error instanceof ManagedMachineNativeRefusal && isKeyRefusal(error.code))
             await recordUndeletableHostedMachine(row, machine.intentRevision, error.code, reported ? reported.machine.cleanup : row.cleanup);
         throw error;
     }
     if (reported.machine.allocation === 'confirmed-absent') return true;
-    if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
-    return false;
+    return await endFailedTry(cleanup.intentRevision);
 }
 
 /** The provider itself said that this computer no longer exists. No answer, a refused key or a provider error is never this. */
