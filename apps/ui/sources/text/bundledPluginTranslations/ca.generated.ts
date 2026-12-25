@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "Camí del fitxer SQLite",
   "plugins.database.connect.filePathPlaceholder": "Camí relatiu a la còpia de treball",
   "plugins.database.connect.footnote": "L’adreça es queda als teus secrets desats.",
+  "plugins.database.connect.footnoteTheirComputer": "L’adreça es queda als teus secrets desats. La persona propietària d’aquest ordinador la pot llegir mentre la fas servir aquí, també la d’una connexió compartida amb tu.",
   "plugins.database.connect.forget": "Oblida la base de dades",
   "plugins.database.connect.keepSecret": "Conserva el secret desat",
   "plugins.database.connect.machineDescription": "Tria o afegeix l’adreça de la base de dades. S’hi connecta la Machine triada en aquesta pàgina.",

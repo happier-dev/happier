@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "SQLite 文件路径",
   "plugins.database.connect.filePathPlaceholder": "相对于检出目录的路径",
   "plugins.database.connect.footnote": "地址保留在你的已保存密钥中。",
+  "plugins.database.connect.footnoteTheirComputer": "地址保留在你的已保存密钥中。你在这里使用它时，这台计算机的所有者可以读取它，与你共享的连接也是如此。",
   "plugins.database.connect.forget": "忘记数据库",
   "plugins.database.connect.keepSecret": "保留已保存的密钥",
   "plugins.database.connect.machineDescription": "选择或添加数据库地址。由此页面所选的机器进行连接。",

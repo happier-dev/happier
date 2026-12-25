@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "Chemin du fichier SQLite",
   "plugins.database.connect.filePathPlaceholder": "Chemin relatif à la copie de travail",
   "plugins.database.connect.footnote": "L’adresse reste dans vos secrets enregistrés.",
+  "plugins.database.connect.footnoteTheirComputer": "L’adresse reste dans vos secrets enregistrés. Le propriétaire de cet ordinateur peut la lire pendant que vous l’utilisez ici, y compris celle d’une connexion partagée avec vous.",
   "plugins.database.connect.forget": "Oublier la base de données",
   "plugins.database.connect.keepSecret": "Conserver le secret enregistré",
   "plugins.database.connect.machineDescription": "Choisis ou ajoute l’adresse de la base de données. La machine choisie sur cette page s’y connecte.",
