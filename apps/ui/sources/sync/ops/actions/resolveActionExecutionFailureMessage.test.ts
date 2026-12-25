@@ -986,4 +986,12 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionFailureMessage(failure, 'fallback')).not.toMatch(/Eigentümer/);
         } finally { setPreferredLanguageFromSettings(previous); }
     });
+
+    it('says that plugin webhooks are off on this Home when the Home answers not found for an endpoint', () => {
+        const failureCause = { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError' as const, errorCode: 'not_found', httpStatus: 404 };
+        const failure = { ok: false as const, errorCode: 'not_found', error: 'not_found', failureCause };
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.heartbeatPluginWebhooksDisabled'));
+        expect(resolveActionExecutionFailureMessage({ ...failure, failureCause: { ...failureCause, phase: 'artifact.read' } }, 'fallback'))
+            .toBe(t('artifacts.notFound'));
+    });
 });
