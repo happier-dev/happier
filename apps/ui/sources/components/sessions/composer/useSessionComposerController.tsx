@@ -464,6 +464,12 @@ const EMPTY_OUTBOUND_HANDOFF_SCOPE: StorageSubscriptionScope = Object.freeze({})
  * safe). A subscriber must use the selector above instead: this answer is stale
  * the moment the pending row or the transcript row lands.
  */
+/** A failed Resume says that it is the Resume that failed; an unconfirmed one keeps its own title. */
+function resumeFailureTitle(reason: string, code: string | null): Readonly<{ title?: string }> {
+    if (code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return { title: t('session.resumeOutcomeUnknown') };
+    return isActionOutcomeUnknownErrorCodeV1(code) || reason === t('session.resumeFailed') ? {} : { title: t('session.resumeFailed') };
+}
+
 function readCanonicalOutboundHandoffForLocalId(
     sessionId: string,
     localId: string | null,
@@ -4851,7 +4857,7 @@ export function useSessionComposerController({
         const signInTeamId = presentation.recovery !== 'team_sign_in' ? null
             : presentation.signInTeamId ?? (sharingTeamIds.size === 1 ? [...sharingTeamIds][0]! : null);
         if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode ?? null,
-            ...(presentation.recovery === 'continue_from_transcript' ? { title: t('session.resumeFailed') } : {}),
+            ...resumeFailureTitle(presentation.message, presentation.errorCode ?? null),
             context: { phase: 'session.open', targetHome, reasonCode: presentation.reasonCode ?? null },
             ...(presentation.recovery === 'connected_accounts' ? {
                 recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
@@ -4875,7 +4881,7 @@ export function useSessionComposerController({
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
         if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
-        alertActionFailure({ reason: presentation.message, code: null });
+        alertActionFailure({ ...resumeFailureTitle(presentation.message, null), reason: presentation.message, code: null });
     }, [presentResumeFailureRecovery, showCloudConsent]);
 
     // Handle resuming an inactive session
@@ -4892,9 +4898,8 @@ export function useSessionComposerController({
         const maybeAlert = (message: string, code: string | null = null,
             diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>) => {
             if (silent) return;
-            // An unconfirmed Resume says it is the Resume that is unconfirmed, not a generic outcome.
-            alertActionFailure({ ...diagnostic, reason: message, code, context: { phase: 'session.open', targetHome },
-                ...(code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? { title: t('session.resumeOutcomeUnknown') } : {}) });
+            alertActionFailure({ ...diagnostic, ...resumeFailureTitle(message, code), reason: message, code,
+                context: { phase: 'session.open', targetHome } });
         };
 
         if (sessionMachineAccessRemoved || session.historicalContentReadOnly) return false;
@@ -4992,7 +4997,8 @@ export function useSessionComposerController({
                 if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
                 if (presentation.kind === 'plugin_disabled' && presentation.pluginId) {
                     const pluginId = presentation.pluginId;
-                    if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode,
+                    if (!silent) alertActionFailure({ ...diagnostic, ...resumeFailureTitle(presentation.message, presentation.errorCode ?? null),
+                        reason: presentation.message, code: presentation.errorCode,
                         context: { phase: 'session.open', targetHome },
                         recovery: { label: t('settingsPlugins.managePlugin'),
                             onPress: () => {

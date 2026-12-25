@@ -364,6 +364,11 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
  * Only an ordinary Machine launch may outlive its screen. A Temporary computer keeps its visible, stoppable
  * acquisition on the draft that started it, and an embed's host-owned creation ends with its host.
  */
+/** Names what failed. A start nobody could confirm keeps the title for that. */
+function startFailureTitle(code: string): Readonly<{ title?: string }> {
+    return isActionOutcomeUnknownErrorCodeV1(code) ? {} : { title: t('session.startFailure.title') };
+}
+
 function isNewSessionLaunchBackgroundable(
     params: Readonly<{
         authoringOrigin?: unknown;
@@ -2712,7 +2717,7 @@ export function useCreateNewSession(params: Readonly<{
                         // The custody owner refused dispatch, so there is no
                         // canonical operation to settle this mounted composer.
                         endLaunchAttemptWithoutSession();
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
+                        alertActionFailure({ ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: actionResult.failureCause, context: readSafeFailureDetails(actionResult.details),
                         }, launchDialogs.alert);
@@ -2994,7 +2999,7 @@ export function useCreateNewSession(params: Readonly<{
                         href => current.router.push(href), launchDialogs.alert,
                         requestId)) {
                         const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
-                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
+                        alertActionFailure({ ...startFailureTitle(failure.errorCode), reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
                             code: failure.errorCode, failureCause: failure.failureCause,
                             context: spawnFailureContext,
                             requestId,
@@ -3037,7 +3042,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
                             ? current.selectedMachine : undefined;
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
+                        alertActionFailure({ ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
                             accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
                         }),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
@@ -3505,6 +3510,7 @@ export function useCreateNewSession(params: Readonly<{
             // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
             alertActionFailure({
+                ...startFailureTitle(failure.errorCode),
                 reason: error instanceof NewSessionInstructionsPreparationError
                     ? t('bots.create.documentFailed')
                     : resolveActionExecutionErrorMessage(error,

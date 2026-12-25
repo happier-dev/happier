@@ -1182,6 +1182,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
     const hook = await renderHook(() => context.useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[0]).toBe('session.startFailure.title');
     expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(launchMessage);
     expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('workspace_preparation_failed');
     expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('spawn_failed');
@@ -3640,7 +3641,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     });
     await flushHookEffects({ runOnlyPendingTimers: true });
 
-    const failureAlerts = modalAlertSpy.mock.calls.filter((call) => call[0] === 'common.error');
+    const failureAlerts = modalAlertSpy.mock.calls.filter((call) => call[0] === 'session.startFailure.title');
     expect(failureAlerts).toHaveLength(1);
     const [, body, buttons] = failureAlerts[0]!;
     // One human sentence: no exception text, error code or technical field inlined.

@@ -94,7 +94,7 @@ export function alertActionFailures(failures: readonly (ActionFailureAlert & Rea
 export function alertActionFailure(failure: ActionFailureAlert, alert = Modal.alert.bind(Modal)): void {
     const code = failure.code;
     if (!code) {
-        alert(t('common.error'), failure.reason ?? undefined);
+        alert(failure.title ?? t('common.error'), failure.reason ?? undefined);
         return;
     }
     // The demo's definite refusal is not an error: a calm notice says so and offers Get Happier.

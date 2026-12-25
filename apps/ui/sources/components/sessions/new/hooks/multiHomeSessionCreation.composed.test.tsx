@@ -2953,7 +2953,7 @@ describe('multi-Home Session creation composition', () => {
             const spawns = sessionSpawnCalls();
             if (sourceState === 'signed_out') {
                 expect(spawns).toEqual([]);
-                expect(modalBoundary.alert.mock.calls).toEqual([['common.error', 'newSession.failedToStart', expect.any(Array)]]);
+                expect(modalBoundary.alert.mock.calls).toEqual([['session.startFailure.title', 'newSession.failedToStart', expect.any(Array)]]);
                 const details = modalBoundary.alert.mock.calls[0]?.[2]?.find((button: { text?: string }) => button.text === 'approvals.technicalDetails');
                 details?.onPress?.();
                 expect(modalBoundary.alert.mock.calls[1]?.[1]).toContain('action_home_signed_out');

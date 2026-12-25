@@ -2291,7 +2291,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             if (entry === 'refused') {
                 expect(queueLine(screen)?.text).toBe('managedWake.refused');
                 expect(actionWrites()).toHaveLength(0);
-                expect(modalMockState.current?.spies.alert).toHaveBeenCalledWith('common.error', 'managedWake.refused');
+                expect(modalMockState.current?.spies.alert).toHaveBeenCalledWith('session.resumeFailed', 'managedWake.refused');
             } else {
                 await vi.waitFor(() => expect(actionWrites()).toHaveLength(1));
                 expect(actionWrites()[0]?.url.pathname).toContain('/v2/sessions/s1/pending/wake-message/');
@@ -2364,6 +2364,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             const [title, body, buttons = []] = modalMockState.current!.spies.alert.mock.calls[0]!;
             const labels = buttons.map(button => button.text);
             if (variant === 'transient') {
+                expect(title).toBe('session.resumeFailed');
                 expect(labels).not.toContain('common.continue');
                 // Resume stays the next step for a failure a retry can recover.
                 expect(findAgentInput(screen).props.connectionStatus?.action).toMatchObject({ label: 'session.pendingActivation.actions.resume' });

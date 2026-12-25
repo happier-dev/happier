@@ -16,6 +16,11 @@ import { alertActionFailure } from './alertActionFailure';
 
 beforeEach(() => vi.clearAllMocks());
 
+it('keeps the title of what failed when there is no code', () => {
+    alertActionFailure({ title: t('session.resumeFailed'), reason: 'The computer is offline', code: null });
+    expect(Modal.alert).toHaveBeenCalledWith(t('session.resumeFailed'), 'The computer is offline');
+});
+
 it.each([RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'outcome_unknown'])('presents %s as an unconfirmed operation', (code) => {
     alertActionFailure({ reason: 'socket has been disconnected', code,
         context: { phase: 'session.open', targetHome: 'home-1' } });

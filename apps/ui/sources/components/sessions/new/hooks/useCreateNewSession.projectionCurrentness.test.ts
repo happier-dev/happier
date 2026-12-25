@@ -2793,7 +2793,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(onStartAnother).not.toHaveBeenCalled();
             expect(promptStore.getPrompt()).toBe('Keep this authored prompt');
             // The refusal keeps its typed cause beside the localized explanation (e5c68e969e6).
-            expect(vi.mocked(Modal.alert)).toHaveBeenCalledExactlyOnceWith(t('common.error'),
+            expect(vi.mocked(Modal.alert)).toHaveBeenCalledExactlyOnceWith(t('session.startFailure.title'),
                 expect.stringContaining(t('bots.create.documentFailed')), expect.any(Array));
             vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'))?.onPress?.();
             expect(vi.mocked(Modal.alert).mock.calls[1]?.[1]).toContain('action_failed');
