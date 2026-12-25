@@ -1296,6 +1296,7 @@ describe('startExecutionRun', () => {
       expect(run.instructions).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.second_opinion.instructions));
       expect(run.instructions).toContain('<happier_role');
       expect(run.instructions.match(/<happier_role\b/g)).toHaveLength(1);
+      expect(run.instructions).not.toContain('session.update.post');
       expect(run.instructions).toContain('Assess this change.');
       expect(run.intentInput).toMatchObject({ input: { question: 'Assess this change.', changeFingerprint: null,
         diff: null, diffUnavailable: 'scm_unavailable', transcriptPointer: { sessionId: 'parent_session_1' } } });

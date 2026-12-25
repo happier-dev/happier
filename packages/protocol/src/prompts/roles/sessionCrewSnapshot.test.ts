@@ -54,4 +54,13 @@ describe('the Session Crew snapshot', () => {
     expect(block).toMatch(/Check the screens.+Auditor.+Read only.+subagents\.delegate\.start.+\{"crewRowId":"nested"\}/u);
     expect(block).not.toMatch(/internal-id|build-review|Available roles/u);
   });
+
+  it('asks a member that is a Session to post updates, and a Run only for its answer', () => {
+    // A Run posts in its lead's Session, as if the lead had written it, and a Read only Run may not post at all.
+    const startedCrewRow = { rowId: 'notes', title: 'Release notes', job: 'Write release notes' };
+    expect(renderSessionRoleBlockV1({ startedCrewRow })).toContain('session.update.post');
+    const run = renderSessionRoleBlockV1({ startedCrewRow, source: 'execution_run' });
+    expect(run).toContain('Write release notes');
+    expect(run).not.toContain('session.update.post');
+  });
 });

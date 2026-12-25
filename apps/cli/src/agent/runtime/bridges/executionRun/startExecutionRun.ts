@@ -592,6 +592,7 @@ async function startAdmittedExecutionRunInWorkspace(
         memoryRecallGuidanceEnabled: false,
         ...(inheritedMemory ? { memoryEnabled: inheritedMemory.memoryEnabled, sessionEntries: inheritedMemory.promptStack } : {}),
         ...(role || startedCrewRow ? { roleContext: {
+          source: 'execution_run',
           ...(role ? { role } : {}), ...(startedCrewRow ? { startedCrewRow } : {}),
           notes: readSessionRolesV1(args.params.roleSessionMetadata)?.notes,
         } } : {}),

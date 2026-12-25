@@ -6,7 +6,8 @@ import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
 export type SessionRolePromptContextV1 = Readonly<{
   modality?: 'coding' | 'voice';
   role?: ResolvedRoleV1;
-  source?: 'dispatch' | 'workflow_step';
+  /** An `execution_run` reports through its final answer; an update it posts would appear in its lead's own Session. */
+  source?: 'dispatch' | 'workflow_step' | 'execution_run';
   originKind?: string;
   availableRoles?: readonly ResolvedRoleV1[];
   notes?: string;
@@ -75,7 +76,8 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     if (context.crewRows.some((row) => row.as === 'session')) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
   }
   if (context.notes) lines.push(`Orchestration notes: ${escape(context.notes)}`);
-  if (!voice && context.originKind !== 'run_step') lines.push('Post progress, results, blockers, or failure through session.update.post. This persists an update on your current session even when no manager is attached; follow policy determines delivery to observers.');
+  if (context.source === 'execution_run') lines.push('Your final answer is your report: it goes to whoever started you. Put everything they asked for in it.');
+  else if (!voice && context.originKind !== 'run_step') lines.push('Post progress, results, blockers, or failure through session.update.post. This persists an update on your current session even when no manager is attached; follow policy determines delivery to observers.');
   if (!voice) lines.push(
     'Use session.message.send for information or an ask: reply none creates no answer obligation; wait observes one exact answer inline; return retains a later answer to the admitted source Session. A wait timeout ends observation, not accepted work. Returned answers are information and need no acknowledgment.',
     'Discover the current Action schema before using these examples; replace the sample message and exact request identity with the real values:',
