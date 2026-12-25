@@ -197,6 +197,16 @@ describe('managed External Sessions dialect', () => {
       .toEqual([V2_SESSION.id]);
   });
 
+  // Without the folder a linked conversation can't be continued where it ran.
+  it.each([['v2', V2_EXECUTABLE, v2Response], ['v1', STABLE_EXECUTABLE, v1Response]] as const)(
+    'gives the folder of a listed %s conversation', async (_dialect, executable, respond) => {
+      const { exec } = createExec(executable);
+      const { read } = createManagedEndpointRead(respond);
+      const result = await createOpenCodeExternalSessionsContribution({ env: {} }).listCandidates({
+        ...invocation(read, exec), source: { kind: 'opencodeServer', managedEndpoint: true }, maxItems: 10 });
+      expect(result).toMatchObject({ ok: true, value: { candidates: [{ cwd: '/tmp/project' }] } });
+    });
+
   it('lists candidates over the V2 session route and envelope', async () => {
     const { exec } = createExec(V2_EXECUTABLE);
     const { read, requests } = createManagedEndpointRead(v2Response);

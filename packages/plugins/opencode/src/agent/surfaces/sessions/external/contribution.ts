@@ -146,6 +146,7 @@ function mapCandidate(candidate: OpenCodeExternalSessionCandidate): AgentExterna
   return {
     remoteSessionId: candidate.remoteSessionId,
     ...(candidate.title ? { title: candidate.title } : {}),
+    ...(candidate.cwd ? { cwd: candidate.cwd } : {}),
     updatedAtMs: candidate.updatedAtMs,
     ...(candidate.match ? { match: candidate.match } : {}),
     ...(candidate.createdAtMs !== undefined ? { createdAtMs: candidate.createdAtMs } : {}),

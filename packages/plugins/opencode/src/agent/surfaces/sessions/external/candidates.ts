@@ -62,10 +62,13 @@ export function parseOpenCodeSessionCandidate(raw: unknown): AgentExternalSessio
     ?? getNestedNumber(record, 'time', 'updated')
     ?? null;
   if (updatedAtMs === null) return null;
+  // V1 answers `directory`; V2's `location.directory` is brought to the same field when it is read.
+  const cwd = getString(record, 'directory');
 
   return {
     remoteSessionId,
     ...(title ? { title } : {}),
+    ...(cwd ? { cwd } : {}),
     updatedAtMs,
   };
 }
