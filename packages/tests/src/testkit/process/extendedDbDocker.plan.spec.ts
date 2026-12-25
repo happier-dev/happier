@@ -175,6 +175,8 @@ describe('extended db docker plan', () => {
     expect(parsed['contract-file']).toBe(contractFile);
     const plan = buildExtendedDbCommandPlan({ db: 'mysql', mode: 'contract', databaseUrl: 'mysql://localhost/test', contractFile });
     expect(plan.find(step => step.kind === 'contract')?.args).toEqual(['--filter', '@happier-dev/server', 'run', 'test:db-contract', contractFile]);
+    const reported = buildExtendedDbCommandPlan({ db: 'mysql', mode: 'contract', databaseUrl: 'mysql://localhost/test', contractFile, contractReport: '/run/report' });
+    expect(reported.find(step => step.kind === 'contract')?.args.slice(-3)).toEqual(['--reporter=default', '--reporter=json', '--outputFile.json=/run/report']);
     expect(plan.filter(step => step.kind !== 'contract').every(step => !step.args.includes(contractFile))).toBe(true);
     expect(() => buildExtendedDbCommandPlan({ db: 'mysql', mode: 'e2e', databaseUrl: 'mysql://localhost/test', contractFile })).toThrow();
   });

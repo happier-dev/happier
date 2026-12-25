@@ -106,7 +106,7 @@ export function buildDatabaseUrlForContainer({ db, host, port }) {
   throw new Error(`Unsupported db: ${String(db)}`);
 }
 
-export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined, contractWorkspace = undefined, e2eFile = undefined,
+export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined, contractReport = undefined, contractWorkspace = undefined, e2eFile = undefined,
   uiFile = undefined, uiGrep = undefined, containerId = undefined, env = process.env }) {
   if (db !== 'postgres' && db !== 'mysql') {
     throw new Error(`Unsupported db: ${String(db)}`);
@@ -233,7 +233,8 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     kind: 'contract',
     command: 'pnpm',
     args: ['--filter', contractWorkspace === 'cli' ? resolveCliAppWorkspaceName() : resolveServerAppWorkspaceName(),
-      'run', contractWorkspace === 'cli' ? 'test:integration' : 'test:db-contract', ...contractFiles],
+      'run', contractWorkspace === 'cli' ? 'test:integration' : 'test:db-contract', ...contractFiles,
+      ...(contractReport === undefined ? [] : ['--reporter=default', '--reporter=json', `--outputFile.json=${contractReport}`])],
     env: {
       ...providerEnv(contractDatabaseUrl),
       ...(containerId === undefined ? {} : {

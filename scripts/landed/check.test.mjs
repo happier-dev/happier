@@ -266,6 +266,18 @@ test('integration tests run with the setups the package names for them, and what
   assert.doesNotMatch(page, /src\/one/u);
 });
 
+test('contracts of the Server with its database run through the command that starts one', async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  // In place of the command: it reports what it was asked to run.
+  write('packages/tests/scripts/run-extended-db-docker.mjs', `import { writeFileSync } from 'node:fs';
+    const value = name => process.argv.flatMap((one, i) => one === name ? [process.argv[i + 1]] : []);
+    const testResults = value('--contract-file').map(file => ({ name: process.cwd() + '/apps/server/' + file, status: 'failed', assertionResults: [{ status: 'failed', fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke'] }] }));
+    writeFileSync(value('--contract-report')[0], JSON.stringify({ numTotalTestSuites: 1, testResults }) + '\\n'); process.exit(1);\n`);
+  write('apps/server/src/own.dbcontract.spec.ts', "import './own';\n");
+  commit('test: add a contract', 'TWO');
+  assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke']);
+});
+
 test('tests that were stopped are named and not green', async t => {
   const { write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");

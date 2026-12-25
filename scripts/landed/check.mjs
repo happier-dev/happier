@@ -284,6 +284,8 @@ function importLines(sha) {
 
 // Vitest writes its report to a file, and the launcher deletes the folder: the run prints it at its end.
 const RUN_TESTS = 'VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
+// The contracts with the database need one: this command starts it in Docker and fills it.
+const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
 async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
   const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440 });
@@ -350,17 +352,19 @@ export async function tests({ entry, sha, tell }) {
     if (!named.has(folder)) named.set(folder, [...(known.has(`${folder}/vitest.config.ts`) && JSON.parse(git('show', `${sha}:${folder}/package.json`)).scripts?.['test:integration:local'] || '').matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup));
     return named.get(folder);
   };
-  const integration = file => file.includes('.integration.') && setupsOf(packageOf(file)).length > 0;
-  for (const all of Map.groupBy(chosen, file => `${packageOf(file)} ${integration(file)}`).values()) {
+  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : 'usual';
+  for (const all of Map.groupBy(chosen, file => `${packageOf(file)} ${kindOf(file)}`).values()) {
     const folder = packageOf(all[0]);
-    const whole = integration(all[0]);
-    const setups = whole ? setupsOf(folder) : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
+    const kind = kindOf(all[0]);
+    const setups = kind === 'integration' ? setupsOf(folder) : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const runs = [];
-    for (let i = 0, size = whole ? INTEGRATION_AT_ONCE : TESTS_AT_ONCE; i < all.length; i += size) runs.push({ group: all.slice(i, i + size), setup: 0 });
+    for (let i = 0, size = kind === 'usual' ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE; i < all.length; i += size) runs.push({ group: all.slice(i, i + size), setup: 0 });
     for (const { group, setup } of runs) {
       const leftOut = [];
       tell({ now: [folder] });
-      const { code, output, reports: [report], reason } = await launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`, { minutes: whole ? 45 : 15 });
+      const { code, output, reports: [report], reason } = await (kind === 'database'
+        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${group.map(file => `--contract-file ${quote(posix.relative(folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
+        : launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`, { minutes: kind === 'usual' ? 15 : 45 }));
       const seen = new Set();
       const skipped = new Set();
       const failures = new Map();
