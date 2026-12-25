@@ -34,6 +34,19 @@ test('the weekly dev build cannot publish or receive signing secrets', () => {
   assert.doesNotMatch(source, /secrets\.|login-action/);
 });
 
+test('the weekly build makes the CLI programs with the release command and keeps them on the runner', () => {
+  const { cli } = workflow('release-build-dry-run').jobs;
+  const command = /run\.mjs release-build-cli-binaries/u;
+  const release = Object.values(workflow('release').jobs).flatMap(({ steps = [] }) => steps);
+  assert.ok(release.some(({ run }) => command.test(run ?? '')), 'the release builds with this command');
+  assert.ok(cli.steps.some(({ run }) => command.test(run ?? '')));
+  assert.equal(cli.permissions, undefined);
+  assert.doesNotMatch(JSON.stringify(cli), /secrets\.|upload-artifact|npm publish|gh release/u);
+  const github = { repository: 'happier-dev/happier', event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3' };
+  assert.equal(evaluate(cli.if, {}, {}, github), true);
+  assert.equal(evaluate(cli.if, {}, {}, { ...github, ref: 'refs/heads/dev' }), false);
+});
+
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
   const { jobs } = workflow('release-build-dry-run');
   const { docker } = jobs;

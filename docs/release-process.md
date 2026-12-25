@@ -1306,6 +1306,10 @@ the current `v0.3` SHA once and builds it. The `v0.3` definition declares a Mond
 04:17 UTC schedule. GitHub reads schedules from the default branch, and `dev`
 currently registers this workflow for manual dispatch only.
 
+It also builds the CLI programs for Linux x64, Apple silicon and Windows x64 with
+the release's own command, unsigned, and starts each one. A green Docker job says
+nothing about the CLI.
+
 The `v0.3` workflow builds the webapp, SQLite backup helper and voice realtime
 bridge for Linux x64 and ARM64 from the selected source. It calls the Docker
 publisher with `build_only: true` and `--no-push`, keeping build output and
