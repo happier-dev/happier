@@ -26044,9 +26044,9 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         accountRolesUnavailable: 'Happier nie mógł odczytać ustawień ról Twojego konta.',
         encryptedSharedMachineReviewUnavailable: 'Korzystając z zaszyfrowanego konta, nie można jeszcze uruchamiać przeglądów na komputerze innej osoby. Uruchom ten przegląd na własnym komputerze.',
         roleLeftOut: {
-            library_document: ({ role }: { role: string }) => `Rola „${role}” korzysta z dokumentu z Twojej biblioteki, którego komputer innej osoby nie może odczytać. Zapisz jej instrukcje jako tekst, a potem uruchom nową sesję lub nowy przepływ pracy.`,
-            plugin: ({ role }: { role: string }) => `Rola „${role}” pochodzi z jednej z Twoich wtyczek, z których komputer innej osoby nie może korzystać. Wybierz inną rolę.`,
-            provider_connection: ({ role }: { role: string }) => `Rola „${role}” korzysta z jednego z Twoich połączeń z dostawcami, z których komputer innej osoby nie może korzystać. Przypisz jej inny model, a potem uruchom nową sesję lub nowy przepływ pracy.`,
+            library_document: ({ role }: { role: string }) => `Rola „${role}” korzysta z dokumentu z Twojej biblioteki, którego ten komputer nie może odczytać. Zapisz jej instrukcje jako tekst, a potem uruchom nową sesję lub nowy przepływ pracy.`,
+            plugin: ({ role }: { role: string }) => `Rola „${role}” pochodzi z jednej z Twoich wtyczek, z których ten komputer nie może korzystać. Wybierz inną rolę.`,
+            provider_connection: ({ role }: { role: string }) => `Rola „${role}” korzysta z jednego z Twoich połączeń z dostawcami, z których ten komputer nie może korzystać. Przypisz jej inny model, a potem uruchom nową sesję lub nowy przepływ pracy.`,
         },
         roleRunsAsMismatch: 'Sposób uruchamiania tej roli jest niezgodny z tym krokiem. Wybierz inną rolę lub zmień sposób uruchamiania kroku.',
         policyDeniedField: 'Ustawienia agenta nie zezwalają na żądane ustawienie dla pracy rozpoczynanej przez agenta.',

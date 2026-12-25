@@ -26093,9 +26093,9 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         accountRolesUnavailable: 'Happier n’a pas pu lire les paramètres des rôles de votre compte.',
         encryptedSharedMachineReviewUnavailable: 'Avec un compte chiffré, les revues ne sont pas encore disponibles sur la machine d’une autre personne. Lancez cette revue sur votre propre machine.',
         roleLeftOut: {
-            library_document: ({ role }: { role: string }) => `Le rôle « ${role} » utilise un document de votre bibliothèque, que la machine d’une autre personne ne peut pas lire. Écrivez ses instructions en texte, puis démarrez une nouvelle session ou un nouveau workflow.`,
-            plugin: ({ role }: { role: string }) => `Le rôle « ${role} » vient de l’un de vos plugins, que la machine d’une autre personne ne peut pas utiliser. Choisissez un autre rôle.`,
-            provider_connection: ({ role }: { role: string }) => `Le rôle « ${role} » utilise l’une de vos connexions de fournisseur, que la machine d’une autre personne ne peut pas utiliser. Donnez-lui un autre modèle, puis démarrez une nouvelle session ou un nouveau workflow.`,
+            library_document: ({ role }: { role: string }) => `Le rôle « ${role} » utilise un document de votre bibliothèque, que cette machine ne peut pas lire. Écrivez ses instructions en texte, puis démarrez une nouvelle session ou un nouveau workflow.`,
+            plugin: ({ role }: { role: string }) => `Le rôle « ${role} » vient de l’un de vos plugins, que cette machine ne peut pas utiliser. Choisissez un autre rôle.`,
+            provider_connection: ({ role }: { role: string }) => `Le rôle « ${role} » utilise l’une de vos connexions de fournisseur, que cette machine ne peut pas utiliser. Donnez-lui un autre modèle, puis démarrez une nouvelle session ou un nouveau workflow.`,
         },
         roleRunsAsMismatch: 'Le mode d’exécution de ce rôle n’est pas compatible avec cette étape. Choisis un autre rôle ou change le mode d’exécution de l’étape.',
         policyDeniedField: 'Tes réglages d’agent n’autorisent pas le réglage demandé pour le travail démarré par un agent.',

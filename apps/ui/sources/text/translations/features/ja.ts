@@ -25952,9 +25952,9 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         accountRolesUnavailable: 'Happier はアカウントのロール設定を読み取れませんでした。',
         encryptedSharedMachineReviewUnavailable: '暗号化されたアカウントでは、他の人のマシンでレビューを実行する機能はまだ利用できません。このレビューは自分のマシンで実行してください。',
         roleLeftOut: {
-            library_document: ({ role }: { role: string }) => `ロール「${role}」はあなたのライブラリのドキュメントを使っており、他の人のマシンでは読み取れません。指示をテキストで書いてから、新しいセッションまたはワークフローを開始してください。`,
-            plugin: ({ role }: { role: string }) => `ロール「${role}」はあなたのプラグインのもので、他の人のマシンでは使えません。別のロールを選んでください。`,
-            provider_connection: ({ role }: { role: string }) => `ロール「${role}」はあなたのプロバイダー接続を使っており、他の人のマシンでは使えません。別のモデルを設定してから、新しいセッションまたはワークフローを開始してください。`,
+            library_document: ({ role }: { role: string }) => `ロール「${role}」はあなたのライブラリのドキュメントを使っており、そのマシンでは読み取れません。指示をテキストで書いてから、新しいセッションまたはワークフローを開始してください。`,
+            plugin: ({ role }: { role: string }) => `ロール「${role}」はあなたのプラグインのもので、そのマシンでは使えません。別のロールを選んでください。`,
+            provider_connection: ({ role }: { role: string }) => `ロール「${role}」はあなたのプロバイダー接続を使っており、そのマシンでは使えません。別のモデルを設定してから、新しいセッションまたはワークフローを開始してください。`,
         },
         roleRunsAsMismatch: 'このロールの実行方法は、このステップでは使えません。別のロールを選ぶか、ステップの実行方法を変更してください。',
         policyDeniedField: 'エージェントが開始する作業では、要求された設定がエージェント設定で許可されていません。',

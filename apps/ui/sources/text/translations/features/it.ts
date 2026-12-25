@@ -26016,9 +26016,9 @@ const it = translated(workflowValueReferenceTranslations.it, {
         accountRolesUnavailable: 'Happier non ha potuto leggere le impostazioni dei ruoli del tuo account.',
         encryptedSharedMachineReviewUnavailable: 'Con un account crittografato, le revisioni non sono ancora disponibili sul computer di un’altra persona. Esegui questa revisione sul tuo computer.',
         roleLeftOut: {
-            library_document: ({ role }: { role: string }) => `Il ruolo «${role}» usa un documento della tua libreria che il computer di un’altra persona non può leggere. Scrivi le sue istruzioni come testo, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
-            plugin: ({ role }: { role: string }) => `Il ruolo «${role}» viene da uno dei tuoi plugin, che il computer di un’altra persona non può usare. Scegli un altro ruolo.`,
-            provider_connection: ({ role }: { role: string }) => `Il ruolo «${role}» usa una delle tue connessioni dei provider, che il computer di un’altra persona non può usare. Assegnagli un altro modello, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
+            library_document: ({ role }: { role: string }) => `Il ruolo «${role}» usa un documento della tua libreria che quel computer non può leggere. Scrivi le sue istruzioni come testo, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
+            plugin: ({ role }: { role: string }) => `Il ruolo «${role}» viene da uno dei tuoi plugin, che quel computer non può usare. Scegli un altro ruolo.`,
+            provider_connection: ({ role }: { role: string }) => `Il ruolo «${role}» usa una delle tue connessioni dei provider, che quel computer non può usare. Assegnagli un altro modello, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
         },
         roleRunsAsMismatch: 'La modalità di esecuzione di questo ruolo non è compatibile con questo passaggio. Scegli un altro ruolo o cambia come viene eseguito il passaggio.',
         policyDeniedField: 'Le impostazioni del tuo agente non consentono l’impostazione richiesta per il lavoro avviato da un agente.',

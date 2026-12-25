@@ -9,9 +9,9 @@ export const RoleLeftOutV1Schema = lazyZodSchema(() => z.strictObject({
 export type RoleLeftOutV1 = Readonly<z.infer<typeof RoleLeftOutV1Schema>>;
 
 const REASON_COPY = {
-  library_document: "uses a document from your library, which another person's Machine can't read. Write its instructions as text, then start a new Session or Workflow.",
-  plugin: "comes from one of your plugins, which another person's Machine can't use. Choose another Role.",
-  provider_connection: "uses one of your own Provider connections, which another person's Machine can't use. Give it another model, then start a new Session or Workflow.",
+  library_document: "uses a document from your library, which that Machine can't read. Write its instructions as text, then start a new Session or Workflow.",
+  plugin: "comes from one of your plugins, which that Machine can't use. Choose another Role.",
+  provider_connection: "uses one of your own Provider connections, which that Machine can't use. Give it another model, then start a new Session or Workflow.",
 } as const satisfies Record<RoleLeftOutV1['reason'], string>;
 
 export function describeRoleLeftOutV1(details: Pick<RoleLeftOutV1, 'name' | 'reason'>): string {

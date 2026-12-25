@@ -26001,9 +26001,9 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         accountRolesUnavailable: 'O Happier não conseguiu ler as configurações dos papéis da sua conta.',
         encryptedSharedMachineReviewUnavailable: 'Com uma conta encriptada, as revisões ainda não estão disponíveis no computador de outra pessoa. Executa esta revisão no teu próprio computador.',
         roleLeftOut: {
-            library_document: ({ role }: { role: string }) => `O papel “${role}” usa um documento da sua biblioteca, que o computador de outra pessoa não consegue ler. Escreva as instruções como texto e depois inicie uma nova sessão ou um novo fluxo de trabalho.`,
-            plugin: ({ role }: { role: string }) => `O papel “${role}” vem de um dos seus plugins, que o computador de outra pessoa não pode usar. Escolha outro papel.`,
-            provider_connection: ({ role }: { role: string }) => `O papel “${role}” usa uma das suas ligações de fornecedor, que o computador de outra pessoa não pode usar. Dê-lhe outro modelo e depois inicie uma nova sessão ou um novo fluxo de trabalho.`,
+            library_document: ({ role }: { role: string }) => `O papel “${role}” usa um documento da sua biblioteca, que esse computador não consegue ler. Escreva as instruções como texto e depois inicie uma nova sessão ou um novo fluxo de trabalho.`,
+            plugin: ({ role }: { role: string }) => `O papel “${role}” vem de um dos seus plugins, que esse computador não pode usar. Escolha outro papel.`,
+            provider_connection: ({ role }: { role: string }) => `O papel “${role}” usa uma das suas ligações de fornecedor, que esse computador não pode usar. Dê-lhe outro modelo e depois inicie uma nova sessão ou um novo fluxo de trabalho.`,
         },
         roleRunsAsMismatch: 'A forma como este papel é executado não é compatível com este passo. Escolhe outro papel ou altera a forma de execução do passo.',
         policyDeniedField: 'As definições do teu agente não permitem a definição pedida para trabalho iniciado por um agente.',
