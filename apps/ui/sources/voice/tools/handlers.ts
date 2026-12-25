@@ -14,7 +14,6 @@ import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/wo
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { withoutClientActionInput } from '@happier-dev/protocol/actions/clientActionInput';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -677,9 +676,6 @@ export function createVoiceToolHandlers(
       spawnAgentTarget = bound.input.agentTarget;
       spawnSelection = bound.input;
     }
-    // A call acts on the device it runs on; it learns of no other device, so an id here is made up.
-    const { executionPlacement, executionPlacements } = getActionSpec(actionId);
-    if (executionPlacement === 'client' || executionPlacements?.includes('client')) actionInput = withoutClientActionInput(actionInput);
     // Git runs in the repository of the Session. A folder named here is made up, and the question would show it.
     if (isGit) {
       const { cwd: _cwd, ...request } = asPlainObject(actionInput) ?? {};
@@ -960,7 +956,7 @@ export function createVoiceToolHandlers(
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
-    const parsed = CurrentUiContextReadInputSchema.safeParse(withoutClientActionInput(parameters ?? {}));
+    const parsed = CurrentUiContextReadInputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
     const currentUiContext = readInvocationUiContext(context);

@@ -23,7 +23,7 @@ import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { isCurrentUiContextActionId } from './actionIds.js';
 import { resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
-import { listActionSpecMcpToolBindings, listVoicePromptHotPathSpecs, PublicActionIdSchema } from './actionSpecs.js';
+import { findVoiceExecutionActionSpec, listActionSpecMcpToolBindings, listVoicePromptHotPathSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
@@ -498,6 +498,21 @@ describe('actionCatalog action-definition adapter', () => {
       expect(JSON.stringify(actionSpecToActionDefinitionV1(spec).inputSchema), spec.id).toContain('"clientId"');
     }
   });
+  it('offers Voice no field that only the App can fill: the device of the call and the call itself', () => {
+    const offered: string[] = [];
+    for (const spec of listActionSpecs().filter(spec => findVoiceExecutionActionSpec(spec.id))) {
+      const { inputSchema, inputHints } = spec.surfaceBindings?.voice ? { inputHints: spec.inputHints, ...spec.surfaceBindings.voice } : spec;
+      const alternatives = (schema: unknown): unknown[] => {
+        const node = schema as { properties?: object; anyOf?: unknown[]; oneOf?: unknown[]; allOf?: unknown[] };
+        return [...Object.keys(node.properties ?? {}), ...[node.anyOf, node.oneOf, node.allOf].flatMap(arms => arms?.flatMap(alternatives) ?? [])];
+      };
+      const fields = [...alternatives(zodSchemaToJsonSchemaObject(inputSchema, { unrepresentable: 'any' })), ...(inputHints?.fields.map(field => field.path) ?? [])];
+      for (const field of ['clientId', 'expectedAttemptId', 'expectedAttempt']) if (fields.includes(field)) offered.push(`${spec.id} ${field}`);
+    }
+    expect(offered).toEqual([]);
+    // Other callers still say which conversation they mean, and which device.
+    expect(getActionSpec('ui.voice_global.brief.request').inputSchema.safeParse({ expectedAttemptId: '1', clientId: 'app-b' }).success).toBe(true);
+  }, 30_000);
   it('preserves declared confirmation facts through serialization and strict discovery', () => {
     const spec = { ...getActionSpec('session.delete'), confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const };
     const definition = actionSpecToActionDefinitionV1(spec);

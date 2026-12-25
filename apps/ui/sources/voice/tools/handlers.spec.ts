@@ -1316,8 +1316,6 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's1' } });
     open = 's2';
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's2' } });
-    // A client id is made up: the call knows no other device.
-    expect(JSON.parse(await tools.readCurrentUiContext({ clientId: 'voice' }))).toMatchObject({ session: { sessionId: 's2' } });
     // The list says which one is open, both as the direct tool and through action_execute; Voice hears exactly that.
     const { redactVoiceToolResultValue } = await import('@/voice/context/redactVoiceToolResult');
     const lists = async () => [JSON.parse(await tools.listSessions!({ limit: 1 })),

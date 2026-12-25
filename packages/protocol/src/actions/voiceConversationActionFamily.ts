@@ -305,6 +305,8 @@ function createVoiceConversationActionSpecs() {
     ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { voiceClientToolName: 'requestVoiceBrief' } : {}),
     ...(id === 'ui.voice_global.watch.start' ? { voiceClientToolName: 'startVoiceWatch' } : {}),
   },
+  // The App knows which call Voice speaks in; the model would have to make it up.
+  ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { surfaceBindings: { voice: { inputSchema: z.object({}) } } } : {}),
   ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' ? { prompting: { voiceHotPath: true } } : {}),
   surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true, cli: false, rpc: false },

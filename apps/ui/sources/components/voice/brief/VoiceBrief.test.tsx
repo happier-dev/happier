@@ -1255,7 +1255,7 @@ describe('mounted Voice Brief request', () => {
         const attemptId = getVoiceSessionAttemptId();
         await speech.waitForSpoken();
         let outcome;
-        const decoded = decodeVoiceAssistantActions([{ t: 'requestVoiceBrief', args: { expectedAttemptId: attemptId! } }]);
+        const decoded = decodeVoiceAssistantActions([{ t: 'requestVoiceBrief', args: { clientId: 'voice-client', expectedAttemptId: 'brief-request' } }]);
         expect(decoded.invalidActionBlock).toBeUndefined();
         const action = decoded.actions[0];
         if (!action) throw new Error('The native Brief Action must be accepted');

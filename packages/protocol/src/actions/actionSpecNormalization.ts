@@ -19,7 +19,7 @@ import {
   type ActionId,
 } from './actionIds.js';
 import type { SignedRootActionId } from './actionSpecs.js';
-import { retainClientActionInput, withClientActionInput } from './clientActionInput.js';
+import { retainClientActionInput, withClientActionInput, withoutClientActionInputSchema } from './clientActionInput.js';
 import { readDatabaseActionPermissionChangingV1 } from './databaseActionMetadata.js';
 import {
   canRequestPresentUserApprovalForActionInputV1,
@@ -281,10 +281,13 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
       },
       inputSchema: withClientActionInput(spec.inputSchema, spec.requireClientId),
       clientActionDomainInputSchema: spec.inputSchema,
-      ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
-        ...(spec.surfaceBindings.api ? { api: routeSurface(spec.surfaceBindings.api) } : {}),
-        ...(spec.surfaceBindings.plugin ? { plugin: routeSurface(spec.surfaceBindings.plugin) } : {}),
-        ...(spec.surfaceBindings.rpc ? { rpc: { ...spec.surfaceBindings.rpc,
+      ...(spec.surfaceBindings || spec.surfaces.voice ? { surfaceBindings: { ...spec.surfaceBindings,
+        // A call acts on the device it runs on and learns of no other, so the model is not asked for one.
+        ...(spec.surfaces.voice ? { voice: { ...spec.surfaceBindings?.voice,
+          inputSchema: withoutClientActionInputSchema(spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema) } } : {}),
+        ...(spec.surfaceBindings?.api ? { api: routeSurface(spec.surfaceBindings.api) } : {}),
+        ...(spec.surfaceBindings?.plugin ? { plugin: routeSurface(spec.surfaceBindings.plugin) } : {}),
+        ...(spec.surfaceBindings?.rpc ? { rpc: { ...spec.surfaceBindings.rpc,
           inputSchema: withClientActionInput(spec.surfaceBindings.rpc.inputSchema, spec.requireClientId),
           decodeInput: async (input, context) => retainClientActionInput(input,
             await spec.surfaceBindings!.rpc!.decodeInput(input, context)),

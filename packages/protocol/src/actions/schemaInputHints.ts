@@ -220,6 +220,7 @@ export function completeActionInputHints(spec: ActionSpec): ActionSpec {
   const api = spec.surfaceBindings?.api;
   const agent = spec.surfaceBindings?.agent;
   const mcp = spec.surfaceBindings?.mcp;
+  const voice = spec.surfaceBindings?.voice;
   const toolHints = (binding: NonNullable<NonNullable<ActionSpec['surfaceBindings']>['agent']>) => withDerivedHints(binding, () => {
     const fields = readActionSchemaTopLevelFieldNames(binding.inputSchema);
     const authored = binding.inputHints ?? spec.inputHints;
@@ -236,6 +237,8 @@ export function completeActionInputHints(spec: ActionSpec): ActionSpec {
     ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
       ...(agent ? { agent: toolHints(agent) } : {}),
       ...(mcp ? { mcp: toolHints(mcp) } : {}),
+      // Hints written for Voice stay as written; its other forms offer only what they still ask for.
+      ...(voice && !voice.inputHints ? { voice: toolHints(voice) } : {}),
       ...(api ? { api: withDerivedHints({ ...api, inputHints: api.inputHints ?? spec.inputHints }, undefined, true, readSessionTargetField) } : {}),
     } } : {}),
   }, undefined, true, readSessionTargetField);

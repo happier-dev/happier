@@ -13,7 +13,7 @@ import { ActionInputOptionSchema } from '../actionInputHints.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from '../actionDefinitionV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { WidgetSurfaceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
-import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
+import { ActionInvokeInputSchema, ActionInvokeVoiceInputSchema } from '../actionInvokeInput.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 export { SESSION_TOOLS_ACTION_SPECS_V1 } from './sessionTools.js';
 
@@ -284,6 +284,7 @@ function createActionOptionsActionSpecs() {
     requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'invokeAction', rpcMethod: 'action.invoke' },
+    surfaceBindings: { voice: { inputSchema: ActionInvokeVoiceInputSchema } },
     examples: {
       voice: { argsExample: '{"action":{"pluginId":"acme.plugin","localId":"open-details"},"input":{"source":"voice"}}' },
     },

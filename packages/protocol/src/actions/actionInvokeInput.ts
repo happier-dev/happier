@@ -22,6 +22,12 @@ export const ActionInvokeInputSchema: z.ZodMiniType<ActionInvokeInput,
   Omit<ProtocolSchemaInput<typeof ActionInvokeInputProtocolSchema>, 'input'> & { input?: unknown }
 > = asProtocolZod(ActionInvokeInputProtocolSchema);
 
+/** What a call fills in: it acts on the device it runs on, and the App holds the rest. */
+export const ActionInvokeVoiceInputSchema = asProtocolZod(lazyDefinition(() => defineProtocolObject({
+  action: PluginContributionIdentityV1Schema,
+  input: defineProtocolJsonValue().optional(),
+}, { policy: 'additive-open/drop' })));
+
 export const ACTION_EXECUTE_TOOL_NAME = 'action_execute';
 
 export const actionExecuteToolInputSchema = lazyZodSchema(() => z.looseObject({

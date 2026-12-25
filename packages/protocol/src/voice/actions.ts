@@ -3,6 +3,7 @@ import { loadActionSpecsModuleFromNodeSync } from '../actions/lazyActionSpecValu
 import { z } from '../zodRuntimePolicy.js';
 import type { ActionSpec } from '../actions/specs/definition.js';
 import type { ActionId } from '../actions/actionIds.js';
+import { withoutClientActionInput } from '../actions/clientActionInput.js';
 import type { VoiceActionTransport } from '../actions/actionSpecs.js';
 
 type VoiceActionSpecsSyncModule = Readonly<{
@@ -230,7 +231,9 @@ export function decodeVoiceActionRequest(
   const route = resolveVoiceActionRoute(name, readTransportArguments(rawArgs), transport);
   if (!route.ok) return route;
   const inputSchema = readVoiceActionInputSchema(route.spec);
-  const candidate = route.wrapped && route.toolName ? readTransportArguments(route.input) : route.input;
+  const requested = route.wrapped && route.toolName ? readTransportArguments(route.input) : route.input;
+  // A call acts on the device it runs on; it learns of no other device, so an id here is made up.
+  const candidate = route.spec.clientActionDomainInputSchema ? withoutClientActionInput(requested) : requested;
   const direct = inputSchema.safeParse(candidate);
   const parsed = !direct.success && route.toolName
     ? inputSchema.safeParse(coerceVoiceActionValueForSchema(candidate, inputSchema)) : direct;

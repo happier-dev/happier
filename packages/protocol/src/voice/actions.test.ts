@@ -27,6 +27,19 @@ describe('Voice carrier advertisement cost', () => {
 });
 
 describe('decodeVoiceAssistantActions', () => {
+  it('drops the device and the call a model makes up instead of refusing the request', () => {
+    const madeUp = { clientId: 'voice-client', expectedAttemptId: 'brief-request' };
+    const action = { pluginId: 'acme.plugin', localId: 'open' };
+    for (const [request, args] of [
+      [{ t: 'requestVoiceBrief', args: madeUp }, {}],
+      [{ t: 'action_execute', args: { actionId: 'ui.voice_global.brief.request', input: madeUp } },
+        { actionId: 'ui.voice_global.brief.request', input: {} }],
+      [{ t: 'invokeAction', args: { action, clientId: 'voice-client' } }, { action }],
+    ] as const) {
+      expect(decodeVoiceAssistantActions([request])).toEqual({ assistantText: '', actions: [{ t: request.t, args }] });
+    }
+  });
+
   it('retains content-free repair facts when global Voice supplies a null optional target', () => {
     const result = decodeVoiceAssistantActions([{ t: 'sendSessionMessage', args: { sessionId: null, message: 'private content' } }]);
     expect(result.actions).toEqual([]);

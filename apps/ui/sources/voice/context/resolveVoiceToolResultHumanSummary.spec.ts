@@ -26,6 +26,17 @@ describe('resolveVoiceToolResultHumanSummary', () => {
         expect(summary).toContain('Codex');
     });
 
+    it.each(['inbox_get', 'action_execute'])('says that a list of Automation runs is not the Inbox (%s)', (toolName) => {
+        const list = { status: 'automation_attention', runs: [], nextCursor: null };
+        const input = { projection: 'automation_attention' };
+        const read = (toolResult: unknown, toolInput: unknown) => resolveVoiceToolResultHumanSummary({ toolName, toolInput, toolResult,
+            shareFilePaths: false, shareSessionSummary: false });
+        expect(toolName === 'inbox_get' ? read({ ok: true, ...list }, input)
+            : read({ ok: true, result: list }, { actionId: 'inbox.get', input })).toBe('These are Automation runs only, not the Inbox.');
+        expect(toolName === 'inbox_get' ? read({ ok: true, status: 'ready', items: [] }, {})
+            : read({ ok: true, result: { status: 'ready', items: [] } }, { actionId: 'inbox.get', input: {} })).toBeNull();
+    });
+
     it('uses the creation owner result through the canonical Action envelope for speech', () => {
         expect(resolveVoiceToolResultHumanSummary({
             toolName: 'action_execute', toolInput: { actionId: 'session.spawn_new', input: {} },

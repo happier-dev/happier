@@ -10,6 +10,7 @@ import {
     SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1,
     SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
+import { INBOX_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { resolveOpenRequestOutcome, resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -223,6 +224,9 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
                 { hasMore: normalizeText(result.nextCursor) !== null },
             );
         }
+        case INBOX_GET_ACTION_ID_V1:
+            // An empty list of these says nothing about failed Sessions, requests or notices.
+            return result.status === 'automation_attention' ? 'These are Automation runs only, not the Inbox.' : null;
         case SESSION_OPEN_ACTION_ID_V1: {
             if (!shareSessionSummary) return null;
             const sessionSummary = summarizeSessionReference(result.session, shareFilePaths);
