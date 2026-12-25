@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
 import { createDeferred } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { resolveListReorderFailure } from '@/sync/ops/actions/listReorderFailure';
+import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
+import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { t } from '@/text';
 
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -70,15 +75,11 @@ function buildDiscardedPendingMessage(): DiscardedPendingMessage {
     };
 }
 
-async function expectNotAuthenticated(promise: Promise<unknown>, status: 401 | 403): Promise<void> {
-    await expect(promise).rejects.toMatchObject({
-        name: 'HappyError',
-        canTryAgain: false,
-        kind: 'auth',
-        code: 'not_authenticated',
-        status,
-    });
-}
+/** 401 asks for a new sign-in. 403 is the Home's own refusal to a signed-in person, so it never does. */
+const refusedByStatus = {
+    401: { name: 'HappyError', canTryAgain: false, kind: 'auth', code: 'not_authenticated', status: 401 },
+    403: { ok: false, errorCode: 'forbidden', effectAttempted: false, code: 'forbidden', status: 403 },
+} as const;
 
 function insertEditablePendingMessage(sessionId: string): void {
     storage.getState().applySessions([buildSession({ sessionId })]);
@@ -381,7 +382,7 @@ describe('pendingQueueV2 error handling', () => {
         expect(pendingState?.isLoaded).toBe(true);
     });
 
-    it.each([401, 403])('maps pending enqueue HTTP %s to a non-retryable auth HappyError', async (status) => {
+    it.each([401, 403] as const)('maps pending enqueue HTTP %s to its own non-retryable cause', async (status) => {
         const sessionId = `s_test_enqueue_auth_${status}`;
         storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 9 });
@@ -394,16 +395,33 @@ describe('pendingQueueV2 error handling', () => {
                 outboxScope,
                 request: async () => new Response('auth failed', { status }),
             }),
-        ).rejects.toMatchObject({
-            name: 'HappyError',
-            kind: 'auth',
-            code: 'not_authenticated',
-            canTryAgain: false,
-            status,
-        });
+        ).rejects.toMatchObject(refusedByStatus[status]);
 
         expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).toBeNull();
+    });
+
+    it.each([
+        { body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
+        { body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' }, says: 'errors.permissionDenied' },
+        { body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
+            refusal: { code: 'machine_reach_denied', details: { rule: 'only_own' } }, says: 'errors.permissionDenied' },
+        // What the Home answers a person with view access.
+        { body: { error: 'forbidden', code: 'session_access_forbidden' }, refusal: { code: 'session_access_forbidden' },
+            says: 'session.pendingMessages.admissionRejected.steerAccessRequired' },
+    ] as const)('keeps the Home’s reason for refusing a send: $refusal.code', async ({ body, refusal, says }) => {
+        const sessionId = `s_test_enqueue_refused_${refusal.code}`;
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+        const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 9 });
+        const error: unknown = await enqueuePendingMessageV2({ sessionId, text: 'hello', encryption, outboxScope,
+            request: async () => Response.json(body, { status: 403 }) }).catch((caught: unknown) => caught);
+        expect(error).toMatchObject(refusal);
+        expect(isTerminalAuthError(error)).toBe(false);
+        // What typed chat then tells the person.
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => alert.mockRestore());
+        alertComposerError(error);
+        expect(alert.mock.calls[0]?.[1]).toBe(t(says));
     });
 
     it.each([
@@ -432,21 +450,24 @@ describe('pendingQueueV2 error handling', () => {
         });
     });
 
-    it.each([401, 403] as const)('surfaces pending fetch auth status %s as not_authenticated', async (status) => {
+    it.each([401, 403] as const)('surfaces pending fetch status %s with its own cause', async (status) => {
         const sessionId = `s_test_fetch_auth_${status}`;
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 7 });
         const discarded = buildDiscardedPendingMessage();
 
         storage.getState().applyDiscardedPendingMessages(sessionId, [discarded]);
 
-        await expectNotAuthenticated(
+        await expect(
             fetchAndApplyPendingMessagesV2({
                 sessionId,
                 encryption,
                 request: async () => new Response(null, { status }),
             }),
-            status,
-        );
+        ).rejects.toSatisfy((error: unknown) => {
+            expect(error).toMatchObject(refusedByStatus[status]);
+            // Asking again would only be refused again.
+            return !shouldRetryError(error);
+        });
 
         const pendingState = storage.getState().sessionPending[sessionId];
         expect(pendingState?.discarded ?? []).toEqual([discarded]);
@@ -568,7 +589,7 @@ describe('pendingQueueV2 error handling', () => {
         ]);
     });
 
-    it.each([401, 403] as const)('surfaces pending mutation auth status %s as not_authenticated', async (status) => {
+    it.each([401, 403] as const)('surfaces pending mutation status %s with its own cause', async (status) => {
         const sessionId = `s_test_mutation_auth_${status}`;
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });
         insertEditablePendingMessage(sessionId);
@@ -584,8 +605,11 @@ describe('pendingQueueV2 error handling', () => {
         ];
 
         for (const runMutation of mutations) {
-            await expectNotAuthenticated(runMutation(), status);
+            await expect(runMutation()).rejects.toMatchObject(refusedByStatus[status]);
         }
+        // Either answer came before anything moved, so a reorder is refused rather than unknown.
+        expect(resolveListReorderFailure(await mutations[5]!().catch((error: unknown) => error), true))
+            .toEqual({ status: 'refused', reason: refusedByStatus[status].code });
     });
 
     it.each([400, 404] as const)('distinguishes acknowledged reorder rejection %s from an unknown transport outcome', async status => {
@@ -1453,13 +1477,13 @@ describe('pendingQueueV2 error handling', () => {
             text: 'blocked', rawRecord: { role: 'user', content: { type: 'text', text: 'blocked' }, meta: {} },
         });
 
-        await expectNotAuthenticated(blockPendingDeliveryV2({
+        await expect(blockPendingDeliveryV2({
             sessionId,
             pendingId: localId,
             reason: 'delivery_outcome_uncertain',
             encryption: await createPendingQueueEncryption({ sessionId }),
             request: async () => Response.json({ error: 'unauthorized' }, { status: 401 }),
-        }), 401);
+        })).rejects.toMatchObject(refusedByStatus[401]);
     });
 
     it('handles the canonical server projection without retiring a diagnostic ordered before it', async () => {
@@ -1601,7 +1625,7 @@ describe('pendingQueueV2 error handling', () => {
         expect(storage.getState().sessionPending[sessionId]?.discarded ?? []).toEqual([]);
     });
 
-    it.each([401, 403] as const)('retains an ambiguous enqueue after retry auth failure %s', async (status) => {
+    it.each([401, 403] as const)('retains an ambiguous enqueue after a retry refused with %s', async (status) => {
         const sessionId = `s_test_retry_pending_auth_${status}`;
         storage.getState().applySessions([buildSession({ sessionId })]);
         storage.getState().upsertPendingMessage(sessionId, {
@@ -1621,7 +1645,7 @@ describe('pendingQueueV2 error handling', () => {
             localId: 'local-pending-auth',
             outboxScope,
             request: async () => new Response(null, { status }),
-        })).rejects.toMatchObject({ kind: 'auth', status });
+        })).rejects.toMatchObject(refusedByStatus[status]);
 
         expect((await loadPendingOutboxForSession(sessionId, outboxScope))).toHaveLength(1);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([

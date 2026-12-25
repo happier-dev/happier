@@ -8,7 +8,7 @@ import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/se
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { t } from '@/text';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
@@ -72,6 +72,14 @@ export function resolveOpenRequestOutcome(result: unknown): string | null {
   t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
+/** A message that was not sent; when the person's access is why, the App's own words for that refusal follow. */
+function describeUnsentMessage(errorCode: unknown): string {
+  const notSent = t('session.askRecord.notSent');
+  const refusedAccess = errorCode === 'session_access_forbidden' || errorCode === 'session_input_unauthorized'
+    || describeActionExecutionPrerequisite(errorCode)?.recovery === 'access';
+  return refusedAccess ? `${notSent}. ${resolveActionExecutionFailureMessage({ ok: false, errorCode }, notSent)}` : notSent;
+}
+
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
 export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry, options?: Readonly<{
   resolveSentToLabel?: (input: Readonly<Record<string, unknown>> | null) => string | null;
@@ -112,7 +120,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
       // The carrier reads the returned labels or directs the person to the device picker.
       return null;
     }
-    if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) return t('session.askRecord.notSent');
+    if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) return describeUnsentMessage(envelope?.errorCode ?? envelope?.code);
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
     if (owner === approvalRequestDecideActionId && envelope?.errorCode === 'human_interrupted') {
@@ -167,7 +175,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
         const label = options?.resolveSentToLabel?.(args);
         return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
       }
-      case 'rejected':
+      case 'rejected': return describeUnsentMessage(parsed.data.code);
       case 'failed':
       case 'cancelled': return t('session.askRecord.notSent');
       case 'held':

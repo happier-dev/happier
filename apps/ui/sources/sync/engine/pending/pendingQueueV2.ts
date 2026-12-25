@@ -83,6 +83,7 @@ import {
 import { t } from '@/text';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { HappyError } from '@/utils/errors/errors';
+import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import {
     isTransientConnectivityError,
     RetryableServerResponseError,
@@ -1731,19 +1732,17 @@ async function completePendingOutboxCancellationIfRequested(params: {
     }
 }
 
-function createPendingAuthError(status: 401 | 403): HappyError {
-    return new HappyError('Authentication required', false, {
-        status,
-        kind: 'auth',
-        code: 'not_authenticated',
-    });
-}
-
-function readPendingAuthStatus(status: number): 401 | 403 | null {
-    if (status === 401 || status === 403) {
-        return status;
-    }
-    return null;
+/** The Home knows who asks and refuses them: its own reason, which signing in again would not change. */
+async function createPendingForbiddenError(response: Response) {
+    const body = await response.clone().json().catch(() => null) as unknown;
+    const refusal = isPlainObject(body) ? body : {};
+    return Object.assign(createActionExecuteFailureError({
+        ok: false,
+        errorCode: [refusal.code, refusal.error].find((code): code is string => typeof code === 'string' && code !== '') ?? 'forbidden',
+        error: t('errors.permissionDenied'),
+        effectAttempted: false,
+        ...(refusal.details === undefined ? {} : { details: refusal.details }),
+    }), { status: response.status, retryable: false as const });
 }
 
 async function readPendingSessionAccessContinuation(response: Response): Promise<
@@ -1760,7 +1759,7 @@ async function readPendingSessionAccessContinuation(response: Response): Promise
         : null;
 }
 
-async function throwPendingAuthErrorIfNeeded(response: Response): Promise<void> {
+async function throwPendingAccessErrorIfNeeded(response: Response): Promise<void> {
     const continuation = await readPendingSessionAccessContinuation(response);
     if (continuation === 'session_access_authentication_required') {
         throw new HappyError('Team authentication required', false, {
@@ -1776,17 +1775,15 @@ async function throwPendingAuthErrorIfNeeded(response: Response): Promise<void> 
             code: continuation,
         });
     }
-    const authStatus = readPendingAuthStatus(response.status);
-    if (authStatus) {
-        throw createPendingAuthError(authStatus);
-    }
+    if (response.status === 401) throw createNotAuthenticatedError(401);
+    if (response.status === 403) throw await createPendingForbiddenError(response);
 }
 
 async function assertPendingResponseOk(response: Response, message: string): Promise<void> {
     if (response.ok) {
         return;
     }
-    await throwPendingAuthErrorIfNeeded(response);
+    await throwPendingAccessErrorIfNeeded(response);
     if (response.status === 503) {
         throw new RetryableServerResponseError(response.status, `${message} (${response.status})`);
     }
@@ -2310,7 +2307,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
             (storage.getState().sessionPending[sessionId]?.discarded ?? []).filter(isOutsideRefreshScope);
         if (!response.ok) {
-            await throwPendingAuthErrorIfNeeded(response);
+            await throwPendingAccessErrorIfNeeded(response);
             storage.getState().applyPendingSnapshot(sessionId, {
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
@@ -3590,7 +3587,7 @@ export async function updatePendingRequestedActionV2(params: {
         invalidatePendingSnapshotRefresh(params.outboxScope, params.sessionId);
     }
     if (!response.ok) {
-        await throwPendingAuthErrorIfNeeded(response);
+        await throwPendingAccessErrorIfNeeded(response);
     }
     const payload = await response.json().catch(() => null) as unknown;
     if (!response.ok) {

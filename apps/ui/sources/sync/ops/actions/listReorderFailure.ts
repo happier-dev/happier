@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ListReorderOutputV1 } from '@happier-dev/protocol/actions/listReorderAction';
 import { TodoReorderError } from '@/sync/domains/todos/todoOps';
 
@@ -11,5 +12,7 @@ export function resolveListReorderFailure(error: unknown, dispatched: boolean): 
         || code === 'session_access_authentication_required' || code === 'session_access_authentication_unavailable') {
         return { status: 'refused', reason: code };
     }
+    const refusal = parseActionExecuteFailure(error);
+    if (refusal?.effectAttempted === false) return { status: 'refused', reason: refusal.errorCode };
     return { status: dispatched ? 'unknown' : 'refused', reason: code ?? 'reorder_failed' };
 }
