@@ -13,6 +13,10 @@ RUN node scripts/ci/setup-pnpm.mjs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     pnpm --filter @happier-dev/voice-realtime-bridge... install --frozen-lockfile --ignore-scripts --store-dir /pnpm/store --prefer-offline
 COPY packages/protocol/src ./packages/protocol/src
+COPY packages/protocol/scripts/generate-embedded-feature-policies.mjs ./packages/protocol/scripts/
+COPY .github/feature-policy ./.github/feature-policy
+# Git does not carry this Protocol source.
+RUN HAPPIER_REQUIRE_FEATURE_POLICY=1 node packages/protocol/scripts/generate-embedded-feature-policies.mjs
 COPY packages/voice-realtime-bridge/src ./packages/voice-realtime-bridge/src
 RUN pnpm --filter @happier-dev/protocol exec esbuild ../voice-realtime-bridge/src/serve.ts \
       --bundle --platform=node --target=node24 --format=esm --conditions=happier-source \
