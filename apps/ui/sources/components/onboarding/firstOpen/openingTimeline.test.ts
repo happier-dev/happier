@@ -1,4 +1,4 @@
-import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, loadingMarkDecodeS, loadingMarkRadius, type GlyphLayer, type LoadingMarkInk } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, loadingMarkDecodeS, loadingMarkRadius, type GlyphLayer, type LoadingMarkInk, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { welcomePlanetPose } from '@happier-dev/brand/planet-placement';
 import { describe, expect, it } from 'vitest';
 import { visualAt } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
@@ -12,7 +12,7 @@ const markLayers = (layers: readonly GlyphLayer[]) => layers.filter(layer => lay
     || layer.kind === 'front' || layer.kind === 'traveller' && layer.planet === true);
 const draw = (layers: readonly GlyphLayer[], time: number, view = { w: 1440, h: 900 }) =>
     glyphFrame({ view, dpr: 1, cell: [8, 16], theme: 'dark', layers }, { time });
-const bodyOf = (layers: readonly GlyphLayer[]) => layers.find(layer => layer.kind === 'planet' && layer.mark === 1);
+const bodyOf = (layers: readonly GlyphLayer[]) => layers.find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark === 1);
 
 describe('first-open scene timing', () => {
     it('finishes building the real window on the lab swap beat', () => {
@@ -136,10 +136,10 @@ describe('first-open scene timing', () => {
         const whole = cells(turnS - 0.07);
         expect(cells(turnS + 0.48)).toBeLessThan(whole * 0.7);
         expect(cells(turnS + 0.63)).toBeGreaterThan(0);
-        expect(bodyOf(sample(turnS + 0.28))?.kind === 'planet' && bodyOf(sample(turnS + 0.28))?.turn).toBeGreaterThan(0);
+        expect(bodyOf(sample(turnS + 0.28))?.turn).toBeGreaterThan(0);
         expect(bodyOf(sample(turnS + 0.71))).toBeUndefined();
         // It rides the falling planet's frame.
-        const falling = sample(turnS + 0.38).find(layer => layer.kind === 'planet' && layer.mark !== 1);
+        const falling = sample(turnS + 0.38).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1);
         const riding = bodyOf(sample(turnS + 0.38));
         if (falling?.kind !== 'planet' || riding?.kind !== 'planet') throw new Error('no planet');
         expect(riding.geometry.cx).toBeCloseTo(falling.geometry.cx, 6);
@@ -150,7 +150,7 @@ describe('first-open scene timing', () => {
         const windowRect = { x: 70, y: 60, width: 1300, height: 760 };
         const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'light', windowRect });
         const pose = welcomePlanetPose('welcome', windowRect, { phone: false });
-        expect(sample(openingSceneSeconds).find(layer => layer.kind === 'planet' && layer.mark !== 1)?.geometry).toMatchObject({
+        expect(sample(openingSceneSeconds).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1)?.geometry).toMatchObject({
             cx: pose.cx + windowRect.x,
             cy: pose.cy + windowRect.y,
             R: pose.R,
@@ -161,7 +161,7 @@ describe('first-open scene timing', () => {
         const pane = { width: 390, height: 844 };
         const sample = createOpeningTimeline({ ...pane, theme: 'light' });
         const pose = welcomePlanetPose('welcome', pane, { phone: true });
-        const planet = sample(openingSceneSeconds).find(layer => layer.kind === 'planet' && layer.mark !== 1);
+        const planet = sample(openingSceneSeconds).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1);
         expect(planet?.soft).toBe(true);
         expect(planet?.geometry.cx).toBeCloseTo(pose.cx, 6);
         expect(planet?.geometry.cy).toBeCloseTo(pose.cy, 6);
@@ -175,7 +175,7 @@ describe('first-open scene timing', () => {
         const planet = createOpeningPlanet(frame);
         for (const seconds of [1.0, 1.6, 2.2, 2.7, openingSceneSeconds]) {
             expect(withoutPlanet(seconds).some(layer => layer.kind === 'planet' && layer.mark !== 1)).toBe(false);
-            expect(planet(seconds) ?? undefined).toEqual(withPlanet(seconds).find(layer => layer.kind === 'planet' && layer.mark !== 1));
+            expect(planet(seconds) ?? undefined).toEqual(withPlanet(seconds).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1));
         }
     });
 
@@ -184,7 +184,7 @@ describe('first-open scene timing', () => {
         const rest = welcomePlanetPose('deep', pane, { phone: width === 390 });
         const viewPlanet = createOpeningPlanet(pane, 'deep')(openingSceneSeconds);
         const scenePlanet = createOpeningTimeline({ ...pane, theme: 'dark', destinationPose: 'deep' })(openingSceneSeconds)
-            .find(layer => layer.kind === 'planet' && layer.mark !== 1);
+            .find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1);
         for (const planet of [viewPlanet, scenePlanet]) {
             expect(planet?.kind).toBe('planet');
             if (planet?.kind !== 'planet') throw new Error('The opening has no planet at handoff');
@@ -200,7 +200,7 @@ describe('first-open scene timing', () => {
         const reading = loose(1.0);
         expect(reading.filter(layer => (layer.alpha ?? 1) < 1).reduce((sum, layer) => sum + layer.particles.length / 8, 0))
             .toBeGreaterThan(100);
-        const planet = sample(2.67).find(layer => layer.kind === 'planet' && layer.mark !== 1)!;
+        const planet = sample(2.67).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1)!;
         const { cx, cy, R } = planet.geometry;
         const haloAt = (time: number) => loose(time).filter(layer => Array.isArray(layer.ink)).reduce((sum, layer) => {
             let around = 0;

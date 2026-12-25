@@ -711,7 +711,7 @@ describe('SidebarMachinesPopoverContent', () => {
         const readRow = (testID: string) => {
             const row = screen.findHostByTestId(testID);
             expect(row?.props.accessibilityLabel).toContain(name);
-            return row!.findAll(node => node.type === 'Text' && typeof node.props.children === 'string')
+            return row!.findAll(node => String(node.type) === 'Text' && typeof node.props.children === 'string')
                 .map(node => node.props.children);
         };
 
