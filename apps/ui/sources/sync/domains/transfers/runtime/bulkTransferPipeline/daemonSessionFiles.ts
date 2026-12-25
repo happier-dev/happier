@@ -1,6 +1,8 @@
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { canUseSessionRpc } from '@/sync/ops/sessionMachineTarget';
+import { SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE } from '@/sync/runtime/sessionMachineRpcErrorCodes';
 import {
     rebasePathRequestToMachineTarget,
     rebaseTransferRequestPathToMachineTarget,
@@ -19,6 +21,17 @@ import {
 } from './uploadBulkPayloadFromFile';
 
 type SessionRpcFailure = Readonly<{ success: false; error: string; errorCode?: string }>;
+
+function shouldSkipPreflightStatForSessionRpc(
+    sessionId: string,
+    stat: SessionRpcFailure,
+): boolean {
+    if (!canUseSessionRpc(sessionId)) {
+        return false;
+    }
+    return stat.errorCode === SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE
+        || stat.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;
+}
 
 type SessionStatFileRequest = Readonly<{ path: string }>;
 
@@ -195,20 +208,24 @@ export async function downloadDaemonSessionFileToDestination(params: Readonly<{
             toMachineRequest: rebasePathRequestToMachineTarget,
         });
         if (stat.success !== true) {
-            return { ok: false, error: stat.error };
+            if (!shouldSkipPreflightStatForSessionRpc(params.sessionId, stat)) {
+                return { ok: false, error: stat.error };
+            }
+        } else {
+            if (!stat.exists) {
+                return { ok: false, error: 'File does not exist' };
+            }
+            if (stat.kind && stat.kind !== 'file') {
+                return { ok: false, error: 'Path is not a file' };
+            }
+            if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
+                return { ok: false, error: 'Unable to resolve file size' };
+            }
+            sessionRpcTransferSizeBytes = Math.floor(stat.sizeBytes);
         }
-        if (!stat.exists) {
-            return { ok: false, error: 'File does not exist' };
-        }
-        if (stat.kind && stat.kind !== 'file') {
-            return { ok: false, error: 'Path is not a file' };
-        }
-        if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
-            return { ok: false, error: 'Unable to resolve file size' };
-        }
-        sessionRpcTransferSizeBytes = Math.floor(stat.sizeBytes);
     }
 
+    let abortTransferClient = initTransferClient;
     let bulkTransferClient = initTransferClient;
     if (sessionRpcTransferSizeBytes !== null) {
         bulkTransferClient = createSessionFileTransferRpcCaller({
@@ -235,20 +252,48 @@ export async function downloadDaemonSessionFileToDestination(params: Readonly<{
                 toMachineRequest: rebaseTransferRequestPathToMachineTarget,
             });
 
-            // Zip downloads do not have a stable size before init. Once we learn the actual
-            // size, re-select the transfer route so size-based policy limits apply to the
-            // bulk chunk stream.
-            if (init.success === true && params.request.asZip) {
-                bulkTransferClient = createSessionFileTransferRpcCaller({
-                    sessionId: params.sessionId,
-                    sessionRpcTransferSizeBytes: init.sizeBytes,
-                });
+            if (init.success === true) {
+                const preferSessionRpc = bulkTransferClient.isPinnedToSessionRpc?.() === true
+                    || initTransferClient.isPinnedToSessionRpc?.() === true;
+                if (preferSessionRpc && initTransferClient.isPinnedToSessionRpc?.() !== true) {
+                    abortTransferClient = createSessionFileTransferRpcCaller({
+                        sessionId: params.sessionId,
+                        preferSessionRpc: true,
+                    });
+                }
+
+                // Zip downloads, session-RPC downloads without STAT_FILE preflight, and files
+                // whose size changed between STAT_FILE and DOWNLOAD_INIT must re-select the bulk
+                // chunk route using init.sizeBytes so size-based policy limits apply.
+                if (sessionRpcTransferSizeBytes === null || init.sizeBytes !== sessionRpcTransferSizeBytes) {
+                    bulkTransferClient = createSessionFileTransferRpcCaller({
+                        sessionId: params.sessionId,
+                        sessionRpcTransferSizeBytes: init.sizeBytes,
+                        ...(preferSessionRpc ? { preferSessionRpc: true } : {}),
+                    });
+                }
             }
 
             if (init.success === true && params.onInit) {
-                const sideEffect = await params.onInit({ name: init.name, sizeBytes: init.sizeBytes });
+                let sideEffect: void | BulkTransferFailureResponse;
+                try {
+                    sideEffect = await params.onInit({ name: init.name, sizeBytes: init.sizeBytes });
+                } catch (error) {
+                    try {
+                        await abortTransferClient.call<SessionFileDownloadFinalizeResponse, Readonly<{ downloadId: string }>>({
+                            request: {
+                                downloadId: init.downloadId,
+                            },
+                            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+                            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+                        });
+                    } catch {
+                        // Preserve the original onInit error even if best-effort abort fails.
+                    }
+                    throw error;
+                }
                 if (sideEffect && sideEffect.success === false) {
-                    await initTransferClient.call<SessionFileDownloadFinalizeResponse, Readonly<{ downloadId: string }>>({
+                    await abortTransferClient.call<SessionFileDownloadFinalizeResponse, Readonly<{ downloadId: string }>>({
                         request: {
                             downloadId: init.downloadId,
                         },
@@ -273,7 +318,7 @@ export async function downloadDaemonSessionFileToDestination(params: Readonly<{
                 sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE,
             }),
         abort: async (request) =>
-            await initTransferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
+            await abortTransferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
                 request,
                 machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
                 sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
@@ -295,44 +340,55 @@ export async function downloadDaemonSessionFileToBase64(params: Readonly<{
     maxBytes: number;
     signal?: AbortSignal | null;
 }>): Promise<Readonly<{ ok: true; contentBase64: string }> | Readonly<{ ok: false; error: string; errorCode?: string }>> {
-    const statClient = createSessionFileTransferRpcCaller({
+    let sessionRpcTransferSizeBytes: number | null = null;
+    // Keep an unsized transfer client around so abort/cleanup can still run if the sized
+    // transfer route denies chunks once init reveals the file size.
+    const initTransferClient = createSessionFileTransferRpcCaller({
         sessionId: params.sessionId,
     });
-    const stat = await statClient.call<SessionStatFileResponse, SessionStatFileRequest>({
+    const stat = await initTransferClient.call<SessionStatFileResponse, SessionStatFileRequest>({
         request: { path: params.path },
         machineMethod: RPC_METHODS.STAT_FILE,
         sessionMethod: RPC_METHODS.STAT_FILE,
         toMachineRequest: rebasePathRequestToMachineTarget,
     });
     if (stat.success !== true) {
-        return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
-    }
-    if (!stat.exists) {
-        return { ok: false, error: 'File does not exist', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
-    }
-    if (stat.kind && stat.kind !== 'file') {
-        return { ok: false, error: 'Path is not a file', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
-    }
-    if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
-        return { ok: false, error: 'Unable to resolve file size', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
-    }
+        if (!shouldSkipPreflightStatForSessionRpc(params.sessionId, stat)) {
+            return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
+        }
+    } else {
+        if (!stat.exists) {
+            return { ok: false, error: 'File does not exist', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+        }
+        if (stat.kind && stat.kind !== 'file') {
+            return { ok: false, error: 'Path is not a file', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+        }
+        if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
+            return { ok: false, error: 'Unable to resolve file size', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+        }
 
-    const fileSizeBytes = Math.floor(stat.sizeBytes);
-    if (fileSizeBytes > params.maxBytes) {
-        return {
-            ok: false,
-            error: 'File exceeds the inline file read size limit',
-            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-        };
+        const fileSizeBytes = Math.floor(stat.sizeBytes);
+        if (fileSizeBytes > params.maxBytes) {
+            return {
+                ok: false,
+                error: 'File exceeds the inline file read size limit',
+                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+            };
+        }
+        sessionRpcTransferSizeBytes = fileSizeBytes;
     }
 
     const chunks: Uint8Array[] = [];
     let bufferedBytes = 0;
 
-    const transferClient = createSessionFileTransferRpcCaller({
-        sessionId: params.sessionId,
-        sessionRpcTransferSizeBytes: fileSizeBytes,
-    });
+    let abortTransferClient = initTransferClient;
+    let bulkTransferClient = initTransferClient;
+    if (sessionRpcTransferSizeBytes !== null) {
+        bulkTransferClient = createSessionFileTransferRpcCaller({
+            sessionId: params.sessionId,
+            sessionRpcTransferSizeBytes,
+        });
+    }
 
     try {
         const download = await downloadBulkPayloadToFile({
@@ -351,7 +407,7 @@ export async function downloadDaemonSessionFileToBase64(params: Readonly<{
                 },
             },
             init: async (request) => {
-                const init = await transferClient.call<
+                const init = await bulkTransferClient.call<
                     SessionFileDownloadInitResponse,
                     Readonly<{ t: 'session_file_download_v1'; path: string; recipientPublicKeyBase64: string }>
                 >({
@@ -364,36 +420,55 @@ export async function downloadDaemonSessionFileToBase64(params: Readonly<{
                     sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
                     toMachineRequest: rebaseTransferRequestPathToMachineTarget,
                 });
-                if (init.success === true && init.sizeBytes > params.maxBytes) {
-                    await transferClient.call<SessionFileDownloadFinalizeResponse, Readonly<{ downloadId: string }>>({
-                        request: {
-                            downloadId: init.downloadId,
-                        },
-                        machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
-                        sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
-                    });
-                    return {
-                        success: false,
-                        error: 'File exceeds the inline file read size limit',
-                        errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-                    };
+                if (init.success === true) {
+                    const preferSessionRpc = bulkTransferClient.isPinnedToSessionRpc?.() === true
+                        || initTransferClient.isPinnedToSessionRpc?.() === true;
+                    if (preferSessionRpc && initTransferClient.isPinnedToSessionRpc?.() !== true) {
+                        abortTransferClient = createSessionFileTransferRpcCaller({
+                            sessionId: params.sessionId,
+                            preferSessionRpc: true,
+                        });
+                    }
+
+                    if (init.sizeBytes > params.maxBytes) {
+                        await abortTransferClient.call<SessionFileDownloadFinalizeResponse, Readonly<{ downloadId: string }>>({
+                            request: {
+                                downloadId: init.downloadId,
+                            },
+                            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+                            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+                        });
+                        return {
+                            success: false,
+                            error: 'File exceeds the inline file read size limit',
+                            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                        };
+                    }
+
+                    if (sessionRpcTransferSizeBytes === null || init.sizeBytes !== sessionRpcTransferSizeBytes) {
+                        bulkTransferClient = createSessionFileTransferRpcCaller({
+                            sessionId: params.sessionId,
+                            sessionRpcTransferSizeBytes: init.sizeBytes,
+                            ...(preferSessionRpc ? { preferSessionRpc: true } : {}),
+                        });
+                    }
                 }
                 return init;
             },
             readChunk: async (request) =>
-                await transferClient.call<SessionFileDownloadChunkResponse, typeof request>({
+                await bulkTransferClient.call<SessionFileDownloadChunkResponse, typeof request>({
                     request,
                     machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK,
                     sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK,
                 }),
             finalize: async (request) =>
-                await transferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
+                await bulkTransferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
                     request,
                     machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE,
                     sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE,
                 }),
             abort: async (request) =>
-                await transferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
+                await abortTransferClient.call<SessionFileDownloadFinalizeResponse, typeof request>({
                     request,
                     machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
                     sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,

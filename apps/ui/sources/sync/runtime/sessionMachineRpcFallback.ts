@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
@@ -36,6 +37,11 @@ export type SessionMachineRpcFailure = Readonly<{
 const GUARDED_MACHINE_RPC_METHOD_PREFIXES = [
     'daemon.bulkTransfer.',
 ] as const;
+
+const BULK_TRANSFER_INIT_METHODS = new Set<string>([
+    'daemon.bulkTransfer.upload.init',
+    'daemon.bulkTransfer.download.init',
+]);
 
 const GUARDED_MACHINE_RPC_METHODS = new Set<string>([
     RPC_METHODS.CREATE_DIRECTORY,
@@ -97,9 +103,17 @@ type SessionMachineRpcCaller<TFailure extends SessionMachineRpcFailure> = Readon
     ) => Promise<TResponse>;
 }>;
 
+function isBulkTransferMethod(machineMethod: string): boolean {
+    return GUARDED_MACHINE_RPC_METHOD_PREFIXES.some((prefix) => machineMethod.startsWith(prefix));
+}
+
+function isBulkTransferInitMethod(machineMethod: string): boolean {
+    return BULK_TRANSFER_INIT_METHODS.has(machineMethod);
+}
+
 function shouldGuardMachineRpcDirectWithTransferPolicy(machineMethod: string): boolean {
     if (GUARDED_MACHINE_RPC_METHODS.has(machineMethod)) return true;
-    return GUARDED_MACHINE_RPC_METHOD_PREFIXES.some((prefix) => machineMethod.startsWith(prefix));
+    return isBulkTransferMethod(machineMethod);
 }
 
 async function resolveTransferPolicyAllowsMachineRpcDirect(sessionId: string): Promise<boolean> {
@@ -184,8 +198,12 @@ async function callDefaultSessionRoute<TResponse extends Readonly<{ success: boo
     sessionId: string,
     route: SessionMachineRpcSessionRoute,
     callParams: SessionMachineRpcCallParams<TRequest>,
+    options?: Readonly<{
+        preferSessionRpc?: boolean;
+        onResolvedToSessionRpc?: () => void;
+    }>,
 ): Promise<TResponse> {
-    if (shouldGuardMachineRpcDirectWithTransferPolicy(callParams.machineMethod)) {
+    if (GUARDED_MACHINE_RPC_METHODS.has(callParams.machineMethod)) {
         const machineTarget = readMachineControlTargetForSession(sessionId);
         if (!machineTarget) {
             throw new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
@@ -202,6 +220,60 @@ async function callDefaultSessionRoute<TResponse extends Readonly<{ success: boo
             timeoutMs: callParams.timeoutMs,
         });
         return assertRpcResponseWithSuccess<TResponse>(response);
+    }
+
+    if (isBulkTransferMethod(callParams.machineMethod)) {
+        if (!options?.preferSessionRpc) {
+            const machineTarget = readMachineControlTargetForSession(sessionId);
+            if (machineTarget) {
+                const machineRequest = callParams.toMachineRequest
+                    ? callParams.toMachineRequest({ request: callParams.request, machineTarget })
+                    : callParams.request;
+                try {
+                    const response = await machineRpcWithServerScope<TResponse, TRequest>({
+                        machineId: machineTarget.machineId,
+                        serverId: route.serverId,
+                        method: callParams.machineMethod,
+                        payload: machineRequest,
+                        preferScoped: true,
+                        timeoutMs: callParams.timeoutMs,
+                    });
+                    return assertRpcResponseWithSuccess<TResponse>(response);
+                } catch (error) {
+                    if (
+                        !isBulkTransferInitMethod(callParams.machineMethod)
+                        || !shouldFallbackToSessionRpc(sessionId, error)
+                        || !canUseSessionRpc(sessionId)
+                    ) {
+                        throw error;
+                    }
+                    const errorCode = readRpcErrorCode(error) ?? 'unknown';
+                    const errorMessage = readSessionMachineRpcErrorMessage(error);
+                    log.log(
+                        `[sessionMachineRpcFallback] Falling back to session RPC method=${callParams.machineMethod} errorCode=${errorCode} error=${errorMessage}`,
+                    );
+                }
+            } else if (!isBulkTransferInitMethod(callParams.machineMethod)) {
+                throw new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
+            }
+        }
+
+        if (!canUseSessionRpc(sessionId)) {
+            throw new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
+        }
+
+        const response = await sessionRpcWithServerScope<TResponse, TRequest>({
+            sessionId,
+            serverId: route.serverId,
+            method: callParams.sessionMethod,
+            payload: callParams.request,
+            timeoutMs: callParams.timeoutMs,
+        });
+        const asserted = assertRpcResponseWithSuccess<TResponse>(response);
+        if (asserted.success === true) {
+            options?.onResolvedToSessionRpc?.();
+        }
+        return asserted;
     }
 
     const response = await sessionRpcWithServerScope<TResponse, TRequest>({
@@ -240,12 +312,15 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
     errorResponse?: ((error: unknown) => TFailure) | null;
     callSessionRoute?: SessionMachineRpcSessionRouteCaller | null;
     reuseResolvedRoute?: boolean;
+    preferSessionRpc?: boolean;
     fallbackOnLockedDirectRouteFailure?: boolean;
     shouldAttemptDirectRoute?: ((machineTarget: SessionMachineRpcTarget) => boolean) | null;
     onDirectRouteViable?: ((machineTarget: SessionMachineRpcTarget) => void) | null;
     onDirectRouteUnavailable?: ((input: Readonly<{ machineTarget: SessionMachineRpcTarget; error: unknown }>) => void) | null;
+    onServerRoutedSessionRpc?: (() => void) | null;
 }>): SessionMachineRpcCaller<TFailure> {
     let lockedRoute: SessionMachineRpcRouteSelection | null = null;
+    let lockedServerRoutedSessionRpc = params.preferSessionRpc === true;
 
     const errorResponse = params.errorResponse ?? ((error: unknown) => ({
         success: false,
@@ -258,7 +333,20 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
             route: SessionMachineRpcSessionRoute;
             callParams: SessionMachineRpcCallParams<TRequest>;
         }>,
-    ): Promise<TResponse> => await callDefaultSessionRoute<TResponse, TRequest>(input.sessionId, input.route, input.callParams));
+    ): Promise<TResponse> => await callDefaultSessionRoute<TResponse, TRequest>(
+        input.sessionId,
+        input.route,
+        input.callParams,
+        {
+            preferSessionRpc: lockedServerRoutedSessionRpc,
+            onResolvedToSessionRpc: () => {
+                if (params.reuseResolvedRoute === true) {
+                    lockedServerRoutedSessionRpc = true;
+                }
+                params.onServerRoutedSessionRpc?.();
+            },
+        },
+    ));
 
     return {
         call: async <TResponse extends Readonly<{ success: boolean }>, TRequest>(
@@ -304,7 +392,8 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 }
 
                 const machineTarget = readMachineControlTargetForSession(params.sessionId);
-                if (machineTarget && (params.shouldAttemptDirectRoute?.(machineTarget) ?? true)) {
+                const skipDirectForPinnedSessionRpc = lockedServerRoutedSessionRpc && isBulkTransferMethod(callParams.machineMethod);
+                if (machineTarget && !skipDirectForPinnedSessionRpc && (params.shouldAttemptDirectRoute?.(machineTarget) ?? true)) {
                     if (shouldGuardMachineRpcDirectWithTransferPolicy(callParams.machineMethod)) {
                         const allowed = await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId);
                         if (!allowed) {
