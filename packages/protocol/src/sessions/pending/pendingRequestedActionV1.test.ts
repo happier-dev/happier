@@ -48,12 +48,16 @@ describe('PendingRequestedActionV1', () => {
     }
   });
 
-  it('binds reset start to an accepted B witness without admitting copied protected schedule fields', () => {
+  it('binds reset start to an accepted B witness and admits no copied schedule field but the one reset time', () => {
     const reset = { source: { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: 'account' } },
       recordId: 'paug_v1_abcdefgh', meterId: 'weekly', witness: { id: 'accepted-history-entry', observedAtMs: 1000 } };
     const requestedAction = { v: 1, kind: 'reset_start', reset };
     expect(PendingRequestedActionV1Schema.parse(requestedAction)).toEqual(requestedAction);
-    expect(PendingRequestedActionV1Schema.safeParse({ ...requestedAction, reset: { ...reset, resetAtMs: 2000 } }).success).toBe(false);
+    // Named for a computer that can't open the Account's readings.
+    const timed = { ...requestedAction, reset: { ...reset, resetAtMs: 2000 } };
+    expect(normalizePendingRequestedActionV1(timed, 'stored')).toEqual(timed);
+    expect(PendingRequestedActionV1Schema.safeParse({ ...requestedAction, reset: { ...reset, resetAtMs: '2000' } }).success).toBe(false);
+    expect(PendingRequestedActionV1Schema.safeParse({ ...requestedAction, reset: { ...reset, windowDurationMs: 2000 } }).success).toBe(false);
     expect(PendingRequestedActionV1Schema.safeParse({ ...requestedAction, reset: { ...reset, witness: { ...reset.witness, latest: true } } }).success).toBe(false);
     expect(PendingRequestedActionV1Schema.safeParse({ v: 1, kind: 'reset_start' }).success).toBe(false);
   });

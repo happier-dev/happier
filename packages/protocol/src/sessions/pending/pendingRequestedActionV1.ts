@@ -16,12 +16,14 @@ export const PendingRequestedActionKindV1Schema = lazyZodSchema(() => z.enum([
   'reset_start',
 ]));
 
-/** Only server-visible identity binds the hold; protected quota dates stay in B. */
+/** Only server-visible identity binds the hold; protected quota dates stay in B, except the one time a computer without the Account's key goes by. */
 export const PendingResetStartBindingV1Schema = lazyZodSchema(() => z.strictObject({
   source: QualifiedConnectedServiceUsageSourceV4Schema,
   recordId: ProviderAccountUsageRecordIdSchema,
   meterId: z.string().check(z.minLength(1)),
   witness: ProviderAccountUsageHistoryWitnessV1Schema,
+  /** Set only by an encrypted Account for a Session on another person's computer, which can't open the readings. */
+  resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type PendingResetStartBindingV1 = z.infer<typeof PendingResetStartBindingV1Schema>;
 

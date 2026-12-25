@@ -5,6 +5,8 @@ import { evaluatePendingResetStartAdmissionV1, PendingResetStartWaitingReasonV1S
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
+import type { StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -13,6 +15,20 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+
+async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal }: Readonly<{
+  credentials: StoredCredentials; sessionId: string; signal?: AbortSignal;
+}>): Promise<boolean> {
+  const [{ fetchSessionById }, { tryDecryptSessionOwnerMetadataView }, { listCurrentAccountMachines }] = await Promise.all([
+    import('@/session/transport/http/sessionsHttp'), import('@/session/transport/encryption/sessionEncryptionContext'),
+    import('@/api/machine/resolveCurrentAccountMachineTarget')]);
+  const rawSession = await fetchSessionById({ reason: 'session-action', token: credentials.token, sessionId, ...(signal ? { signal } : {}) });
+  const machineId = rawSession && tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: 'e2ee' })?.machineId;
+  if (!machineId) return false;
+  const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
+    projection: 'hostFacts', ...(signal ? { signal } : {}) });
+  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
+}
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionTerminalComposerClear' | 'sessionPendingInputInterruptAndRun' | 'sessionPendingRequeue' | 'sessionPendingActionSet' | 'sessionPendingWithdraw' | 'sessionPendingMarkHandled' | 'sessionPendingDismiss' | 'sessionPendingSendAsNew' | 'sessionPendingResetStartSet' | 'sessionPendingResetStartCancel'>;
 
@@ -157,8 +173,11 @@ export function createCliPendingActionDeps(
           if (admission.status === 'unavailable') throw Object.assign(new Error('reset_start_unavailable'), {
             code: 'reset_start_unavailable', reason: admission.reason,
           });
+          // Another person's computer can't open an encrypted Account's readings, so it gets the time.
+          const namesTime = authority.mode === 'e2ee' && !authorization
+            && await isSessionOnAnotherPersonsMachine({ credentials, sessionId, ...(context.signal ? { signal: context.signal } : {}) });
           return updatePendingQueueV2RequestedAction({ token: credentials.token, sessionId, localId,
-            requestedAction: { v: 1, kind: 'reset_start', reset }, ...(initialInput ? { initialInput } : {}),
+            requestedAction: { v: 1, kind: 'reset_start', reset: { ...reset, ...(namesTime ? { resetAtMs: admission.resetAtMs } : {}) } }, ...(initialInput ? { initialInput } : {}),
             ...(context.authority ? { executionAuthority: context.authority } : {}),
             ...(context.signal ? { signal: context.signal } : {}), resolveAuthorizationHeaders: authorizeRequest,
           });

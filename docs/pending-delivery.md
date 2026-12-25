@@ -776,6 +776,19 @@ stale, changed, or unavailable facts leave the same input held with an explicit 
 Existing Pending updates, reconnect, and settled quota-loop ticks wake this owner;
 the hold has no arbitrary expiry or separate durable queue.
 
+One hold carries its reset time in the open. An encrypted Account's Session on another
+person's computer runs where nobody can open that Account's readings, so the App or
+command line that opened them for the press adds `resetAtMs` to the binding. It is sent
+only for an encrypted Account whose Session's Machine has another custodian, and the
+Home learns that one time; meters and all other readings stay encrypted. The computer
+goes by the time only for a requester who is not its own Account: it opens no reading,
+asks the Home whether the hold still stands, and releases it once the time has passed.
+Its own Account's holds always go by their readings, also when the field is present.
+Known limits: a limit reset early is not noticed, so the message still goes at the
+planned time. When the provider moved the reset later, the message goes once at the
+planned time and ends in the ordinary usage-limit handling. An older Home refuses the
+unknown field, and the person sees that the message can't be held.
+
 Release uses the installed Machine socket and the ordinary requested-action CAS.
 The server rechecks the retained admission target, current installation and reset
 operation support before replacing the exact witnessed hold with ordinary enqueue
@@ -796,7 +809,8 @@ Current delegation is not a promise that a daemon is online or that its private
 requester custody is readable. Foreign hosted Sessions use the already admitted
 requester runtime context and currentness checks; missing or retired contexts cannot
 borrow the custodian's B credentials. Only the captured Machine recovery owner can
-release after its actual B opens succeed. Ordinary shared Session input remains
+release, after its actual B opens succeed or, for an encrypted requester on another
+person's computer, after the hold's own reset time. Ordinary shared Session input remains
 supported, but shared edit permission alone cannot author an owner-Account reset.
 
 ## Claude background activity and delivery readiness (development)

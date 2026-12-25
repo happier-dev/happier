@@ -1,6 +1,7 @@
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import type { StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { listPendingQueueV2ResetStartDemands, readPendingResetStartsForSource } from '@/api/session/pendingQueueV2Transport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -40,6 +41,8 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
         const credentials = context?.bootstrap.credentials ?? input.credentials;
         const serverUrl = context?.bootstrap.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
         signal?.throwIfAborted();
+        // Only somebody else's encrypted Account sends a time; this computer opens its own person's readings.
+        const guest = context !== null && context.bootstrap.attribution.accountId !== readAccountIdFromToken(input.credentials.token);
         if (context && (context.bootstrap.getBoundSessionId() !== sessionId
           || context.bootstrap.attribution.machineId !== input.machineId || !await context.isCurrent(signal))) return;
         await runWithServerHttpBaseUrl(serverUrl, async () => {
@@ -76,11 +79,14 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           await run({
             read: async () => {
               signal?.throwIfAborted();
-              return await listPendingQueueV2ResetStartDemands({ token: credentials.token, sessionId, signal });
+              const demands = await listPendingQueueV2ResetStartDemands({ token: credentials.token, sessionId, signal });
+              return demands.map(demand => guest && demand.reset.resetAtMs !== undefined
+                ? { ...demand, releaseAtMs: demand.reset.resetAtMs } : demand);
             },
             readAuthority: async demand => {
               signal?.throwIfAborted();
-              if (!await readOwnSession()) return false;
+              // A guest's hold goes by its time; the Home answers for the Session and this computer.
+              if (demand.releaseAtMs === undefined && !await readOwnSession()) return false;
               const { source } = demand.reset;
               const authorities = await readOnce(authorityBySource, deterministicStringify(source), async () => {
                 const projection = await readPendingResetStartsForSource({ token: credentials.token, source, signal });
@@ -103,7 +109,7 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
             release: async demand => {
               signal?.throwIfAborted();
               // Installed Machine owner rechecks exact retained target and Pending CAS.
-              await input.release({ sessionId, ...demand });
+              await input.release({ sessionId, localId: demand.localId, reset: demand.reset });
             },
           });
         });

@@ -11,7 +11,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -147,6 +147,40 @@ describe('CLI reset start admission', () => {
       restore();
       await app.close();
     }
+  });
+
+  it.each([
+    { name: 'an encrypted Account on another person’s computer', custodian: 'friend', mode: 'e2ee', sendsTime: true },
+    { name: 'an encrypted Account on its own computer', custodian: 'person', mode: 'e2ee', sendsTime: false },
+    { name: 'a plain Account on another person’s computer', custodian: 'friend', mode: 'plain', sendsTime: false },
+  ] as const)('tells the Home the reset time only for $name', async ({ custodian, mode, sendsTime }) => {
+    const { source, snapshot, reset, record, features } = fixture();
+    vi.spyOn(Date, 'now').mockReturnValue(500);
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.fixture`;
+    const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const quota = mode === 'plain' ? record() : { ...record(), content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({
+      material: encryption, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), randomBytes, snapshot }).ciphertext } };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      return { status: 200, data: path.endsWith('/encryption/currentness')
+        ? createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+          nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(encryption.secret)).publicKey) })
+        : path.endsWith('/sources/resolve') ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 }
+        : path.endsWith('/history') ? { entries: [{ id: 'accepted', observedAtMs: 250, record: quota }], nextCursor: null }
+        : path === '/v2/sessions/session' ? { session: createSessionRecordFixture({ id: 'session', encryptionMode: 'plain', share: null, ownerAccountId: 'person',
+          metadata: JSON.stringify({ machineId: 'machine', path: '/repo' }), dataEncryptionKey: null }) }
+        : path === '/v1/machines/machine' ? { machine: { id: 'machine', active: true, revokedAt: null, replacedByMachineId: null, access: { role: custodian === 'person' ? 'manage' : 'use', accessState: 'ready', resourceMode: 'plain',
+          recipientEnvelope: null, custodian: { accountId: custodian, displayName: custodian } } } }
+        : quota };
+    });
+    const patch = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => ({ status: 200,
+      data: { ok: true, didUpdate: true, requestedAction: (body as { requestedAction: unknown }).requestedAction } }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: mode === 'plain' ? null : encryption }, sessionId: 'session', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+    expect(await deps.sessionPendingResetStartSet!({ sessionId: 'session', localId: 'held', reset, context: { surface: 'cli', authority: 'present_user' } }))
+      .toMatchObject({ didUpdate: true });
+    expect(patch.mock.calls[0]?.[1]).toEqual({ requestedAction: { v: 1, kind: 'reset_start',
+      reset: { ...reset, ...(sendsTime ? { resetAtMs: 1000 } : {}) } } });
   });
 
   it('opens the agent Session requester’s quota on a different installed Account and refuses foreign custody', async () => {

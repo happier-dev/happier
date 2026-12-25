@@ -23,7 +23,7 @@ describe('Pending reset start readiness', () => {
     const input = readinessInput();
     const witness = snapshot(500, 1_100);
     const current = snapshot(750, 1_020);
-    expect(evaluatePendingResetStartAdmissionV1({ ...input, witness, current, nowMs: 750 })).toEqual({ status: 'available' });
+    expect(evaluatePendingResetStartAdmissionV1({ ...input, witness, current, nowMs: 750 })).toEqual({ status: 'available', resetAtMs: 1_100 });
     expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current, nowMs: 750 }))
       .toEqual({ status: 'waiting', reason: 'before_reset', nextCheckAtMs: 1_100 });
     expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: snapshot(1_100, 1_900), nowMs: 1_100 }))
@@ -58,7 +58,7 @@ describe('Pending reset start readiness', () => {
 
   it('admits a new hold only for a current witnessed future window, never stale or elapsed input', () => {
     const input = readinessInput();
-    expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750 })).toEqual({ status: 'available' });
+    expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750 })).toEqual({ status: 'available', resetAtMs: 1_000 });
     expect(evaluatePendingResetStartAdmissionV1({ ...input, current: { ...input.witness, staleAfterMs: 100 }, nowMs: 750 })).toMatchObject({ status: 'unavailable', reason: 'quota_stale' });
     expect(evaluatePendingResetStartAdmissionV1(input)).toMatchObject({ status: 'unavailable', reason: 'window_changed' });
     expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750, witness: null })).toMatchObject({ status: 'unavailable', reason: 'witness_unavailable' });
@@ -80,7 +80,7 @@ describe('Pending reset start readiness', () => {
   it('does not leave an admitted reset-start hold waiting through every fresh window after a missed reset', () => {
     const input = readinessInput();
     expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750 }))
-      .toEqual({ status: 'available' });
+      .toEqual({ status: 'available', resetAtMs: 1_000 });
     // The same hold is releasable if the device observes its intended window.
     expect(evaluatePendingResetStartReadinessV1(input)).toEqual({ status: 'ready' });
 
@@ -115,7 +115,7 @@ describe('Pending reset start readiness', () => {
       currentPeriodEndAtMs: 2_500,
     } };
     expect(evaluatePendingResetStartAdmissionV1({ ...input, witness, current: witness, nowMs: 750 }))
-      .toEqual({ status: 'available' });
+      .toEqual({ status: 'available', resetAtMs: 1_000 });
 
     // Codex reports a billing end without a billing start, independently of its quota resets.
     const current = { ...snapshot(3_250, 4_000), planLabel: 'Pro', subscription: {

@@ -6189,7 +6189,9 @@ class Sync {
     ): Promise<PendingResetStartSetResultV1> {
         assertValidPendingMessageId(localId);
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, serverWireMode, isCurrent, encryption }) => {
-            if (requestedAction.kind === 'reset_start') await this.assertPendingResetStartAdmission(requestedAction.reset, outboxScope, serverWireMode, isCurrent, options?.signal);
+            if (requestedAction.kind === 'reset_start') {
+                requestedAction = { ...requestedAction, reset: await this.admitPendingResetStart(sessionId, requestedAction.reset, outboxScope, serverWireMode, isCurrent, options?.signal) };
+            }
             throwIfAborted(options?.signal);
             const { recipient } = await resolvePendingMutationIdentity(sessionId, localId, outboxScope);
             let receipt: PendingResetStartSetResultV1;
@@ -7235,8 +7237,9 @@ class Sync {
         );
     };
 
-    private async assertPendingResetStartAdmission(reset: PendingResetStartBindingV1, scope: ServerAccountScope,
-        wireMode: PendingInputServerWireMode, isCurrent: () => boolean | Promise<boolean>, signal?: AbortSignal): Promise<void> {
+    /** Refuses a reset that no longer holds; the hold it returns names the time for a computer that can't open the readings. */
+    private async admitPendingResetStart(sessionId: string, reset: PendingResetStartBindingV1, scope: ServerAccountScope,
+        wireMode: PendingInputServerWireMode, isCurrent: () => boolean | Promise<boolean>, signal?: AbortSignal): Promise<PendingResetStartBindingV1> {
         if (wireMode !== 'pending_input_v4' && wireMode !== 'pending_input_v5') throw Object.assign(new Error('Reset start requires a current Home'), { code: 'reset_start_unsupported' });
         const [{ captureLazyActionAccountContext }, { getProviderAccountUsageQuota, getProviderAccountUsageHistoryWitness, resolveProviderAccountUsageActionStorage },
             { evaluatePendingResetStartAdmissionV1 }] = await Promise.all([
@@ -7260,6 +7263,9 @@ class Sync {
                 nowMs: Date.now(), authorityCurrent: await isCurrent() });
             if (admission.status !== 'available') throw Object.assign(new Error('Reset start is unavailable'),
                 { code: 'reset_start_unavailable', reason: admission.reason });
+            const machineId = storage.mode === 'e2ee' ? readMachineControlTargetForSession({ sessionId, ...scope })?.machineId : undefined;
+            const { isUiAccountActionForeignMachine } = await import('@/sync/ops/actions/accountActionDeps');
+            return machineId && isUiAccountActionForeignMachine(scope, machineId) ? { ...reset, resetAtMs: admission.resetAtMs } : reset;
         } finally { account.dispose(); }
     }
 
@@ -7346,7 +7352,9 @@ class Sync {
     ): Promise<PendingMessageEnqueueResultV2> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, wakeProofCredentials }) => {
         if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');
-        if (options?.requestedAction?.kind === 'reset_start') await this.assertPendingResetStartAdmission(options.requestedAction.reset, outboxScope, serverWireMode, isCurrent, options.signal);
+        const requestedAction = options?.requestedAction?.kind === 'reset_start'
+            ? { ...options.requestedAction, reset: await this.admitPendingResetStart(sessionId, options.requestedAction.reset, outboxScope, serverWireMode, isCurrent, options.signal) }
+            : options?.requestedAction ?? { v: 1 as const, kind: 'enqueue' as const };
         throwIfAborted(options?.signal);
         if (options?.localId != null && readPendingLocalId(options.localId) === null) {
             throw new Error('Pending localId must not be blank');
@@ -7383,7 +7391,7 @@ class Sync {
             accountLifetime: options?.accountLifetime,
             signal: options?.signal,
             isCurrent: options?.signal ? async () => !options.signal!.aborted && await isCurrent() : isCurrent,
-            requestedAction: options?.requestedAction ?? { v: 1, kind: 'enqueue' },
+            requestedAction,
             ...(options?.initialContent ? { initialContent: options.initialContent } : {}),
             ...(options?.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: options.resumeWhenAvailable } : {}),
             onLocalPendingProjectionCreated: options?.onLocalPendingProjectionCreated,

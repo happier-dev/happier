@@ -1,10 +1,11 @@
 import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { evaluatePendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
+import { evaluatePendingResetStartReadinessV1, type PendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import type { DurableBackoffRecoveryScheduler } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
 
-export type PendingResetStartDemand = Readonly<{ localId: string; reset: PendingResetStartBindingV1 }>;
+export type PendingResetStartDemand = Readonly<{ localId: string; reset: PendingResetStartBindingV1;
+  /** A guest's hold goes by this time, because their readings can't be opened here. */ releaseAtMs?: number }>;
 export type PendingResetStartSessionPorts = Readonly<{
   read: () => Promise<readonly PendingResetStartDemand[]>;
   readAuthority: (demand: PendingResetStartDemand) => Promise<boolean>;
@@ -78,6 +79,24 @@ export class PendingResetReconciliation {
     for (const result of settled) if (result.status === 'rejected') throw result.reason;
   }
 
+  private async readReadiness(session: PendingResetStartSessionPorts, { reset, releaseAtMs }: PendingResetStartDemand,
+    signal?: AbortSignal): Promise<PendingResetStartReadinessV1> {
+    if (releaseAtMs !== undefined) return this.deps.nowMs() < releaseAtMs
+      ? { status: 'waiting', reason: 'before_reset', nextCheckAtMs: releaseAtMs } : { status: 'ready' };
+    const [witnessRead, currentRead] = await Promise.allSettled([
+      session.readWitness(reset),
+      (async () => {
+        signal?.throwIfAborted();
+        return await session.readCurrent(reset);
+      })(),
+    ]);
+    signal?.throwIfAborted();
+    if (witnessRead.status === 'rejected') throw witnessRead.reason;
+    if (currentRead.status === 'rejected') throw currentRead.reason;
+    return evaluatePendingResetStartReadinessV1({ reset, witness: witnessRead.value, current: currentRead.value,
+      nowMs: this.deps.nowMs(), authorityCurrent: !this.disposed });
+  }
+
   private async reconcileOnce(sessionId: string, signal?: AbortSignal): Promise<void> {
     const ports = this.deps.ports;
     if (!ports || this.disposed) return;
@@ -103,18 +122,7 @@ export class PendingResetReconciliation {
         const authorityCurrent = await session.readAuthority(row);
         signal?.throwIfAborted();
         if (!authorityCurrent || this.disposed) continue;
-        const [witnessRead, currentRead] = await Promise.allSettled([
-          session.readWitness(row.reset),
-          (async () => {
-            signal?.throwIfAborted();
-            return await session.readCurrent(row.reset);
-          })(),
-        ]);
-        signal?.throwIfAborted();
-        if (witnessRead.status === 'rejected') throw witnessRead.reason;
-        if (currentRead.status === 'rejected') throw currentRead.reason;
-        const readiness = evaluatePendingResetStartReadinessV1({ reset: row.reset, witness: witnessRead.value, current: currentRead.value,
-          nowMs: this.deps.nowMs(), authorityCurrent: !this.disposed });
+        const readiness = await this.readReadiness(session, row, signal);
         if (readiness.status === 'waiting' && readiness.nextCheckAtMs !== undefined) {
           this.deps.scheduler.scheduleDemand({ key, notBeforeMs: readiness.nextCheckAtMs, wake: () => {
             void this.reconcile(sessionId).catch(error => ports.onError?.(error));

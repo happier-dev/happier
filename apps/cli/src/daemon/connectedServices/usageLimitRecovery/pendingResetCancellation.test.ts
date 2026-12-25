@@ -3,6 +3,7 @@ import axios from 'axios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { createPendingResetStartRecoveryPorts } from './createPendingResetStartRecoveryPorts';
 import { UsageLimitRecoveryScheduler } from './UsageLimitRecoveryScheduler';
 
@@ -118,5 +119,47 @@ it("asks an encrypted guest's Account for nothing but held messages, and goes on
   try {
     await expect(scheduler.reconcilePendingResetStarts('session')).resolves.toBeUndefined();
     expect(asked).toEqual(['/v2/sessions/session/pending']);
+  } finally { scheduler.dispose(); }
+});
+
+const accountToken = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
+
+it.each([
+  { whose: "an encrypted guest's", account: 'guest', released: ['held'] },
+  // Without their Account key an own hold can't be read here, and a time in it changes nothing.
+  { whose: "this computer's own person's", account: 'owner', released: [] },
+])("goes by the reset time only for $whose held message", async ({ account, released: expected }) => {
+  vi.useFakeTimers(); vi.setSystemTime(500);
+  const reset = { source: { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' as const },
+    recordId: buildProviderAccountUsageRecordId({ providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account', quotaScope: 'account' }),
+    meterId: 'window', witness: { id: 'history', observedAtMs: 500 }, resetAtMs: 1_000 };
+  const requestedAction = PendingRequestedActionV1Schema.parse({ v: 1, kind: 'reset_start', reset });
+  const released: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return { status: 200, data: { pending: released.length ? [] : [{ localId: 'held', status: 'queued', requestedAction }] } };
+    if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
+      settingsVersion: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1 } };
+    return { status: 200, data: { session: createSessionNotificationContextFixture('session') } };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: 200, data: { entries: [
+    { sessionId: 'session', localId: 'held', reset, authorityCurrent: true }] } }));
+  const credentials = { token: accountToken(account), encryption: null };
+  // The computer's admission of its guest is the boundary; the reads and the wake are real.
+  const context = { isCurrent: async () => true, bootstrap: { credentials, serverHttpBaseUrl: 'http://home.test',
+    getBoundSessionId: () => 'session', attribution: { machineId: 'machine', accountId: account } } } as unknown as RequesterSessionRuntimeContext;
+  const errors: unknown[] = [];
+  const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(),
+    pendingResetStarts: createPendingResetStartRecoveryPorts({ credentials: { token: accountToken('owner'), encryption: null }, machineId: 'machine',
+      resolveRequesterSessionRuntimeContext: async () => context, releaseRequesterSessionRuntimeContext: async () => {},
+      isCurrent: () => true, onError: error => { errors.push(error); }, release: async ({ localId }) => { released.push(localId); } }) });
+  try {
+    await scheduler.reconcilePendingResetStarts('session').catch(error => { errors.push(error); });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(released).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await scheduler.reconcilePendingResetStarts('session').catch(error => { errors.push(error); });
+    expect(released).toEqual(expected);
+    expect(errors.length > 0).toBe(account === 'owner');
   } finally { scheduler.dispose(); }
 });

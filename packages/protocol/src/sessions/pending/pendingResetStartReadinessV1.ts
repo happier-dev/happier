@@ -21,10 +21,10 @@ export type PendingResetStartReadinessV1 = z.infer<typeof PendingResetStartReadi
 
 /** A new hold may bind only the witnessed window that is still current. */
 export function evaluatePendingResetStartAdmissionV1(input: Parameters<typeof evaluatePendingResetStartReadinessV1>[0]):
-  Readonly<{ status: 'available' }> | Readonly<{ status: 'unavailable'; reason: PendingResetStartWaitingReasonV1 }> {
+  Readonly<{ status: 'available'; resetAtMs: number }> | Readonly<{ status: 'unavailable'; reason: PendingResetStartWaitingReasonV1 }> {
   const readiness = evaluatePendingResetStartReadinessV1(input);
-  return readiness.status === 'waiting' && readiness.reason === 'before_reset'
-    ? { status: 'available' }
+  return readiness.status === 'waiting' && readiness.reason === 'before_reset' && readiness.nextCheckAtMs !== undefined
+    ? { status: 'available', resetAtMs: readiness.nextCheckAtMs }
     : { status: 'unavailable', reason: readiness.status === 'ready' ? 'window_changed' : readiness.reason };
 }
 
