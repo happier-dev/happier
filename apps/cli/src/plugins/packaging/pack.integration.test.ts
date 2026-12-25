@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, symlink, writeFile, mkdir, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { scaffoldLocalPlugin } from '../scaffold/scaffold';
 import { packLocalPlugin } from './pack';
 import { execFile } from 'node:child_process';
@@ -74,6 +74,10 @@ async function writeSdkRegistryPackFixture(
     '',
   ].join('\n'), 'utf8');
 }
+
+// Every pack installs the plugin's packages for all platforms in a new folder, as it does for an author.
+// That took up to 153 s on a busy computer.
+vi.setConfig({ testTimeout: 300_000 });
 
 describe('packLocalPlugin', () => {
 
@@ -617,7 +621,7 @@ describe('packLocalPlugin', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 
   it('packs the maintained public Session Agent example with its distinct named runner leaf', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-code-defined-session-agent-pack-'));
@@ -662,7 +666,7 @@ describe('packLocalPlugin', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 
   it('rejects the maintained Session Agent when addressed as a one-file plugin', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-single-file-session-agent-pack-'));
@@ -687,5 +691,5 @@ describe('packLocalPlugin', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 });
