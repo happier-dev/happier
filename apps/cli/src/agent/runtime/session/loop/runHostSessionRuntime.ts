@@ -147,7 +147,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRetainedAccountExecutionRuntime, type RetainedAccountExecutionRuntime,
   type AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
@@ -3033,6 +3033,20 @@ async function runHostedSessionRuntime(
   const mcpToolControl = agentToolCapabilities?.mcpToolControl;
   const mcpAccountLifetimeToken = sessionOpenContext.lifetimeToken;
   const mcpAccountScopeKey = sessionOpenContext.scopeKey;
+  // A runner that works for another person holds no Account snapshot: it offers the Actions
+  // the daemon admitted at the start and pushes after a change.
+  let admittedRequesterSettings = runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly ? runtimeOpts.accountSettingsContext.settings : null;
+  const agentActionSettingsProvider = config.runtimeActionSettingsProvider
+    ?? (admittedRequesterSettings && runtimeAuthority.accountCredentials && mcpAccountScopeKey ? createActionSettingsProvider({
+      credentials: runtimeAuthority.accountCredentials, scopeKey: mcpAccountScopeKey,
+      getAccountSettings: () => {
+        const actionsSettingsV1 = currentLifecycleSession.getProtectedSessionSettings?.()?.actionsSettingsV1;
+        if (admittedRequesterSettings && actionsSettingsV1 && actionsSettingsV1 !== admittedRequesterSettings.actionsSettingsV1) {
+          admittedRequesterSettings = { ...admittedRequesterSettings, actionsSettingsV1 };
+        }
+        return admittedRequesterSettings;
+      },
+    }) : undefined);
   const resolveSessionAccountSettingsSnapshot: NonNullable<HostSessionRuntimeFactoryParams['resolveAccountSettingsSnapshot']> = async input => {
     input?.signal?.throwIfAborted();
     startupRegistrationLifetime.signal.throwIfAborted();
@@ -3286,9 +3300,7 @@ async function runHostedSessionRuntime(
         getAccountSettings: runtimeAuthority.scope === 'session'
           ? () => effectiveRunnerMcpAccountSettings
           : () => getActiveAccountSettingsSnapshot()?.settings ?? runnerMcpAccountSettings,
-        ...(config.runtimeActionSettingsProvider
-          ? { actionsSettingsProvider: config.runtimeActionSettingsProvider }
-          : {}),
+        ...(agentActionSettingsProvider ? { actionsSettingsProvider: agentActionSettingsProvider } : {}),
         ...(sessionPluginRuntimeRegistryLease
           ? { pluginRuntimeRegistryLease: sessionPluginRuntimeRegistryLease }
           : {}),
@@ -3334,9 +3346,7 @@ async function runHostedSessionRuntime(
       operationContext: readSessionOpenAccountOperation(),
       ...(runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
         ? { persistCapabilityNoticeInOwnerMetadata: false } : {}),
-      ...(config.runtimeActionSettingsProvider
-        ? { actionsSettingsProvider: config.runtimeActionSettingsProvider }
-        : {}),
+      ...(agentActionSettingsProvider ? { actionsSettingsProvider: agentActionSettingsProvider } : {}),
       ...(sessionPluginRuntimeRegistryLease
         ? { pluginRuntimeRegistryLease: sessionPluginRuntimeRegistryLease }
         : {}),

@@ -14781,6 +14781,88 @@ describe('runHostSessionRuntime', () => {
     expect(JSON.stringify(projection)).not.toContain('acme-other-agent');
   });
 
+  it('offers a guest\'s Agent the Actions its own person chose, then and after a change', async () => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { projectProtectedSessionLiveSettings, projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } =
+      await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const { DEFAULT_ACTIONS_SETTINGS_V1 } = await import('@happier-dev/protocol/account/settings/accountSettings');
+    const harness = createHarness('guest-action-choices', { accountId: 'installation', managedMcpSelection: 'account-default' });
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const snapshot = (settingsVersion: number, actions: Readonly<Record<string, unknown>>) => {
+      // Archiving is off for Agents until the person allows it. Listing Sessions is on until they switch it off.
+      const rawSettings = { actionsSettingsV1: { v: 1, defaultsMigration: DEFAULT_ACTIONS_SETTINGS_V1.defaultsMigration, actions } };
+      return { source: 'network' as const, settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion,
+        loadedAtMs: 1, settingsSecretsReadKeys: [] };
+    };
+    const allowed = { disabledSurfaces: [] };
+    const off = { disabledSurfaces: ['agent'] };
+    const projection = projectSessionHostRequesterSettings({
+      serverId, homeServerIdentityId, sessionId: harness.session.sessionId, accountId: 'choosing-guest', versionFloor: 1,
+    }, snapshot(1, { 'session.archive': allowed, 'session.list': off }), { kind: 'builtInAgent', agentId: 'claude' });
+    harness.opts.startedBy = 'daemon';
+    harness.opts.credentials = bindRequesterSessionCredentialScope({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: projection.accountId })).toString('base64url')}.fixture`, encryption: null,
+    }, {
+      serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: projection.sessionId, homeServerIdentityId, attribution: {
+        serverId, accountId: projection.accountId, machineId: 'machine-1', installationId: 'installation',
+      } },
+    });
+    harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    resetActiveAccountSettingsSnapshotForTests();
+    // The daemon pushes the person's current choices to the Session's own client.
+    let live: ReturnType<typeof projectProtectedSessionLiveSettings> | null = null;
+    harness.session.getProtectedSessionSettings = () => live;
+    // The other end of the daemon's process bridge is the substitutable boundary.
+    harness.session.readDaemonPluginToolCatalog = async () => [];
+    harness.deps.sessionLoopLifecycleDeps = { daemonTurnContributionsBridge: {
+      readAdmittedFacts: async (demand: { kind: string }) => demand.kind === 'session_home'
+        ? { kind: demand.kind, homeServerIdentityId }
+        : demand.kind === 'selected_mcp' ? { kind: demand.kind, preparationId: 'guest-choices', servers: [] } : null,
+    } };
+    // The Agent asks during a turn its person started.
+    harness.runtime.readActiveTurnAdmissionWitness = () => ({ turnId: 'turn-1', inputId: 'message-1', userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session', sessionId: harness.session.sessionId, starterDepth: 0, turnDepth: 0 } });
+    // The Agent's own MCP connection gets the same choices as its direct calls.
+    let mcpChoices: (() => unknown) | undefined;
+    harness.deps.resolveRunnerMcpServersFn = async (params: Parameters<typeof import('@/mcp/runtime/resolveRunnerMcpServers').resolveRunnerMcpServers>[0]) => {
+      mcpChoices = () => (params.actionsSettingsProvider?.getActionsSettings() ?? params.accountSettings?.actionsSettingsV1)?.actions;
+      return { happierMcpServer: { stop: () => undefined }, mcpServers: {} };
+    };
+    const seen: unknown[] = [];
+    harness.deps.runSessionLoopLifecycleFn = async () => {
+      const invoke = harness.handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1);
+      if (!invoke) throw new Error('Session agent tool bridge was not registered');
+      const offered = async (id: string) => {
+        const answer = await invoke({ toolName: 'action_spec_get', args: { id } }) as { ok: boolean; errorCode?: string };
+        return answer.ok || answer.errorCode;
+      };
+      // Past the person's choice, a call goes to the daemon, which isn't part of this test.
+      const archives = async () => (await invoke({ toolName: 'action_execute', args: {
+        actionId: 'session.archive', input: { sessionId: harness.session.sessionId } } }) as { errorCode?: string }).errorCode;
+      const look = async () => seen.push({ archive: await offered('session.archive'), called: await archives(),
+        list: await offered('session.list'), mcp: mcpChoices?.() });
+      await look();
+      live = projectProtectedSessionLiveSettings(snapshot(2, { 'session.archive': off, 'session.list': allowed }));
+      await look();
+      // A lost daemon connection doesn't bring earlier choices back.
+      live = null;
+      await look();
+    };
+    await runInHostedSessionScope({}, async () => {
+      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    });
+    const choices = (archive: object, list: object) => expect.objectContaining({
+      'session.archive': expect.objectContaining(archive), 'session.list': expect.objectContaining(list) });
+    expect(seen).toEqual([
+      { archive: true, called: 'target_unavailable', list: 'action_disabled', mcp: choices(allowed, off) },
+      { archive: 'action_disabled', called: 'action_disabled', list: true, mcp: choices(off, allowed) },
+      { archive: 'action_disabled', called: 'action_disabled', list: true, mcp: choices(off, allowed) },
+    ]);
+  });
+
   it('names whose Account pays for a guest Session\'s Run with a connected sign-in, without holding their Settings', async () => {
     const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { prepareExecutionRunRuntimeProviderLaunch } = await import('@/agent/runtime/bridges/executionRun/runtime/providerPreparation');

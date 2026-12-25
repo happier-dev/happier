@@ -17,6 +17,8 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
   sessionPendingQueueDeliveryTiming: ACCOUNT_SETTING_ARTIFACTS.shape.sessionPendingQueueDeliveryTiming,
   readyIncludeMessageText: z.boolean(),
   coordinationAutonomousCheckIn: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.coordinationAutonomousCheckIn),
+  /** Which Actions this person's Agent is offered. The daemon still decides every call. */
+  actionsSettingsV1: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.actionsSettingsV1),
 }));
 
 export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
@@ -53,7 +55,7 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld 
 export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
   settingsVersion: number;
   settings: Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDeliveryTiming' | 'notificationsSettingsV1'>
-    & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn'>;
+    & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn' | 'actionsSettingsV1'>;
   settingsWithheld?: true;
 }>): ProtectedSessionLiveSettings {
   return {
@@ -62,6 +64,7 @@ export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
     readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText,
     ...(!snapshot.settingsWithheld && snapshot.settings.coordinationAutonomousCheckIn
       ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
+    ...(snapshot.settings.actionsSettingsV1 ? { actionsSettingsV1: snapshot.settings.actionsSettingsV1 } : {}),
   };
 }
 
@@ -78,7 +81,7 @@ export function subscribeProtectedSessionLiveSettings(
   };
   readProjection();
   const releaseKeys = publication.subscribe(readProjection, {
-    settings: ['sessionPendingQueueDeliveryTiming', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn'],
+    settings: ['sessionPendingQueueDeliveryTiming', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn', 'actionsSettingsV1'],
   });
   const releaseConvergence = publication.subscribeConvergence(version => {
     listener(version !== null && projection ? { ...projection, settingsVersion: version } : null);
@@ -103,6 +106,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         sessionDefaultPermissionModeByTargetKey: z.optional(fields.sessionDefaultPermissionModeByTargetKey),
         sessionPendingQueueDeliveryTiming: z.optional(fields.sessionPendingQueueDeliveryTiming),
         coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
+        actionsSettingsV1: z.optional(fields.actionsSettingsV1),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
         sessionIdleCompactionEnabledByTargetKey: z.optional(fields.sessionIdleCompactionEnabledByTargetKey),
         sessionIdleCompactionMinContextTokensByTargetKey: z.optional(fields.sessionIdleCompactionMinContextTokensByTargetKey),
@@ -128,7 +132,7 @@ export function projectSessionHostRequesterSettings(
   const idleEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionEnabledByTargetKey', target);
   const idleMinimum = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionMinContextTokensByTargetKey', target);
   const idleWindow = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey', target);
-  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn } =
+  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn, actionsSettingsV1 } =
     projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
     ...scope,
@@ -137,6 +141,7 @@ export function projectSessionHostRequesterSettings(
       ...(targetKey && permissionMode !== undefined ? { sessionDefaultPermissionModeByTargetKey: { [targetKey]: permissionMode } } : {}),
       sessionPendingQueueDeliveryTiming,
       ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
+      ...(actionsSettingsV1 ? { actionsSettingsV1 } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },
       ...(targetKey && idleEnabled !== undefined ? { sessionIdleCompactionEnabledByTargetKey: { [targetKey]: idleEnabled } } : {}),
       ...(targetKey && idleMinimum !== undefined ? { sessionIdleCompactionMinContextTokensByTargetKey: { [targetKey]: idleMinimum } } : {}),
