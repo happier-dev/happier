@@ -229,13 +229,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
-      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId } : {}),
+      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
       // Once the Agent has answered here it resumes its own conversation instead.
       ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
     }).catch(unreadRecap);
     if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
     if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
       ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
+    if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
+      return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
+    }
     if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
     const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
       await authority.authorizeRequest({ method: 'GET', path }, signal));

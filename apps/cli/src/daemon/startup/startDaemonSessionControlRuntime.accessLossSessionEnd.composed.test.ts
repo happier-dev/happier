@@ -364,7 +364,7 @@ it.each([
             expect({ started, resume: resume.status }).toEqual(guestStop === 'pressed'
               ? { started: [], resume: 'failed' } : { started: ['before-the-stop'], resume: 'waiting' });
             // Only their own Stop is kept with what runs the Session again.
-            expect((await readKeptScopedSession(sessionId))?.stoppedByPerson).toBe(guestStop === 'pressed' ? true : undefined);
+            expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toEqual(guestStop === 'pressed' ? expect.any(Number) : undefined);
             return;
           }
           if (ownerPresses) {

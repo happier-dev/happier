@@ -1,5 +1,6 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
@@ -105,11 +106,11 @@ export async function openOwnSessionHere(input: Readonly<{
     || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
     || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
   const material = (await openKeptScopedSession(kept, home, signal))?.opened?.material;
-  return material?.mode === 'e2ee' ? { material, stoppedByPerson: kept.stoppedByPerson === true } : undefined;
+  return material?.mode === 'e2ee' ? { material, stoppedByPerson: kept.personStoppedAt !== undefined } : undefined;
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
-export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string;
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string; localPersonStopAt?: number;
   /** The Agent goes on from this Session's messages: it has no conversation of its own here yet. */
   goesOnFromRecap?: Pick<Parameters<typeof buildScopedMoveRecap>[0], 'directory' | 'recap'>;
 }>) {
@@ -121,17 +122,26 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
     if (!crypto.ok) return null;
     const { authority, sessionId, token, signal } = input;
     const signRuntimeCall = () => authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
-    if (input.waitingMessageId !== undefined && crypto.mode === 'e2ee') {
-      const { waitingMessageId: localId } = input;
-      const proof = await signRuntimeCall();
-      const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
-        crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
-      if (!waiting) return { ok: false as const, unopenedMessage: true as const };
-    }
     const attach: Awaited<ReturnType<typeof buildExistingSessionAttachContext>>
       & Readonly<{ replaySeedV1?: NonNullable<Awaited<ReturnType<typeof buildScopedMoveRecap>>> }> = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
     const metadata = attach.ok ? attach.attachPayload.snapshot?.metadata : undefined;
+    if (input.waitingMessageId !== undefined && attach.ok) {
+      const controlMetadata = attach.ownerMetadata?.runtime ?? metadata;
+      const { localPersonStopAt } = input;
+      let personMessageAt: number | undefined;
+      if (crypto.mode === 'e2ee' || localPersonStopAt !== undefined || controlMetadata?.[SESSION_EXPLICIT_STOP_METADATA_KEY] !== undefined) {
+        const { waitingMessageId: localId } = input;
+        const proof = await signRuntimeCall();
+        const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
+          crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
+        if (crypto.mode === 'e2ee' && !waiting) return { ok: false as const, unopenedMessage: true as const };
+        personMessageAt = waiting?.personMessageAt;
+      }
+      const admission = resolveSessionAutoResumeAdmissionV1({ metadata: controlMetadata, archivedAt: rawSession.archivedAt,
+        machineAvailable: true, authorityAvailable: controlMetadata != null, personMessageAt, localPersonStopAt });
+      if (admission !== 'eligible') return { ok: false as const, resumeRefusal: admission };
+    }
     if (!input.goesOnFromRecap || !attach.ok || !metadata) return attach;
     const proof = await signRuntimeCall();
     if (!proof) return null;

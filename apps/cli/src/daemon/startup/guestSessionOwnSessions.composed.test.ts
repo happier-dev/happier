@@ -793,7 +793,7 @@ it.each(['running', 'stopped by itself', 'stopped by its person'] as const)("let
     await start();
     expect(startedFor).toEqual(['own']);
     await other.keepRunner(12_374);
-    expect((await readKeptScopedSession(other.sessionId))?.stoppedByPerson).toBeUndefined();
+    expect((await readKeptScopedSession(other.sessionId))?.personStoppedAt).toBeUndefined();
   }
 
   for (const sessionId of [unsharedId, somebodyElses.sessionId, ownId]) {

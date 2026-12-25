@@ -1030,6 +1030,12 @@ type PendingActivationCandidate =
         /** An Embed's visitor, or a token with its own models or permission modes, wrote it through the owner's Account. */ sentWithLimitedAccess: boolean }>
     | Readonly<{ status: Exclude<PendingQueueV2ActivationEligibility, 'eligible'> }>;
 
+function readPendingPersonMessageAt(record: Record<string, unknown>): number | undefined {
+    const { personMessageAt } = record;
+    return typeof personMessageAt === 'number' && Number.isSafeInteger(personMessageAt)
+        && personMessageAt >= 0 ? personMessageAt : undefined;
+}
+
 export async function readPendingQueueV2ActivationCandidateFromServer(params: {
     token: string;
     sessionId: string;
@@ -1053,8 +1059,7 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         if (deliveryStatus.status === 'queued') {
             return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
                 startAskedByOwner: record.startAskedByOwner === true, sentWithLimitedAccess: record.sentWithLimitedAccess === true,
-                ...(typeof record.personMessageAt === 'number' && Number.isSafeInteger(record.personMessageAt)
-                    && record.personMessageAt >= 0 ? { personMessageAt: record.personMessageAt } : {}),
+                personMessageAt: readPendingPersonMessageAt(record),
                 content: SessionMessageContentSchema.safeParse(record.content).data ?? null };
         }
         return { status: deliveryStatus.status === 'delivering' || deliveryStatus.status === 'external_handoff'
@@ -1069,14 +1074,14 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(
     return (await readPendingQueueV2ActivationCandidateFromServer(params)).status;
 }
 
-/** Reads the exact stored content already held by one pending local identity. */
-export async function readPendingQueueV2MessageContentByLocalIdFromServer(params: {
+/** Reads the exact stored message already held by one pending local identity. */
+export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
-}): Promise<SessionMessageContent | null> {
+}): Promise<Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null> {
     const localId = readPendingLocalId(params.localId);
     if (localId === null) throw new Error('Invalid pending local id');
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1099,7 +1104,7 @@ export async function readPendingQueueV2MessageContentByLocalIdFromServer(params
     if (!data || typeof data !== 'object' || !Array.isArray((data as { pending?: unknown }).pending)) {
         throw new Error('Malformed pending queue response');
     }
-    let found: SessionMessageContent | null = null;
+    let found: Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null = null;
     for (const row of (data as { pending: unknown[] }).pending) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
         const record = row as Record<string, unknown>;
@@ -1107,9 +1112,15 @@ export async function readPendingQueueV2MessageContentByLocalIdFromServer(params
         if (found !== null) throw new Error('Duplicate pending local id');
         const content = SessionMessageContentSchema.safeParse(record.content);
         if (!content.success) throw new Error('Malformed pending message content');
-        found = content.data;
+        found = { content: content.data, personMessageAt: readPendingPersonMessageAt(record) };
     }
     return found;
+}
+
+export async function readPendingQueueV2MessageContentByLocalIdFromServer(
+    params: Parameters<typeof readPendingQueueV2MessageByLocalIdFromServer>[0],
+): Promise<SessionMessageContent | null> {
+    return (await readPendingQueueV2MessageByLocalIdFromServer(params))?.content ?? null;
 }
 
 export type PendingQueueV2DeliveryStatusEntry = Readonly<{

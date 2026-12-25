@@ -35,7 +35,7 @@ import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDaemonControlApp } from '../controlServer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from '../machine/bootstrapMachineSyncRuntime';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
-import { removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
@@ -248,14 +248,18 @@ type LaunchResult = Awaited<ReturnType<typeof commitDaemonLaunchSession>>;
 async function withDaemonReopening(input: Readonly<{
   token: string;
   target: Readonly<{ homeId: string; accountId: string; sessionId: string; machineId: string; installationId: string }>;
-}>, run: (notice: (requestId: string) => Promise<LaunchResult | undefined>) => Promise<void>): Promise<void> {
+}>, run: (notice: (requestId: string) => Promise<LaunchResult | undefined>, reconnect: () => Promise<LaunchResult | undefined>) => Promise<void>): Promise<void> {
   const { token, target } = input;
   const { machineId } = target;
   type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
   let hint: Parameters<MachineClient['onPendingSessionActivationHint']>[0] | undefined;
+  let recover: Parameters<MachineClient['onSessionAccessReset']>[0] | undefined;
   let launched: LaunchResult | undefined;
   const transport = { ...createApiMachineTransportFixture(), connect: () => {}, setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
     onPendingSessionActivationHint: (listener: NonNullable<typeof hint>) => { hint = listener; return () => {}; },
+    onSessionAccessReset: (listener: NonNullable<typeof recover>) => { recover = listener; return () => {}; },
+    listPendingRequesterSessionBootstraps: async () => [],
+    listWaitingGuestStarts: async () => [],
     emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }) };
   const runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId, credentials: { token, encryption: null },
@@ -286,6 +290,11 @@ async function withDaemonReopening(input: Readonly<{
       if (!hint) throw new Error('Expected the daemon to listen for waiting entries');
       launched = undefined;
       await hint({ sessionId: target.sessionId, requestId, pendingVersion: 1, source: 'live', target, requestedAt: 5 });
+      return launched;
+    }, async () => {
+      if (!recover) throw new Error('Expected the daemon to recover waiting entries');
+      launched = undefined;
+      await recover({ cursor: 1 });
       return launched;
     });
   } finally { await retireMachineSyncRuntimeAttempt(runtime); }
@@ -541,6 +550,7 @@ describe('commitDaemonLaunchSession', () => {
         const homeKey = new Uint8Array(randomBytes(32));
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
+        let personMessageAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
         let reopening = false;
         const failedStarts: unknown[] = [];
@@ -633,6 +643,7 @@ describe('commitDaemonLaunchSession', () => {
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
+          if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [], hasNext: false, nextCursor: null } };
           if (copies && request.pathname.includes(sourceId)) {
             order.push('source read');
             // Only the start this machine kept for that Session reads it, never the start of the copy.
@@ -651,7 +662,7 @@ describe('commitDaemonLaunchSession', () => {
           }
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
             && signedBy(config, 'installed-session-signature')) {
-            return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage }] } };
+            return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage, personMessageAt }] } };
           }
           if (moves && request.pathname === `/v1/sessions/${sessionId}/messages` && signedBy(config, 'installed-session-signature')) {
             order.push('messages');
@@ -821,7 +832,8 @@ describe('commitDaemonLaunchSession', () => {
                 respawn: { version: 1, directory: '/repo', permissionMode: startLimits.permissionMode }, scopedSessionRequester: requester });
               await removeSessionMarker(trackingKey);
               reopening = true;
-              await withDaemonReopening({ token, target: { homeId, accountId, sessionId, machineId, installationId } }, async notice => {
+              const target = { homeId, accountId, sessionId, machineId, installationId };
+              await withDaemonReopening({ token, target }, async (notice, reconnect) => {
                 const reopen = async (content: unknown) => {
                   waitingMessage = content;
                   return await notice('waiting-message');
@@ -838,6 +850,24 @@ describe('commitDaemonLaunchSession', () => {
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
+                const beforeStop = bornSession!;
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(20);
+                try {
+                  await keepScopedSessionStoppedByPerson(sessionId);
+                } finally {
+                  clock.mockRestore();
+                }
+                bornSession = { ...beforeStop, pendingActivationAuthorization: {
+                  status: 'waiting', requestId: 'waiting-message', requestedAt: 25, admittedTarget: target,
+                } };
+                personMessageAt = 19;
+                expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+                personMessageAt = undefined;
+                expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+                personMessageAt = 21;
+                expect(await reconnect()).toMatchObject({ ok: true, session: { sessionId, created: false } });
+                personMessageAt = undefined;
+                bornSession = beforeStop;
                 if (startSecret) {
                   // Every launch reads the Project as the person's device sealed it last: what they removed is gone.
                   const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };

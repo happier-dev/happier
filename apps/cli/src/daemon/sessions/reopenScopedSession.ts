@@ -209,7 +209,8 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     // At 0, whatever their own message or App then says is newer.
     permissionMode: resolvePermissionPrivilegeOrdinal(keptMode)! > resolvePermissionPrivilegeOrdinal('default')! ? 'default' : keptMode,
     permissionModeUpdatedAt: 0,
-    scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt, requester },
+    scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt,
+      localPersonStopAt: stopped.personStoppedAt, requester },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.
       ...(keptPresetId && keptPresetId !== restored.profileId

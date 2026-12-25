@@ -120,6 +120,8 @@ export function resolveSessionAutoResumeAdmissionV1(input: Readonly<{
   archivedAt?: unknown;
   machineAvailable: boolean;
   authorityAvailable: boolean;
+  /** Stop observed by the runner's Machine when the person's Account metadata is unavailable there. */
+  localPersonStopAt?: number;
   /** Acceptance time supplied by the admitted person's Pending input. */
   personMessageAt?: number;
 }>): SessionAutoResumeAdmissionV1 {
@@ -127,7 +129,8 @@ export function resolveSessionAutoResumeAdmissionV1(input: Readonly<{
   if (!input.authorityAvailable) return 'authority_unavailable';
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
   if (stop && 'status' in stop) return 'authority_unavailable';
-  if (stop && (input.personMessageAt === undefined || stop.requestedAtMs > input.personMessageAt)) return 'held_by_person';
+  const stopAt = stop?.requestedAtMs ?? input.localPersonStopAt;
+  if (stopAt !== undefined && (input.personMessageAt === undefined || stopAt > input.personMessageAt)) return 'held_by_person';
   if (!input.machineAvailable) return 'machine_unavailable';
   return 'eligible';
 }
