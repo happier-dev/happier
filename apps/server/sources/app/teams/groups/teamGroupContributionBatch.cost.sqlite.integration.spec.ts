@@ -113,8 +113,8 @@ describe("Team Group contribution batching & broker withdrawal real SQLite cost 
     it("batches broker job revision withdrawal across all removed Groups inside applyTeamGroupContributionsBatchInTx", async () => {
         const { owner, member, team, memberMembership, connection } = await createBaseFixture("BrokerBatch");
 
-        const removedGroups = [];
-        const removedBindings = [];
+        const removedGroups: { id: string }[] = [];
+        const removedBindings: { id: string }[] = [];
         for (let i = 0; i < 6; i++) {
             const group = await db.teamGroup.create({
                 data: { teamId: team.id, name: storedPlainPrivateLabel(`Removed Group ${i}`) },

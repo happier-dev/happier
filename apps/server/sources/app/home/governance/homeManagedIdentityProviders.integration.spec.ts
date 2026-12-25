@@ -195,6 +195,7 @@ describe("Home identity method withdrawal", () => {
         });
 
         await expect(setTeamIdentityConnectionEnabledForActor({
+            v: 1,
             actorAccountId: owner,
             teamId: null,
             connectionId: connection.connection.id,

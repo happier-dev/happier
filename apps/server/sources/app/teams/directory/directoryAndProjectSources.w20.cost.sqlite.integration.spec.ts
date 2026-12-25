@@ -294,6 +294,7 @@ describe("Wave-20 directory projection & project sources SQL cost and tx seriali
 
         const dirtyActorContextModels = new Set(["Team", "TeamMembership", "TeamIdentityPolicy"]);
         const setup = await measureSqliteRequests(() => listDirectorySourceSetupOptionsForActor({
+            v: 1,
             teamId: team.id,
             actorAccountId: owner.id,
             env: { ...process.env, HAPPIER_FEATURE_TEAMS__ENABLED: "1" },

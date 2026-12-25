@@ -137,6 +137,7 @@ describe("External group binding administration SQL cost contract (SQLite integr
         const small = await seedDirectoryGroupWithMembers(5);
         const smallCaptured = await captureSqlTelemetry(() =>
             setExternalGroupBindingForActor({
+                v: 1,
                 teamId: small.team.id,
                 actorAccountId: small.owner.id,
                 authenticationAuthority: "present_user",
@@ -165,6 +166,7 @@ describe("External group binding administration SQL cost contract (SQLite integr
 
         const largeCaptured = await captureSqlTelemetry(() =>
             setExternalGroupBindingForActor({
+                v: 1,
                 teamId: large.team.id,
                 actorAccountId: large.owner.id,
                 authenticationAuthority: "present_user",
@@ -193,6 +195,7 @@ describe("External group binding administration SQL cost contract (SQLite integr
 
         // Replay must be idempotent with 0 errors and same counts.
         const replay = await setExternalGroupBindingForActor({
+            v: 1,
             teamId: large.team.id,
             actorAccountId: large.owner.id,
             authenticationAuthority: "present_user",
