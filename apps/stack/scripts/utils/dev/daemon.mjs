@@ -458,7 +458,7 @@ export function createHappyCliReloadExecutor({
         if (started?.started === false) return { skipped: true, reason: started.reason ?? 'live-daemon' };
       } catch (error) {
         if (!isDaemonControlRestartUnavailableError(error)) throw error;
-        logger.warn('[local] watch: daemon control /restart is unavailable; keeping the current daemon running.');
+        logger.warn('[local] watch: daemon control /restart is unavailable; this change is NOT loaded: the daemon keeps running its older source until it is restarted.');
         return { skipped: true, reason: 'daemon-control-restart-unavailable' };
       }
       return await settleReplacement({ restarted: true, mode: 'overlap' });
@@ -470,7 +470,7 @@ export function createHappyCliReloadExecutor({
     );
     if (!canColdStart) {
       logger.warn(
-        `[local] watch: daemon control is unavailable (${ping?.reason ?? 'unknown'}); keeping the current daemon running.`
+        `[local] watch: daemon control is unavailable (${ping?.reason ?? 'unknown'}); this change is NOT loaded: the daemon keeps running its older source until it is restarted.`
       );
       return { skipped: true, reason: `daemon-control-unavailable:${ping?.reason ?? 'unknown'}` };
     }

@@ -1280,6 +1280,13 @@ export async function startDaemon(
       return {
         resume: async () => {
           await quiescence.resume();
+          // A successor that ended before it was ready removed the published state with its own.
+          // Without it nobody can reach this daemon, and no later successor can take over from it.
+          try {
+            if (daemonStateOwner) publishDaemonStateForCurrentOwner(daemonStateOwner);
+          } catch (error) {
+            logger.warn('[DAEMON RUN] Publishing the daemon state again after a failed handoff failed', { error });
+          }
           admissionDrain.notifyPluginHandoffChanged();
           pluginRegistryProjectionInvalidation.resume();
           resumeQuiescedMachineRegistration();

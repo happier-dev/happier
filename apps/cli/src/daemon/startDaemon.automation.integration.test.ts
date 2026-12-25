@@ -1662,8 +1662,16 @@ describe('startDaemon automation wiring (integration)', () => {
       expect(pluginRuntimeInitializationSettled).toBe(true);
       expect(harness.apiMachine.recoverDaemonTerminalSessionMutationJournals).not.toHaveBeenCalled();
 
+      vi.mocked(writeDaemonStateForLockOwner).mockClear();
+      // A write that fails must not keep the paused work below from resuming.
+      vi.mocked(writeDaemonStateForLockOwner).mockImplementationOnce(() => { throw new Error('ENOSPC'); });
       await heartbeatParams?.requestSelfRestart?.({} as never);
       expect(pluginChangeService.quiesceForHandoff).toHaveBeenCalledOnce();
+      // A successor that started and ended has replaced and removed the published state.
+      expect(writeDaemonStateForLockOwner).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ pid: process.pid, httpPort: expect.any(Number), controlToken: expect.any(String) }),
+      );
       expect(quiescing).toBe(false);
       expect(machineRegistrationResume).toHaveBeenCalledOnce();
       expect(machineConnectionPublicationsResume).toHaveBeenCalledOnce();
