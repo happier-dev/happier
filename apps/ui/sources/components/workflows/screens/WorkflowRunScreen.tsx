@@ -1220,11 +1220,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const canEdit = callerAccess?.canEdit === true;
     const interrupted = summary?.state === 'interrupted';
     // The person pressed Retry while the Run's computer slept: it goes on once the computer is up and can say what is left to retry.
-    const [retryWhenAwake, setRetryWhenAwake] = React.useState<string | null>(null);
-    const retryStarting = retryWhenAwake !== null && retryWhenAwake === contentIdentity;
+    // `asked`: the computer is up and was asked; the pressed Retry stays busy until it answers.
+    const [retryWhenAwake, setRetryWhenAwake] = React.useState<Readonly<{ run: string | null; asked?: true }> | null>(null);
+    const retryStarting = retryWhenAwake !== null && retryWhenAwake.run === contentIdentity;
+    const retryAsked = retryWhenAwake?.asked === true;
     const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
         activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed' || (interrupted && canEdit)) ? runMachineId : null,
-        interrupted ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake(contentIdentity) } : undefined);
+        interrupted ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake({ run: contentIdentity }) } : undefined);
     // What a sleeping computer said before it slept can't be acted on; its choices come back with it.
     const interruptedComputerAway = interrupted && (runMachineStatus?.state === 'stopped' || runMachineStatus?.state === 'starting');
     const recoveryAvailabilityByInvocationId = interruptedComputerAway ? NO_RECOVERY_AVAILABILITY : readRecoveryAvailabilityById;
@@ -2151,8 +2153,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     React.useEffect(() => {
         if (!retryStarting) return;
         if (!interrupted) { setRetryWhenAwake(null); return; }
-        if (!runMachineReachable || interruptedComputerAway || runId === null || runMachineId === null || failureInvocationId === null) return;
-        setRetryWhenAwake(null);
+        if (retryAsked || !runMachineReachable || interruptedComputerAway || runId === null || runMachineId === null || failureInvocationId === null) return;
+        setRetryWhenAwake({ run: contentIdentity, asked: true });
         void issueRunOperation('retry', async (current) => {
             const { invocation } = await workflowRunDetailActions.getInvocation({ runId, invocationId: failureInvocationId }, undefined,
                 { externalActionTarget: { kind: 'machine', machineId: runMachineId } });
@@ -2163,8 +2165,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             return await workflowRunDetailActions.retryInvocation({ runId, expectedRevision: current.revision,
                 invocation: { recordId: failureInvocationId }, causalInvocationIds: [...recovery.retryCausalInvocationIds],
                 conversation: first === 'same' ? 'same_conversation' : 'fresh_agent', input: { kind: 'original' } });
-        }, (result) => { if (result) settleRun(result); else selectInvocation(failureInvocationId); });
-    }, [failureInvocationId, interrupted, interruptedComputerAway, issueRunOperation, retryStarting, runId, runMachineHomeDir, runMachineId,
+        }, (result) => { if (result) settleRun(result); else selectInvocation(failureInvocationId); })
+            .finally(() => setRetryWhenAwake(null));
+    }, [contentIdentity, failureInvocationId, interrupted, interruptedComputerAway, issueRunOperation, retryAsked, retryStarting, runId, runMachineHomeDir, runMachineId,
         runMachineReachable, selectInvocation, settleRun, workflowRunDetailActions]);
 
     /**
@@ -2683,7 +2686,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 machineStatus={computerStart === null ? runMachineStatus : undefined}
                 // Once the pressed Retry has the computer starting, there is nothing more to press.
                 waitingMachine={runMachineStatus?.state === 'stopped' ? waitingMachine
-                    : retryStarting && waitingMachine ? { ...waitingMachine, action: undefined } : null}
+                    : retryStarting ? { machineName: runMachineName ?? t('common.machine'), title: t('common.loading'), tone: 'neutral',
+                        ...waitingMachine, action: undefined } : null}
                 {...(runMachineId === null
                     ? {}
                     : { machineReachable: runMachineReachable })}

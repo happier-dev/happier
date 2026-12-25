@@ -2034,7 +2034,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // header shows Run workflow again the card says only why (DESIGN-ACCEPT-7 NF-10).
             : onRunAgain !== undefined ? runAgainFolded ? 'run_again' : null
                 : props.sourceAction ? 'open_workflow' : null;
-    const startOffered = props.waitingMachine != null;
+    // A running Run gets past a failed attempt by itself, so its card doesn't say to stop it.
+    const goesOn = props.waitingMachine != null || props.run.state === 'running';
+    const stepTitle = selectedInvocation === null ? undefined : invocationLabel(selectedInvocation) ?? undefined;
     const detailProps = React.useMemo((): WorkflowSelectedDetailInput | null => (
         props.selectedInvocationId === null ? null : {
             onSelectInvocation: selectInvocation,
@@ -2056,7 +2058,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // forward stays bordered (DESIGN-ACCEPT-5 NF-10: two filled "Run workflow again").
             recoveryPrimaryDisplay: primaryAction === 'stop' || headerPrimaryAction === 'run_again' ? 'secondary' : 'default',
             noChoicesNext,
-            startOffered,
+            goesOn,
+            stepTitle,
             setupOutcome: selectedDetail.setupOutcome,
             machineSetupStep: selectedDetail.machineSetupStep,
             // The embedded Review already shows this step's result, so its raw record stays out of the pane (U8 R4 R1).
@@ -2113,7 +2116,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         primaryAction,
         headerPrimaryAction,
         noChoicesNext,
-        startOffered,
+        goesOn,
+        stepTitle,
         onRunAgain,
         runAgainFolded,
         props.onOpenMachineRemedy,

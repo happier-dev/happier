@@ -3935,8 +3935,10 @@ describe('WorkflowRunScreen', () => {
             reason: { code: 'command_failed', message: 'The command failed.' } });
         detailActions.getInvocation.mockResolvedValue({ invocation: { index: step, parentRevision: run.revision, progress } });
         keyInvocationReads([root, step]);
-        detailActions.retryInvocation.mockResolvedValue({ run: { ...run, state: 'running', revision: run.revision + 1 },
-            invocation: step, disposition: 'accepted' });
+        let answerRetry: () => void = () => {};
+        detailActions.retryInvocation.mockImplementation(() => new Promise(resolve => {
+            answerRetry = () => resolve({ run: { ...run, state: 'running', revision: run.revision + 1 }, invocation: step, disposition: 'accepted' });
+        }));
         const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
         const asleep = ManagedMachineV1Schema.parse({ id: 'cloud-machine', homeId: 'srv_workflow_run_screen', custodianAccountId: 'account-a',
             enrolledMachineId: run.machineId, launch: { provider, schemaVersion: 1, name: 'B cloud', choices: {} }, homePower: true,
@@ -3999,6 +4001,15 @@ describe('WorkflowRunScreen', () => {
         if (!press) return expect(detailActions.retryInvocation).not.toHaveBeenCalled();
         expect(detailActions.retryInvocation.mock.calls[0]?.[0]).toMatchObject({ runId: run.id, invocation: { recordId: step.id },
             input: { kind: 'original' } });
+        // Until the computer answers, the pressed Retry stays, busy, and nothing says to stop the Run instead.
+        expect(screen.findByTestId('workflow-run-machine-start')).not.toBeNull();
+        expect(readContentProps()?.waitingMachine?.action).toBeUndefined();
+        expect(screen.getTextContent()).not.toContain(t('workflows.recovery.nextStop'));
+        await act(async () => answerRetry());
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('running'));
+        // The failed attempt is still open here; the Run already goes on with a new one.
+        expect(screen.getTextContent()).not.toContain(t('workflows.recovery.nextStop'));
+        expect(screen.findByTestId('workflow-run-machine-start')).toBeNull();
     });
 
     it('wires no plain Retry for an Agent step', async () => {

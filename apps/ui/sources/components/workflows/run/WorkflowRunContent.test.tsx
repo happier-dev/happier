@@ -3722,9 +3722,9 @@ describe('WorkflowRunContent', () => {
         .find((item) => item.props.testID === 'workflow-run-recovery-cause')?.props.subtitle;
     };
     let lastScreen: Awaited<ReturnType<typeof renderContent>> | null = null;
-    // An unavailable target alone does not establish whether effects or activity are unknown.
+    // A running Run goes on by itself, so the card doesn't say to stop it.
     expect(await render({ run: createWorkflowRunSummaryFixture({ state: 'running' }), onCancel: vi.fn() }))
-      .toBe('workflows.recovery.noChoices workflows.recovery.nextStop');
+      .toBeUndefined();
     expect(lastScreen!.findByTestId('workflow-run-recovery-run-again')).toBeNull();
     // Ended: Run workflow again is the way on, offered once on the page, in the header; the card says only why
     // (DESIGN-ACCEPT-7 NF-10).
@@ -3772,7 +3772,7 @@ describe('WorkflowRunContent', () => {
   });
 
   it('heads an uncertain step with its effects and an unexplained failed step with cause not recorded', async () => {
-    const render = async (lifecycle: 'outcome_uncertain' | 'failed') => {
+    const render = async (lifecycle: 'outcome_uncertain' | 'failed', offered: Partial<ContentProps> = {}) => {
       const invocation = createWorkflowInvocationIndexFixture({
         id: 'inv-1',
         lifecycle,
@@ -3807,6 +3807,7 @@ describe('WorkflowRunContent', () => {
         selectedInvocationProgress: progress,
         invocationProgressById: new Map([[invocation.id, progress]]),
         onAcknowledgeUncertainPriorEffects: vi.fn(),
+        ...offered,
       });
       const item = (testID: string) =>
         screen
@@ -3818,11 +3819,23 @@ describe('WorkflowRunContent', () => {
       };
     };
     // The possible effects are said once, in the card's head; the acknowledgement row keeps only its choice.
-    const uncertain = await render('outcome_uncertain');
+    const uncertain = await render('outcome_uncertain', {
+      run: createWorkflowRunSummaryFixture({ state: 'interrupted' }), onRetryFreshAgent: vi.fn(),
+      selectedInvocationRecoveryAvailability: {
+        reattach: { kind: 'unavailable', reason: 'invocation_not_recoverable' },
+        retry: { kind: 'available', causalInvocationIds: ['inv-1'] },
+        continueSameConversation: { kind: 'unavailable', reason: 'recovery_not_prepared' },
+        continueFreshAgent: { kind: 'available' },
+        restoreWorkspace: { kind: 'unavailable', reason: 'recovery_not_prepared' },
+      },
+    });
+    expect(uncertain.acknowledgement).toBeDefined();
     expect(uncertain.head).toBe(
       'workflows.recovery.uncertainEffects:{"block":"Publish summary"}',
     );
     expect(uncertain.acknowledgement?.props.subtitle).toBeUndefined();
+    // The Run is over: nothing here waits for that answer, so it isn't asked.
+    expect((await render('outcome_uncertain')).acknowledgement).toBeUndefined();
     expect((await render('failed')).head).toBe(
       'workflows.recovery.causeNotRecorded',
     );

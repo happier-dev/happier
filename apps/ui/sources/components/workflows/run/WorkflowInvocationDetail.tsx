@@ -82,6 +82,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
      * is not present in the read definition.
      */
     workspaceSourceLabel: string | null;
+    /** This step's title, as its pane's header says it. */
+    stepTitle?: string;
     /** Why this row is waiting or was skipped, when its canonical facts say so. */
     cause?: string | null;
     contentUnavailable?: boolean;
@@ -146,8 +148,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
      * workflow it came from), so the card names what the person can do rather than only what they can't.
      */
     noChoicesNext?: 'stop' | 'run_again' | 'open_workflow' | null;
-    /** The Run page offers to start its sleeping computer, so this card doesn't say that the choices come later. */
-    startOffered?: boolean;
+    /** The page offers to start the Run's sleeping computer, or the Run goes on by itself: this card names no way on. */
+    goesOn?: boolean;
     /** The Run page owns its primary action; its recovery choices can share the secondary treatment. */
     recoveryPrimaryDisplay?: 'default' | 'secondary';
     /** The Run's own Run again, shown as this card's primary when the step has no recovery choice of its own. */
@@ -401,7 +403,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     ) : null;
     const choiceDisplay = (choice: (typeof offeredChoices)[number]) =>
         paneLead === 'choice' && offeredChoices[0] === choice ? 'default' : 'secondary';
-    const noChoicesLine = !noChoices || (props.startOffered === true && usageLimitWait === null) ? null
+    const noChoicesLine = !noChoices || (props.goesOn === true && usageLimitWait === null) ? null
         : waitLine ?? resolveNoChoicesLine(runAgainShown ? null : props.noChoicesNext ?? null);
     // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
     const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
@@ -572,13 +574,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                           * Uncertain prior effects are acknowledged for this exact attempt, above the choices
                           * they gate — never as a blanket setting and never inherited from a sibling selection.
                           */}
-                        {recovery.requiresUncertaintyAcknowledgement
+                        {recovery.requiresUncertaintyAcknowledgement && choiceOffered
                             && props.onAcknowledgeUncertainPriorEffects !== undefined ? (
                                 <Item
                                     testID={`${testIDPrefix}-uncertain-effects`}
                                     title={t('workflows.recovery.acknowledgeEffects')}
                                     subtitle={headSaysEffects ? undefined : t('workflows.recovery.uncertainEffects', {
-                                        block: props.workspaceSourceLabel ?? t('workflows.run.untitled'),
+                                        block: props.stepTitle ?? t('workflows.run.untitled'),
                                     })}
                                     showChevron={false}
                                     rightElementOutsidePressable
@@ -604,7 +606,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                         : t('workflows.recovery.freshAgent')}
                                     subtitle={prepared.conversation === 'same_conversation'
                                         ? t('workflows.recovery.resumeSameConversationExplain', {
-                                            block: props.workspaceSourceLabel ?? t('workflows.run.untitled'),
+                                            block: props.stepTitle ?? t('workflows.run.untitled'),
                                         })
                                         : t('workflows.recovery.freshAgentExplain')}
                                     showChevron={false}
@@ -675,7 +677,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                             <Item
                                 title={t('workflows.recovery.sameConversationTitle')}
                                 subtitle={t('workflows.recovery.resumeSameConversationExplain', {
-                                    block: props.workspaceSourceLabel ?? t('workflows.run.untitled'),
+                                    block: props.stepTitle ?? t('workflows.run.untitled'),
                                 })}
                                 showChevron={false}
                                 rightElementOutsidePressable
