@@ -37,6 +37,19 @@ describe('Session display content envelopes', () => {
   const ownerDisplay = SessionOwnerDisplayV1Schema.parse({ v: 1, name: 'Private name', path: '/private' });
   const randomBytes = (length: number) => new Uint8Array(length).fill(4);
 
+  it.each(['sync', 'async'] as const)('seals again when the random start of a ciphertext reads like Account content (%s)', async kind => {
+    // An older Session key puts the bare nonce first, and one nonce in 256 starts with this byte.
+    const nonces = [new Uint8Array(24).fill(0xa1), new Uint8Array(24).fill(7)];
+    const encryptPayload = (payload: unknown) => {
+      const nonce = nonces.shift()!;
+      const box = tweetnacl.secretbox(new TextEncoder().encode(JSON.stringify(payload)), nonce, sharedKey);
+      return encodeBase64(new Uint8Array([...nonce, ...box]), 'base64');
+    };
+    const input = { sessionMode: 'e2ee' as const, display: sharedDisplay, encryptPayload };
+    const sealed = kind === 'sync' ? sealSessionSharedDisplayEnvelopeV1Sync(input) : await sealSessionSharedDisplayEnvelopeV1(input);
+    expect(sealed).toMatchObject({ ok: true, envelope: { t: 'encrypted' } });
+  });
+
   it('seals both fresh-create leaves before a final Session ID exists', async () => {
     const cipher = sessionCipher(sharedKey);
     const retry = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;

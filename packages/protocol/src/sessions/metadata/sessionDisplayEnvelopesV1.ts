@@ -55,7 +55,11 @@ export function sealSessionSharedDisplayEnvelopeV1Sync(params: Readonly<{
   const payload = createSessionSharedDisplayPayloadV1(params);
   if (params.sessionMode === 'plain') return { ok: true, envelope: { t: 'plain', v: payload } };
   if (!params.encryptPayload) return { ok: false, reason: 'crypto_unavailable' };
-  try { return sealedSharedCiphertext(params.encryptPayload(payload)); }
+  try {
+    const sealed = sealedSharedCiphertext(params.encryptPayload(payload));
+    // Under an older Session key the ciphertext starts with its random nonce, which can read like Account content.
+    return sealed.ok ? sealed : sealedSharedCiphertext(params.encryptPayload(payload));
+  }
   catch { return { ok: false, reason: 'invalid_ciphertext' }; }
 }
 
@@ -66,7 +70,10 @@ export async function sealSessionSharedDisplayEnvelopeV1(params: Readonly<{
   const payload = createSessionSharedDisplayPayloadV1(params);
   if (params.sessionMode === 'plain') return { ok: true, envelope: { t: 'plain', v: payload } };
   if (!params.encryptPayload) return { ok: false, reason: 'crypto_unavailable' };
-  try { return sealedSharedCiphertext(await params.encryptPayload(payload)); }
+  try {
+    const sealed = sealedSharedCiphertext(await params.encryptPayload(payload));
+    return sealed.ok ? sealed : sealedSharedCiphertext(await params.encryptPayload(payload));
+  }
   catch { return { ok: false, reason: 'invalid_ciphertext' }; }
 }
 
