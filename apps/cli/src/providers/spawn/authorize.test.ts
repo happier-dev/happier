@@ -57,7 +57,6 @@ import { createProviderRedactionLease } from './redaction';
 import { ProviderOperationAbandonedError } from '../operationLifetime';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
-import { resolveSpawnBindingContinuity } from '../sessions/resolveSpawnBindingContinuity';
 
 // Filesystem removal is the teardown boundary; the registered Agent stays real.
 vi.mock('node:fs', async importOriginal => {
@@ -510,9 +509,6 @@ describe('provider spawn authorization lifecycle', () => {
       if (!resumed.ok) continue;
       try {
         const next = resumed.attempt.authorization.sessionBindingMetadata;
-        const continuity = resolveSpawnBindingContinuity({ previous: restored.binding, next, sessionId: 'spawn-count', confirmation: null });
-        expect.soft(continuity, `${credentialKind}/${modelId}: ${continuity.ok ? continuity.change : continuity.error.code}`)
-          .toMatchObject({ ok: true });
         expect(next.model?.id).toBe(modelId);
         if (!('materializeAfterHooks' in resumed.attempt)) throw new Error('Expected external Resume Provider attempt');
         const materialized = await resumed.attempt.materializeAfterHooks();

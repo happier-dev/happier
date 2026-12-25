@@ -18,7 +18,7 @@ import { projectSessionModelSelectionV2ToV1 } from './selection/projection.js';
 import { SessionModelSelectionV2Schema, type SessionModelSelectionV1 } from './selection/schemas.js';
 import type { AccountSettingsMutationResult } from '../account/settings/accountSettingMutationV1.js';
 import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema } from '../rpc/providers.js';
-import { readSessionProviderBindingMetadataStateV1, type SessionProviderBindingSecurityChangeConfirmationV1 } from './sessions/bindingMetadataV1.js';
+import { readSessionProviderBindingMetadataStateV1 } from './sessions/bindingMetadataV1.js';
 
 type AccountActionId = 'providers.defaults.set' | 'providers.models.source_visibility.set' | 'providers.gateways.choose';
 type ProviderMachineEnableInputV1 = ProviderActionInputByIdV1['providers.connections.enabled.set'] & Readonly<{ machineId: string }>;
@@ -182,7 +182,6 @@ export function createProviderActionExecuteV1(host: Readonly<{
     if (owner !== 'machine') {
       return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };
     }
-    let bindingConfirmation: Omit<SessionProviderBindingSecurityChangeConfirmationV1, 'nextBindingSecurityFingerprint'> | undefined;
     if (request.actionId === 'providers.binding.status' && 'sessionId' in request.input) {
       const { sessionId, machineId } = request.input;
       const metadata = await host.readSessionMetadata?.({ sessionId, machineId }, context);
@@ -198,8 +197,6 @@ export function createProviderActionExecuteV1(host: Readonly<{
         const error = createProviderErrorV1('provider_binding_changed', { machineId });
         return failProviderActionV1(error);
       }
-      bindingConfirmation = { v: 1, sessionId, connectionId: prepared.data.launchBinding.connectionId,
-        previousBindingSecurityFingerprint: prepared.data.launchBinding.bindingSecurityFingerprint };
       request = { actionId: request.actionId, input: prepared.data };
     }
     const { method, mutation } = resolveProviderActionRpcRouteV1(request.actionId);
@@ -257,11 +254,6 @@ export function createProviderActionExecuteV1(host: Readonly<{
     }
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
     if (!mutation) host.assertCurrent(context, request);
-    if (bindingConfirmation && parsed.data.status === 'changed' && 'nextBindingSecurityFingerprint' in parsed.data) {
-      return { ok: true, result: { ...parsed.data, providerBindingSecurityChangeConfirmationV1: {
-        ...bindingConfirmation, nextBindingSecurityFingerprint: parsed.data.nextBindingSecurityFingerprint,
-      } } };
-    }
     // A Machine answering for someone passes the grant back.
     return host.account && !context.externalActionExecutionAuthorization
       ? await saveReturnedProviderMachineGrantV1(request, parsed.data, context, host.account)

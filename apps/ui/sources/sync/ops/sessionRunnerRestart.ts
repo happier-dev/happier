@@ -1,6 +1,5 @@
 import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema, type RestartSessionRunnerRequestV1, type RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { buildSessionRunnerProviderBindingRestartRequestV2, buildSessionRunnerRuntimeRefreshRequestV2, type RestartSessionRunnerRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
-import type { SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema, SessionRunnerStatusGetRequestV1Schema, type SessionRunnerRuntimeStateV1, type SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { SessionRunnerRuntimeStatusV2Schema, type SessionRunnerProcessIdentityV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
 import {
@@ -30,7 +29,6 @@ type RestartSessionRunnerInput = Readonly<{
 export type RestartStaleSessionRunnerResult = RestartSessionRunnerResultV1;
 
 type RestartSessionRunnerForProviderBindingChangeInput = RestartSessionRunnerInput & Readonly<{
-    providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
     runnerProcessIdentity: SessionRunnerProcessIdentityV2 | null;
 }>;
 

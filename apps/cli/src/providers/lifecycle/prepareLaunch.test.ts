@@ -116,9 +116,7 @@ function base(overrides: Record<string, unknown> = {}) {
     backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },
     machineId: 'machine-a',
     agentId: 'codex',
-    sessionId: 'session-a',
     previousBinding: null,
-    confirmation: null,
     connectedServices: {
       v: 2 as const,
       bindingsByServiceId: {
@@ -134,7 +132,7 @@ function base(overrides: Record<string, unknown> = {}) {
 }
 
 describe('prepareProviderLaunch', () => {
-  it('resumes retained endpoint facts after harmless adapter and model capability drift without a second consent', async () => {
+  it('resumes retained endpoint facts after harmless adapter and model capability drift', async () => {
     const providerAttempt = attempt();
     const authorization = providerAttempt.authorization;
     const metadata = (adapterVersion: number): SessionProviderBindingMetadataV1 => binding({
@@ -158,14 +156,12 @@ describe('prepareProviderLaunch', () => {
         },
       },
     });
-    const confirmSecurityChange = vi.fn(async () => false);
-    const input = base({ previousBinding: metadata(1), confirmSecurityChange,
+    const input = base({ previousBinding: metadata(1),
       createAuthorizationAttempt: async () => ({ ok: true as const, attempt: {
         ...providerAttempt, authorization: { ...authorization, sessionBindingMetadata: metadata(2) },
       } }),
     });
     await expect(prepareProviderLaunch(input)).resolves.toMatchObject({ ok: true });
-    expect(confirmSecurityChange).not.toHaveBeenCalled();
   });
 
   it('enforces caller model and permission constraints before native or automatic launch', async () => {
@@ -312,15 +308,11 @@ describe('prepareProviderLaunch', () => {
     expect(input.resolvePrerequisites).not.toHaveBeenCalled();
   });
 
-  it('refuses a stale persisted binding with the continuity error returned by the canonical resolver', async () => {
-    const input = base({
+  it("goes on with a connection its owner changed since the Session's last start", async () => {
+    await expect(prepareProviderLaunch(base({
       previousBinding: binding({ bindingSecurityFingerprint: 'binding-security:v1:old' }),
-    });
-
-    await expect(prepareProviderLaunch(input)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'provider_binding_changed', action: 'review_and_restart' },
-    });
+    }))).resolves.toMatchObject({ ok: true, kind: 'provider',
+      attempt: { authorization: { sessionBindingMetadata: { bindingSecurityFingerprint: 'binding-security:v1:one' } } } });
   });
 
   it('reauthorizes the persisted managed purpose snapshot instead of future connection defaults', async () => {
@@ -382,23 +374,6 @@ describe('prepareProviderLaunch', () => {
     });
   });
 
-  it('lets a direct entry point explicitly confirm only the exact observed security change', async () => {
-    const confirmSecurityChange = vi.fn(async () => true);
-    const input = base({
-      previousBinding: binding({ bindingSecurityFingerprint: 'binding-security:v1:old' }),
-      confirmSecurityChange,
-    });
-
-    await expect(prepareProviderLaunch(input)).resolves.toMatchObject({ ok: true, kind: 'provider' });
-    expect(confirmSecurityChange).toHaveBeenCalledWith(expect.objectContaining({
-      v: 1,
-      sessionId: 'session-a',
-      connectionId,
-      previousBindingSecurityFingerprint: 'binding-security:v1:old',
-      nextBindingSecurityFingerprint: 'binding-security:v1:one',
-    }));
-  });
-
   it('fails closed before prerequisites when Provider feature, machine, or Agent identity is absent', async () => {
     const disabled = base({ featureEnabled: false });
     await expect(prepareProviderLaunch(disabled)).resolves.toMatchObject({
@@ -417,13 +392,4 @@ describe('prepareProviderLaunch', () => {
     }
   });
 
-});
-
-it('retains a failed confirmation boundary cause with its continuity refusal', async () => {
-  const input = base({ previousBinding: binding({ bindingSecurityFingerprint: 'binding-security:v1:old' }),
-    confirmSecurityChange: async () => { throw Object.assign(new TypeError('Authorization: Bearer fixture-private'), { code: 'ECONNREFUSED' }); } });
-  const result = await prepareProviderLaunch(input);
-  expect(result).toMatchObject({ ok: false, error: { code: 'provider_binding_changed',
-    failureCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
-  expect(JSON.stringify(result)).not.toContain('fixture-private');
 });

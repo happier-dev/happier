@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProviderActionExecuteV1 } from './executeProviderActionV1.js';
-import { parseProviderActionRequestV1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 } from './providerActionsV1.js';
-import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '../sessions/control/sessionRunnerRestartV2.js';
+import { parseProviderActionRequestV1 } from './providerActionsV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../rpc/providers.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { createProviderErrorV1 } from './errors.js';
@@ -116,18 +115,8 @@ describe('Session-addressed Provider binding status', () => {
     }), { surface: 'agent' });
     expect(requests).toEqual([{ machineId: 'machine-a', agentTargetKey,
       launchBinding, selection: { v: 1, updatedAt: 7, ref: metadata.modelSelectionIntentV1.selection } }]);
-    expect(outcome).toEqual({ ok: true, result: status === 'changed' ? {
-      status, nextBindingSecurityFingerprint: 'next-binding', providerBindingSecurityChangeConfirmationV1: {
-        v: 1, sessionId: 'session-a', connectionId: 'pc_work',
-        previousBindingSecurityFingerprint: 'previous-binding', nextBindingSecurityFingerprint: 'next-binding',
-      },
-    } : { status } });
-    if (status === 'changed' && outcome.ok) {
-      const proposal = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.binding.status'].parse(outcome.result);
-      if (!('providerBindingSecurityChangeConfirmationV1' in proposal)) throw new Error('Expected actionable confirmation');
-      expect(SessionRunnerRuntimeRefreshActionInputV1Schema.safeParse({ sessionId: 'session-a', machineId: 'machine-a',
-        mode: 'force_current_cli', providerBindingSecurityChangeConfirmationV1: proposal.providerBindingSecurityChangeConfirmationV1 }).success).toBe(true);
-    }
+    expect(outcome).toEqual({ ok: true, result: status === 'changed'
+      ? { status, nextBindingSecurityFingerprint: 'next-binding' } : { status } });
   });
 
   it('refuses to pair a native V2 selection using an older Provider intent', async () => {

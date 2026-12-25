@@ -2546,7 +2546,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/providers/sessions/adapterBindingKeyV1',
     '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1',
     '@happier-dev/protocol/providers/sessions/bindingMetadataV1',
-    '@happier-dev/protocol/providers/sessions/lifecycle',
     '@happier-dev/protocol/providers/settings/classifySubtreeV1',
     '@happier-dev/protocol/providers/settings/externalReferencesV1',
     '@happier-dev/protocol/providers/settings/limits',

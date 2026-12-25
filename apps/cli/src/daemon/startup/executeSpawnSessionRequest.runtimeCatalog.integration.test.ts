@@ -1929,7 +1929,6 @@ describe('executeSpawnSessionRequest', () => {
       events.push('child-commit');
       expect(input.sanitizeDiagnosticText?.('child echoed secret')).toBe('child echoed [REDACTED]');
       expect(input.trackedSpawnOptions).toMatchObject({ providerBindingMetadataV1: sessionBindingMetadata });
-      expect(input.trackedSpawnOptions).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
       const handoff = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...input.extraEnvForChildWithMessage }]);
       expect(handoff).toMatchObject({ sessionBindingMetadata });
       return { type: 'success', sessionId: 'session-1' };
@@ -1954,13 +1953,6 @@ describe('executeSpawnSessionRequest', () => {
             providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
             modelId: 'model-a',
           },
-        },
-        providerBindingSecurityChangeConfirmationV1: {
-          v: 1,
-          sessionId: 'session-1',
-          connectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
-          previousBindingSecurityFingerprint: 'security-old',
-          nextBindingSecurityFingerprint: 'security-v1',
         },
         connectedServices: {
           v: 1,
@@ -2734,76 +2726,6 @@ describe('executeSpawnSessionRequest', () => {
     expect(result).toMatchObject({ type: 'error', errorMessage: 'provider_incompatible_with_agent' });
     expect(release).toHaveBeenCalledTimes(1);
     expect(hoisted.createRuntimeProviderSpawnAuthorizationAttempt).not.toHaveBeenCalled();
-  });
-
-  it('refuses an unseen security change after a different exact transition was confirmed', async () => {
-    hoisted.requireCatalogEntry.mockReturnValue({});
-    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
-      ok: true, normalizedExistingSessionId: '', effectiveResume: '',
-      effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
-      sessionAttachPayload: null, catalogAgentId: 'codex',
-    });
-    hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
-    const previousBinding = {
-      v: 1 as const, connectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
-      contributionKey: 'plugin.gateway/gateway', connectionRevision: 1,
-      protocol: 'openai-responses' as const, materialization: 'engineConfig' as const,
-      adapterBindingKey: 'gateway', compatibilityFingerprint: 'compatibility-v1',
-      bindingSecurityFingerprint: 'security-a',
-      displaySnapshot: { providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'default' as const, connectionDisplayNameMode: 'automatic' as const },
-    };
-    const materializeAfterHooks = vi.fn();
-    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockResolvedValueOnce({
-      ok: true,
-      attempt: {
-        deployment: { kind: 'external' },
-        authorization: {
-          ticket: { connectionId: previousBinding.connectionId },
-          binding: { selection: { model: { id: 'model-a', name: 'Model A' } } },
-          support: { authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] } },
-          sessionBindingMetadata: { ...previousBinding, connectionRevision: 3, bindingSecurityFingerprint: 'security-c' },
-        },
-        materializeAfterHooks,
-        revalidateBeforeCommit: vi.fn(),
-        cleanupOnFailure: vi.fn(),
-        takeCleanupOnExit: vi.fn(),
-      },
-    });
-    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
-    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
-    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
-    vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
-      ok: true, cleanupOnFailure: null, cleanupOnExit: null,
-      expandedEnvironmentVariables: {}, extraEnvForChild: {},
-    });
-
-    const result = await executeSpawnSessionRequest({
-      ...createParams(),
-      resolveProvidersFeatureEnabled: async () => true,
-      options: {
-        ...createParams().options,
-        machineId: 'machine-a', resume: undefined,
-        providerBindingMetadataV1: previousBinding,
-        providerBindingSecurityChangeConfirmationV1: {
-          v: 1,
-          sessionId: 'session-1',
-          connectionId: previousBinding.connectionId,
-          previousBindingSecurityFingerprint: 'security-a',
-          nextBindingSecurityFingerprint: 'security-b',
-        },
-        modelSelection: {
-          v: 1, updatedAt: 1,
-          ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: previousBinding.connectionId, modelId: 'model-a' },
-        },
-      },
-    });
-
-    expect(result).toMatchObject({
-      type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: 'provider_binding_changed',
-    });
-    expect(materializeAfterHooks).not.toHaveBeenCalled();
-    expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
   });
 
   it('registers the established workspace once without turning plugin trust or failure into a session result', async () => {

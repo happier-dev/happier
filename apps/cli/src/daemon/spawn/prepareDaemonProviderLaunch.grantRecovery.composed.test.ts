@@ -1,157 +1,141 @@
+import axios from 'axios';
 import { createServer } from 'node:http';
-import { expect, it } from 'vitest';
-import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema } from '@happier-dev/protocol';
-import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
+import { afterEach, expect, it, vi } from 'vitest';
+import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, formatSharedSavedSecretRefV1, ProviderConnectionIdSchema, ProviderSettingsV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
-import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 
-it('restarts an old Session with its exact Provider confirmation after reconciling the persisted runtime', async () => {
-  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
-  const resources = createProviderLaunchResourceScope();
-  const credentials = { token: 'provider-reconsent-recovery', encryption: null };
-  const machineId = 'machine-recovery';
-  const connectionId = ProviderConnectionIdSchema.parse('pc_recovery');
-  const agentTargetKey = 'agent:happier.agent.codex/codex';
-  const alpha = 'http://100.64.35.88:44557/alpha';
-  const beta = 'http://100.64.35.88:44557/beta';
-  const manualModel = { id: 'recovery-model', name: 'Recovery model', addedAt: 1 };
-  const model = mergeProviderCatalogV1({ staticModels: [], manualModels: [manualModel],
-    probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
-  let catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
-  let rowReads = 0;
-  let boundaryError: unknown;
-  const server = createServer((request, response) => {
-    response.setHeader('Content-Type', 'application/json');
-    if (request.url === '/v1/account/encryption/currentness') {
-      response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-    } else if (request.url === '/v1/account/entity-rows/provider-connections') {
-      rowReads++;
-      response.end(JSON.stringify({ status: 'present', revision: 3, content: { t: 'plain', v: catalog } }));
-    } else if (request.url === '/v2/account/settings') {
-      response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
-    } else if (request.url === '/v2/account/settings/history') {
-      response.end(JSON.stringify({ snapshots: [] }));
-    } else {
-      const history = emptyAccountSettingsHistoryCaptureResponse(request.url ?? '');
-      if (history) { response.statusCode = history.status; response.end(JSON.stringify(history.data)); }
-      else { boundaryError = new Error(`Unexpected recovery boundary: ${request.method} ${request.url}`);
-        response.statusCode = 500; response.end(JSON.stringify({ error: 'unexpected-fixture-request' })); }
-    }
+const closing: (() => Promise<void>)[] = [];
+afterEach(async () => { vi.restoreAllMocks(); for (const close of closing.splice(0)) await close(); });
+
+/** One Provider address, with the keys and questions that reached it. */
+async function openProviderAddress(path: string) {
+  const received: { url: string | undefined; authorization: string | undefined; body: string }[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    received.push({ url: request.url, authorization: request.headers.authorization, body });
+    response.end('{}');
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Expected loopback Home');
-  const serverHttpBaseUrl = `http://127.0.0.1:${address.port}`;
-  try {
-    await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
-      await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.codex', family: 'agents', localId: 'codex' }]);
-      const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId: 'codex' });
-      if (!adapter) throw new Error('Expected real Codex binding adapter');
-      const initial = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
-        connections: [{ v: 1, id: connectionId, role: 'named', displayName: 'Recovery', displayNameMode: 'custom',
-          revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({
-            name: 'Recovery', protocol: 'openai-responses', baseUrl: alpha, catalog: 'manual' }) } }],
-        manualModelsByConnectionId: { [connectionId]: [manualModel] },
-      });
-      const grant = (settings: typeof initial) => {
-        const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
-          registry: runtime.registry.contributes, dnsEvidenceByEndpointUrl: new Map() });
-        if (resolved.status !== 'resolved') throw new Error(`Expected private Provider: ${resolved.status}`);
-        return ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [{ v: 1, connectionId, machineId,
-          connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
-          endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 2 }] });
-      };
-      const alphaSettings = grant(initial);
-      const betaSettings = grant(ProviderSettingsV1Schema.parse({ ...alphaSettings, connections: alphaSettings.connections.map(connection => ({
-        ...connection, revision: 2, endpointOverridesByMachineId: { [machineId]: [{
-          endpointTemplateId: connection.source.kind === 'custom' ? connection.source.template.endpointTemplates[0]!.id : '', baseUrl: beta,
-        }] },
-      })) }));
-      catalog = splitProviderSettingsV1(betaSettings).catalog;
-      const snapshot = (settings: typeof initial): ActiveAccountSettingsSnapshot => ({ source: 'network',
-        settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
-        providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog } });
-      const executable = await writeExecutableShim({ dir: runtime.happyHomeDir,
-        fileName: process.platform === 'win32' ? 'codex.cmd' : 'codex',
-        contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n' });
-      const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
-      const common = { effectiveBackendTarget: backendTarget, catalogAgentId: 'codex' as const,
-        modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
-        profileEnvironmentVariables: {}, daemonSpawnHooks: null,
-        pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
-        launchResourceScope: resources, resolveProvidersFeatureEnabled: () => true, providerRuntimeHomeDir: runtime.happyHomeDir,
-        processEnv: { [resolveAgentCliOverrideEnvKey('codex')]: executable } };
-      const options = { directory: runtime.happyHomeDir, machineId, backendTarget };
-      const before = await prepareDaemonProviderLaunch({ ...common, options, persistedProviderBinding: null,
-        normalizedExistingSessionId: '', accountSettingsSnapshot: snapshot(alphaSettings) });
-      const preview = await prepareDaemonProviderLaunch({ ...common, options, persistedProviderBinding: null,
-        normalizedExistingSessionId: '', accountSettingsSnapshot: snapshot(betaSettings) });
-      if (!before.ok || !before.attempt || !preview.ok || !preview.attempt) throw new Error('Expected both granted bindings to admit');
-      const previous = before.attempt.authorization.sessionBindingMetadata;
-      const next = preview.attempt.authorization.sessionBindingMetadata;
-      // Another person's stopped Session names itself only in its reopening.
-      const reopened = await prepareDaemonProviderLaunch({ ...common, options: { ...options,
-        scopedSessionReopen: { sessionId: 'old-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
-          attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } } } },
-        persistedProviderBinding: previous, normalizedExistingSessionId: '', accountSettingsSnapshot: snapshot(alphaSettings) });
-      expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true, providerSessionId: 'old-session' });
-      const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent: async () => true,
-        snapshot: snapshot(ProviderSettingsV1Schema.parse({ ...betaSettings, machineGrants: alphaSettings.machineGrants })) });
-      const refused = await prepareDaemonProviderLaunch({ ...common,
-        options: { ...options, existingSessionId: 'old-session' },
-        persistedProviderBinding: previous, normalizedExistingSessionId: 'old-session',
-        readAccountSettingsSnapshot: context.readSnapshot, savedSecretOperationContext: context });
-      expect(refused).toMatchObject({ ok: false, result: { errorDetail: { providerError: { code: 'provider_machine_grant_stale' } } } });
-      expect(rowReads).toBe(0);
-      const sessionId = 'old-session';
-      const trackedOptions = { ...options, existingSessionId: sessionId, providerBindingMetadataV1: previous };
-      const resolveReplacementOptions = (nextFingerprint: string) => resolveRespawnSessionOptionsWithRuntimeSnapshot({
-        sessionId,
-        spawnOptions: trackedOptions,
-        vendorResumeId: 'native-session',
-        defaultOptions: { ...trackedOptions, providerBindingSecurityChangeConfirmationV1: {
-          v: 1, sessionId, connectionId: previous.connectionId,
-          previousBindingSecurityFingerprint: previous.bindingSecurityFingerprint,
-          nextBindingSecurityFingerprint: nextFingerprint,
-        } },
-        readPersistedSessionMetadata: async () => ({
-          providerBindingMetadataV1: previous,
-          modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: common.modelSelection.ref },
-        }),
-      });
-      const prepareReplacement = async (nextFingerprint: string) => prepareDaemonProviderLaunch({ ...common,
-        options: await resolveReplacementOptions(nextFingerprint), persistedProviderBinding: previous,
-        normalizedExistingSessionId: sessionId,
-        readAccountSettingsSnapshot: context.readSnapshot, savedSecretOperationContext: context });
-      const recovery = await prepareReplacement(next.bindingSecurityFingerprint);
-      expect(recovery, JSON.stringify(recovery)).toMatchObject({ ok: true });
-      if (!recovery.ok || !recovery.attempt) throw new Error('Expected recovered Provider admission');
-      expect(recovery.attempt.authorization.binding.endpoint).toMatchObject({ normalizedUrl: beta });
-      expect(recovery.attempt.authorization.sessionBindingMetadata.bindingSecurityFingerprint).toBe(next.bindingSecurityFingerprint);
-      expect(rowReads).toBe(1);
-      expect(await prepareReplacement(previous.bindingSecurityFingerprint)).toMatchObject({
-        ok: false, result: { errorDetail: { providerError: { code: 'provider_binding_changed' } } },
-      });
-      expect(boundaryError).toBeUndefined();
-    });
-  } finally {
+  closing.push(async () => {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a loopback Provider');
+  return { baseUrl: `http://127.0.0.1:${address.port}${path}`, received };
+}
+
+it('continues a stopped Session at the address its connection has now, with the key only there', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+  const resources = createProviderLaunchResourceScope();
+  const oldAddress = await openProviderAddress('/old');
+  const newAddress = await openProviderAddress('/new');
+  const machineId = 'machine-changed-address';
+  const connectionId = ProviderConnectionIdSchema.parse('pc_changed_address');
+  const modelId = 'local-model';
+  const key = 'fixture-key-for-the-new-address';
+  const keyRef = formatSharedSavedSecretRefV1('changed-address-key');
+  const credentials = { token: 'changed-address-token', encryption: null };
+  const homeUrl = 'https://home.test';
+  // The Home answers the features and the key's row; every other address is real.
+  const realFetch = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => String(request instanceof Request ? request.url : request).startsWith(homeUrl)
+    ? new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} })),
+      { status: 200, headers: { 'Content-Type': 'application/json' } })
+    : realFetch(request, init));
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: [{ resourceId: 'changed-address-key', encryptionMode: 'plain', recipientEnvelope: null,
+    entry: { ref: keyRef, source: 'shared_resource', relationship: 'owner', name: 'Local', kind: 'apiKey', ownerAccountId: 'owner', revision: 1,
+      materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'changed-address-key', mode: 'plain',
+      content: { v: 1, name: 'Local', kind: 'apiKey', value: key } }) }] } });
+  try {
+    await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.codex', family: 'agents', localId: 'codex' }]);
+    /** The connection as its owner saved it, turned on for exactly this address. */
+    const connectionAt = (baseUrl: string, revision: number) => {
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        connections: [{ v: 1, id: connectionId, role: 'named', displayName: 'Local', displayNameMode: 'custom',
+          revision, createdAt: 1, updatedAt: revision, source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({
+            name: 'Local', protocol: 'openai-responses', baseUrl, credentialStyle: 'bearer', catalog: 'manual' }) } }],
+        manualModelsByConnectionId: { [connectionId]: [{ id: modelId, name: 'Local model', addedAt: 1 }] },
+        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: keyRef } } },
+      });
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
+        registry: runtime.registry.contributes, dnsEvidenceByEndpointUrl: new Map() });
+      if (resolved.status !== 'resolved') throw new Error(`Expected a local Provider: ${resolved.status}`);
+      return ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [{ v: 1, connectionId, machineId,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: revision }] });
+    };
+    const before = connectionAt(oldAddress.baseUrl, 1);
+    const after = connectionAt(newAddress.baseUrl, 2);
+    const snapshot = (settings: typeof before): ActiveAccountSettingsSnapshot => ({ source: 'network',
+      settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog } });
+    const executable = await writeExecutableShim({ dir: runtime.happyHomeDir,
+      fileName: process.platform === 'win32' ? 'codex.cmd' : 'codex',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n' });
+    const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+    const options = { directory: runtime.happyHomeDir, machineId, backendTarget };
+    const common = { effectiveBackendTarget: backendTarget, catalogAgentId: 'codex' as const,
+      modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId } },
+      profileEnvironmentVariables: {}, daemonSpawnHooks: null,
+      pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+      launchResourceScope: resources, resolveProvidersFeatureEnabled: () => true, providerRuntimeHomeDir: runtime.happyHomeDir,
+      processEnv: { [resolveAgentCliOverrideEnvKey('codex')]: executable } };
+    const account = (settings: typeof before) => {
+      const accountSettingsSnapshot = snapshot(settings);
+      return { accountSettingsSnapshot, savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+        credentials, snapshot: accountSettingsSnapshot, serverHttpBaseUrl: homeUrl, isCurrent: async () => true }) };
+    };
+    const started = await prepareDaemonProviderLaunch({ ...common, ...account(before), options, persistedProviderBinding: null,
+      normalizedExistingSessionId: '' });
+    if (!started.ok || !started.attempt) throw new Error(JSON.stringify(started));
+    const stopped = started.attempt.authorization.sessionBindingMetadata;
+    const continueStopped = (settings: typeof before, reopened: Partial<Parameters<typeof prepareDaemonProviderLaunch>[0]> = {
+      options: { ...options, existingSessionId: 'stopped-session' }, normalizedExistingSessionId: 'stopped-session',
+    }) => prepareDaemonProviderLaunch({ ...common, options, normalizedExistingSessionId: '', ...reopened,
+      persistedProviderBinding: stopped, ...account(settings) });
+
+    // Not turned on for the new address: the start stops there, before any key is read.
+    expect(await continueStopped(ProviderSettingsV1Schema.parse({ ...after, machineGrants: before.machineGrants }))).toMatchObject({
+      ok: false, result: { errorDetail: { providerError: { code: 'provider_machine_grant_stale' } } } });
+
+    // Another person's stopped Session names itself only in its reopening.
+    expect(await continueStopped(after, { options: { ...options,
+      scopedSessionReopen: { sessionId: 'stopped-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
+        attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } } } } }))
+      .toMatchObject({ ok: true, providerSessionId: 'stopped-session' });
+
+    const continued = await continueStopped(after);
+    expect(continued, JSON.stringify(continued)).toMatchObject({ ok: true });
+    if (!continued.ok || !continued.attempt || !('materializeAfterHooks' in continued.attempt)) throw new Error('Expected the Session to continue');
+    const materialized = await continued.attempt.materializeAfterHooks();
+    if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+    const launch = materialized.materialization.launchMaterialization;
+    if (launch.kind !== 'engineConfig') throw new Error('Expected the configuration Codex starts with');
+    // The Agent's place: it asks where, and with what, its own start tells it to.
+    const engineConfig = launch.engineConfig as { modelProvider: string; config: Record<string, { base_url: string; env_key: string }> };
+    const provider = engineConfig.config[`model_providers.${engineConfig.modelProvider}`]!;
+    const agentKey = materialized.materialization.providerEnvironmentOverlay.find(entry => entry.name === provider.env_key)?.value;
+    await fetch(`${provider.base_url}/responses`, { method: 'POST',
+      headers: { authorization: `Bearer ${agentKey}` }, body: 'the next question' });
+
+    expect(newAddress.received).toEqual([{ url: '/new/responses', authorization: `Bearer ${key}`, body: 'the next question' }]);
+    expect(oldAddress.received).toEqual([]);
+    expect(JSON.stringify(materialized.materialization)).not.toContain(oldAddress.baseUrl);
+  } finally {
     await resources.release();
     await runtime.dispose();
   }

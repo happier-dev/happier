@@ -241,14 +241,11 @@ it.each([
                 endpointTemplateId: 'openrouter-openai-responses', publicHeaders: { 'x-openrouter-cache': 'false' },
               }), { surface: 'cli' })).toMatchObject({ ok: true });
               expect(catalog.connections.find(connection => connection.id === connectionId)?.revision).toBe(2);
-              // Admit the edited endpoint so retained binding continuity owns the refusal.
               expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
                 action: 'setEnabled', scope: 'account', connectionId, enabled: true,
               }), { surface: 'cli' })).toMatchObject({ ok: true });
               await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
-              await expect(resume('edited-connection-reopen')).resolves.toMatchObject({
-                ok: false, code: 'provider_binding_changed',
-              });
+              await expect(resume('edited-connection-reopen')).resolves.toEqual({ ok: true });
               const api = await ApiClient.create(credentials);
               const admission: Parameters<typeof prepareInactiveSessionControlLaunchScope>[1] = {
                 credentials, api, processEnv, activeServerDir: foreground.home,
@@ -267,7 +264,9 @@ it.each([
               }, admission);
               const bindingRefusal = { code: 'provider_binding_changed',
                 details: { providerError: { code: 'provider_binding_changed', connectionId, retryable: false } } };
-              await expect.soft(openControl(metadata)).rejects.toMatchObject(bindingRefusal);
+              const control = await openControl(metadata);
+              expect(control.providerBindingActive).toBe(true);
+              await control.dispose();
               await expect(openControl({ ...metadata, modelSelectionIntentV1: undefined })).rejects.toMatchObject(bindingRefusal);
               const goal = createNativeInactiveGoalAdapter({ agentId, native: { get: true, set: false, clear: false },
                 dependencies: {
@@ -276,7 +275,7 @@ it.each([
                   resolveLaunchScope: input => prepareInactiveSessionControlLaunchScope(input, admission),
                 },
               });
-              await expect(goal.getGoal!(controlParams)).resolves.toMatchObject({
+              await expect(goal.getGoal!({ ...controlParams, metadata: { ...metadata, modelSelectionIntentV1: undefined } })).resolves.toMatchObject({
                 ok: false, errorCode: bindingRefusal.code, details: bindingRefusal.details, retryable: false,
               });
               expect(boundaryError).toBeUndefined();

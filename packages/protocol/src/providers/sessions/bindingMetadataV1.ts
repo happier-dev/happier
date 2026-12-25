@@ -145,17 +145,6 @@ export const SessionProviderBindingMetadataV1Schema = lazyZodSchema(() => z.stri
 }));
 export type SessionProviderBindingMetadataV1 = z.infer<typeof SessionProviderBindingMetadataV1Schema>;
 
-export const SessionProviderBindingSecurityChangeConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  sessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-  connectionId: ProviderConnectionIdSchema,
-  previousBindingSecurityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-  nextBindingSecurityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-}));
-export type SessionProviderBindingSecurityChangeConfirmationV1 = z.infer<
-  typeof SessionProviderBindingSecurityChangeConfirmationV1Schema
->;
-
 export const SESSION_PROVIDER_BINDING_METADATA_KEY_V1 = 'providerBindingV1' as const;
 
 export type SessionProviderBindingMetadataStateV1 = Readonly<
@@ -215,10 +204,9 @@ export function sessionProviderBindingMetadataMatchesRuntimeBasisV1(
   return input.binding.bindingSecurityFingerprint === createSessionProviderBindingFingerprintV1(input.binding);
 }
 
-/** Reconstruct from retained facts, including records written before declaration drift was excluded from continuity. */
+/** Reconstruct from retained facts. */
 export function createSessionProviderBindingFingerprintV1(
   binding: SessionProviderBindingMetadataV1,
-  purpose: 'binding' | 'continuity' = 'binding',
 ): string | null {
   const basis = binding.runtimeBindingBasis;
   const model = binding.model;
@@ -228,9 +216,8 @@ export function createSessionProviderBindingFingerprintV1(
     const sharedFingerprintInput = {
       agentTargetKey: basis.agentTargetKey,
       connectionId: basis.connectionId,
-      // Model admission owns model changes; continuity compares their source and destination.
-      modelId: purpose === 'continuity' ? 'continuity:v1' : model.id,
-      modelCapabilities: purpose === 'continuity' ? {} : {
+      modelId: model.id,
+      modelCapabilities: {
         ...(model.capabilities?.reasoningControls
           ? { reasoningControls: model.capabilities.reasoningControls }
           : {}),
@@ -248,8 +235,8 @@ export function createSessionProviderBindingFingerprintV1(
               basis.runtimeCredentialTransport.destination,
           }
         : {}),
-      compatibilityFingerprint: purpose === 'continuity' ? 'continuity:v1' : binding.compatibilityFingerprint,
-      adapterVersion: purpose === 'continuity' ? 1 : basis.adapterVersion,
+      compatibilityFingerprint: binding.compatibilityFingerprint,
+      adapterVersion: basis.adapterVersion,
     };
     return basis.deployment.kind === 'managedLocal'
       ? createProviderBindingSecurityFingerprintV1({

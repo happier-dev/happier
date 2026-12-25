@@ -112,7 +112,6 @@ describe('wrapped runner status → UI restart → daemon signal custody', () =>
       processStartTimeMs: pid === tracked.pid ? 100 : childBirth });
     let statusReads = 0;
     let restartRequests = 0;
-    let recoveryOptions: TrackedSession['spawnOptions'];
     const deliveryErrors: unknown[] = [];
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
     const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'm1', controlToken: 'fixture-token',
@@ -129,7 +128,6 @@ describe('wrapped runner status → UI restart → daemon signal custody', () =>
           ...(!('v' in request) ? { expectedRunnerProcessIdentity: captureRunnerRestartIdentityWitness(tracked) } : {}),
           readProcessIdentityByPidFn: readIdentity,
           requestRestart: input => {
-            recoveryOptions = input.transientSpawnOptions;
             return requestPlannedRunnerRestart({ ...input, deferral: { kind: 'none' },
             restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
             isProcessSafeToSignal: params => isPidSafeHappySessionProcess(params, { readProcessIdentityByPidFn: readIdentity }),
@@ -190,10 +188,7 @@ describe('wrapped runner status → UI restart → daemon signal custody', () =>
       if (change === 'replaced before request') adoptTrackedSessionRunnerIdentity(tracked, { ...runner, pid: 4444 });
       if (change === 'missing runner birth replaced') childBirth++;
       const result = await ops.restartSessionRunnerForProviderBindingChange({ runtimeState: snapshot.state,
-        runnerProcessIdentity: snapshot.runnerProcessIdentity, serverId: home.id,
-        providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: 's1', connectionId: launchBinding.connectionId,
-          previousBindingSecurityFingerprint: launchBinding.bindingSecurityFingerprint,
-          nextBindingSecurityFingerprint: 'binding-security:v1:beta' } });
+        runnerProcessIdentity: snapshot.runnerProcessIdentity, serverId: home.id });
       const succeeds = change === 'stable' || change === 'missing launcher birth' || change === 'missing runner birth';
       expect(result).toMatchObject(succeeds ? { ok: true, status: 'restarted' }
         : { ok: false, status: 'runner_identity_changed' });
@@ -201,11 +196,7 @@ describe('wrapped runner status → UI restart → daemon signal custody', () =>
       expect(statusReads).toBe(1); // Terminal refusals settle without status re-polls.
       if (succeeds) expect(kill).toHaveBeenCalledExactlyOnceWith(4242, 'SIGTERM');
       else expect(kill).not.toHaveBeenCalled();
-      if (succeeds) expect(recoveryOptions).toMatchObject({ resume: 'thread-1',
-        providerBindingSecurityChangeConfirmationV1: { sessionId: 's1', connectionId: launchBinding.connectionId,
-          previousBindingSecurityFingerprint: 'binding-security:v1:alpha', nextBindingSecurityFingerprint: 'binding-security:v1:beta' } });
       expect(tracked.spawnOptions?.providerBindingMetadataV1).toEqual(launchBinding);
-      expect(tracked.spawnOptions).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
     } finally { await app.close(); }
   });
 });

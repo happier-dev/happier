@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ProviderConnectionId } from '@happier-dev/protocol';
 
 import type { TrackedSession } from '@/daemon/types';
 import {
@@ -1871,13 +1870,7 @@ describe('createSessionRunnerRespawnManager intended-restart storms (RR-2 cross-
       };
       const transientSpawnOptions = {
         ...durableSpawnOptions,
-        providerBindingSecurityChangeConfirmationV1: {
-          v: 1 as const,
-          sessionId: 'sess-1',
-          connectionId: 'pc_gateway' as ProviderConnectionId,
-          previousBindingSecurityFingerprint: 'binding-security:v1:a',
-          nextBindingSecurityFingerprint: 'binding-security:v1:b',
-        },
+        environmentVariables: { ACCOUNT: 'other' },
       };
       const tracked: TrackedSession = {
         ...createTracked(),
@@ -1911,9 +1904,9 @@ describe('createSessionRunnerRespawnManager intended-restart storms (RR-2 cross-
       await vi.advanceTimersByTimeAsync(1);
       expect(spawnSession).toHaveBeenCalledTimes(2);
       expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({
-        providerBindingSecurityChangeConfirmationV1: transientSpawnOptions.providerBindingSecurityChangeConfirmationV1,
+        environmentVariables: transientSpawnOptions.environmentVariables,
       });
-      expect(spawnSession.mock.calls[1]?.[0]).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
+      expect(spawnSession.mock.calls[1]?.[0]).not.toHaveProperty('environmentVariables');
       expect(tracked.spawnOptions).toBe(durableSpawnOptions);
     } finally {
       vi.useRealTimers();

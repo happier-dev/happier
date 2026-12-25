@@ -13,7 +13,7 @@ import {
   DaemonProviderModelLoadRequestV1Schema, DaemonProviderModelLoadResponseV1Schema, type DaemonProviderModelLoadRequestV1,
   DaemonProviderProbeRequestV1Schema, DaemonProviderProbeResponseV1Schema,
   DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema,
-  DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderBindingStatusChangedResponseV1Schema,
+  DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema,
   DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
@@ -22,7 +22,6 @@ import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, isProviderModelLoadActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1, type ProviderModelLoadActionIdV1 } from './providerActionIdsV1.js';
 import { PROVIDER_BATCH_INPUT_SCHEMAS_V1, ProviderBatchResultV1Schema } from './batchV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
-import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
 export { PROVIDER_ACTION_IDS_V1, isProviderActionIdV1, type ProviderActionIdV1 } from './providerActionIdsV1.js';
 import { resolveProviderActionOwnershipV1 } from './providerActionOwnershipV1.js';
 export { readProviderMachineActionAdmissionV1, readRequesterProviderMachineActionRoleV1 } from './providerActionOwnershipV1.js';
@@ -145,7 +144,7 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
     DaemonProviderBindingStatusRequestV1Schema,
     z.strictObject({ ...accountConnectionOperationFields, agentTargetKey: DaemonProviderBindingStatusRequestV1Schema.shape.agentTargetKey,
       modelId: ProviderModelIdSchema }),
-    z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: SessionProviderBindingSecurityChangeConfirmationV1Schema.shape.sessionId }),
+    z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) }),
   ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
   'providers.defaults.set': ProviderDefaultModelSelectionMutationV1Schema,
@@ -185,9 +184,6 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.binding.status': lazyZodSchema(() => z.union([
     DaemonProviderBindingStatusResponseV1Schema,
     z.strictObject({ status: z.literal('account_compatibility'), compatibility: ProviderBindingCompatibilityV1Schema }),
-    z.safeExtend(DaemonProviderBindingStatusChangedResponseV1Schema, {
-      providerBindingSecurityChangeConfirmationV1: SessionProviderBindingSecurityChangeConfirmationV1Schema,
-    }),
   ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
   'providers.defaults.set': lazyZodSchema(() => z.strictObject({ status: z.literal('updated') })),

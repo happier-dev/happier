@@ -218,7 +218,7 @@ export function createCliControlActionDeps(
         return await params.restartSessionWithConnectedAccount?.(actionInput)
           ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
-      const { sessionId, machineId, serverId, mode, providerBindingSecurityChangeConfirmationV1, context, signal } = actionInput;
+      const { sessionId, machineId, serverId, mode, context, signal } = actionInput;
       if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const target = { machineId, serverId: serverId ?? context.serverId ?? params.serverId,
         context, effectActionId: 'session.runtime.refresh', exactMachine: true as const,
@@ -248,8 +248,7 @@ export function createCliControlActionDeps(
       if ('ok' in state) return state;
       const request = status.success
         ? (mode === 'force_current_cli' ? buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state,
-          runnerProcessIdentity: status.data.runnerProcessIdentity,
-          ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
+          runnerProcessIdentity: status.data.runnerProcessIdentity })
           : buildSessionRunnerRuntimeRefreshRequestV2({ runtimeState: state, runnerProcessIdentity: status.data.runnerProcessIdentity }))
         : buildSessionRunnerRuntimeRefreshRequestV1(state);
       if ('ok' in request) return request;

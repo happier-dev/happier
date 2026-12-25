@@ -2316,7 +2316,7 @@ The spawn/probe order is security-sensitive:
 
 The endpoint/security fingerprints must exist before an endpoint-bound grant can be validated. No path may authorize by connection id alone and derive the endpoint afterwards.
 
-Daemon and foreground Session admission complete the Provider authorization decision — feature gate, Agent/target compatibility, malformed settings, a changed binding, the cold catalog rejection, and the `agent.resolvePrerequisites` hook — before the requested workspace is created, runner bootstrap material is written, or the Agent Session is opened. A prerequisite hook therefore receives the requested workspace path as a value and must not assume that directory already exists on disk.
+Daemon and foreground Session admission complete the Provider authorization decision — feature gate, Agent/target compatibility, malformed settings, the cold catalog rejection, and the `agent.resolvePrerequisites` hook — before the requested workspace is created, runner bootstrap material is written, or the Agent Session is opened. A prerequisite hook therefore receives the requested workspace path as a value and must not assume that directory already exists on disk.
 
 In 0.3 development, a managed Session binding is materialized after canonical Session acknowledgement, through the runner's existing managed-binding producer and custody. That producer allows the host to enter Session initialization without an early materialization handoff. For a fresh daemon child, the producer also supplies the admitted binding metadata; existing metadata must still match the selected connection. The returned handoff must match the selected connection, model and materialization before the host publishes the active target. A binding without a late-admission producer retains its early handoff requirement. Later Profile or MCP environment preparation preserves an already-admitted early binding; it does not require that handoff to be produced a second time. Foreground late-environment admission keeps its own producer, and native open never substitutes native authentication when managed preparation fails.
 
@@ -2344,10 +2344,10 @@ In 0.3 development, agents and UI hosts can call `providers.binding.status` with
 persisted launch binding and model intent to the daemon pairing owner. The
 Action projects Account Provider Connection selections from V2 into the daemon
 request and reads V1 intent for Sessions without V2 intent. A `changed` result
-includes `providerBindingSecurityChangeConfirmationV1`
-with that Session's exact previous fingerprint and the pairing owner's next
-fingerprint, ready for explicit `session.runtime.refresh` with
-`mode: 'force_current_cli'`. Reading the proposal does not authorize a restart.
+means the running Session still uses the connection it started with; an explicit
+`session.runtime.refresh` with `mode: 'force_current_cli'` starts it on the
+changed one. A stopped Session needs neither: it starts on the connection as it
+is now.
 The explicit `selection`/`launchBinding` input used by the Session UI remains
 available through the same pairing owner; daemon RPC admission is unchanged.
 In 0.3 development, binding-status reads likewise carry the RPC caller's cancellation through Home/catalog reads, registry activation, DNS, Gateway purpose resolution and runtime catalog observation. A supplied deadline returns the existing retryable `provider_catalog_unavailable`; the Session banner offers Retry rather than asserting model incompatibility. Local cancellation retains its existing abandoned/abort result instead of being attributed to an unavailable Provider endpoint or an Agent failure. The existing daemon RPC completion log identifies the stage where a saved probe or binding-status read expires or is cancelled (`failedPhase`, `causeCode`, `phaseDurationsMs`, `phaseTimingsMs`), without logging request or credential contents.
@@ -2356,7 +2356,7 @@ In 0.3 development, the Session's binding-status reader rechecks a newly observe
 completed turn only while binding attention is present, so a recovered Gateway
 turn can retire an earlier banner without manual Retry. Healthy turns do not
 repeat the binding-status RPC. Changes to the selected connection, grants,
-secret bindings, model, confirmation or admitted declarations arrive through
+secret bindings, model or admitted declarations arrive through
 the existing catalog/projection push owners and trigger the same reader;
 unrelated catalog changes do not. Selection and applied-binding changes and
 explicit Retry also retain their reads. Existing attention remains while a read
@@ -4794,16 +4794,15 @@ custody. The request carries no new Account credentials or Settings.
 
 At launch, Happier persists the structured model selection plus exact non-secret resolution metadata: connection revision, chosen protocol, `compatibilityFingerprint`, `bindingSecurityFingerprint`, and the materialization kind. It does not persist a transient compatibility status, a derived materialization fingerprint, or credentials in session metadata.
 
-In 0.3 development, resume continuity uses the retained runtime binding basis
-and model to compare actual connection, endpoint, materialization and credential
-destination facts. Adapter-version or model-capability metadata drift alone is
-not a security change. A model change admitted by the existing launch authority
-also preserves continuity when those source/destination facts are unchanged;
-the persisted next-launch intent supplies the requested model on Resume.
-Actual source/destination changes and hard incompatibility
-still refuse or require the existing recovery. Historical records without those
-retained facts keep their existing opaque-fingerprint comparison; no missing
-historical destination is inferred. Stored fingerprint formats are unchanged.
+In 0.3 development, a continued Session is admitted like a new one, on the
+connection as it is now. Only the Account that owns a connection can change its
+address, headers or key, so that change is its answer: no comparison with the
+binding of the last launch and no second question follow. The grant for the
+current address, Agent compatibility and the model are still checked, and the key
+goes only to the current address. The persisted next-launch intent supplies the
+model. A Session that had a Provider and has no readable selection is refused
+instead of starting on native authentication. Stored fingerprint formats are
+unchanged.
 
 In the development Session-creation Action path, a daemon Provider rejection retains its validated `ProviderErrorV1` in the `spawn_failed` result, including the Provider's retryability. The ordinary New Session composer uses that result for its existing inline recovery controls. Recovery stays bound to the original launch context; changing the Home, Machine, or Provider selection must not retry the previous request against the new target.
 

@@ -313,11 +313,6 @@ describe('createActionExecutor (session control)', () => {
       .toEqual({ ok: true, result: { ok: false, status: 'busy', sessionId: 's1' } });
     expect(await executor.execute(id, { ...input, mode: 'force_current_cli' }, { surface: 'cli' }))
       .toMatchObject({ ok: true, result: { status: 'already_current' } });
-    expect(await executor.execute(id, { ...input, mode: 'if_stale', providerBindingSecurityChangeConfirmationV1: {
-      v: 1, sessionId: 's1', connectionId: 'pc_gateway', previousBindingSecurityFingerprint: 'old',
-      nextBindingSecurityFingerprint: 'new',
-    } }, { surface: 'cli' }))
-      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
   it.each(['agent', 'mcp'] as const)('requires a person to approve or refuse %s tool visibility requests', async surface => {
     const approvals = new Map<string, ApprovalRequest>();

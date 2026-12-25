@@ -120,7 +120,7 @@ it.each(['ready', 'unavailable', 'cancelled'] as const)(
           selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
           machineId: 'machine-a', agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
           scope: { kind: 'session', sessionId: 'cancelled-custom-session' },
-          previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: true,
+          previousBinding: null, connectedServices: null, featureEnabled: true,
         }, {
           // OS-owned launch resources must settle before cancellation leaves the corridor.
           initialResources: [{ onFailure: () => { cleanupCount++; }, onExit: () => { cleanupCount++; } }],

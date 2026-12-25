@@ -57,7 +57,7 @@ describe('CLI machine terminal Action', () => {
     }));
   });
   afterEach(() => { releaseHome(); vi.useRealTimers(); vi.restoreAllMocks(); });
-  it.each(['reviewed', 'unattested', 'wrong-session', 'background-work'] as const)('keeps exact binding restart authority through the public Action (%s)', async scenario => {
+  it.each(['attested', 'unattested', 'background-work'] as const)('keeps exact binding restart authority through the public Action (%s)', async scenario => {
     const credentials = { token: 'token', encryption: null };
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId: 'session', serverId: 'home', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.invalid', mode: 'plain', ctx: null,
@@ -72,16 +72,10 @@ describe('CLI machine terminal Action', () => {
     scenario === 'background-work'
       ? { ok: false, status: 'busy', sessionId: 'session', diagnostics: { busySource: 'native_background_work' } }
       : { ok: true, status: 'restarted', sessionId: 'session' });
-    const confirmation = { v: 1, sessionId: scenario === 'wrong-session' ? 'other-session' : 'session', connectionId: 'pc_gateway',
-      previousBindingSecurityFingerprint: 'security:old', nextBindingSecurityFingerprint: 'security:reviewed' };
     const result = await executor.execute('session.runtime.refresh', {
       sessionId: 'session', machineId: 'worker', serverId: 'home', mode: 'force_current_cli',
-      providerBindingSecurityChangeConfirmationV1: confirmation,
     }, { surface: 'agent', authority: 'present_user', serverId: 'home', defaultSessionId: 'session' });
-    if (scenario === 'wrong-session') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-      expect(requests).toEqual([]);
-    } else if (scenario === 'unattested') {
+    if (scenario === 'unattested') {
       expect(result).toMatchObject({ ok: true, result: { ok: false, status: 'version_unknown', reasonCode: 'runner_generation_unattested' } });
       expect(requests.map(request => request.method)).toEqual([`worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET}`]);
     } else {
@@ -93,7 +87,7 @@ describe('CLI machine terminal Action', () => {
         { method: `worker:${RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2}`, params: {
           v: 2, sessionId: 'session', mode: 'force_current_cli', reason: 'provider_binding_change_recovery',
           expectedRunnerPid: 123, expectedProcessCommandHash: 'old-command', expectedRunnerEntrypointIdentity: 'old-runtime',
-          expectedRunnerProcessIdentity: identity, providerBindingSecurityChangeConfirmationV1: confirmation,
+          expectedRunnerProcessIdentity: identity,
         } },
       ]);
     }

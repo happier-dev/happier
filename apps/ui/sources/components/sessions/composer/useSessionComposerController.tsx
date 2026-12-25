@@ -6115,8 +6115,10 @@ export function useSessionComposerController({
                 });
                 if (teamCredentialDenial) return teamCredentialDenial;
             }
+            const bindingBanner = providerBindingPresentation?.banner ?? null;
             const banner = transitionBanner
-                ?? providerBindingPresentation?.banner
+                // Only a running Session is still on the old connection; a stopped one starts on the changed one.
+                ?? (bindingBanner?.kind === 'changed' && session.active !== true ? null : bindingBanner)
                 ?? (requestedRouteSelection && session.active === true ? null : pendingProviderSwitchBanner);
             if (!banner) return null;
             const params = { provider: banner.providerName, connection: banner.connectionName };
@@ -6563,19 +6565,9 @@ export function useSessionComposerController({
                     }
                     return false;
                 }
-                const exactBindingChange = providerBindingStatus.status?.status === 'changed'
-                    ? providerBindingStatus.status
-                    : null;
                 const actionResult = await actionExecutor.execute('session.runtime.refresh', {
                     sessionId, machineId: restartMachineId, mode: 'force_current_cli',
                     ...(exactConnectedAccountRestart ? { connectedAccountModel: exactConnectedAccountRestart } : {}),
-                    ...(!exactConnectedAccountRestart && exactBindingChange && providerLaunchBinding ? {
-                        providerBindingSecurityChangeConfirmationV1: {
-                            v: 1, sessionId, connectionId: providerLaunchBinding.connectionId,
-                            previousBindingSecurityFingerprint: providerLaunchBinding.bindingSecurityFingerprint,
-                            nextBindingSecurityFingerprint: exactBindingChange.nextBindingSecurityFingerprint,
-                        },
-                    } : {}),
                 }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
                     signal: callerSignal });
                 if (callerSignal.aborted) return false;
@@ -6602,8 +6594,6 @@ export function useSessionComposerController({
             openSessionModelPicker,
             presentMachineAgentRefusal,
             presentUnavailableModelTransition,
-            providerBindingStatus.status,
-            providerLaunchBinding,
             sessionRouteServerId,
             sessionViewCaller,
             sessionId,

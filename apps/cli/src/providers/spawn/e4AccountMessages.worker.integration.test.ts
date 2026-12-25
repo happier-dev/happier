@@ -191,7 +191,7 @@ it('uses one version segment in installed Claude and direct background Messages 
       const secretContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
         serverHttpBaseUrl: homeOrigin, isCurrent: async () => !abort.signal.aborted });
       return prepareDirectProviderLaunch<never>({ signal: abort.signal, selection, backendTarget, machineId, agentId, scope,
-        previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: true, backgroundTaskDirect,
+        previousBinding: null, connectedServices: null, featureEnabled: true, backgroundTaskDirect,
       }, {
         resolvePrerequisites: async () => ({ ok: true }),
         createAuthorizationAttempt: context => createRuntimeProviderSpawnAuthorizationAttempt({ ...context,

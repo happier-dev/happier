@@ -6865,8 +6865,6 @@ describe('SessionView (direct sessions)', () => {
         sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
         connectedAccountModel: { modelRef: connectedRef, binding: connectedAccountBinding },
       }), expect.objectContaining({ surface: 'ui' }));
-      const restartInput = actionExecuteSpy.mock.calls.find(([id]) => id === 'session.runtime.refresh')?.[1];
-      expect(restartInput).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
       expect(actionExecuteSpy.mock.calls.some(([id]) => id === 'session.message.send')).toBe(false);
       return;
     }
@@ -6983,15 +6981,22 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
     expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
       sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
-      providerBindingSecurityChangeConfirmationV1: {
-        v: 1, sessionId: 's1', connectionId,
-        previousBindingSecurityFingerprint: 'binding-security:v1:launch',
-        nextBindingSecurityFingerprint: 'binding-security:v1:next',
-      },
     }), expect.objectContaining({ surface: 'ui' }));
     // The restart answers the refusal, so the message it held goes out; one held for another cause stays.
     expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
       .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
+  });
+
+  it('asks for no restart in a stopped Session whose Provider changed: it goes on with the change', async () => {
+    installBlockedProviderBindingFixture('failed');
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: false };
+    providerBindingStatusReply = { status: 'changed', nextBindingSecurityFingerprint: 'binding-security:v1:next' };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    await waitForHomeGovernance(() => expect(externalRpcRequests.some(request => request.method === 'daemon.providers.binding.status')).toBe(true));
+    await settleDirectSessionView();
+    expect(findProviderBindingLine(screen)).toBeNull();
+    expect(findAgentInput(screen).props.connectionStatus?.action?.label)
+      .not.toBe('settingsProviders.errors.actions.reviewAndRestart');
   });
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {
@@ -7145,11 +7150,6 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
     expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
       sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
-      providerBindingSecurityChangeConfirmationV1: {
-        v: 1, sessionId: 's1', connectionId,
-        previousBindingSecurityFingerprint: 'binding-security:v1:launch',
-        nextBindingSecurityFingerprint: 'binding-security:v1:next',
-      },
     }), expect.objectContaining({ surface: 'ui' }));
   });
 

@@ -3945,7 +3945,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return result;
     },
 
-    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, mode, providerBindingSecurityChangeConfirmationV1, signal }) => withAccountLifetime(signal, async signal => {
+    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, mode, signal }) => withAccountLifetime(signal, async signal => {
       accountContext?.assertCurrent();
       throwIfAborted(signal);
       const status = await getSessionRunnerRuntimeStatusSnapshotResult({ sessionId, machineId, serverId, signal });
@@ -3954,8 +3954,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!('state' in status)) return status;
       const result = mode === 'force_current_cli'
         ? await restartSessionRunnerForProviderBindingChange({ runtimeState: status.state,
-          runnerProcessIdentity: status.runnerProcessIdentity, serverId, signal,
-          ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
+          runnerProcessIdentity: status.runnerProcessIdentity, serverId, signal })
         : await restartSessionRunnerOnCurrentRuntime({ runtimeState: status.state,
           ...(status.statusVersion === 2 ? { runnerProcessIdentity: status.runnerProcessIdentity } : {}), serverId, signal });
       return result ?? { ok: false, errorCode: 'cancelled', error: 'cancelled' };

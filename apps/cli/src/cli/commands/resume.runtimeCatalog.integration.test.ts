@@ -12,7 +12,6 @@ import {
   accountSettingsParse,
   projectSessionMetadataForWire,
   buildConnectedServiceCredentialRecord,
-  ProviderConnectionIdSchema,
   sealAccountScopedBlobCiphertext,
   sealEncryptedDataKeyEnvelopeV1,
   createPlainSessionOwnerMetadataEnvelopeV1,
@@ -417,7 +416,6 @@ describe('happier resume', () => {
       active: false,
       activeAt: 0,
     });
-    const confirmProviderChange = vi.fn(async () => true);
     const agentHandler: CommandHandler = vi.fn(async (context) => {
       const flagIndex = context.args.indexOf('--model-selection-v1');
       expect(flagIndex).toBeGreaterThan(0);
@@ -431,15 +429,6 @@ describe('happier resume', () => {
           modelId: 'vendor/model',
         },
       });
-      const confirm = context.directSessionLaunch?.confirmProviderSecurityChange;
-      expect(confirm).toBeTypeOf('function');
-      await expect(confirm!({
-        v: 1,
-        sessionId: 'sid_provider_resume_1',
-        connectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
-        previousBindingSecurityFingerprint: 'binding-security:v1:one',
-        nextBindingSecurityFingerprint: 'binding-security:v1:two',
-      })).resolves.toBe(true);
     });
 
     try {
@@ -450,14 +439,9 @@ describe('happier resume', () => {
         fetchSessionByIdFn: async () => rawSession,
         readAccountSettingsFn: async () => accountSettingsParse({ schemaVersion: 6, codexBackendMode: 'acp' }),
         resolveAgentHandlerFn: async () => agentHandler,
-        promptConfirmYesNoFn: confirmProviderChange,
         chdirFn: (next: string) => process.chdir(next),
       });
       expect(agentHandler).toHaveBeenCalledTimes(1);
-      expect(confirmProviderChange).toHaveBeenCalledWith(
-        expect.stringContaining('Gateway'),
-        { default: 'no' },
-      );
 
       const unreadableAgentHandler = vi.fn(async () => {});
       await expect(handleResumeCommand(['sid_provider_resume_1'], {

@@ -2547,7 +2547,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/providers/sessions/adapterBindingKeyV1': () => require('@happier-dev/protocol/providers/sessions/adapterBindingKeyV1'),
     '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1': () => require('@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1'),
     '@happier-dev/protocol/providers/sessions/bindingMetadataV1': () => require('@happier-dev/protocol/providers/sessions/bindingMetadataV1'),
-    '@happier-dev/protocol/providers/sessions/lifecycle': () => require('@happier-dev/protocol/providers/sessions/lifecycle'),
     '@happier-dev/protocol/providers/settings/classifySubtreeV1': () => require('@happier-dev/protocol/providers/settings/classifySubtreeV1'),
     '@happier-dev/protocol/providers/settings/externalReferencesV1': () => require('@happier-dev/protocol/providers/settings/externalReferencesV1'),
     '@happier-dev/protocol/providers/settings/limits': () => require('@happier-dev/protocol/providers/settings/limits'),

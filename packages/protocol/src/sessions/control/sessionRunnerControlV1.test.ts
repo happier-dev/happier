@@ -120,21 +120,9 @@ describe('session runner control contract', () => {
       mode: 'force_current_cli',
       reason: 'provider_binding_change_recovery',
     }).success).toBe(false);
-    expect(schema.safeParse({
-      sessionId: 'sess_123',
-      mode: 'force_current_cli',
-      reason: 'doctor_repair',
-      providerBindingSecurityChangeConfirmationV1: {
-        v: 1,
-        sessionId: 'sess_123',
-        connectionId: 'pc_gateway',
-        previousBindingSecurityFingerprint: 'binding-security:v1:a',
-        nextBindingSecurityFingerprint: 'binding-security:v1:b',
-      },
-    }).success).toBe(false);
   });
 
-  it('requires exact process attestation for both V2 restart modes and confines confirmation to recovery', () => {
+  it('requires exact process attestation for both V2 restart modes', () => {
     const schema = protocolSchema('RestartSessionRunnerRequestV2Schema');
     const request = {
       v: 2,
@@ -148,13 +136,6 @@ describe('session runner control contract', () => {
         pid: 123,
         processStartTimeMs: 1_700_000_000_000,
       },
-      providerBindingSecurityChangeConfirmationV1: {
-        v: 1,
-        sessionId: 'sess_with_provider_change',
-        connectionId: 'pc_gateway',
-        previousBindingSecurityFingerprint: 'binding-security:v1:a',
-        nextBindingSecurityFingerprint: 'binding-security:v1:b',
-      },
     } as const;
 
     expect(schema.parse(request)).toEqual(request);
@@ -163,20 +144,11 @@ describe('session runner control contract', () => {
       ...request,
       expectedRunnerProcessIdentity: { ...request.expectedRunnerProcessIdentity, pid: 124 },
     }).success).toBe(false);
-    expect(schema.safeParse({
-      ...request,
-      providerBindingSecurityChangeConfirmationV1: {
-        ...request.providerBindingSecurityChangeConfirmationV1,
-        sessionId: 'another_session',
-      },
-    }).success).toBe(false);
     expect(schema.safeParse({ ...request, reason: 'ui_stale_runner_banner' }).success).toBe(false);
     expect(schema.safeParse({ ...request, extra: true }).success).toBe(false);
-    const { providerBindingSecurityChangeConfirmationV1: confirmation, ...guard } = request;
-    const stale = { ...guard, mode: 'if_stale', reason: 'ui_stale_runner_banner' };
+    const stale = { ...request, mode: 'if_stale', reason: 'ui_stale_runner_banner' };
     expect(schema.parse(stale)).toEqual(stale);
     expect(schema.safeParse({ ...stale, expectedRunnerProcessIdentity: null }).success).toBe(false);
-    expect(schema.safeParse({ ...stale, providerBindingSecurityChangeConfirmationV1: confirmation }).success).toBe(false);
   });
 
   it('rejects malformed planned restart requests', () => {
@@ -200,18 +172,6 @@ describe('session runner control contract', () => {
     expect(schema.safeParse({
       sessionId: 'sess_123',
       reason: 'request_auth_source_cutover',
-    }).success).toBe(false);
-    expect(schema.safeParse({
-      sessionId: 'sess_123',
-      mode: 'force_current_cli',
-      reason: 'provider_binding_change_recovery',
-      providerBindingSecurityChangeConfirmationV1: {
-        v: 1,
-        sessionId: 'another_session',
-        connectionId: 'pc_gateway',
-        previousBindingSecurityFingerprint: 'binding-security:v1:a',
-        nextBindingSecurityFingerprint: 'binding-security:v1:b',
-      },
     }).success).toBe(false);
 
     const bulkSchema = protocolSchema('RestartAllSessionRunnersRequestV1Schema');

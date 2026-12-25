@@ -4732,7 +4732,6 @@
     "src/providers/sessions/providerAuthorizationApplyPolicy.test.ts",
     "src/providers/sessions/resolveModelSelectionSource.test.ts",
     "src/providers/sessions/resolveNativeAgentModelApplyPolicy.test.ts",
-    "src/providers/sessions/resolveSpawnBindingContinuity.test.ts",
     "src/providers/sessions/retainedManagedProviderPolicy.test.ts",
     "src/providers/sessions/sessionModelTransitionCoordinator.test.ts",
     "src/providers/settings/catalogStore.test.ts",

@@ -509,7 +509,6 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
     agentId: request.agentId,
     scope: { kind: 'session', sessionId: request.sessionId },
     previousBinding: request.previousBinding ?? null,
-    confirmation: null,
     connectedServices: request.connectedServices ?? null,
     featureEnabled,
     managedPurposeContext: { lease, signal: dependencies.signal, readModelProjection: dependencies.readModelProjection,

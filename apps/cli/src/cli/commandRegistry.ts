@@ -3,7 +3,6 @@ import type {
   ActionDefinitionV1,
   ConnectedServiceBindingsV2,
   SessionProviderBindingMetadataV1,
-  SessionProviderBindingSecurityChangeConfirmationV1,
 } from '@happier-dev/protocol';
 
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -67,9 +66,6 @@ export type CommandContext = Readonly<{
   /** Non-secret persisted lifecycle facts for a direct resume/fork boundary. */
   directSessionLaunch?: Readonly<{
     providerBinding?: SessionProviderBindingMetadataV1 | null;
-    confirmProviderSecurityChange?: (
-      confirmation: SessionProviderBindingSecurityChangeConfirmationV1,
-    ) => Promise<boolean>;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     sessionAttachFilePath?: string;
   }>;

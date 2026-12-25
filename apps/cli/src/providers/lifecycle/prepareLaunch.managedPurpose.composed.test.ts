@@ -345,7 +345,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
             binding: { purpose, target: connectedAccountTarget }, requestAuth } } : {}) };
         return prepareProviderLaunch({ selection: selectSource(fixture.agentTargetKey, 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
           connectedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
           createAuthorizationAttempt: unused, managedPurposeContext });
       };
@@ -442,7 +442,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const result = await prepareProviderLaunch({
           selection: selectSource('agent:acme.other/agent', 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
           connectedServices: retainedServices,
           featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
           createAuthorizationAttempt: async () => { throw new Error('Saved connection path'); },
@@ -472,7 +472,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const launched = await prepareProviderLaunch({
           selection: selectSource(fixture.agentTargetKey, 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
           connectedServices: retainedServices,
           featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
           createAuthorizationAttempt: async () => { throw new Error('Saved connection path'); },
@@ -498,7 +498,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const admitted = await prepareProviderLaunch({
           selection: selectSource(fixture.agentTargetKey, 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
           connectedServices: retainedServices, featureEnabled: true,
           resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
           managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
@@ -565,7 +565,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const launch = (modelId: string, featureEnabled = true, retainedSource = true) => prepareProviderLaunch({
           selection: selectSource(fixture.agentTargetKey, modelId),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
           connectedServices: retainedSource ? connectedServices : null,
           featureEnabled, resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
           managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
@@ -615,7 +615,7 @@ it.each([false, true])('retains a managed-purpose materialization transport caus
       const admitted = await prepareProviderLaunch({
         selection: selectSource(fixture.agentTargetKey, 'example'),
         backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-        machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+        machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
         connectedServices: retainedServices,
         featureEnabled: true, resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
         managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,

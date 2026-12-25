@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  ProviderConnectionIdSchema,
   RestartAllSessionRunnersResultV1Schema,
   RestartSessionRunnerResultV1Schema,
   RestartSessionRunnerRequestV1Schema,
@@ -45,7 +44,6 @@ function unknownCurrentIdentity(): SessionRunnerEntrypointIdentity {
   return { status: 'unknown', source: 'unknown', reason: 'entrypoint_not_found' };
 }
 
-const gatewayConnectionId = ProviderConnectionIdSchema.parse('pc_gateway');
 
 function trackedSession(overrides: Partial<TrackedSession> = {}): TrackedSession {
   return {
@@ -445,101 +443,6 @@ describe('restartSessionRunnerOnCurrentRuntime', () => {
       status: 'runner_identity_changed',
       sessionId: 'sess-1',
     });
-    expect(requestRestart).not.toHaveBeenCalled();
-  });
-
-  it('scopes an exact Provider security-change confirmation to the requested respawn', async () => {
-    const requestRestart = vi.fn(async () => ({ signaled: true }));
-    const previousBinding = {
-      v: 1 as const,
-      connectionId: gatewayConnectionId,
-      contributionKey: null,
-      connectionRevision: 1,
-      protocol: 'openai-responses' as const,
-      materialization: 'engineConfig' as const,
-      compatibilityFingerprint: 'compatibility:v1:a',
-      bindingSecurityFingerprint: 'binding-security:v1:a',
-      displaySnapshot: {
-        providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named' as const,
-        connectionDisplayNameMode: 'custom' as const,
-      },
-    };
-    const tracked = trackedSession({
-      spawnOptions: {
-        ...trackedSession().spawnOptions!,
-        modelSelection: {
-          v: 1,
-          updatedAt: 1,
-          ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: gatewayConnectionId, modelId: 'model-a' },
-        },
-        providerBindingMetadataV1: previousBinding,
-      },
-    });
-    const confirmation = {
-      v: 1 as const,
-      sessionId: 'sess-1',
-      connectionId: gatewayConnectionId,
-      previousBindingSecurityFingerprint: 'binding-security:v1:a',
-      nextBindingSecurityFingerprint: 'binding-security:v1:b',
-    };
-
-    const result = await restartSessionRunnerOnCurrentRuntime({
-      request: {
-        ...providerRecoveryRequest(),
-        providerBindingSecurityChangeConfirmationV1: confirmation,
-      },
-      tracked,
-      currentIdentity: currentIdentity('0.2.11'),
-      requestRestart,
-    });
-
-    expect(result.status).toBe('restarted');
-    expect(requestRestart).toHaveBeenCalledWith(expect.objectContaining({
-      transientSpawnOptions: expect.objectContaining({
-        providerBindingSecurityChangeConfirmationV1: confirmation,
-      }),
-    }));
-    expect(tracked.spawnOptions).not.toHaveProperty('providerBindingSecurityChangeConfirmationV1');
-  });
-
-  it('refuses a Provider recovery confirmation for a different prior runner binding', async () => {
-    const requestRestart = vi.fn(async () => ({ signaled: true }));
-    const base = trackedSession();
-    const result = await restartSessionRunnerOnCurrentRuntime({
-      request: {
-        ...providerRecoveryRequest(),
-        providerBindingSecurityChangeConfirmationV1: {
-          v: 1 as const,
-          sessionId: 'sess-1',
-          connectionId: gatewayConnectionId,
-          previousBindingSecurityFingerprint: 'binding-security:v1:a',
-          nextBindingSecurityFingerprint: 'binding-security:v1:b',
-        },
-      },
-      tracked: trackedSession({
-        spawnOptions: {
-          ...base.spawnOptions!,
-          providerBindingMetadataV1: {
-            v: 1,
-            connectionId: gatewayConnectionId,
-            contributionKey: null,
-            connectionRevision: 1,
-            protocol: 'openai-responses',
-            materialization: 'engineConfig',
-            compatibilityFingerprint: 'compatibility:v1:a',
-            bindingSecurityFingerprint: 'binding-security:v1:other',
-            displaySnapshot: {
-              providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
-              connectionDisplayNameMode: 'custom',
-            },
-          },
-        },
-      }),
-      currentIdentity: currentIdentity('0.2.11'),
-      requestRestart,
-    });
-
-    expect(result.status).toBe('runner_identity_changed');
     expect(requestRestart).not.toHaveBeenCalled();
   });
 

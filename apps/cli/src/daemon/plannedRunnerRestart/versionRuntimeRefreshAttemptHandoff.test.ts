@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers';
 
 import { createVersionRuntimeRefreshAttemptHandoff } from './versionRuntimeRefreshAttemptHandoff';
 import type { TrackedSession } from '../types';
@@ -159,16 +158,11 @@ describe('createVersionRuntimeRefreshAttemptHandoff', () => {
     const handoff = createVersionRuntimeRefreshAttemptHandoff({
       timeoutMs, timeoutCompletion: 'timeout', supersededCompletion: 'superseded', cancelledCompletion: 'cancelled',
     });
-    const transientSpawnOptions = { directory: '/repo', resume: 'vendor-1', providerBindingSecurityChangeConfirmationV1: {
-      v: 1 as const, sessionId: 'sess-1', connectionId: ProviderConnectionIdSchema.parse('connection-1'),
-      previousBindingSecurityFingerprint: 'binding-old', nextBindingSecurityFingerprint: 'binding-new',
-    } };
+    const transientSpawnOptions = { directory: '/repo', resume: 'vendor-1', environmentVariables: { ACCOUNT: 'one' } };
     const target = { sessionId: 'sess-1', previousPid: 111, tracked, transientSpawnOptions };
     const attempt = handoff.create(target);
     expect(handoff.join({ ...target, transientSpawnOptions: {
-      ...transientSpawnOptions, providerBindingSecurityChangeConfirmationV1: {
-        ...transientSpawnOptions.providerBindingSecurityChangeConfirmationV1, nextBindingSecurityFingerprint: 'binding-other',
-      },
+      ...transientSpawnOptions, environmentVariables: { ACCOUNT: 'other' },
     } })).toBeNull();
     const joined = handoff.join({ ...target, transientSpawnOptions: structuredClone(transientSpawnOptions) });
     expect(joined).not.toBeNull();

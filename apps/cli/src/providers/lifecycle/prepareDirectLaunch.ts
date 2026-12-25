@@ -1,6 +1,6 @@
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
-import type { AgentProviderBindingLaunchMaterializationV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, PluginExecutionScopeV1, ProviderErrorV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
+import type { AgentProviderBindingLaunchMaterializationV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, PluginExecutionScopeV1, ProviderErrorV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 
 import { prepareProviderLaunch, type PrepareProviderLaunchInput } from './prepareLaunch';
 import {
@@ -124,10 +124,6 @@ type DirectProviderLaunchInput = Readonly<{
   agentId: string | null;
   scope: PluginExecutionScopeV1;
   previousBinding: SessionProviderBindingMetadataV1 | null;
-  confirmation: SessionProviderBindingSecurityChangeConfirmationV1 | null;
-  confirmSecurityChange?: (
-    confirmation: SessionProviderBindingSecurityChangeConfirmationV1,
-  ) => Promise<boolean>;
   connectedServices: ConnectedServiceBindingsV2 | null;
   featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
   managedPurposeContext?: ManagedPurposeLaunchContext;
@@ -179,7 +175,6 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     const { scope: executionScope, ...providerLaunchInput } = input;
     const prepared = await trace('provider_authorization', () => prepareProviderLaunch<PrerequisiteFailure>({
       ...providerLaunchInput,
-      ...(executionScope.kind === 'session' ? { sessionId: executionScope.sessionId } : {}),
       resolvePrerequisites: async (context) => {
         const result = await dependencies.resolvePrerequisites(context);
         if (result.cleanupOnFailure || result.cleanupOnExit) {

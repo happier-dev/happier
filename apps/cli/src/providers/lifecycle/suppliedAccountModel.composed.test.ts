@@ -83,7 +83,7 @@ async function withGateway(route: Route, run: (fixture: Readonly<{
       selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose, endpointTemplateId: 'api',
         agentTargetKey: fixture.agentTargetKey, modelId: 'only-in-my-list' } },
       backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-      machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+      machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
       connectedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
       managedPurposeContext: { lease, happyHomeDir: homeDir,
         suppliedModel: { id: 'only-in-my-list', name: 'Only in my list' },

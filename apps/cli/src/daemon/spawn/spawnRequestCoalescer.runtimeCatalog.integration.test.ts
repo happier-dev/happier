@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { createSpawnRequestCoalescer, computeDaemonSpawnRequestKey } from './spawnRequestCoalescer';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
-import type { ProviderConnectionId } from '@happier-dev/protocol';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -74,14 +73,6 @@ function computeRuntimeDescriptorKeys(
     } satisfies SpawnSessionOptions),
   };
 }
-
-const providerBindingSecurityChangeConfirmation = {
-  v: 1 as const,
-  sessionId: 'sess_1',
-  connectionId: 'pc_gateway' as ProviderConnectionId,
-  previousBindingSecurityFingerprint: 'binding-security:v1:a',
-  nextBindingSecurityFingerprint: 'binding-security:v1:b',
-};
 
 describe('computeDaemonSpawnRequestKey', () => {
   it('separates unkeyed authoring provenance while the accepted nonce retains its original creation', () => {
@@ -260,31 +251,6 @@ describe('computeDaemonSpawnRequestKey', () => {
     expect(keys(exactResume).existing.key).not.toBe(keys(strippedResume).existing.key);
     // Whitespace alone is still "no resume identity", exactly as before.
     expect(keys('   ')).toEqual(keys(undefined));
-  });
-
-  it('distinguishes a one-shot Provider confirmation while retaining one existing-session serialization lane', () => {
-    const base = {
-      directory: '/tmp',
-      existingSessionId: 'sess_1',
-    } satisfies SpawnSessionOptions;
-    const ordinary = computeDaemonSpawnRequestKey(base);
-    const confirmed = computeDaemonSpawnRequestKey({
-      ...base,
-      providerBindingSecurityChangeConfirmationV1: providerBindingSecurityChangeConfirmation,
-    });
-    const confirmedReplay = computeDaemonSpawnRequestKey({
-      ...base,
-      providerBindingSecurityChangeConfirmationV1: { ...providerBindingSecurityChangeConfirmation },
-    });
-
-    expect(confirmed.key).not.toBe(ordinary.key);
-    expect(confirmed.key).toBe(confirmedReplay.key);
-    expect(ordinary.kind).toBe('existing');
-    expect(confirmed.kind).toBe('existing');
-    if (ordinary.kind !== 'existing' || confirmed.kind !== 'existing') {
-      throw new Error('Expected existing-session keys');
-    }
-    expect(confirmed.serializationKey).toBe(ordinary.serializationKey);
   });
 
   it('distinguishes authorized requests while keeping one serialization lane per existing session', () => {
@@ -915,39 +881,6 @@ describe('createSpawnRequestCoalescer', () => {
       errorMessage: 'The startup owner observed the runner exit',
     };
     await expect(coalescer.run(key, async () => failure)).resolves.toEqual(failure);
-  });
-
-  it('serializes but does not coalesce confirmation-bearing and ordinary existing-session requests', async () => {
-    const coalescer = createSpawnRequestCoalescer();
-    let releaseOrdinary!: () => void;
-    const ordinaryBlocked = new Promise<void>((resolve) => {
-      releaseOrdinary = resolve;
-    });
-    const base = {
-      directory: '/tmp',
-      existingSessionId: 'sess_1',
-    } satisfies SpawnSessionOptions;
-    const ordinaryKey = computeDaemonSpawnRequestKey(base);
-    const confirmedKey = computeDaemonSpawnRequestKey({
-      ...base,
-      providerBindingSecurityChangeConfirmationV1: providerBindingSecurityChangeConfirmation,
-    });
-    const ordinaryWork = vi.fn(async () => {
-      await ordinaryBlocked;
-      return { type: 'success' as const, sessionId: 'ordinary' };
-    });
-    const confirmedWork = vi.fn(async () => ({ type: 'success' as const, sessionId: 'confirmed' }));
-
-    const ordinary = coalescer.run(ordinaryKey, ordinaryWork);
-    await vi.waitFor(() => expect(ordinaryWork).toHaveBeenCalledTimes(1));
-    const confirmed = coalescer.run(confirmedKey, confirmedWork);
-    await Promise.resolve();
-    expect(confirmedWork).not.toHaveBeenCalled();
-    releaseOrdinary();
-
-    await expect(ordinary).resolves.toEqual({ type: 'success', sessionId: 'ordinary' });
-    await expect(confirmed).resolves.toEqual({ type: 'success', sessionId: 'confirmed' });
-    expect(confirmedWork).toHaveBeenCalledTimes(1);
   });
 
   it('rejects changed execution options instead of joining the same authorization', async () => {

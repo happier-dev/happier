@@ -2,17 +2,15 @@ import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectio
 import { BackendTargetKeyV2InputSchema, BackendTargetKeyV2Schema, PersistedBackendTargetRefV2Schema,
   parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { CallerInputConstraintsV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderErrorV1, QualifiedConnectedAccountPurposeBindingsV1, SessionPermissionMode, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
+import type { CallerInputConstraintsV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderErrorV1, QualifiedConnectedAccountPurposeBindingsV1, SessionPermissionMode, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 
 import {
   filterSuppressedConnectedServiceBindings,
   type ProviderSpawnAuthorizationAttempt,
 } from '../spawn/authorize';
-import { resolveSpawnBindingContinuity } from '../sessions/resolveSpawnBindingContinuity';
 import { prepareManagedPurposeLaunch, type ManagedPurposeLaunchContext, type PreparedManagedPurposeLaunch } from './managedPurposeLaunch';
 
 type ProviderLaunchPrerequisiteContext = Readonly<{
@@ -52,12 +50,7 @@ export type PrepareProviderLaunchInput<PrerequisiteFailure extends Readonly<{ ok
   backendTarget: BackendTargetRefV2Input;
   machineId?: string;
   agentId: string | null;
-  sessionId?: string;
   previousBinding: SessionProviderBindingMetadataV1 | null;
-  confirmation: SessionProviderBindingSecurityChangeConfirmationV1 | null;
-  confirmSecurityChange?: (
-    confirmation: SessionProviderBindingSecurityChangeConfirmationV1,
-  ) => Promise<boolean>;
   connectedServices: ConnectedServiceBindingsV2 | null;
   featureEnabled: boolean | (() => boolean | Promise<boolean>);
   managedPurposeContext?: ManagedPurposeLaunchContext;
@@ -190,56 +183,7 @@ export async function prepareProviderLaunch<PrerequisiteFailure extends Readonly
   });
   if (!authorization.ok) return authorization;
 
-  const sessionId = input.sessionId?.trim() ?? '';
-  if (input.previousBinding && !sessionId) {
-    authorization.attempt.cleanupOnFailure();
-    return {
-      ok: false,
-      error: createProviderErrorV1('provider_binding_changed', errorContext),
-    };
-  }
-  let continuity = resolveSpawnBindingContinuity({
-    previous: input.previousBinding,
-    next: authorization.attempt.authorization.sessionBindingMetadata,
-    sessionId,
-    confirmation: input.confirmation,
-  });
-  if (
-    !continuity.ok
-    && input.confirmation === null
-    && input.confirmSecurityChange
-    && input.previousBinding
-    && input.previousBinding.connectionId
-      === authorization.attempt.authorization.sessionBindingMetadata.connectionId
-  ) {
-    const exactConfirmation = SessionProviderBindingSecurityChangeConfirmationV1Schema.parse({
-      v: 1,
-      sessionId,
-      connectionId: input.previousBinding.connectionId,
-      previousBindingSecurityFingerprint: input.previousBinding.bindingSecurityFingerprint,
-      nextBindingSecurityFingerprint:
-        authorization.attempt.authorization.sessionBindingMetadata.bindingSecurityFingerprint,
-    });
-    let confirmed = false;
-    try {
-      confirmed = await input.confirmSecurityChange(exactConfirmation);
-    } catch (error) {
-      continuity = { ok: false, error: createProviderErrorV1(continuity.error.code, continuity.error, error) };
-    }
-    if (confirmed) {
-      continuity = resolveSpawnBindingContinuity({
-        previous: input.previousBinding,
-        next: authorization.attempt.authorization.sessionBindingMetadata,
-        sessionId,
-        confirmation: exactConfirmation,
-      });
-    }
-  }
-  if (!continuity.ok) {
-    authorization.attempt.cleanupOnFailure();
-    return continuity;
-  }
-
+  // The authorization above admitted the connection as it is now. A Session it continues follows its owner's change.
   const isolated = connectedServices === null
     ? null
     : filterSuppressedConnectedServiceBindings({

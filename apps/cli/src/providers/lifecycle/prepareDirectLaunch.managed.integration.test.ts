@@ -156,7 +156,7 @@ describe('managed execution-run Provider launch', () => {
       const pending = prepareDirectProviderLaunch({ selection,
         backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
         machineId: fixture.machineId, agentId: fixture.agentId, scope: { kind: 'execution_run', executionRunId: 'run-1' },
-        previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: true,
+        previousBinding: null, connectedServices: null, featureEnabled: true,
       }, dependencies);
       if (revoked) {
         await Promise.race([entered, pending.then(result => { throw new Error(`Launch settled before materialization transport: ${JSON.stringify({ result, endpointFailure })}`); })]);

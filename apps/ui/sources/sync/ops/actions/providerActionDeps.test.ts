@@ -190,9 +190,7 @@ describe('Provider Account source visibility Action', () => {
         if (level === 'owner') {
             expect(paired).toEqual([{ machineId: machine.id, agentTargetKey: selection.agentTargetKey,
                 selection: { v: 1, updatedAt: 5, ref: selection }, launchBinding }]);
-            expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-ui-binding',
-                providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: session.id, connectionId: 'pc_a',
-                    previousBindingSecurityFingerprint: 'old-ui-binding', nextBindingSecurityFingerprint: 'new-ui-binding' } } });
+            expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-ui-binding' } });
         } else {
             expect(result).toEqual({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', requestId: expect.any(String) });
             expect(paired).toEqual([]);

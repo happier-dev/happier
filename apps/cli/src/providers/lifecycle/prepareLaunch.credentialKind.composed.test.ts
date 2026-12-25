@@ -54,7 +54,7 @@ it.each([
     const purpose = { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' };
     const launch = () => prepareProviderLaunch({
       backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-      machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+      machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
       selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose,
         agentTargetKey: fixture.agentTargetKey, endpointTemplateId: 'api', modelId: 'example' } },
       connectedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),

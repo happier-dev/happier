@@ -190,9 +190,7 @@ describe('Provider default preference Action at its Account Settings boundary', 
     const result = await executor.execute('providers.binding.status', { machineId: 'machine-a', sessionId: session.id },
       { surface: 'mcp', authority: 'account_automation', serverId: 'home' });
     if (scenario === 'owner') {
-      expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-cli-binding',
-        providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: session.id, connectionId: 'pc_work',
-          previousBindingSecurityFingerprint: 'old-cli-binding', nextBindingSecurityFingerprint: 'new-cli-binding' } } });
+      expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-cli-binding' } });
       expect(paired).toEqual([{ machineId: 'machine-a', agentTargetKey: selection.agentTargetKey,
         selection: { v: 1, updatedAt: 5, ref: selection }, launchBinding }]);
     } else {

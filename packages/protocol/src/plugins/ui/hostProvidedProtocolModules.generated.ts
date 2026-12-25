@@ -2548,7 +2548,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/sessions/adapterBindingKeyV1': () => import('../../providers/sessions/adapterBindingKeyV1.js'),
     '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1': () => import('../../providers/sessions/agentSessionProviderBindingV1.js'),
     '@happier-dev/protocol/providers/sessions/bindingMetadataV1': () => import('../../providers/sessions/bindingMetadataV1.js'),
-    '@happier-dev/protocol/providers/sessions/lifecycle': () => import('../../providers/sessions/lifecycle.js'),
     '@happier-dev/protocol/providers/settings/classifySubtreeV1': () => import('../../providers/settings/classifySubtreeV1.js'),
     '@happier-dev/protocol/providers/settings/externalReferencesV1': () => import('../../providers/settings/externalReferencesV1.js'),
     '@happier-dev/protocol/providers/settings/limits': () => import('../../providers/settings/limits.js'),

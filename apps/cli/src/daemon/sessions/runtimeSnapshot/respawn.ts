@@ -81,8 +81,5 @@ export async function resolveRespawnSessionOptionsWithRuntimeSnapshot(
     trackedSpawnOptions: input.spawnOptions,
     trackedVendorResumeId: input.vendorResumeId,
   });
-  // The snapshot is durable. Only this replacement attempt carries the confirmation
-  // admitted by the planned restart, which Provider launch validates against both bindings.
-  const confirmation = input.defaultOptions.providerBindingSecurityChangeConfirmationV1;
-  return confirmation ? { ...spawnOptions, providerBindingSecurityChangeConfirmationV1: confirmation } : spawnOptions;
+  return spawnOptions;
 }

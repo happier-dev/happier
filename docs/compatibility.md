@@ -8007,7 +8007,7 @@ the V1 aggregate for display only.
 The explicit `daemon.sessionRunner.restart.confirmedBackground` operation accepts
 those same strict bodies and delegates to the ordinary restart owner with only
 native-background interruption allowed. It preserves child draining, foreground
-refusal, process identity and Provider binding security confirmation. No request
+refusal and process identity. No request
 reason proves consent.
 
 The app confirms raw reported activity, independent of presentation freshness,
@@ -17012,9 +17012,10 @@ isolation identity, wire epoch, migration or alternate cause carrier is added.
 Unreleased 0.3 `providers.binding.status` accepts an additional
 `{machineId, sessionId}` Action operand. Updated UI and CLI Action hosts derive
 the existing daemon request through authenticated owner-only Session readers;
-the full explicit operand and daemon RPC contract remain valid. Only the
-Session-addressed `changed` result adds the exact
-`providerBindingSecurityChangeConfirmationV1` consumed by `session.runtime.refresh`.
+the full explicit operand and daemon RPC contract remain valid. The
+`providerBindingSecurityChangeConfirmationV1` field of that result, of
+`session.runtime.refresh` and of Session starts is gone: a Session continues on
+the connection its owner saved. No release carried the field.
 Refresh the Protocol, SDK DTO projection and originating Action hosts together
 to use this development-only arm. No persisted format, grant decision, RPC
 admission, wire epoch or runtime ABI changes.

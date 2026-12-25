@@ -40,7 +40,7 @@ describe('direct Provider launch lifecycle', () => {
           providerConnectionId: connectionId, modelId: 'model-a' } },
         backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
         machineId: 'machine-a', agentId: 'codex', scope: { kind: 'session', sessionId: 'session-a' },
-        previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: false,
+        previousBinding: null, connectedServices: null, featureEnabled: false,
       }, {
         // External process/file disposal fails; real Provider admission decides the refusal.
         initialResources: [{ onFailure: cleanup, onExit: cleanup }],
@@ -63,7 +63,7 @@ describe('direct Provider launch lifecycle', () => {
         backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
         machineId: 'machine-a', agentId: 'codex',
         scope: { kind: 'session', sessionId: 'session-a' },
-        previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: true,
+        previousBinding: null, connectedServices: null, featureEnabled: true,
       }, {
         initialResources: [(() => {
           const dispose = () => {
@@ -110,7 +110,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'session', sessionId: 'session-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices: null,
       featureEnabled: true,
     }, {
@@ -183,7 +182,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'execution_run', executionRunId: 'run-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices: null,
       featureEnabled: true,
     }, {
@@ -265,7 +263,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'session', sessionId: 'session-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices: null,
       featureEnabled: true,
     }, {
@@ -304,7 +301,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'session', sessionId: 'session-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices: null,
       featureEnabled: false,
     }, { resolvePrerequisites, createAuthorizationAttempt });
@@ -371,7 +367,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'session', sessionId: 'session-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices,
       featureEnabled: true,
     }, {
@@ -414,7 +409,6 @@ describe('direct Provider launch lifecycle', () => {
       agentId: 'codex',
       scope: { kind: 'session', sessionId: 'session-a' },
       previousBinding: null,
-      confirmation: null,
       connectedServices: null,
       featureEnabled: true,
     }, {

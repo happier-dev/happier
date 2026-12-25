@@ -6467,7 +6467,6 @@ export async function startDaemonSessionControlRuntime(
       tracked: TrackedSession;
       reason: 'version_runtime_refresh';
       requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason'] | 'request_auth_source_cutover';
-      transientSpawnOptions?: SpawnSessionOptions;
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       completionTimeoutMs?: number | null;
       canSignal?: () =>
@@ -6491,15 +6490,13 @@ export async function startDaemonSessionControlRuntime(
         routedThroughGatedPrimitive: true,
       },
     );
-    // A changed Provider can only reach a runner this Machine starts itself.
-    if (startsOnlyByItsPerson(input.tracked) && !input.transientSpawnOptions && !input.preparedProviderRestart) return await endRunnerForItsPerson({ ...input, stopSession,
+    if (startsOnlyByItsPerson(input.tracked) && !input.preparedProviderRestart) return await endRunnerForItsPerson({ ...input, stopSession,
       readLiveWork: () => readSessionRunnerLiveWork(input.tracked, shutdownCancellationDomains.daemonWorkSignal) });
     const completionTarget = {
       sessionId: input.sessionId,
       previousPid: input.tracked.pid,
       tracked: input.tracked,
       ...(input.completionTimeoutMs !== undefined ? { timeoutMs: input.completionTimeoutMs } : {}),
-      ...(input.transientSpawnOptions ? { transientSpawnOptions: input.transientSpawnOptions } : {}),
       ...(input.preparedProviderRestart ? { preparedProviderRestart: input.preparedProviderRestart } : {}),
     };
     return await requestPlannedRunnerRestart({
@@ -12744,10 +12741,9 @@ export async function startDaemonSessionControlRuntime(
         const selection = { v: 2 as const, ref: connectedAccountModel.modelRef, updatedAt: Date.now() };
         const prepareNonPurposeProvider = async (): Promise<never> => { throw new Error('Expected Connected Account purpose launch'); };
         const prepared = await prepareProviderLaunch({
-          selection, agentId, machineId, sessionId,
+          selection, agentId, machineId,
           backendTarget,
           previousBinding: options?.providerBindingMetadataV1 ?? null,
-          confirmation: null,
           connectedServices: connectedServices.success ? connectedServices.data : null,
           featureEnabled: () => resolveDaemonProvidersFeatureEnabled({ api: params.api, env: params.processEnv,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }),

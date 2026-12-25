@@ -38,7 +38,6 @@ export * from './selection/v2.js';
 export * from './selection/activeSelectionValidationV1.js';
 export * from './sessions/bindingMetadataV1.js';
 export * from './sessions/adapterBindingKeyV1.js';
-export * from './sessions/lifecycle.js';
 export * from './settings/classifySubtreeV1.js';
 export * from './settings/externalReferencesV1.js';
 export * from './settings/operationsV1.js';

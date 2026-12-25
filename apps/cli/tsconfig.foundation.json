@@ -597,7 +597,6 @@
     "src/providers/runtimeState/index.ts",
     "src/providers/runtimeState/keys.ts",
     "src/providers/runtimeState/store.ts",
-    "src/providers/sessions/resolveSpawnBindingContinuity.ts",
     "src/providers/sessions/retainedManagedProviderPolicy.ts",
     "src/providers/spawn/nativeHomeLifetime.ts",
     "src/providers/spawn/redaction.ts",

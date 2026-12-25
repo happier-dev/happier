@@ -52,7 +52,6 @@ import { readTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttach
 import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerActive';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { isTmuxAvailable } from '@/integrations/tmux';
-import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { argvBeforeOptionTerminator, hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
@@ -79,7 +78,6 @@ export type ResumeCommandDeps = Readonly<{
   chdirFn?: (nextDir: string) => void;
   canUseInkSelectorFn?: () => boolean;
   selectContinuableSessionIdFn?: typeof selectContinuableSessionId;
-  promptConfirmYesNoFn?: typeof promptConfirmYesNo;
   getAccountEncryptionCurrentnessFn?: () => Promise<AccountEncryptionCurrentnessResponse>;
   attachDeps?: Parameters<typeof handleAttachCommand>[1];
 }>;
@@ -186,7 +184,6 @@ export async function handleResumeCommand(
   const chdirFn = deps?.chdirFn ?? ((nextDir: string) => process.chdir(nextDir));
   const canUseInkSelectorFn = deps?.canUseInkSelectorFn ?? canUseInkSelector;
   const selectContinuableSessionIdFn = deps?.selectContinuableSessionIdFn ?? selectContinuableSessionId;
-  const promptConfirmYesNoFn = deps?.promptConfirmYesNoFn ?? promptConfirmYesNo;
   const credentials = await readCredentialsFn();
   if (!credentials) {
     console.error(warn('Not authenticated with Happier'));
@@ -385,13 +382,6 @@ export async function handleResumeCommand(
     selection: providerResumeSelection,
     binding: persistedProviderBinding,
   } = plan.providerResume;
-  const confirmProviderSecurityChange = persistedProviderBinding
-    ? async () => await promptConfirmYesNoFn(
-        `Provider settings for ${persistedProviderBinding.displaySnapshot.providerName} · ${persistedProviderBinding.displaySnapshot.connectionName} changed. Resume using the current settings?`,
-        { default: 'no' },
-      )
-    : undefined;
-
   const attach = await createSessionAttachFile({
     happySessionId: rawSession.id,
     payload: plan.encryptionMode === 'plain'
@@ -435,7 +425,6 @@ export async function handleResumeCommand(
         terminalRuntime: deps?.terminalRuntime ?? null,
         directSessionLaunch: {
           providerBinding: persistedProviderBinding,
-          confirmProviderSecurityChange,
           connectedServices: readConnectedServicesFromMetadata(metadataRecord),
           sessionAttachFilePath: attach.filePath,
         },
@@ -465,7 +454,6 @@ export async function handleResumeCommand(
         terminalRuntime: deps?.terminalRuntime ?? null,
         directSessionLaunch: {
           providerBinding: persistedProviderBinding,
-          confirmProviderSecurityChange,
           connectedServices: readConnectedServicesFromMetadata(metadataRecord),
           sessionAttachFilePath: attach.filePath,
         },

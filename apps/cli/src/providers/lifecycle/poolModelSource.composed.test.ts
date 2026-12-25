@@ -205,7 +205,7 @@ it.each([
         selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose, endpointTemplateId: 'api',
           agentTargetKey: fixture.agentTargetKey, modelId: 'example' } },
         backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-        machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+        machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
         connectedServices: { v: 2, bindingsByServiceId: {
           'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } },
         featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,

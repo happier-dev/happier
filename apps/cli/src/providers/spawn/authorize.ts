@@ -48,7 +48,7 @@ import { resolveProviderModelLoadTarget } from '../registry/sourceFacts';
 import { collectProviderConnectionDnsEvidence } from '../registry/dnsEvidence';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '../settings/read';
-import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '../settings/hydrate';
+import { prepareProviderConnectionsCatalogForCli } from '../settings/hydrate';
 import { resolveProviderCredentialPlaintext } from './credentials';
 import { createAccountBoundProviderSnapshotReader } from '../lifecycle/currentAccountSettingsSnapshot';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
@@ -447,8 +447,6 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   agentId: string;
   lease: PluginRuntimeRegistryLease;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
-  /** Explicit binding recovery admits against the catalog reviewed since the previous launch. */
-  reobserveProviderCatalog?: boolean;
   backgroundTaskDirect?: true;
   /** A retained native runner has no startup authority for a new managed gateway. */
   externalDeploymentOnly?: true;
@@ -513,10 +511,10 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     };
   }
   const initialScopeKey = initialSnapshot.scopeKey;
-  const catalog = !input.reobserveProviderCatalog && initialSnapshot.providerConnectionsCatalog?.status === 'ready'
+  const catalog = initialSnapshot.providerConnectionsCatalog?.status === 'ready'
     ? initialSnapshot.providerConnectionsCatalog
     : await observePhase('catalog', () => awaitWithinProviderOperation(
-        (input.reobserveProviderCatalog ? refreshProviderConnectionsCatalogForCli : prepareProviderConnectionsCatalogForCli)({
+        prepareProviderConnectionsCatalogForCli({
           expectedScopeKey: initialScopeKey, operationContext: input.savedSecretOperationContext, signal: input.signal,
         }), admissionLifetime));
   initialSnapshot = getAccountSettingsSnapshot();

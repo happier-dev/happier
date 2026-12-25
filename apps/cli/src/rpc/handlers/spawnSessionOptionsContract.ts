@@ -29,7 +29,6 @@ import { SessionManagedTargetPlacementV1Schema, SessionSpawnNewInputV2BaseSchema
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1, BackendTargetRefV2 } from '@happier-dev/protocol';
@@ -250,7 +249,6 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   modelId: z.optional(z.string()),
   modelUpdatedAt: z.optional(z.number().check(z.int())),
   modelSelection: z.optional(SessionModelSelectionSchema),
-  providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema),
   sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
   backendTarget: z.optional(z.any()),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),

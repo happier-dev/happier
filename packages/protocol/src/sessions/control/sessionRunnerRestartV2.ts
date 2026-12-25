@@ -2,7 +2,6 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { readSessionRunnerRestartIdentityGuardV1, RestartSessionRunnerRequestV1Schema, SessionRunnerRestartModeV1Schema, type RestartSessionRunnerResultV1 } from './sessionRunnerRestartV1.js';
 
-import { SessionProviderBindingSecurityChangeConfirmationV1Schema, type SessionProviderBindingSecurityChangeConfirmationV1 } from '../../providers/sessions/bindingMetadataV1.js';
 import { SessionRunnerProcessIdentityV2Schema, type SessionRunnerProcessIdentityV2 } from './sessionRunnerRuntimeV2.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../providers/selection/v2.js';
@@ -29,23 +28,13 @@ export const RestartSessionRunnerRequestV2Schema = lazyZodSchema(() => {
   };
   return z.discriminatedUnion('mode', [
     z.strictObject({ ...identity, mode: z.literal('if_stale'), reason: z.literal('ui_stale_runner_banner') }),
-    z.strictObject({ ...identity, mode: z.literal('force_current_cli'), reason: z.literal('provider_binding_change_recovery'),
-      providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema) }),
+    z.strictObject({ ...identity, mode: z.literal('force_current_cli'), reason: z.literal('provider_binding_change_recovery') }),
   ]).check(z.superRefine((value, ctx) => {
     if (value.expectedRunnerPid !== value.expectedRunnerProcessIdentity.pid) {
       ctx.addIssue({
         code: "custom",
         path: ['expectedRunnerProcessIdentity', 'pid'],
         message: 'Expected runner process identity must match the guarded runner PID',
-      });
-    }
-    if (value.mode !== 'force_current_cli') return;
-    const confirmation = value.providerBindingSecurityChangeConfirmationV1;
-    if (confirmation && confirmation.sessionId !== value.sessionId) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['providerBindingSecurityChangeConfirmationV1', 'sessionId'],
-        message: 'Provider binding confirmation must target the restarted session',
       });
     }
   }));
@@ -58,16 +47,10 @@ export const SessionRunnerRuntimeRefreshActionInputV1Schema = lazyZodSchema(() =
   machineId: SessionRunnerIdentityV2Schema,
   serverId: z.optional(SessionRunnerIdentityV2Schema),
   mode: z.optional(SessionRunnerRestartModeV1Schema),
-  providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema),
   connectedAccountModel: z.optional(ConnectedAccountRestartModelV1Schema),
 }).check(z.superRefine((value, ctx) => {
-  if (value.connectedAccountModel && (value.mode !== 'force_current_cli' || value.providerBindingSecurityChangeConfirmationV1)) {
+  if (value.connectedAccountModel && value.mode !== 'force_current_cli') {
     ctx.addIssue({ code: 'custom', path: ['connectedAccountModel'], message: 'A Connected Account selection requires a separate forced restart' });
-  }
-  const confirmation = value.providerBindingSecurityChangeConfirmationV1;
-  if (confirmation && (value.mode !== 'force_current_cli' || confirmation.sessionId !== value.sessionId)) {
-    ctx.addIssue({ code: 'custom', path: ['providerBindingSecurityChangeConfirmationV1'],
-      message: 'Binding confirmation requires a forced restart of the same Session' });
   }
 })));
 export type SessionRunnerRuntimeRefreshActionInputV1 = z.infer<typeof SessionRunnerRuntimeRefreshActionInputV1Schema>;
@@ -100,17 +83,12 @@ export function buildSessionRunnerRuntimeRefreshRequestV2(input: SessionRunnerRe
     mode: 'if_stale', reason: 'ui_stale_runner_banner', ...guard });
 }
 
-/** Both Action hosts use the same exact-process recovery request. Binding continuity stays at spawn admission. */
-export function buildSessionRunnerProviderBindingRestartRequestV2(input: SessionRunnerRestartObservationV2 & Readonly<{
-  providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
-}>): RestartSessionRunnerRequestV2 | RestartSessionRunnerResultV1 {
+/** Both Action hosts use the same exact-process recovery request. */
+export function buildSessionRunnerProviderBindingRestartRequestV2(input: SessionRunnerRestartObservationV2): RestartSessionRunnerRequestV2 | RestartSessionRunnerResultV1 {
   const guard = readSessionRunnerRestartIdentityGuardV2(input);
   if ('ok' in guard) return guard;
   return RestartSessionRunnerRequestV2Schema.parse({ v: 2, sessionId: input.runtimeState.sessionId,
-    mode: 'force_current_cli', reason: 'provider_binding_change_recovery', ...guard,
-    ...(input.providerBindingSecurityChangeConfirmationV1
-      ? { providerBindingSecurityChangeConfirmationV1: input.providerBindingSecurityChangeConfirmationV1 } : {}),
-  });
+    mode: 'force_current_cli', reason: 'provider_binding_change_recovery', ...guard });
 }
 
 /** Explicit consent changes the operation and uses the same restart request schemas. */

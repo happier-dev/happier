@@ -2,7 +2,6 @@ import type { TrackedSession } from '@/daemon/types';
 import { adoptTrackedSessionRunnerIdentity, resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { hashProcessCommand, processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 import { parseProcessGenerationWitness, readProcessIdentityByPid } from '../processIdentity';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type {
   SessionRunnerRestartDisabledReason,
 } from '@happier-dev/protocol';
@@ -35,7 +34,6 @@ type RequestRestart = (input: Readonly<{
   tracked: TrackedSession;
   reason: 'version_runtime_refresh';
   requesterReason?: RestartSessionRunnerRequest['reason'] | 'request_auth_source_cutover';
-  transientSpawnOptions?: SpawnSessionOptions;
   completionTimeoutMs?: number | null;
   canSignal?: () =>
     | PlannedRunnerRestartSignalGateResult
@@ -304,30 +302,6 @@ function busy(sessionId: string, activity: SessionRunnerActivityRefusal): Restar
     ...(activity.diagnostics ? { diagnostics: activity.diagnostics } : {}) };
 }
 
-function resolveProviderRecoverySpawnOptions(input: Readonly<{
-  request: RestartSessionRunnerRequest;
-  tracked: TrackedSession;
-}>): SpawnSessionOptions | RestartSessionRunnerResult | undefined {
-  if (input.request.reason !== 'provider_binding_change_recovery') return undefined;
-  const confirmation = input.request.providerBindingSecurityChangeConfirmationV1;
-  if (!confirmation) return undefined;
-  const spawnOptions = input.tracked.spawnOptions;
-  const previousBinding = spawnOptions?.providerBindingMetadataV1;
-  if (
-    !spawnOptions
-    || !previousBinding
-    || previousBinding.connectionId !== confirmation.connectionId
-    || previousBinding.bindingSecurityFingerprint
-      !== confirmation.previousBindingSecurityFingerprint
-  ) {
-    return skipped('runner_identity_changed', input.request.sessionId);
-  }
-  return {
-    ...spawnOptions,
-    providerBindingSecurityChangeConfirmationV1: confirmation,
-  };
-}
-
 function resolveVersionGate(input: Readonly<{
   request: RestartSessionRunnerRequest;
   tracked: TrackedSession;
@@ -465,14 +439,6 @@ async function restartSessionRunnerOnCurrentRuntimeImpl(
   });
   if (versionGate) return versionGate;
 
-  const providerRecoverySpawnOptions = resolveProviderRecoverySpawnOptions({
-    request: input.request,
-    tracked,
-  });
-  if (providerRecoverySpawnOptions && 'ok' in providerRecoverySpawnOptions) {
-    return providerRecoverySpawnOptions;
-  }
-
   const resolveNativeActivityGate = async (): Promise<PlannedRunnerRestartSignalGateResult> => {
     if (input.allowNativeBackgroundInterruption === true || !input.readNativeRuntimeActivity) return true;
     try {
@@ -571,9 +537,6 @@ async function restartSessionRunnerOnCurrentRuntimeImpl(
     tracked,
     reason: 'version_runtime_refresh',
     requesterReason: sourceCutover ? 'request_auth_source_cutover' : input.request.reason,
-    ...(providerRecoverySpawnOptions
-      ? { transientSpawnOptions: providerRecoverySpawnOptions }
-      : {}),
     ...(sourceCutover
       ? {
         completionTimeoutMs: null,

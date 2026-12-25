@@ -172,9 +172,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         backendTarget: input.effectiveBackendTarget,
         machineId: input.options.machineId,
         agentId: input.catalogAgentId,
-        ...(providerSessionId ? { sessionId: providerSessionId } : {}),
         previousBinding: input.persistedProviderBinding,
-        confirmation: input.options.providerBindingSecurityChangeConfirmationV1 ?? null,
         connectedServices: (() => {
             const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices);
             return parsed.success ? parsed.data : null;
@@ -236,7 +234,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 agentTargetKey,
                 agentId,
                 sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
-                reobserveProviderCatalog: input.options.providerBindingSecurityChangeConfirmationV1 !== undefined,
                 lease: appliedPluginRuntimeLease,
                 getAccountSettingsSnapshot: readAccountSettingsSnapshot,
                 runtimeStateStore: createProviderRuntimeStateStore({

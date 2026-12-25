@@ -140,7 +140,6 @@ function createExecutionRunProviderPreparation(
         machineId: input.machineId,
         agentId: input.agentId,
         previousBinding: null,
-        confirmation: null,
         connectedServices: input.connectedServices ?? null,
         featureEnabled: input.featureEnabled,
         managedPurposeContext: { lease, happyHomeDir: input.happyHomeDir, signal: input.signal,

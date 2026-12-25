@@ -160,9 +160,6 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson
     providerBindingMetadata: options.providerBindingMetadataV1 === undefined
       ? null
       : toStableJsonValue(options.providerBindingMetadataV1),
-    providerBindingSecurityChangeConfirmation: options.providerBindingSecurityChangeConfirmationV1 === undefined
-      ? null
-      : toStableJsonValue(options.providerBindingSecurityChangeConfirmationV1),
     capabilitySelection: normalizeCapabilitySelectionForFingerprint(options.capabilitySelection),
     sessionConfigOptionOverrides: normalizeSessionConfigOptionOverridesForFingerprint(
       options.sessionConfigOptionOverrides,
