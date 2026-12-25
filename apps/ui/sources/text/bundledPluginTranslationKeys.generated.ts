@@ -1416,7 +1416,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateNewSessionCommand'
     | 'plugins.channels.surface.bindingCreateNewSessionCommandDescription'
     | 'plugins.channels.surface.bindingCreateNewSessionDisabled'
-    | 'plugins.channels.surface.bindingCreateNewSessionEnabled'
     | 'plugins.channels.surface.bindingCreateNewSessionUnavailable'
     | 'plugins.channels.surface.bindingCreateNewSessionUnavailableDescription'
     | 'plugins.channels.surface.bindingCreateNoConnection'
@@ -13116,7 +13115,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateNewSessionCommand",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription",
   "plugins.channels.surface.bindingCreateNewSessionDisabled",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription",
   "plugins.channels.surface.bindingCreateNoConnection",

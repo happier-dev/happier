@@ -1373,7 +1373,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingCreateNewSessionCommand": "允許 /new",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription": "寄件者傳送 /new 即可開始新工作階段。代理程式、模型和資料夾由你選擇。",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "關閉",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "建立一個新會話",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "此處無法建立新的工作階段。",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription": "對話會繼續使用你選擇的工作階段。",
   "plugins.channels.surface.bindingCreateNoConnection": "請先連接一個應用程式，再連結對話。",

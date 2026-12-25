@@ -1373,7 +1373,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingCreateNewSessionCommand": "Permitir /new",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription": "Los remitentes pueden iniciar una sesión nueva enviando /new. Tú eliges su Agente, modelo y carpeta.",
   "plugins.channels.surface.bindingCreateNewSessionDisabled": "Desactivado",
-  "plugins.channels.surface.bindingCreateNewSessionEnabled": "Crear una nueva sesión",
   "plugins.channels.surface.bindingCreateNewSessionUnavailable": "Aquí no se puede crear una sesión nueva.",
   "plugins.channels.surface.bindingCreateNewSessionUnavailableDescription": "La conversación sigue usando la sesión que elegiste.",
   "plugins.channels.surface.bindingCreateNoConnection": "Primero conecta una app y luego vincula una conversación.",
