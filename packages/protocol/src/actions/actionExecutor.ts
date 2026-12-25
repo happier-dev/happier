@@ -5344,7 +5344,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     const nativeUiConsequence = hostOptions?.defaultUiConfirmationActionId === actionId
-      && context.surface === 'ui' && context.authority === 'present_user';
+      && context?.surface === 'ui' && context?.authority === 'present_user';
     let contextualUiConfirmation = nativeUiConsequence || visualAdmission?.expandsVisualAuthority || widgetMoveWidensAudience || widgetRemovalDeletesContent || homeRemovalDeletesContent ? true : undefined;
     if (!existingAdmission && actionId === 'machines.access.grant.set'
       && (ctx.surface === 'ui' || isSignedCliMachineGrantReviewInvocationV1(actionId, ctx))
