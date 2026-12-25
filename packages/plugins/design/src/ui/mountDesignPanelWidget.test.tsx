@@ -156,6 +156,7 @@ it('starts a new round from the accepted preceding request and uses explicit ove
         if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
             return get({ finished: true, inputs: accepted, output: { variants: [candidate(0, centered)] } });
         }
+        if (id === 'session.board.get') return { layout: null };
         expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
         accepted = value.inputs;
         return { kind: 'started' };
@@ -177,8 +178,9 @@ it('starts a new round from the accepted preceding request and uses explicit ove
     await designPanelStartAction.run({ ...next, brief: 'Make the comparison easier to scan' }, context);
     expect(accepted).toMatchObject({ request: { brief: 'Make the comparison easier to scan' }, target, system, engines: original?.engines });
     expect(actions.mock.calls.map(([id]) => id)).toEqual([
-        WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
-        WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+        'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
+        WORKFLOW_RUN_GET_ACTION_ID_V1, 'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
+        WORKFLOW_RUN_GET_ACTION_ID_V1, 'session.board.get', WORKFLOW_RUN_START_ACTION_ID_V1,
     ]);
 });
 
@@ -193,6 +195,7 @@ it('carries Styles into the admitted request and retains it when exploring again
         sessionTargetsV1: { targets: [session] },
         services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: accepted });
+            if (id === 'session.board.get') return { layout: null };
             expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
             accepted = value.inputs;
             return { kind: 'started' };
@@ -231,6 +234,7 @@ it('drops earlier parts for an empty new round while Try again carries them to o
             }
             if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, revision,
                 header: { kind: seed.kind, title: 'Pinned variant' }, body: JSON.stringify(seed) } };
+            if (id === 'session.board.get') return { layout: null };
             expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
             admitted = value.inputs;
             return { kind: 'started' };
@@ -256,7 +260,8 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     const keptWhilePriorPending = reads.filter(id => id === 'artifact.get').length;
     await act(async () => prior.resolve());
     expect.soft(keptWhilePriorPending).toBe(1);
-    expect(reads).toHaveLength(3);
+    expect(reads).toHaveLength(4);
+    expect(reads).toContain('session.board.get');
     expect(reads).toContain(WORKFLOW_RUN_GET_ACTION_ID_V1);
     expect(reads).toContain(WORKFLOW_RUN_START_ACTION_ID_V1);
     expect(admitted).toMatchObject({ target, evidence, mode: 'styles', judgeSelection: [],
