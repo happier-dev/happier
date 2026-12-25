@@ -1045,7 +1045,22 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toEqual([]);
     });
 
-    it.each([false, true])('readmits the primary association across setup effects and queue boundaries (setup: %s)', async setup => {
+    it.each([1, 3])('looks the folder up once per setup, not once per setup command (%i commands)', async count => {
+        const h = await harness({ version: 1, workspace: { setup: Array.from({ length: count },
+            (_, index) => ({ kind: 'command', command: `echo setup-${index}` })) } }, null, 'machine', `setup-reads-${count}`);
+        h.waiveSetupApproval();
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        expect(await h.rpcInvoke('projects.prepare', { workspace: h.address, phase: 'setup' }))
+            .toMatchObject({ operation: { operationId: 'operation' } });
+        for (let index = 0; index < count; index++) {
+            await expect.poll(() => h.spawned.length).toBe(index + 1);
+            h.spawned[index]!.pty.exit(0);
+        }
+        await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('succeeded');
+        expect(h.post.mock.calls.filter(([url]) => /\/v1\/account\/project-rows\/(?:read|list)$/u.test(String(url)))).toHaveLength(2);
+    });
+
+    it.each([false, true])('readmits the primary association before the command and across queue boundaries (setup: %s)', async setup => {
         const h = await harness(setup ? { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } } : undefined,
             setup ? null : 1, 'machine', setup ? 'withdrawal-setup' : 'withdrawal-command');
         h.waiveSetupApproval();
@@ -1078,9 +1093,12 @@ describe('authenticated finite Project Action owner', () => {
             expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
                 selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } }))
                 .toMatchObject({ operation: { operationId: 'operation' } });
-            await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('failed');
+            // The admitted setup finishes; the command after it is the next boundary.
+            await h.firstSpawn;
             expect(withdrawn).toBe(true);
-            expect(h.spawned).toEqual([]);
+            h.spawned[0]!.pty.exit(0);
+            await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.state).toBe('failed');
+            expect(h.spawned).toHaveLength(1);
             expect(h.operationRuntime.store.get(scope, 'operation'))
                 .toMatchObject({ error: { errorCode: 'project_workspace_unavailable' } });
             return;

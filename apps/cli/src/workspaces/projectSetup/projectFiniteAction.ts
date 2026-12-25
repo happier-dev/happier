@@ -1260,16 +1260,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest: current.invocation.reviewedEffectDigest, reviewedEffect: current.invocation.reviewedEffect,
                         }));
                         preparationPhase('setup');
-                        const beforeSetupEffect = async () => {
-                            // A primary no-op Sync no longer spends a row read;
-                            // real setup effects retain current association admission.
-                            if (!workerBasis) association = await resolveAccepted();
-                            await assertNotCancelled();
-                        };
                         let setupReview = current;
                         let setup = await stage('project.setup.execute', () => executeProjectSetup({ ...executionInput(), preparation: { ...executionInput().preparation,
                             ...(current.invocation.acceptedSetup ? { acceptedSetup: current.invocation.acceptedSetup } : {}),
-                            expectedEffectDigest: current.invocation.plan.reviewedEffectDigest }, beforeNativeEffect: beforeSetupEffect }));
+                            expectedEffectDigest: current.invocation.plan.reviewedEffectDigest }, beforeNativeEffect: assertNotCancelled }));
                         while (setup.kind === 'no_launch' && await resumeSetupReview(setup.result)) {
                             const rechecked = await reviewBeforeEffects();
                             if (rechecked.kind === 'failed') return finish(rechecked.result);
@@ -1280,7 +1274,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             setupReview = rechecked;
                             setup = await stage('project.setup.execute', () => executeProjectSetup({ ...executionInput(), preparation: { ...executionInput().preparation,
                                 ...(rechecked.invocation.acceptedSetup ? { acceptedSetup: rechecked.invocation.acceptedSetup } : {}),
-                                expectedEffectDigest: rechecked.invocation.plan.reviewedEffectDigest }, beforeNativeEffect: beforeSetupEffect }));
+                                expectedEffectDigest: rechecked.invocation.plan.reviewedEffectDigest }, beforeNativeEffect: assertNotCancelled }));
                         }
                         if (setup.setupSettlement) runtime.publishSetupSettlement?.(setup.setupSettlement);
                         kind = setup.kind;
