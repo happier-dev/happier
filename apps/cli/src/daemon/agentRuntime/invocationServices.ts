@@ -207,6 +207,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ?? tracked.requesterWorkAttributionV1
           ?? tracked.spawnOptions?.requesterWorkAttributionV1
           ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution;
+        // Who asked for this Run, when its start named them; `null` where nobody is known.
+        const runAccountId = runSnapshot?.nativeRequester === undefined ? undefined : runSnapshot.nativeRequester?.requester.accountId ?? null;
         const connectedAccountBinding = readRunnerConnectedAccountBinding({
           sessionId,
           ...(runSnapshot ? { runKey: correlationId, lentRunAccounts: readLentRunAccounts({ runId: correlationId, runnerIdentity: tracked }) } : {}),
@@ -217,7 +219,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           lentConnectedAccountsOwner: tracked.lentConnectedAccountsOwner
             ?? (keepsAccountContentClosed(tracked, params.externalActionAccountId) ? noConnectedAccountsOwner : undefined),
           sessionAccountId: readSessionAccountId(tracked) ?? params.externalActionAccountId ?? undefined,
-          ...(runSnapshot?.nativeRequester !== undefined ? { runAccountId: runSnapshot.nativeRequester?.requester.accountId ?? null } : {}),
+          ...(runAccountId !== undefined ? { runAccountId } : {}),
           installedAccountId: params.externalActionAccountId ?? undefined,
         });
         preparationStage = 'registry_acquisition';
@@ -1710,12 +1712,16 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           }
           releaseLease = false;
           const bindHostEventsForAccount = invocationProjection.bindHostEventsForAccount;
-          const settingsClosed = keepsAccountContentClosed(tracked, params.externalActionAccountId);
-          const readsOwnSettings = settingsClosed || isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null);
+          const ownerAccountId = params.externalActionAccountId ?? undefined;
+          // A Run asked for by somebody else than the Session's person follows who asked. Nothing of theirs was opened for it here.
+          const othersRun = runAccountId !== undefined && runAccountId !== (readSessionAccountId(tracked) ?? ownerAccountId);
+          const settingsClosed = othersRun || keepsAccountContentClosed(tracked, params.externalActionAccountId);
+          const readsOwnSettings = othersRun ? runAccountId !== ownerAccountId
+            : settingsClosed || isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null);
           const machineSettings = invocationProjection.services.settings;
           return {
             ...invocationProjection,
-            // This computer's Account settings are its owner's. Another person's Agent gets that person's, or the defaults.
+            // This computer's Account settings are its owner's. An Agent another person asked for gets that person's, or the defaults.
             ...(readsOwnSettings ? { services: { ...invocationProjection.services, settings: {
               forScope: scope => scope?.kind !== 'account' ? machineSettings.forScope(scope) : openRequesterAccountSettings({
                 registry: lease.registry, pluginId: retainedAgent.pluginId, signal,

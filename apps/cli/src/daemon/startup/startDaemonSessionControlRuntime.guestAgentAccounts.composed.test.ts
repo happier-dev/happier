@@ -122,6 +122,44 @@ it.each([
   expect((await services.settings.forScope({ kind: 'account' }).snapshot()).values).toEqual(expected);
 });
 
+it.each([
+  ["a guest's Run in the owner's Session", 'owner', 'guest', {}],
+  ["the owner's Run in a guest's Session", 'guest', 'owner', { claudeCodeIncludeInNativeHistory: false }],
+  ["a guest's Run in their own Session", 'guest', 'guest', { claudeCodeIncludeInNativeHistory: true }],
+  ["the owner's Run in their own Session", 'owner', 'owner', { claudeCodeIncludeInNativeHistory: false }],
+  ["a Run of nobody known in the owner's Session", 'owner', null, {}],
+] as const)('gives the Agent in %s the settings of who asked for the Run', async (_title, session, person, expected) => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', false, undefined, undefined, {
+    runnerIdentity: () => ({ pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
+      snapshotIdentity: `path:${fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/u, '')}` }),
+    readAdditionalHttpResponse: async url => url.endsWith('/v1/account/plugin-settings/happier.agent.claude')
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { claudeCodeIncludeInNativeHistory: true } } } } } : undefined,
+    pluginRuntimeOptions: { accountSettingsRecordAdapter: { bindOperation: async () => ({
+      readRecord: async () => ({ status: 'present', revision: 1, values: { claudeCodeIncludeInNativeHistory: false } }),
+      writeRecord: async () => ({ status: 'outcomeUnknown' }) }) } },
+  });
+  const guest = h.requester.bootstrap.attribution;
+  if (session === 'owner') Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined });
+  const nativeRequester = person && { kind: 'isolated' as const, separationRequired: person === 'guest',
+    requester: person === 'guest' ? guest : { ...guest, accountId: 'custodian' } };
+  const snapshot = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId }, nativeRequester });
+  if (!snapshot.ok || snapshot.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
+  const { snapshotId } = snapshot.result;
+  try {
+    const services = await prepareRunnerDaemonPluginServices({ invocationId: 'settings-run', executionRunCwd: h.cwd, signal: h.signal,
+      local: createUnavailablePluginServices(), dispatch: async operation => {
+        const response = await h.dispatch(operation, snapshotId);
+        if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+        if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing invocation service result');
+        return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
+      } });
+    expect((await services.settings.forScope({ kind: 'account' }).snapshot()).values).toEqual(expected);
+  } finally {
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('settings-run') }, snapshotId);
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+  }
+});
+
 it("runs a guest's background Run on another Agent than its Session's with the account the guest lent", async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false, undefined, undefined,
     { additionalPluginIds: ['happier.voice.openai'], serverId: 'srv_installed_project_fixture',
