@@ -1460,8 +1460,11 @@ it('keeps Library work scoped to the visible Session when Home rows stream', asy
                     }),
                 },
             }]));
-            await waitForHomeGovernance(() => expect(host(visible.id)?.findAll(
-                node => node.props.testID === approvalIndicator).length).toBeGreaterThan(0));
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(host(visible.id)?.findAll(
+                    node => node.props.testID === approvalIndicator).length).toBeGreaterThan(0);
+            });
 
             await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
                 sessionId: visible.id,

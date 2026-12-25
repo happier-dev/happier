@@ -3,6 +3,7 @@ import { loadSyncSingletonForTests } from './syncSingletonLoader';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { KvListResponse } from '@/sync/api/account/apiKv';
 
@@ -33,6 +34,8 @@ export async function serveSessionActionHome(params: Parameters<typeof serveActi
                 return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
                     { method: request.method }) ?? undefined;
             }
+            if (request.path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+            if (request.path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
             if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
             if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
             return undefined;
