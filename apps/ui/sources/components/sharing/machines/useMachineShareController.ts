@@ -18,6 +18,7 @@ import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSes
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -63,7 +64,7 @@ export const accessClassLabel = (accessClass: MachineAccessClassV1) => t(accessC
     ? 'machines.sharing.accessClass.restricted' : 'machines.sharing.accessClass.full');
 
 function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange,
-    actionId?: Mutation['actionId']): ShareUiError {
+    actionId?: Mutation['actionId'], reason = code): ShareUiError {
     // Each cause names who can fix it; none clears by retrying until that person acts.
     if (code === 'content_unpublished') return { code, message: t('machines.sharing.unpublished', { machine }), retryable: false };
     if (code === 'custodian_only') return { code, message: t('machines.sharing.custodianOnly', { machine }), retryable: false };
@@ -88,7 +89,7 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
         : actionId === 'machines.access.grant.remove' ? t('machines.sharing.removeFailed', { person, machine })
             : actionId === 'machines.access.grant.set' || actionId === 'machines.access.leave' ? t('machines.sharing.changeFailed')
                 : t('machines.sharing.unavailable', { machine });
-    return { code, retryable, message: actionId ? t('errors.errorWithCode', { message, code }) : message };
+    return { code, retryable, message: actionId ? t('errors.errorWithCode', { message, code: reason }) : message };
 }
 function errorCode(value: unknown): string {
     if (value && typeof value === 'object') {
@@ -343,7 +344,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             ? { ...target, principal: mutation.principal, restrictSelf: mutation.restrictSelf }
             : { ...target, principal: mutation.principal, level: mutation.level, ...(mutation.accessClass ? { accessClass: mutation.accessClass } : {}) }
             : mutation.actionId === 'machines.access.grant.remove' ? { ...target, principal: mutation.principal } : target;
-        const fail = (code: string) => {
+        const fail = (code: string, reason?: string) => {
             if (lifetime.signal.aborted) return;
             if (isActionApprovalDeclinedErrorCode(code)) {
                 // The person said no: nothing changed and nothing failed, so the row returns to its saved level.
@@ -357,7 +358,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             const row = stateRef.current.response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === key);
             const issue = failure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
                 mutation.actionId === 'machines.access.grant.set' && !('restrictSelf' in mutation) && row && row.level !== mutation.level
-                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId);
+                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId, reason);
             // Replace the previous successful mutation's live-region status too.
             announceAccessibilityMessage(issue.message);
             if (isAuthorityLoss(code)) { clearProjection(issue); return; }
@@ -407,7 +408,13 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         const actionRequestId = randomUUID();
         const result = await execute(mutation.actionId, payload, { ...context, actionRequestId, signal: lifetime.signal }).catch(() => null);
         if (lifetime.signal.aborted) { clearActiveMutation(); return; }
-        if (!result?.ok) { clearActiveMutation(); fail(errorCode(result)); return; }
+        if (!result?.ok) {
+            clearActiveMutation();
+            const code = errorCode(result);
+            // `action_failed` only says that something threw; the result carries what it was.
+            fail(code, code === 'action_failed' ? resolveActionExecutionFailureMessage(result, code) ?? code : code);
+            return;
+        }
         const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
         if (pending.success) {
             clearActiveMutation();

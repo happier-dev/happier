@@ -631,6 +631,23 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
+    it('names what went wrong before the request was sent, when the confirmation itself fails', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockImplementationOnce(() => { throw new Error('The review could not be drawn'); });
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-review-fails.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
+        let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useMachineShareController>>>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            hook = await renderHook(() => useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope }));
+            await vi.waitFor(() => expect(hook!.getCurrent().model.grants).toHaveLength(1));
+            await act(async () => { hook!.getCurrent().actions.setAccessLevel(bob, 'admin'); });
+            await vi.waitFor(() => expect(JSON.stringify(hook!.getCurrent().model.grants[0])).toContain('The review could not be drawn'));
+            expect(JSON.stringify(hook.getCurrent().model.grants[0])).not.toContain('action_failed)');
+            expect(home.requests.filter(request => request.path === '/v1/machines/machine/access' && request.method !== 'GET')).toHaveLength(0);
+        } finally { await hook?.unmount(); await home.dispose(); }
+    });
+
     it('returns a row to its saved level, with no error, when the person cancels the change', async () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
