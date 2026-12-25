@@ -19,7 +19,7 @@ import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContrac
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { configuration } from '@/configuration';
-import { readSettings, updateSettings } from '@/persistence';
+import { clearCredentials, readSettings, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -135,6 +135,8 @@ it('refuses an admitted shared-Machine Use SCM request before launching as the d
                     status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
             },
         });
+        // The owner's own request runs with the sign-in this computer keeps.
+        await writeStoredCredentialsForServerId(home, { ...credentials, credentialProvenance: 'stored_session' });
         const blameInput = { cwd: repository.rootPath, path: repository.trackedPath };
         const executeBlame = async (accountId: string) => {
             const blameEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1,
@@ -162,17 +164,19 @@ it('refuses an admitted shared-Machine Use SCM request before launching as the d
         }));
         expect(ownerBlameLaunches.length).toBeGreaterThan(0);
         expect(ownerBlameLaunches.every(launch => launch.uid === process.getuid?.() && launch.gid === process.getgid?.())).toBe(true);
-        expect(directInvocations).toEqual([]);
+        // The owner's own blame goes through this computer's receiver, as the member's does.
+        expect(directInvocations).toEqual(['scm.blame.file']);
 
         vi.mocked(spawn).mockClear();
         const memberBlame = await executeBlame('member-account');
         const blameLaunches = vi.mocked(spawn).mock.calls.map(([command, , options]) => ({ command,
             uid: options?.uid ?? process.getuid?.(), gid: options?.gid ?? process.getgid?.() }));
         expect(blameLaunches).toEqual([]);
-        expect(memberBlame).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+        expect(memberBlame).toMatchObject({ ok: true, result: { success: false, actionErrorCode: 'agent_isolation_unavailable' } });
     } finally {
         await servingRuntime?.dispose();
         await pluginReloadController.shutdown();
+        await clearCredentials();
         await updateMachineRegistration(() => previousRegistration);
         await removeTempDir(repository.rootPath);
     }
