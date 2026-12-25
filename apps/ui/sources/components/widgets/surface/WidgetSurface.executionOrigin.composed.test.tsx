@@ -37,7 +37,7 @@ import { buildPluginMountedActionsProjectionV2, buildResourcesById } from '../..
 import { readInstalledPluginCatalog } from '../../../../../cli/src/plugins/projection/catalog/installed';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { defineAnalyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_ACTION_IDS } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_ACTION_IDS } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -71,9 +71,6 @@ it.each([
     const viewManifest = analytics ? PluginPortableReleaseManifestV1Schema.parse(defineAnalyticsViewsPlugin({
         pluginId: 'acme.query-source', localId: 'read',
     }, { pluginId: 'acme.query-source', localId: 'list' }).manifest) : null;
-    const inputType = viewManifest?.contributes.inputTypes?.[0];
-    const optionsResource = inputType?.options?.resource;
-    const optionsResourceId = typeof optionsResource === 'string' ? optionsResource : optionsResource?.localId;
     const excludedArtifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     if (viewManifest) installBundledPluginUiDeclarationsForTest([{
         pluginId, pluginVersion: viewManifest.version, displayName: 'Analytics Views',
@@ -117,16 +114,20 @@ it.each([
         }).point(),
     } }).manifest.contributes : {};
     const widgetPlugin = (version = viewManifest?.version ?? '1.0.0') => ({ manifest: createPluginManifestV2Fixture({ id: pluginId, version, contributes: { ...pointDeclarations,
-            ...(viewManifest ? { ui: viewManifest.contributes.ui, inputTypes: viewManifest.contributes.inputTypes } : {}),
+            ...(viewManifest ? { ui: viewManifest.contributes.ui } : {}),
             actions: viewManifest?.contributes.actions?.filter(action => action.id === ANALYTICS_VIEW_ACTION_IDS.list)
                 ?? [{ id: 'list', title: 'List entries', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }],
             resources: viewManifest?.contributes.resources ?? [{ id: 'latest', source: 'dynamic', kind: 'config',
                 scope: 'global', contentType: 'text/plain' }],
-        } }), files: { 'daemon.mjs': analytics
+        } }), files: {
+            // The View's own translation files travel with its package.
+            ...Object.fromEntries((viewManifest?.contributes.resources ?? []).flatMap(resource =>
+                resource.source !== 'dynamic' && 'path' in resource ? [[resource.path, '{}']] : [])),
+            'daemon.mjs': analytics
             ? `export function activate(api) {
                 api.actions.register('${ANALYTICS_VIEW_ACTION_IDS.list}', () => ({ items: [] }));
-                api.resources.registerDynamicResource('${optionsResourceId}', {
-                    read: () => JSON.stringify({ options: [] }),
+                api.resources.registerDynamicResource('${ANALYTICS_VIEW_DETAIL_RESOURCE_ID}', {
+                    read: () => { throw new Error('A widget never reads the detail page'); },
                     observe: () => ({ dispose() {} }),
                 });
                 api.resources.registerDynamicResource('${ANALYTICS_VIEW_DOCUMENT_ID}', {
@@ -189,10 +190,6 @@ it.each([
             const entry = projection.surfacePlacementsById[entryId]!;
             return { machineId, serverId: lifetime.scope.serverId, serverIdentityId, phase: 'current' as const, interactionEnabled: true,
                 projection: { ...projection, actionsById,
-                    ...(inputType ? { inputTypesById: { [`${pluginId}/${inputType.id}`]: {
-                        id: `${pluginId}/${inputType.id}`, pluginId, pluginVersion: version,
-                        occurrenceId, executionOrigin, definition: inputType,
-                    } } } : {}),
                     resourcesById: buildResourcesById(registry.contributes, [], { [pluginId]: executionOrigin }),
                     surfacePlacementsById: { ...projection.surfacePlacementsById, [entryId]: {
                         ...entry, executionOrigin, runtime: { resourceCapability: analytics
@@ -263,9 +260,10 @@ it.each([
                     if (!manifest) throw new Error('UI discovery must negotiate its manifest before reading sections');
                     discoveryPages.push(JSON.stringify([request.machineId, manifest.projectionDigest,
                         payload.sectionRead.digest, payload.sectionRead.offset]));
-                    // A current Action can also arrive through the sectioned Machine projection.
-                    if (delayed) await selectedRead.promise;
                 }
+                // A current Action can also arrive through the sectioned Machine projection:
+                // in its first answer for what the page demands, or in a later section read.
+                if (delayed) await selectedRead.promise;
                 const response = await handlers.get(request.method)!({ machineId: request.machineId, ...payload });
                 if (!payload.sectionRead) discoveryManifests.set(request.machineId, DaemonProjectionDeferredSectionsResponseSchema.parse(response));
                 return response;
@@ -339,8 +337,9 @@ it.each([
                 }));
                 expect(screen.getTextContent()).toContain('Recent orders row');
             });
+            // A shown widget reads its own document only: neither the choices of its editor nor the detail page.
             const optionReads = () => rpc.mock.calls.map(([request]) => request).filter(request =>
-                request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ && request.payload?.resource?.localId === optionsResourceId);
+                request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ && request.payload?.resource?.localId !== ANALYTICS_VIEW_DOCUMENT_ID);
             expect(optionReads()).toHaveLength(0);
             expect(optionActionRequests).toHaveLength(0);
             await screen.update(renderWidget(excludedArtifactId));
