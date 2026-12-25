@@ -72,6 +72,18 @@ export function resolveOpenRequestOutcome(result: unknown): string | null {
   t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
+/** The send worked as a call, yet no Agent has the message: it waits, was turned away, or nobody knows. Also behind a yes. */
+export function isMessageNotDelivered(result: unknown): boolean {
+  const envelope = record(result);
+  if (envelope?.ok !== true) return false;
+  const { body } = readOwnerOutput(envelope);
+  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? body);
+  if (!sent.success) return false;
+  if ('kind' in sent.data) return sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status));
+  return isWaitingOrRefused(sent.data.status);
+}
+const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
+
 /** A message that was not sent; when the person's access is why, the App's own words for that refusal follow. */
 function describeUnsentMessage(errorCode: unknown): string {
   const notSent = t('session.askRecord.notSent');
