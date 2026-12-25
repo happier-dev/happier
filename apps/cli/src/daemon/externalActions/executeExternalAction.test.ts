@@ -58,6 +58,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
   projectExternalActionHttpError, ExternalActionHttpErrorSchema,
   parseExternalActionDaemonDispatchResult, projectExternalActionManagedAdmissionV1,
   projectDeploymentNativeAdmissionV1, projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -202,10 +203,10 @@ describe('executeExternalAction', () => {
     const effects = vi.fn(async () => ({ ok: true as const, result: SESSION_SPAWN_PENDING_RESULT }));
     const persistedResult = { type: 'success', disposition: 'rejoined', sessionId: 'committed-session',
       executionTarget: spawn.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-      initialInput: { status: 'notRequested' } } as const;
+      initialInput: { status: 'notRequested' } } satisfies SessionSpawnNewResultV1;
     const missing = { type: 'error', code: 'spawn_failed', retryable: true,
       failureCause: { phase: 'session.creation', errorClass: 'Error', errorCode: 'spawn_failed',
-        nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed', httpStatus: null } } as const;
+        nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed', httpStatus: null } } satisfies SessionSpawnNewResultV1;
     const committed = birth === 'committed' || birth === 'current';
     const observeSessionBirth = vi.fn(async () => committed ? persistedResult : missing);
     const executor = { execute: effects, observeSessionBirth };
@@ -1614,9 +1615,10 @@ describe('executeExternalAction', () => {
           accountId, contentRoot: deriveAccountContentRootV2(credentials.encryption.secret) } }) }] } };
       if (path === '/v1/artifacts/read') return artifactReadResponse(raw, id => documents.get(id) ?? null);
       if (path === '/v1/artifacts' && raw && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string') {
-        documents.set(raw.id, { ...raw, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+        const id = raw.id;
+        documents.set(id, { ...raw, id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-        return { status: 200, data: { id: raw.id, headerVersion: 1, bodyVersion: 1 } };
+        return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
       }
       throw new Error(`Unexpected binding HTTP POST ${path}`);
     });
@@ -2709,8 +2711,10 @@ describe('executeExternalAction', () => {
   });
 
   it.each(['owner', 'unknown', 'other_account', 'other_home', 'terminal'] as const)('admits only a qualified own-Account host cause at the real receiver (%s)', async scenario => {
-    const authentication = { kind: scenario === 'terminal' ? 'terminal' as const : 'account' as const, tokenEpoch: 7 };
-    const principal = { accountId: 'requester', authority: 'account_automation' as const, authentication };
+    const principalFields = { accountId: 'requester', authority: 'account_automation' as const };
+    const principal = scenario === 'terminal'
+      ? { ...principalFields, authentication: { kind: 'terminal' as const, tokenEpoch: 7 } }
+      : { ...principalFields, authentication: { kind: 'account' as const, tokenEpoch: 7 } };
     const target = { kind: 'machine' as const, machineId: 'controller' };
     const envelope = { v: 1 as const, requestId: 'qualified-host-cause', target, input: { homeId: 'srv_home' } };
     const cause = { requestRef: 'original-input', requester: scenario === 'unknown' ? null : {
@@ -2722,7 +2726,7 @@ describe('executeExternalAction', () => {
       localRootInvocation: { caller: { kind: 'host' }, surface: 'mcp', authority: 'account_automation', actionRequestAttributionV1: cause },
       currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
       executionAuthorization: { v: 1, token: 'home-signed-root', binding: {
-        accountId: principal.accountId, authentication, serverIdentityId: 'srv_home', machineId: target.machineId,
+        accountId: principal.accountId, authentication: principal.authentication, serverIdentityId: 'srv_home', machineId: target.machineId,
         custodianAccountId: 'requester', installationId: 'installation', actionId: 'machines.managed.list',
         requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain',
       } },
@@ -3064,7 +3068,8 @@ describe('executeExternalAction', () => {
       runId,
       source: { kind: 'saved', definitionId: 'approved-workflow', revision: { headerVersion: 1, bodyVersion: 1 } },
     });
-    const envelope = { v: 1 as const, requestId: 'foreign-workflow-start', target, input };
+    const requestId = 'foreign-workflow-start';
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const execute = vi.fn<ExternalActionExecutor['execute']>().mockResolvedValue({
       ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
@@ -3077,7 +3082,7 @@ describe('executeExternalAction', () => {
       currentAccountId: custodianAccountId, currentServerId: homeId,
       executionAuthorization: { v: 1, token: 'verified-home-root', binding: {
         accountId, custodianAccountId, authentication, accountEncryptionMode: 'plain', serverIdentityId: homeId,
-        machineId: target.machineId, installationId, actionId, requestId: envelope.requestId, target,
+        machineId: target.machineId, installationId, actionId, requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
       } },
