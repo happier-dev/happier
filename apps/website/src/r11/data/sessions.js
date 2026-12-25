@@ -1797,8 +1797,8 @@ export default {
           points: [
             '<b>Your own template.</b> Wrap the selection in an instruction with three placeholders.',
             '<b>Copy keeps who said what.</b> Markdown with role labels by default, or plain text.',
-            '<b>Send one instruction to several sessions.</b> Review the selected sessions before you send, then see which were skipped or need a retry.',
           ],
+          fact: 'Send one instruction to several sessions. Review who will get it before you send, then see what was skipped or needs a retry.',
           code: SEND_CODE,
         },
         {
@@ -1813,8 +1813,8 @@ export default {
             '<b>File work in folders.</b> Create a Section for work across Projects, nest folders under a Section or Project, move sessions by drag or keyboard, archive a branch, or delete a folder and promote its children.',
             '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine, and Direct sessions start in external mode from the beginning.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
-            '<b>Session Resources.</b> See CPU, memory, processes and ports for a running session. Stop a process from the list while the session stays open.',
           ],
+          fact: '<b>Session Resources</b> shows CPU, memory, processes and ports for a running session. Stop a process while the session stays open.',
           pic: {
             phone: 'sessions-list.hero-phone',
             alt: 'My work on a phone: the Bots rail with Deploy, Triage and Review Bots, one session under Needs you, three under Working and four more under Sessions.',

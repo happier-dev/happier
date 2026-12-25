@@ -89,8 +89,8 @@ export default {
             '<span><b>A fresh database each time</b>. Reset it with your script, or give each run its own branch and delete it after.</span>',
             '<span><b>Test data written for you</b>. An agent writes the seed script; you review it and commit it or open a pull request.</span>',
             '<span><b>No real side effects</b>. Payments in test mode, email caught in a local inbox, other services answered from a saved run.</span>',
-            '<span><b>Not set up</b>. If a test’s setup fails, independent tests keep running. If shared setup fails, the report shows which tests couldn’t start.</span>',
           ],
+          fact: '<b>Not set up.</b> If a test’s setup fails, independent tests keep running. If shared setup fails, the report shows which tests couldn’t start.',
           pic: pic('services', 2652, [780, 130, 1320, 1070], [790, 140, 1300, 1050], 'Outside services for a run: Stripe in test mode, email caught locally, Google Maps answered from saved responses, Sentry blocked, exchange rates live.'),
         },
         {

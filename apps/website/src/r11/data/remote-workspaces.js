@@ -334,13 +334,13 @@ export default {
       type: 'spotlights',
       id: 'how-it-works',
       eyebrow: 'ZERO-INSTALL ATTACHMENT',
-      title: 'Open a Coder workspace or Linux SSH folder from desktop or phone',
+      label: 'Attach a remote workspace',
       items: [
         {
           id: 'attach',
           flip: false,
           eyebrow: 'CODER & LINUX SSH',
-          title: 'Attach existing workspaces without recreating them or installing a daemon',
+          title: 'Open a Coder workspace or Linux SSH folder from desktop or phone',
           text: 'In Projects, choose Add project, then A folder on a server. Pick an existing Coder workspace from your account or any saved Linux SSH host, then browse to the folder. The first time you connect over SSH, Happier shows the host’s fingerprint so you decide to trust it, and a repo you already have locally joins the same Project.',
           points: [
             'Your Coder workspace is used as it is; nothing new is created',

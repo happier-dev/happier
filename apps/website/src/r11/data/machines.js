@@ -169,7 +169,7 @@ const PLACES = [
   },
   {
     id: 'compute', icon: 'server', title: 'Cloud machines', short: 'Cloud computers for you or your team',
-    text: 'Connect always-on cloud servers and build boxes. Teammates share them without ever seeing your cloud keys.',
+    text: 'Connect cloud computers for you or your team. Teammates use shared machines without seeing your cloud keys.',
     facts: ['Hetzner, DigitalOcean or your own VPC', 'Machine Pools route by Least busy or Fill one first', 'Members create from approved presets'],
     host: { mark: 'hetzner', name: 'team-build', sub: 'Hetzner CX42 · always on' },
     sessions: [['Ana', 'Run the end-to-end suite', 'Running'], ['Ben', 'Upgrade to React 19', 'Running'], ['Workflow', 'Nightly dependency check', 'At 02:00']],
@@ -894,8 +894,8 @@ export default {
           points: [
             '<b>Least busy or Fill one first.</b> Spread sessions out, or fill one machine before using the next.',
             '<b>Your limits.</b> Set how many machines the pool may start, and how many sessions each one takes.',
-            '<b>See where work lands.</b> Happier shows which machine the pool chose and why. A job that can wake a stopped cloud machine can start while your laptop sleeps.',
           ],
+          fact: 'See where work lands and why. A job that can wake a stopped cloud machine can start while your laptop sleeps.',
           pic: { html: poolHTML, ar: 1.05, w: 480 },
           cap: 'One pool: two enrolled machines first, then a Happier Cloud preset.',
         },
