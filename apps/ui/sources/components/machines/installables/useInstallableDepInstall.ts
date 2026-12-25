@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { installableFailureReason } from './installableFailureReason';
 
 /**
  * The one install/update runner for a machine's installable (Tools page rows and the new-session installer): it
@@ -70,7 +71,8 @@ export function useInstallableDepInstall(
           );
         } else if (!invoke.response.ok) {
           const error = invoke.response.error;
-          const reason = resolveActionExecutionErrorMessage(error, t('deps.installFailed'), { closedCodesOnly: true });
+          const reason = installableFailureReason(error)
+            ?? resolveActionExecutionErrorMessage(error, t('deps.installFailed'), { closedCodesOnly: true });
           const detail = redactBugReportSensitiveText(error.message).trim();
           alertActionFailure({
             reason,

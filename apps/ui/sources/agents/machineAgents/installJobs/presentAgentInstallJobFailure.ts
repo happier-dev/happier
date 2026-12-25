@@ -46,7 +46,7 @@ export type AgentInstallJobFailurePresentation = Readonly<{
 const ISO_INSTANT = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/;
 
 /** The installer states GitHub's reset as an ISO instant inside its credential-free message. */
-function rateLimitBody(message: string | null): string {
+export function rateLimitBody(message: string | null): string {
     const iso = message?.match(ISO_INSTANT)?.[0];
     const resetAt = iso ? Date.parse(iso) : Number.NaN;
     return Number.isFinite(resetAt)

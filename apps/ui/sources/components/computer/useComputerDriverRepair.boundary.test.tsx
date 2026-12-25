@@ -66,3 +66,25 @@ it.each(['daemon-refusal', 'native-install'] as const)('shows the driver repair 
         alert.mockRestore();
     }
 });
+
+it('says why the driver could not be downloaded', async () => {
+    const [machine] = rpc.state.machines;
+    const scope = await account.restore({ machines: rpc.state.machines, currentAccount: true, waivedActions: ['machines.capabilities.install'] });
+    const capabilityId = BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[COMPUTER_PROVIDER_INSTALLABLE_KEYS['agent-desktop']].descriptor.capabilityId;
+    rpc.setResponse(RPC_METHODS.CAPABILITIES_INVOKE, { ok: false, error: { code: 'rate-limited', message: 'Private reason' } });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    const hook = await renderHook(() => {
+        const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
+        return { ready: binding?.isCurrent() === true, repair: useComputerDriverRepair({ serverId: scope.serverId, sessionId: 'repair-session', machineId: machine!.id }, binding, () => {}, {
+            cause: 'driver_missing', action: 'repair_driver', installHint: { actionId: 'machines.capabilities.install', capabilityId },
+        }) };
+    });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+        await act(async () => { hook.getCurrent().repair.repair(); });
+        await vi.waitFor(() => expect(alert.mock.calls[0]?.[1]).toBe(t('agentInstallJob.rateLimitedBodyNoTime')));
+    } finally {
+        await hook.unmount();
+        alert.mockRestore();
+    }
+});

@@ -5,6 +5,7 @@ import type { ComputerRecovery } from '@/sync/domains/computer/targets';
 import { MachineCapabilityInstallOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { installableFailureReason } from '@/components/machines/installables/installableFailureReason';
 import { Modal } from '@/modal';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -18,7 +19,7 @@ function showRepairFailure(failure?: ActionExecuteFailure | null): void {
         return;
     }
     const presentation = presentActionExecutionFailure(failure, t('deps.installFailed'), { closedCodesOnly: true });
-    alertActionFailure({ reason: presentation.reason, code: failure.errorCode, requestId: failure.requestId,
+    alertActionFailure({ reason: installableFailureReason({ code: failure.errorCode, message: failure.error }) ?? presentation.reason, code: failure.errorCode, requestId: failure.requestId,
         context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
             .map(line => [line.key, line.value])) });
 }
