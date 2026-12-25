@@ -580,6 +580,58 @@ describe('createSessionMutationOutbox', () => {
         await journal.close();
     });
 
+    it.each([
+        ['the same Activity', { state: 'idle', activeCount: 0 }],
+        ['a different Activity', { state: 'active', activeCount: 1 }],
+    ] as const)('settles %s published while the stored one is still being read', async (_name, stored) => {
+        const sessionId = `s-runtime-activity-published-before-hydration-${stored.state}`;
+        const { createSessionMutationJournal } = await import('./createSessionMutationOutbox');
+        const { createRuntimeActivitySnapshotMutation } = await import('./sessionMutationTypes');
+        const persistence = await import('./sessionMutationPersistence');
+        const context = await createRuntimePersistenceContext(sessionId);
+        await persistence.saveSessionMutationOutbox(context, [{
+            kind: 'runtime_activity_snapshot',
+            mutationId: `runtime-activity-snapshot:${sessionId}`,
+            payload: createRuntimeActivitySnapshotMutation({ sessionId, snapshot: stored }),
+            admissionOrder: 3,
+            createdAt: 100,
+            attempts: 0,
+            nextAttemptAt: 0,
+        }]);
+        const journal = createSessionMutationJournal({
+            custody: 'runtime',
+            sessionId,
+            paths: context.paths,
+            admission: persistence.parseQueuedSessionMutation,
+            token: 'tok',
+            getSocket: () => createApiSessionSocketStub({ connected: true }),
+            requestReconnect: () => {},
+            deliverRuntimeActivitySnapshot: async (mutation) => ({
+                status: 'delivered',
+                path: 'socket',
+                runtimeActivityEvidence: {
+                    disposition: 'applied',
+                    projection: { ...mutation.snapshot, observedAt: 1, revision: 1 },
+                },
+            }),
+        });
+
+        const published = journal.enqueueRuntimeActivitySnapshot(createRuntimeActivitySnapshotMutation({
+            sessionId,
+            snapshot: { state: 'idle', activeCount: 0 },
+        }));
+        await journal.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        await published;
+        await journal.flush('flush');
+
+        expect(journal.readRuntimeActivitySnapshotTail()).toMatchObject({
+            custody: null,
+            settlement: { desiredValue: { state: 'idle', activeCount: 0 }, result: 'applied' },
+        });
+        await expect(readPersistedOutboxMutations(sessionId)).resolves.toEqual([]);
+        await journal.close();
+    });
+
     it('hydrates the highest Activity admission order even when a lower order has the later wall clock and file position', async () => {
         const sessionId = 's-runtime-activity-hydrated-admission-wins';
         const deliveredSnapshots: unknown[] = [];

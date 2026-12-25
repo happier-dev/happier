@@ -1808,6 +1808,8 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             );
             await previousAdmission;
             try {
+                // Stored custody and its admission order must be known before a new one is assigned.
+                await ready;
                 const currentCustody = runtimeActivityTail.custody;
                 if (
                     currentCustody?.identity.mutationKey === mutation.mutationId
