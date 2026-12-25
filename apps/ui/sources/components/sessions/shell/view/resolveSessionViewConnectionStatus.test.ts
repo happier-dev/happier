@@ -5,6 +5,9 @@ import { canResumeOrContinueSessionWithOptions } from '@/agents/runtime/resumeCa
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { writeSessionExplicitStopV1ToMetadata, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { getSessionStatus } from '@/utils/sessions/sessionUtils';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { t } from '@/text';
 
 const baseInput = {
     connectedServicesRestartState: null,
@@ -20,6 +23,22 @@ const baseInput = {
 } as const;
 
 describe('resolveSessionViewConnectionStatus', () => {
+    it('says that a Run needs a setup answer even without a transcript permission card', () => {
+        const now = Date.now();
+        const session = { ...createSessionFixture({ active: true, activeAt: now, presence: 'online',
+            runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now,
+        }), openApprovalObservedAt: now, waitingForRunSetupAnswer: true };
+        const status = getSessionStatus(session, now);
+        const line = resolveSessionViewConnectionStatus({ ...baseInput,
+            sessionStatusState: status.state, sessionStatusText: status.statusText,
+            sessionStatusColor: status.statusColor, sessionStatusDotColor: status.statusDotColor,
+            sessionStatusPulsing: status.isPulsing, permissionRequest: 'none',
+            waitingForRunSetupAnswer: status.waitingForRunSetupAnswer,
+        });
+        expect(line).toEqual({ text: t('sessionAgentActivity.setupWait.you'), color: status.statusColor,
+            dotColor: status.statusDotColor, isPulsing: false });
+    });
+
     it('yields the status sentence to the blocking tray, start failure, and footer in order', () => {
         const notices = { blockingQuestionTrayShown: true, startFailureNoticeShown: true, footerNoticeShown: true };
         const blocking = resolveSessionComposerNotice(notices);

@@ -6484,6 +6484,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
+            waitingForRunSetupAnswer: sessionStatus.waitingForRunSetupAnswer,
             lastTurnFailureText,
             sessionStatusColor: sessionStatus.statusColor,
             sessionStatusDotColor: sessionStatus.statusDotColor,
@@ -6572,6 +6573,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatus.state,
             sessionStatus.statusText,
+            sessionStatus.waitingForRunSetupAnswer,
             lastTurnFailureText,
         ]);
         // A Session in trouble offers one contextual Ask Happier beside its status (D33); the

@@ -1,4 +1,5 @@
 import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { actionOperationSelectors, readActionOperationIntervention, readActionOperationStartedSessionId } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -9,7 +10,7 @@ import { createSessionListRowOverlay } from './sessionArchiveState';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 
 /** A request the Inbox lists (a secret, an Action, a Project's setup) that this Session asked and still waits for. */
-export type SessionOpenApproval = SessionAddress & Readonly<{ observedAt: number }>;
+export type SessionOpenApproval = SessionAddress & Readonly<{ observedAt: number; waitingForRunSetupAnswer?: true }>;
 type ListedApprovals = Readonly<Record<string, ListedOpenApproval>>;
 type ApprovalState = Readonly<{ artifactListedOpenApprovals?: ListedApprovals }>;
 
@@ -39,11 +40,15 @@ export function readSessionsWithHeldReview(): readonly SessionOpenApproval[] {
         readActionOperationIntervention(snapshot) !== 'review' || !serverId ? []
             : [...new Set([snapshot.scope.sessionId, readActionOperationStartedSessionId(snapshot)])].flatMap(sessionId => {
                 const address = sessionId ? normalizeSessionAddress(serverId, sessionId) : null;
-                return address ? [{ ...address, observedAt: snapshot.createdAt }] : [];
+                return address ? [{ ...address, observedAt: snapshot.createdAt,
+                    ...(snapshot.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && snapshot.setupReview
+                        ? { waitingForRunSetupAnswer: true as const } : {}),
+                }] : [];
             }));
     if (next.length !== heldReviews.length || next.some((entry, index) => {
         const known = heldReviews[index]!;
-        return known.serverId !== entry.serverId || known.sessionId !== entry.sessionId || known.observedAt !== entry.observedAt;
+        return known.serverId !== entry.serverId || known.sessionId !== entry.sessionId || known.observedAt !== entry.observedAt
+            || known.waitingForRunSetupAnswer !== entry.waitingForRunSetupAnswer;
     })) heldReviews = next.length > 0 ? next : NO_OPEN_APPROVALS;
     return heldReviews;
 }

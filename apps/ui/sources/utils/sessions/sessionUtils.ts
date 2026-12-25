@@ -15,6 +15,7 @@ import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import * as React from 'react';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Message } from "@happier-dev/session-core/messages";
 import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
@@ -91,6 +92,7 @@ export function presentSessionAwarenessNowLineV1(awareness: Pick<SessionAwarenes
 
 export interface SessionStatus {
     actionRequiredReason?: ReturnType<typeof readSessionAwarenessWorkStatusV1>['actionRequiredReason'];
+    waitingForRunSetupAnswer?: true;
     /** Optional authored explanation, independent of the runtime-derived status label. */
     statusReason?: string;
     /**
@@ -500,6 +502,9 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const decided = readUiSessionAwarenessWorkStatus({ awareness: facts });
     const waitsForOwner = readWaitsForOwner(decided, awareness);
     const status = waitsForOwner ? { ...decided, bucket: 'idle' as const, tone: 'neutral' as const } : decided;
+    const setupWait = status.state === 'permission_required' && !waitsForOwner
+        && 'waitingForRunSetupAnswer' in session && session.waitingForRunSetupAnswer === true
+        ? resolveAgentActivityStatusPresentation('running', undefined, undefined, 'you') : null;
     const presented = presentSessionAwarenessStateV1(status.state, {
         waitsForOwner,
         freshness: awareness.freshness,
@@ -525,8 +530,9 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         ...(status.actionRequiredReason ? { actionRequiredReason: status.actionRequiredReason } : {}),
         bucket: status.bucket,
         tone: status.tone,
-        statusText: presented.statusText,
-        ...(presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
+        statusText: setupWait?.label ?? presented.statusText,
+        ...(setupWait ? { waitingForRunSetupAnswer: true as const }
+            : presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
         ...(presented.detailText ? { detailText: presented.detailText } : {}),
         ...(turnRetry ? { turnRetry } : {}),
         ...(awareness.statusReason ? { statusReason: awareness.statusReason } : {}),

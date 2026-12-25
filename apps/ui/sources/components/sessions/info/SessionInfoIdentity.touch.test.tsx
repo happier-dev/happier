@@ -34,6 +34,20 @@ it('names the unreachable Machine in place of an idle Session’s cached Ready s
   expect(screen.findByTestId('session-info-status')?.props.children).toBe(t('sessionAgentActivity.roster.machineOfflineUnnamed'));
 });
 
+it('shows the shared Run setup wait wording on the Info status line', async () => {
+  const now = Date.now();
+  const session = { ...createSessionFixture({ active: true, activeAt: now, presence: 'online',
+    runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now,
+  }), openApprovalObservedAt: now, waitingForRunSetupAnswer: true };
+  const screen = await renderScreen(<SessionInfoIdentity
+    presentation="pane" session={session} sessionName="Session" agentId={null} status={getSessionStatus(session, now)}
+    machineReachability="reachable"
+    meta={[]} machine="Machine" path={null} contextAction={null} menuActions={[]} onClose={() => {}}
+  />);
+
+  expect(screen.findByTestId('session-info-status')?.props.children).toBe(t('sessionAgentActivity.setupWait.you'));
+});
+
 it("reaches the touch target for the context action through the space above it, not through the meta line below", async () => {
   // The primary pointer is read once per app load, so this lives in its own file.
   vi.stubGlobal('navigator', { maxTouchPoints: 1 });

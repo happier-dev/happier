@@ -138,6 +138,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    /** A Run's setup wait speaks in the line independently of transcript permission cards. */
+    waitingForRunSetupAnswer?: true | undefined;
     /** The last turn failed while the Session works on (`describeSessionLastTurnFailure`); said beside the work. */
     lastTurnFailureText?: string | null;
     sessionStatusColor: string;
@@ -263,6 +265,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // and the approval card the one place a permission request or Action ask is; with no request waiting, none is said.
     if (((input.sessionStatusState === 'usage_limited' && input.usageLimitRecoveryCardShown === true)
         || (input.sessionStatusState === 'permission_required'
+            && !input.waitingForRunSetupAnswer
             && (input.permissionRequest === 'card' || input.permissionRequest === 'none'))
         // "Ready" would read as nothing waiting while an approval card asks the person.
         || (input.sessionStatusState === 'ready' && input.approvalAskWaiting === true))

@@ -7,8 +7,10 @@ import { buildUpdatedSessionFromSocketUpdate } from '@/sync/engine/sessions/sync
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
 import { useSessionViewShellSession } from './sessionViewStableSession';
 import { useSessionRuntimeStatusSource } from './useSessionRuntimeStatusSource';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { t } from '@/text';
 
 afterEach(() => standardCleanup());
 
@@ -68,12 +70,13 @@ it("says a Session waits for its person while a Run's setup question is open", a
         agentStateVersion: 1, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
         runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now });
     storage.getState().applySessions([session]);
-    const run = { version: 1 as const, operationId: 'run', actionId: 'execution.run.start', state: 'running' as const,
+    const run = { version: 1 as const, operationId: 'run', actionId: EXECUTION_RUN_START_ACTION_ID_V1, state: 'running' as const,
         scope: { accountId: 'account', machineId: 'machine', sessionId: session.id }, title: 'Start run', createdAt: now, startedAt: now,
-        cancellation: 'supported' as const };
+        cancellation: 'supported' as const, domainRef: { kind: 'projectCommand' as const,
+            purpose: 'setup' as const, serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace', cwd: '/workspace' } };
     const publish = (sessionId: string, revision: number, open: boolean) => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ ...run,
         operationId: `run-${sessionId}`, scope: { ...run.scope, sessionId }, revision, ...(open ? { setupReview: { kind: 'pendingApproval' as const,
-            code: 'project_setup_consent_required' as const, reviewedEffectDigest: 'reviewed', reviewedEffect: {} } } : {}) }] });
+            code: 'project_setup_consent_required' as const, reviewedEffectDigest: 'reviewed', reviewedEffect: { commands: ['install'] } } } : {}) }] });
     const hook = await renderHook(() => useSessionStatus(useSessionRuntimeStatusSource(session), {
         subscribeToSession: false, subscribeToTranscript: false,
     }));
@@ -84,6 +87,9 @@ it("says a Session waits for its person while a Run's setup question is open", a
         expect(hook.getCurrent().state).toBe(working);
         await act(async () => { publish(session.id, 1, true); });
         expect(hook.getCurrent().state).toBe('permission_required');
+        expect(hook.getCurrent()).toMatchObject({
+            statusText: t('sessionAgentActivity.setupWait.you'), tone: 'attention', isPulsing: false,
+        });
         await act(async () => { publish(session.id, 2, false); });
         expect(hook.getCurrent().state).toBe(working);
     } finally {

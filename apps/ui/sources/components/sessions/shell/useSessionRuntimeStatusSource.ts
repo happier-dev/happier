@@ -84,6 +84,7 @@ function selectSessionRuntimeStatusFields(
 export type SessionRuntimeStatusSource = Omit<Session, 'meaningfulActivityAt'> & Readonly<{
     hasActivityAfterRuntimeIssue: boolean;
     openApprovalObservedAt?: number | null;
+    waitingForRunSetupAnswer?: true;
 }>;
 
 export function useSessionRuntimeStatusSource(session: Session): SessionRuntimeStatusSource;
@@ -93,7 +94,9 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
     const sessionId = session?.id ?? '';
     const activeServerId = useActiveServerSnapshot().serverId;
     const archiving = useSessionArchivePending(normalizeSessionAddress(session?.serverId ?? activeServerId, sessionId));
-    const openApprovalObservedAt = useSessionOpenApproval(session?.serverId ?? activeServerId, sessionId)?.observedAt ?? null;
+    const openApproval = useSessionOpenApproval(session?.serverId ?? activeServerId, sessionId);
+    const openApprovalObservedAt = openApproval?.observedAt ?? null;
+    const waitingForRunSetupAnswer = openApproval?.waitingForRunSetupAnswer;
     const runtimeFields = useStorage(
         useShallow((state) => {
             const liveSession = sessionId.length > 0 ? state.sessions[sessionId] ?? null : null;
@@ -108,12 +111,16 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
     return React.useMemo(() => {
         if (!session) return session;
         const { meaningfulActivityAt: _shellActivityAt, ...shell } = session;
+        const pending = waitingForRunSetupAnswer
+            ? runtimeFields ?? derivePendingRequestFlagsFromSession(session) : null;
         return {
             ...shell,
             hasActivityAfterRuntimeIssue: hasMeaningfulActivityAfterRuntimeIssue(session),
             ...runtimeFields,
             archiving,
             openApprovalObservedAt,
+            ...(pending && !pending.hasPendingPermissionRequests && !pending.hasPendingUserActionRequests
+                ? { waitingForRunSetupAnswer: true as const } : {}),
         };
-    }, [archiving, openApprovalObservedAt, runtimeFields, session]);
+    }, [archiving, openApprovalObservedAt, runtimeFields, session, waitingForRunSetupAnswer]);
 }
