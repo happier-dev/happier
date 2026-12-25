@@ -37,6 +37,7 @@ import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.j
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
+import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
 
 type RunPresetAuthoredV1 = Pick<ReturnType<typeof ExecutionRunStartInputSchema.parse>, 'sessionId' | 'roleId' | 'secretReferenceOverlay' | 'backendTarget'
   | 'modelId' | 'modelSelection' | 'teamCredentialModel' | 'permissionMode' | 'capabilitySelection' | 'approvalProfileId'>
@@ -138,12 +139,13 @@ function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV1 | un
 export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrewRunStartV1>[0], input: Parameters<typeof openCrewRunStartV1>[1],
   deps: ActionExecutorDeps, context: ActionExecutorContext, start: Parameters<typeof openCrewRunStartV1>[4]) {
   const opened = await openCrewRunStartV1(actionId, input, deps, context, start);
-  if (!opened?.ok || !opened.rowPreset || input.launchProfileId !== undefined) return opened;
-  const captured = captureRowPresetSecretBindingsV1(undefined, opened.rowPreset,
+  const preset = opened?.ok ? opened.preset ?? opened.rowPreset : undefined;
+  if (!opened?.ok || !preset) return opened;
+  const captured = captureRowPresetSecretBindingsV1(opened.preset, opened.rowPreset,
     SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data, context);
   if (!captured.ok) return { ...captured, effectAttempted: false };
   const secrets = projectRunPresetSecretsV1(captured.context.admittedPresetSecretBindingsV1);
-  return { ...opened, input: { ...opened.input, ...secrets, launchProfileId: opened.rowPreset.id } };
+  return { ...opened, input: { ...opened.input, ...secrets, launchProfileId: preset.id } };
 }
 
 /** Resolve an authored Preset under the requester before authorization records the start's input. */
@@ -159,14 +161,18 @@ export async function prepareRunStartPresetV1(
     : prepareIntentRunPresetV1(actionId === 'voice_agent.start' ? 'voice_agent' : 'delegate', input as IntentRunStartInputV1, context, deps);
 }
 
-/** Starts whose authored Preset still has to be resolved. Delegation and voice keep its id beside the permission it decided. */
+/**
+ * Starts whose authored Preset still has to be resolved. Delegation and voice keep its id beside the permission it decided.
+ * A start that names a Crew row takes its Preset where the row is opened.
+ */
 export function hasUnresolvedRunPresetV1(actionId: string, input: Readonly<Record<string, unknown>>, admitted: boolean): boolean {
+  if (readCrewRunRowSelectorV1(actionId, input) !== undefined) return false;
   if (actionId === 'execution.run.start') return input.presetId !== undefined;
   // A bound round carries the reviewers its Review start already resolved.
   if (actionId === REVIEW_START_ACTION_ID_V1) return !admitted && input.reviewRound === undefined
     && reviewReviewerListsV1(input as ReviewStartInput).flat().some(reviewer => reviewer.kind === 'engine' && reviewerPresetIdV1(input as ReviewStartInput, reviewer));
   return (actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || actionId === 'voice_agent.start')
-    && typeof input.launchProfileId === 'string' && input.crewRowId === undefined
+    && typeof input.launchProfileId === 'string'
     && !(admitted && input.permissionMode !== undefined);
 }
 

@@ -606,35 +606,81 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(starts, JSON.stringify([decided, stored?.execution])).toEqual(expected);
     expect(presetReads).toBe(reads);
   });
-  it('starts a Crew row with the Preset the start names instead of the row’s own', async () => {
-    const starts: unknown[] = [];
+  it.each([
+    ['execution.run.start', 'an Agent'], ['execution.run.start', 'a person'],
+    ['subagents.delegate.start', 'an Agent'], ['subagents.delegate.start', 'a person'],
+  ] as const)('starts a Crew row through %s for %s on the Preset the start names, not on the row’s own', async (actionId, who) => {
     const [rowPreset, named] = ['b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55', 'c8a8b8d3-7b1d-4a4f-8e97-3a2a4b4b2d66'];
-    // The person's saved Presets and the Run host are the boundaries.
+    const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const claudeKey = 'agent:happier.agent.claude/claude';
+    const service = { pluginId: 'test.accounts', localId: 'auth' };
+    const choices = (name: string, agentTarget: typeof codex | typeof claude, permission: string) => {
+      const key = agentTarget === codex ? targetKey : claudeKey;
+      const unset = { value: null, updatedAtMs: 4 };
+      return { preferredAgentTargetKey: key, defaultPermissionModeByTargetKey: { [key]: permission },
+        preferredModelSelection: { v: 1, updatedAt: 4, ref: { agentTargetKey: key, providerConnectionId: null, modelId: `${name}-model` } },
+        connectedAccounts: [{ purpose: { consumer: agentTarget.identity, purpose: 'auth' },
+          choice: { account: 'personal', target: { kind: 'account', account: { service, accountId: `${name}-account` } } } }],
+        configuration: { model: unset, mode: unset, permissionIntent: unset, options: { reasoning_effort: { value: `${name}-effort`, updatedAtMs: 4 } } },
+        envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], secretBindings: { TOKEN: `${name}-secret` } };
+    };
+    const starts: unknown[] = [];
+    const saved: Record<string, object | null> = {};
+    const crew = { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
+      { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', setup: { kind: 'preset' as const, presetId: rowPreset, presetName: 'Row' } },
+    ] };
+    // The person's saved Presets, their Session and accounts, and the Run host are the boundaries.
     const executor = createActionExecutor({
       profileActionExecute: async request => {
         const { id } = request.input as { id: string };
-        return { ok: true, result: { status: 'present', location: { kind: 'builtin' }, profile: AiLaunchProfileV1Schema.parse({
-          v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
-          defaultPermissionModeByTargetKey: { [targetKey]: id === named ? 'read-only' : 'default' },
-          envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], secretBindings: { TOKEN: `secret-${id}` } }) } };
+        return { ok: true, result: saved[id] ? { status: 'present', location: { kind: 'builtin' }, profile: AiLaunchProfileV1Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1, ...saved[id] }) } : { status: 'invalid', reason: 'profile-not-found', id } };
       },
+      readPersonSessionCrewStart: async () => ({ roles: { v: 1, crew },
+        parent: { agentTarget: codex, executionTarget: { serverId: 'home', machineId: 'own' } } }),
+      readCrewRunSetupConnectedServiceFacts: async ({ agentTarget }) => ({ purposes: [
+        { purpose: { consumer: agentTarget.identity, purpose: 'auth' }, service, teamResource: null, target: null }] }),
       executionRunCheckProtocolV2: async () => ({ ok: true }),
-      executionRunStart: async (_sessionId, request) => {
-        starts.push(request);
+      executionRunStart: async (_sessionId, request, options) => {
+        starts.push({ request, row: options?.startedCrewRow?.rowId });
         return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
       },
     });
-    const agentStartContext = { ...agent.agentStartContext!, availableAgentTargetKeys: [targetKey],
-      baseline: { ...agent.agentStartContext!.baseline, configuration: {
-        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
-      crew: { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
-        { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', setup: { kind: 'preset' as const, presetId: rowPreset, presetName: 'Row' } },
-      ] } };
-    const result = await executor.execute('execution.run.start', { sessionId: source, crewRowId: 'check', presetId: named,
-      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, instructions: 'Check the release',
-      intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }, { ...agent, agentStartContext });
-    expect(starts, JSON.stringify(result)).toEqual([expect.objectContaining({ launchProfileId: named, permissionMode: 'read_only',
-      secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: `secret-${named}` } } } })]);
+    const context: ActionExecutorContext = who === 'a person'
+      ? { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } }
+      : { ...agent, callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        agentStartContext: { ...agent.agentStartContext!, callerPermissionCeiling: 'default', availableAgentTargetKeys: [targetKey, claudeKey], crew,
+          baseline: { ...agent.agentStartContext!.baseline, configuration: { agentTarget: codex } } } };
+    const start = async () => await executor.execute(actionId, { sessionId: source, crewRowId: 'check', instructions: 'Check the release',
+      ...(actionId === 'execution.run.start' ? { presetId: named, intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }
+        : { launchProfileId: named }) }, context);
+
+    for (const agentTarget of [claude, codex]) {
+      starts.length = 0;
+      Object.assign(saved, { [rowPreset]: choices('row', codex, 'default'), [named]: choices('named', agentTarget, 'read-only') });
+      const result = await start();
+      expect(starts, JSON.stringify(result)).toEqual([{ row: 'check', request: expect.objectContaining({ launchProfileId: named, backendTarget: agentTarget,
+        permissionMode: 'read_only', modelSelection: expect.objectContaining({ modelId: 'named-model' }),
+        connectedServices: { v: 2, bindingsByServiceId: { 'test.accounts/auth': { source: 'connected', selection: 'profile', profileId: 'named-account' } } },
+        sessionConfigOptionOverrides: expect.objectContaining({ overrides: { reasoning_effort: { value: 'named-effort', updatedAt: 4 } } }),
+        secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'named-secret' } } } }) }]);
+      expect(JSON.stringify(starts)).not.toContain('row-');
+    }
+
+    // What the named Preset leaves open stays the row's, its limits included.
+    starts.length = 0;
+    Object.assign(saved, { [rowPreset]: choices('row', claude, 'read-only'), [named]: {} });
+    const open = await start();
+    expect(starts, JSON.stringify(open)).toEqual([{ row: 'check', request: expect.objectContaining({ launchProfileId: named, backendTarget: claude,
+      permissionMode: 'read_only', modelSelection: expect.objectContaining({ modelId: 'row-model' }) }) }]);
+    expect(JSON.stringify(starts)).not.toContain('row-secret');
+
+    // A Preset the starter can't open never falls back to the row's.
+    starts.length = 0;
+    saved[named] = null;
+    expect(await start()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(starts).toEqual([]);
   });
   it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
     const starts: unknown[] = [];

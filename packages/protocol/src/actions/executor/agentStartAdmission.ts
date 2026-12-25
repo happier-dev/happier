@@ -57,8 +57,9 @@ import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { CREW_GET_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
-import { prepareSessionStartV1, type SessionStartRowV1 } from '../../sessions/creation/resolveSessionStartV1.js';
+import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRowV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
+import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
 /**
@@ -395,6 +396,12 @@ export async function openCrewRunStartV1(
     });
     if (!opened.ok) return opened;
     if (!opened.startedCrewRow) return undefined;
+    // The Preset the start names comes before the row's own setup, as in a Session start; the row keeps its Role.
+    const named = await openSessionStartPresetV1({ profileId: readNonEmptyString(input.presetId ?? input.launchProfileId) ?? undefined,
+        roleId: opened.role?.roleId }, deps, context);
+    if (!named.ok) return { ...named, effectAttempted: false };
+    if (named.presetCrewId) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
+    const preset = named.preset && projectSessionStartPresetV1(named.preset);
     const attachedTarget = AgentExecutionTargetV1Schema.safeParse(agent?.baseline.configuration?.agentTarget ?? personSession?.parent?.agentTarget);
     const attachedRouting = attachedTarget.success
         ? { target: attachedTarget.data, key: buildBackendTargetKeyV2(attachedTarget.data) } : undefined;
@@ -419,7 +426,7 @@ export async function openCrewRunStartV1(
     }
     // Naming the Session's own model on its own Agent chooses nothing else, so the row still runs like the Session.
     const targetKey = authoredTarget?.key ?? attachedRouting?.key;
-    const takesSessionAgent = opened.takesSessionAgent === true && targetKey === attachedRouting?.key;
+    const takesSessionAgent = opened.takesSessionAgent === true && !preset && targetKey === attachedRouting?.key;
     const namesSessionModel = takesSessionAgent && !!agent && targetKey !== undefined && typeof input.modelId === 'string'
         && input.modelSelection === undefined && input.teamCredentialModel === undefined
         && isCallerEngineV1({ agentTargetKey: targetKey, modelId: input.modelId }, agent.baseline);
@@ -427,9 +434,10 @@ export async function openCrewRunStartV1(
         && (input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined);
     const authoredCredentials = input.connectedServices !== undefined || input.connectedServicesByBackendTargetKey !== undefined
         || input.connectedServicesDefaultServiceIds !== undefined || input.childSelection !== undefined;
-    const connectedSetup = authoredCredentials ? undefined : opened.row?.connectedAccounts;
+    const connectedSetup = authoredCredentials ? undefined : preset?.connectedAccounts ?? opened.row?.connectedAccounts;
     const selection = prepareSessionStartV1({
-        composer: { target: authoredTarget },
+        composer: { target: authoredTarget, capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
+        preset,
         row: opened.row,
         // The Session's snapshot names its own engine for a Role that names none; the Run host takes that selection whole.
         role: opened.role ? { ok: true, selection: takesSessionAgent ? { ...opened.role, engine: undefined } : opened.role } : undefined,
@@ -452,7 +460,7 @@ export async function openCrewRunStartV1(
         effectAttempted: false, details: chosen.refusal };
     const { fields } = chosen;
     const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
-    const { crewRowId: _selector, modelId: authoredModelId, ...projected } = projectRoleRunIntentV1(input, intent);
+    const { crewRowId: _selector, presetId: _presetId, modelId: authoredModelId, ...projected } = projectRoleRunIntentV1(input, intent);
     const request: Readonly<Record<string, unknown>> = authoredModelId === undefined || namesSessionModel ? projected
         : { ...projected, modelId: authoredModelId };
     const credentials = chosen.connected.bindings;
@@ -470,7 +478,7 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
-    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId, rowPreset: opened.rowPreset,
+    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
         roleId: opened.role?.roleId,
@@ -485,6 +493,11 @@ export async function openCrewRunStartV1(
             ? { approvalProfileId: fields.approvalProfileId } : {}),
         ...(credentials === undefined ? {} : { connectedServices: credentials }),
         ...(config ? { sessionConfigOptionOverrides: config } : {}),
+        ...(preset && actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? {
+            ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
+            ...(input.codingPromptBehaviorOverrides === undefined && fields.codingPromptBehaviorOverrides
+                ? { codingPromptBehaviorOverrides: fields.codingPromptBehaviorOverrides } : {}),
+        } : {}),
         ...(independentDefault ? { childSelection: 'agentDefault' as const } : {}),
     } };
 }
