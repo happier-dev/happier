@@ -2801,6 +2801,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await act(async () => { setMachineOnline(true); });
             expect(screen.findByTestId('session-requester-access-removed')).toBeNull();
             expect(screen.tree.findAllByType('AgentInput' as never)).not.toHaveLength(0);
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            expect(resumeCalls()).toHaveLength(1);
         } finally {
             await screen.unmount();
         }

@@ -2645,7 +2645,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                           testID="session-requester-access-removed"
                           tone="warning"
                           title={inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : t('machineRequester.accessRemoved', { machine: machineName })}
-                          body={inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawnGuestBody', { machine: machineName }) : t('machineRequester.resumeElsewhere', { machine: machineName })}
+                          body={inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawnBody', { machine: machineName }) : t('machineRequester.resumeElsewhere', { machine: machineName })}
                           actionTestID="session-requester-continue-elsewhere"
                           // Continue opens a new session from this one's context: the label says where it goes.
                           actionLabel={t('session.accessWithdrawnContinue')}

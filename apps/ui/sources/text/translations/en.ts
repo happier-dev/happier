@@ -11202,7 +11202,6 @@ const enSession = {
   machineNoLongerAvailable: 'This computer is no longer available to you.',
   accessWithdrawn: "Access withdrawn",
   accessWithdrawnBody: ({ machine }: { machine: string }) => `Access to ${machine} was withdrawn.`,
-  accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `This session stopped when your access to ${machine} was withdrawn.`,
   accessWithdrawnContinue: 'Continue in a new session',
   inactiveResumable: 'Inactive (resumable)',
   inactiveArchived: 'Archived',

@@ -18,7 +18,7 @@ import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessi
 import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
-import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db, getDbProviderFromEnv } from "@/storage/db";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -841,6 +841,39 @@ export async function closeInstalledMachinePublishersInTx(tx: Tx, scope: Install
                 closed: result.resolveResult() });
         });
     }
+}
+
+/**
+ * A Session that had already stopped when its person lost the computer never closes again, so nothing would say why it
+ * can't go on. The Home records the withdrawal beside its place, as it does when a running Session ends.
+ */
+export async function recordMachineAccessWithdrawalOnStoppedSessions(input: Readonly<{ accountId: string; machineId: string }>): Promise<void> {
+    await inTx(async tx => {
+        if (await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId }) !== null) return;
+        const stopped = { accountId: input.accountId, active: false, archivedAt: null,
+            runtimeMachineTarget: jsonPathEquals(['machineId'], input.machineId) } satisfies Prisma.SessionWhereInput;
+        const read = () => tx.session.findMany({ where: stopped,
+            select: { id: true, accountId: true, lastActiveAt: true, publisherGeneration: true, runtimeMachineTarget: true } });
+        await acquireSessionAccountCursorLocksInTx(tx, (await read()).map(session => session.id));
+        for (const session of await read()) {
+            const placement = readRetainedSessionMachineBinding(session);
+            if (!placement || readSessionPlacementLifecycleReason(session)) continue;
+            const lifecycleStateReason = 'machine_access_withdrawn' as const;
+            const recorded = await tx.session.updateMany({
+                where: { id: session.id, active: false, publisherGeneration: session.publisherGeneration },
+                data: { runtimeMachineTarget: { ...placement, lifecycleStateReason } },
+            });
+            if (recorded.count !== 1) continue;
+            const closed = sessionRecipientPublicationResult({ status: 'closed', activeAt: session.lastActiveAt,
+                lifecycleStateReason, badgeAttentionChanged: false,
+                recipientCursors: await markSessionProjectionRecipientsChanged({ tx, sessionId: session.id,
+                    usageAccountingChanged: false, memoryInputsChanged: false }) });
+            afterTx(tx, () => {
+                void publishSessionPublisherClose({ sessionId: session.id, publisherAccountId: session.accountId,
+                    closed: closed.resolveResult() });
+            });
+        }
+    });
 }
 
 function parseCompleteSnapshot(value: unknown): SessionRuntimeActivitySnapshot | null {

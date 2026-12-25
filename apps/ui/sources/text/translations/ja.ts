@@ -10767,7 +10767,6 @@ localTailscale: {
     machineNoLongerAvailable: 'このコンピューターは利用できなくなりました。',
     accessWithdrawn: "アクセスが取り消されました",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されました。`,
-    accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されたため、このセッションは停止しました。`,
     accessWithdrawnContinue: '新しいセッションで続ける',
     inactiveResumable: "非アクティブ（再開可能）",
     inactiveArchived: "アーカイブ済み",

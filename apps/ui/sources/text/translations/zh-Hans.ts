@@ -10146,7 +10146,6 @@ export const zhHans: TranslationStructure = {
     machineNoLongerAvailable: '你已无法再使用这台电脑。',
     accessWithdrawn: "访问权限已撤销",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `对 ${machine} 的访问权限已撤销。`,
-    accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `你对 ${machine} 的访问权限被撤销时，此会话已停止。`,
     accessWithdrawnContinue: '在新会话中继续',
     inactiveResumable: "未激活（可恢复）",
     inactiveArchived: "已归档",

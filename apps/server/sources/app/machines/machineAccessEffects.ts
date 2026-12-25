@@ -8,6 +8,7 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 import { publishAutomationAssignmentResidencyChangesInTx } from "@/app/automations/automationChangePublisher";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
+import { recordMachineAccessWithdrawalOnStoppedSessions } from "@/app/presence/sessionPublisherPresence";
 import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
 import { contributions, expandMachineIdsWithManagedGuestsInTx, projectEffectiveMachineAccessClasses, projectMachineRoles, readMachineRoleGraphForMachinesInTx, type Contribution } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
@@ -271,7 +272,13 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             afterTx(tx, () => {
                 // Retire open Machine access, but retain the admitted Session
                 // publisher until its work ends. New Send/reconnect admits anew.
-                if (revoked.has(accountId)) eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
+                if (revoked.has(accountId)) {
+                    eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
+                    void recordMachineAccessWithdrawalOnStoppedSessions({ accountId, machineId }).catch(() => {
+                        log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId },
+                            "Stopped Sessions don't say that access was withdrawn");
+                    });
+                }
                 if (!machine.installationId) {
                     log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
                         reason: "installation_unavailable" }, "Requester Session access-loss cleanup remains incomplete: installation unavailable");

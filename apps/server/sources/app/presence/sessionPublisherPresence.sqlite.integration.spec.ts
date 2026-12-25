@@ -190,6 +190,22 @@ describe("session publisher presence on SQLite", () => {
         expect(await storedReason()).toBe('machine_access_withdrawn');
 
         await share();
+        const again = await start();
+        expect(await storedReason()).toBeUndefined();
+
+        // Stopped by its person first: nothing closes any more when the access goes, and the Session still has to say so.
+        expect(await presence.closePublisher({ socket: again })).toMatchObject({ status: 'closed' });
+        expect(await storedReason()).toBeUndefined();
+        const reader = createFakeSocket({ data: { userId: guest.id, clientType: 'user-scoped', authAuthority: 'present_user', authTokenAuthenticationEvidence: [] } });
+        const connection: ClientConnection = { userId: guest.id, connectionType: 'user-scoped', socket: reader as unknown as Socket };
+        eventRouter.addConnection(guest.id, connection);
+        try {
+            expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+            await vi.waitFor(async () => expect(await storedReason()).toBe('machine_access_withdrawn'));
+            await vi.waitFor(() => expect(JSON.stringify(reader.emit.mock.calls)).toContain('machine_access_withdrawn'));
+        } finally { eventRouter.removeConnection(guest.id, connection); }
+
+        await share();
         await start();
         expect(await storedReason()).toBeUndefined();
     });
