@@ -58,11 +58,20 @@ export function resolveEarliestFutureWaitCandidateMs(
 
 function readExcludedMemberRetryAtMsCandidates(
     switchResult: Readonly<Record<string, unknown>>,
+    nowMs: number,
 ): ReadonlyArray<number | null> {
     if (!Array.isArray(switchResult.excluded)) return [];
-    return switchResult.excluded.map((entry) => (
-        isRecord(entry) ? readNonNegativeNumber(entry.retryAtMs) : null
-    ));
+    return switchResult.excluded.map((entry) => {
+        if (!isRecord(entry)) return null;
+        const retryAtMs = readNonNegativeNumber(entry.retryAtMs);
+        if (entry.reason !== 'quota_exhausted' || retryAtMs === null || retryAtMs > nowMs) return retryAtMs;
+        // Its reset has passed and the vendor still says used up, so its answer can change any moment.
+        // Ask again soon, and less often the longer it stays that way.
+        return nowMs + Math.min(
+            Math.max(nowMs - retryAtMs, GROUP_EXHAUSTED_WAIT_FLOOR_MS),
+            DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+        );
+    });
 }
 
 function resolveActionRequiredWaitCandidateMs(input: Readonly<{
@@ -139,7 +148,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
         const switchEvidenceCandidate = resolveEarliestFutureWaitCandidateMs([
             readNonNegativeNumber(switchResult.retryAtMs),
             readNonNegativeNumber(switchResult.resetsAtMs),
-            ...readExcludedMemberRetryAtMsCandidates(switchResult),
+            ...readExcludedMemberRetryAtMsCandidates(switchResult, input.nowMs),
             // Retryable alternatives use the scheduler's bounded backoff, not the exhausted
             // account's weekly reset or a second retry owner.
             transientAlternative ? unknownQuotaRetryAtMs : null,
