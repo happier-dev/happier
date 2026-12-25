@@ -8,6 +8,7 @@ import {
     resolveWorkflowOverlapAdmissionV1,
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
+import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
@@ -42,14 +43,30 @@ function openScheduleOccurrencesWhere(triggerId: Prisma.AutomationRunWhereInput[
         state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } } satisfies Prisma.AutomationRunWhereInput;
 }
 
-/** Project the same incumbent the queue checks, including after a cadence edit. */
+/** Project the same incumbent and the same Machine access the queue checks, including after a cadence edit. */
 export async function loadAutomationScheduleHolds(
     accountId: string,
-    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "scopeSessionId" | "triggers">[],
+    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "scopeSessionId" | "triggers" | "assignments">[],
 ): Promise<Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>> {
+    const byAutomation = new Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>();
+    const scheduled = automations.flatMap(automation => {
+        const triggers = automation.triggers.filter(trigger => trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null);
+        const machineIds = automation.assignments.filter(assignment => assignment.enabled).map(assignment => assignment.machineId);
+        return automation.enabled && triggers.length > 0 && machineIds.length > 0 ? [{ automation, triggers, machineIds }] : [];
+    });
+    const admissions = scheduled.length === 0 ? null : await resolveMachineAdmissionsInTx(db, { actorAccountId: accountId, purpose: "workflow",
+        machineIds: [...new Set(scheduled.flatMap(({ machineIds }) => machineIds))] });
+    for (const { automation, triggers, machineIds } of scheduled) {
+        const accessEnded = machineIds.every(machineId => {
+            const admission = admissions?.get(machineId);
+            return admission?.kind === "denied" && admission.code === "access_denied";
+        });
+        if (accessEnded) byAutomation.set(automation.id, triggers.map(trigger => ({
+            triggerId: AutomationTriggerIdSchema.parse(trigger.id), reason: "machine_access_ended" })));
+    }
     const candidates = new Map<string, string>();
     for (const automation of automations) {
-        if (!automation.enabled || !hasOneOpenScheduleOccurrence(automation.scopeSessionId)) continue;
+        if (byAutomation.has(automation.id) || !automation.enabled || !hasOneOpenScheduleOccurrence(automation.scopeSessionId)) continue;
         for (const trigger of automation.triggers) {
             if (trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null
                 && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval") && trigger.nextRunAt !== null) {
@@ -65,7 +82,6 @@ export async function loadAutomationScheduleHolds(
             sourceArtifactId: true, visibleTeamId: true, workflowCustodyState: true },
     })))).flat().filter(run => run.triggerId !== null && candidates.get(run.triggerId) === run.automationId);
     const readable = await resolveReadableWorkflowRunIdsInTx(db, accountId, runs);
-    const byAutomation = new Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>();
     for (const run of runs) {
         if (run.automationId === null || run.triggerId === null) continue;
         const holds = byAutomation.get(run.automationId) ?? [];

@@ -24252,6 +24252,8 @@ const ru: WorkflowTriggersCopy = {
         nextPending: 'Ожидается',
         heldByRun: 'Ожидает завершения предыдущего запуска',
         heldShort: 'Ждёт предыдущий запуск',
+        heldByEndedAccess: "У вас больше нет доступа к этому компьютеру. Выберите другой, чтобы запуски продолжились.",
+        heldByEndedAccessShort: "Нет доступа",
         skippedForOpenRun: 'Пропущено: предыдущий запуск ещё не был закрыт',
         skippedUnchanged: 'Без изменений с прошлого запуска',
         skippedStale: 'Ответ больше не ожидается',

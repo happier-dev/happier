@@ -3858,9 +3858,10 @@ export class ApiMachineClient {
     }
 
     registerMachineAccessLossReceiver(options: Omit<Parameters<typeof registerMachineAccessLossReceiver>[1],
-        'machineId' | 'cleanupRequesterMachineTerminals' | 'memberOperations'>): void {
+        'machineId' | 'happyHomeDir' | 'cleanupRequesterMachineTerminals' | 'memberOperations'>): void {
         const client = this;
         registerMachineAccessLossReceiver(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
+            happyHomeDir: configuration.happyHomeDir,
             get memberOperations() { return client.agentIsolationMemberOperations ?? undefined; },
             cleanupRequesterMachineTerminals: input => this.cleanupRequesterMachineTerminals({
                 ...input, serverId: options.serverId,

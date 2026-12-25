@@ -24152,6 +24152,8 @@ const es: WorkflowTriggersCopy = {
         nextPending: 'Pendiente',
         heldByRun: 'Esperando a que termine la ejecución anterior',
         heldShort: 'Esperando la ejecución anterior',
+        heldByEndedAccess: "Ya no tienes acceso a este ordenador. Elige otro para que vuelva a ejecutarse.",
+        heldByEndedAccessShort: "Sin acceso",
         skippedForOpenRun: 'Omitida: la ejecución anterior seguía abierta',
         skippedUnchanged: 'Sin cambios desde la última ejecución',
         skippedStale: 'Ya no espera una respuesta',

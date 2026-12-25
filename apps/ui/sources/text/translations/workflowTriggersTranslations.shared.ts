@@ -219,6 +219,8 @@ export const en = {
         nextPending: 'Pending',
         heldByRun: 'Waiting for the previous run to finish',
         heldShort: 'Waiting for previous run',
+        heldByEndedAccess: "You no longer have access to this computer. Choose another one to run this again.",
+        heldByEndedAccessShort: "No access any more",
         skippedForOpenRun: 'Skipped: the previous run was still open',
         skippedUnchanged: 'Unchanged since last run',
         skippedStale: 'No longer waiting for an answer',

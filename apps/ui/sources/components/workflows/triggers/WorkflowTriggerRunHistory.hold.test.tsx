@@ -196,6 +196,22 @@ it('drops the hold once the same Run was interrupted, as History read after the 
   expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.heldByRun'));
 });
 
+it('says why a schedule can no longer run on a computer nobody shares any more, with no Run to open', async () => {
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory
+      automationId="hourly"
+      triggerId={triggerId}
+      nextRunAt={Date.now() + 60_000}
+      hold={{ triggerId, reason: 'machine_access_ended' }}
+    />,
+  );
+  await waitForHomeGovernance(() =>
+    expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')),
+  );
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.row.heldByEndedAccess'));
+  expect(screen.findByTestId('session-work-trigger-history:hourly-open-run')).toBeNull();
+});
+
 it('shows a pending occurrence when no Run holds the schedule', async () => {
   const plain = await renderScreen(
     <WorkflowTriggerRunHistory

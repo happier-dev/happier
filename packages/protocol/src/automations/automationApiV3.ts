@@ -793,6 +793,8 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
   return z.union([
     z.strictObject(hold),
     z.strictObject({ ...hold, runId: IDENTIFIER_SCHEMA, runState: WorkflowRunStateV1Schema }),
+    // Nobody shares a computer with this Account any more that the schedule could run on.
+    z.strictObject({ triggerId: AutomationTriggerIdSchema, reason: z.literal("machine_access_ended") }),
   ]);
 });
 

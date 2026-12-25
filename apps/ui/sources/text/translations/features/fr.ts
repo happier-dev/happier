@@ -24290,6 +24290,8 @@ const fr: WorkflowTriggersCopy = {
         nextPending: 'En attente',
         heldByRun: 'En attente de la fin de l’exécution précédente',
         heldShort: 'Attend l’exécution précédente',
+        heldByEndedAccess: "Vous n’avez plus accès à cet ordinateur. Choisissez-en un autre pour relancer l’exécution.",
+        heldByEndedAccessShort: "Plus d’accès",
         skippedForOpenRun: 'Ignorée : l’exécution précédente était encore ouverte',
         skippedUnchanged: 'Inchangé depuis la dernière exécution',
         skippedStale: 'N’attend plus de réponse',

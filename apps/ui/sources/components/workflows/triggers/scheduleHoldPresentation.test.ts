@@ -43,6 +43,13 @@ describe('presentScheduleHold', () => {
     });
   });
 
+  it('says at once that access to the computer ended, with no run to open', () => {
+    expect(presentScheduleHold({ triggerId, reason: 'machine_access_ended' }, now + 5 * 60_000, now)).toEqual({
+      text: 'workflows.triggers.row.heldByEndedAccess',
+      short: 'workflows.triggers.row.heldByEndedAccessShort',
+    });
+  });
+
   it('presents nothing without a hold, and only reads the hold of the asked trigger', () => {
     expect(presentScheduleHold(undefined, null, now)).toBeNull();
     expect(

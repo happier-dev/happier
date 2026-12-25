@@ -545,7 +545,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {/* The hold says why in full: it wraps, and Open run moves beneath it when the row is narrow (R11 M8). */}
         {held ? <Item testID={`session-work-trigger-history:${props.automationId}-held`} title={held.text} mode="info"
             titleLines={0} accessoryLayout="adaptive"
-            rightElement={<ToolbarButton testID={`session-work-trigger-history:${props.automationId}-open-run`}
+            rightElement={holdingRunId === null ? undefined : <ToolbarButton testID={`session-work-trigger-history:${props.automationId}-open-run`}
                 label={t('workflows.events.openRun')} onPress={openHoldingRun} />} />
             : nextRunAt !== null && !emptyWithNext ? <Item title={formatNextScheduledRun(nextRunAt, true, nowMs)} mode="info"
                 accessibilityLabel={formatNextScheduledRunAccessibilityLabel(nextRunAt, true, nowMs)} /> : null}

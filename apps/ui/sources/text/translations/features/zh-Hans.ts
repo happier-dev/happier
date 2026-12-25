@@ -24089,6 +24089,8 @@ const zhHans: WorkflowTriggersCopy = {
         nextPending: '待定',
         heldByRun: '正在等待上一次运行完成',
         heldShort: '等待上一次运行',
+        heldByEndedAccess: "你已无法访问这台电脑。请选择另一台电脑以恢复运行。",
+        heldByEndedAccessShort: "无访问权限",
         skippedForOpenRun: '已跳过：上一次运行尚未结束',
         skippedUnchanged: '自上次运行以来无变化',
         skippedStale: '不再等待回答',

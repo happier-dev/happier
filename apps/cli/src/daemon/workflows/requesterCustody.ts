@@ -254,6 +254,17 @@ export async function retireWorkflowRequesterCredentials(input: ScopeBinding): P
   await settleWorkflowRequesterCredentialRetirement(input);
 }
 
+/**
+ * The Home said this person's access here ended, so their saved triggers start nothing here any more.
+ * A Run that already started keeps its sign-in until it ends; a directly started Run's record has no Automation.
+ */
+export async function retireWorkflowTriggerRequesterCredentials(input: Omit<ScopeBinding, 'scopeId'> & Readonly<{ accountId: string }>): Promise<void> {
+  const scopes = await listWorkflowRequesterCredentialScopes(input);
+  if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+  await Promise.all(scopes.bindings.filter(scope => scope.automationId !== undefined && scope.attribution.accountId === input.accountId)
+    .map(async scope => await retireWorkflowRequesterCredentials({ ...input, scopeId: scope.sessionId })));
+}
+
 const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), nextCursor: z.optional(z.string()) });
 
 /**

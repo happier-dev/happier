@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import fastify from 'fastify';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,13 @@ import type { ManagedServiceNativeLifecycleV1 } from '@happier-dev/plugin-sdk/ma
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createManagedActivityInventory, type LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { listWorkflowRequesterCredentialScopes, retainWorkflowRequesterCredentials, settleWorkflowRequesterCredentialRetirement } from '../workflows/requesterCustody';
+import { createWorkflowRunStorageTestkit } from '../workflows/workflowRunStorage.testkit';
 import {
   authorizeResolvedProjectExecLaunchForHost,
   createProjectNativeToolchainIoForHost,
@@ -68,7 +76,7 @@ async function startRequesterWorker(
 describe('Machine access-loss installation custody receiver', () => {
   function fixture(mode: 'plain' | 'e2ee' = 'plain', readLiveWorkInventory?: () => Promise<LiveWorkInventoryV1>,
     createMembers?: (resolveInstallationId: () => string) => AgentIsolationMemberOperations,
-    cleanupRequesterMachineResources?: CleanupRequesterMachineTerminals) {
+    cleanupRequesterMachineResources?: CleanupRequesterMachineTerminals, happyHomeDir?: string) {
     let installationId = 'installation-a';
     let current = true;
     let checks = 0;
@@ -92,7 +100,7 @@ describe('Machine access-loss installation custody receiver', () => {
       serverId: 'home', readLiveWorkInventory,
       resolveInstallationId: () => installationId,
       memberOperations: createMembers?.(() => installationId),
-      cleanupRequesterMachineResources,
+      cleanupRequesterMachineResources, happyHomeDir,
     });
     const request = { method: `machine-a:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`,
       params: { v: 1, subjectAccountId: 'bob' }, authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN, machineAdmission };
@@ -363,6 +371,78 @@ describe('Machine access-loss installation custody receiver', () => {
         expect(targetReads).toBe(1);
       } finally { await rm(directory, { recursive: true, force: true }); }
     });
+
+  describe('the sign-in a saved trigger keeps here for somebody else', () => {
+    const machine = { serverId: 'home', machineId: 'machine-a', installationId: 'installation-a' };
+    const triggerId = AutomationTriggerIdSchema.parse('bob-trigger');
+    async function savedTriggers(run: 'none' | 'admitted' = 'none') {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-access-loss-trigger-'));
+      const app = fastify();
+      const origin = 'http://access-loss-trigger.test';
+      const kit = createWorkflowRunStorageTestkit({ runId: 'admitted', machineId: machine.machineId, state: 'running', origin: {
+        kind: 'automation', automationId: 'bob-automation', cause: { kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'schedule',
+          occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(Buffer.alloc(32, 7).toString('base64url')), occurredAt: 1, evidence: { scheduledFor: 1 } } } });
+      let running = run === 'admitted';
+      app.get('/v1/account/profile', async request => ({ id: request.headers.authorization?.slice('Bearer '.length) }));
+      app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
+      app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async () => ({ runs: running ? [kit.run()] : [] }));
+      await app.ready();
+      const restore = installAxiosFastifyAdapter({ app, origin });
+      const retain = async (accountId: string, scopeId: string, automationId?: string) => await retainWorkflowRequesterCredentials({
+        happyHomeDir: directory, scopeId, ...(automationId ? { automationId } : {}), attribution: { ...machine, accountId },
+        credentials: { token: accountId, encryption: null } });
+      await retain('bob', triggerId, 'bob-automation');
+      await retain('bob', 'bob-direct-run');
+      await retain('cara', 'cara-trigger', 'cara-automation');
+      const kept = async () => {
+        const scopes = await listWorkflowRequesterCredentialScopes({ ...machine, happyHomeDir: directory });
+        if (scopes.status !== 'ready') throw new Error(scopes.reason);
+        return scopes.bindings.map(scope => scope.sessionId).sort();
+      };
+      return { kept, finishRun: async () => {
+        running = false;
+        await settleWorkflowRequesterCredentialRetirement({ ...machine, happyHomeDir: directory, scopeId: triggerId, serverHttpBaseUrl: origin });
+      }, receiver: () => fixture('plain', async () => ({ coverage: 'complete', items: [] }), undefined, undefined, directory),
+      atHome: async <T>(work: () => Promise<T>) => await runWithServerHttpBaseUrl(origin, work),
+      close: async () => { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); } };
+    }
+
+    it('is deleted when their access ends while this computer is on, and nobody else\'s is', async () => {
+      const saved = await savedTriggers();
+      try {
+        const { rpc, request } = saved.receiver();
+        expect(await saved.atHome(() => rpc.handleRequest({ ...request, params: { ...request.params, remainingRole: 'use' } })))
+          .toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
+        expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+      } finally { await saved.close(); }
+    });
+
+    it('names its person at the reconnect, so access that ended meanwhile deletes it', async () => {
+      const saved = await savedTriggers();
+      try {
+        const { rpc, request } = saved.receiver();
+        expect(await saved.atHome(() => rpc.handleRequest({ ...request, params: { v: 1, kind: 'requesters' } })))
+          .toEqual({ kind: 'requesters', accountIds: ['bob', 'cara'], coverage: 'complete' });
+        // Asking deletes nothing; only the Home's word that access ended does.
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
+        expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+      } finally { await saved.close(); }
+    });
+
+    it('stays for a Run that already started and goes when that Run ends', async () => {
+      const saved = await savedTriggers('admitted');
+      try {
+        const { rpc, request } = saved.receiver();
+        expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
+        expect(await saved.kept()).toContain('bob-trigger');
+        await saved.finishRun();
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'cara-trigger']);
+      } finally { await saved.close(); }
+    });
+  });
 
   it('refuses forged and no-longer-current loss delivery without stopping Project work', async () => {
     const owner = createProjectServiceOwner();

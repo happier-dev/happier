@@ -1260,6 +1260,18 @@ enabled binding appears in that inventory. A read before publication preserves
 the same protected requester context. The author still cleans up a confirmed
 save refusal.
 
+When the requester's access to the Machine ends, the Home's access-loss message
+(`daemon.machineAccessLoss`) retires all their trigger custody there; an admitted
+Run keeps it until it ends. A Machine that was off names the people it keeps
+trigger custody for when it reconnects, and the Home answers for those without
+access. No answer keeps the custody. A Machine that never reconnects keeps its
+copy. The trigger's schedule reads as
+held with `machine_access_ended`.
+
+Known limit: the sign-in of a Session that stopped stays on that Machine until the
+Session is next used after a clear refusal, or is deleted. The person can end it by
+deleting the Session. A resume brings no new sign-in, so access given back finds it.
+
 Each direct start and occurrence uses the existing Machine admission owner as
 the requester. The accepted Run assignment retains its admitted installation.
 Only that installation's daemon receives the content-free wake/cancel hint.

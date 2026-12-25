@@ -190,6 +190,38 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
     });
 
+    it("says a schedule doesn't run because its owner's access to the computer ended", async () => {
+        const [owner, guest] = [await db.account.create({ data: { encryptionMode: "plain" } }), await db.account.create({ data: { encryptionMode: "plain" } })];
+        const machine = async (accountId: string) => db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } });
+        const [shared, own] = [await machine(owner.id), await machine(guest.id)];
+        const grant = { actorAccountId: owner.id, machineId: shared.id, principal: { kind: "account" as const, accountId: guest.id } };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        const automation = await db.automation.create({ data: { accountId: guest.id, name: "Guest Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: shared.id, enabled: true } },
+            triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000 } },
+        }, include: { triggers: true } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const holds = async () => {
+                const response = await app.inject({ method: "GET", url: `/v3/automations/${automation.id}`, headers: { "x-test-user-id": guest.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json()).scheduleHolds;
+            };
+            expect(await holds()).toBeUndefined();
+            expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: "removed" });
+            expect(await holds()).toEqual([{ triggerId: automation.triggers[0]!.id, reason: "machine_access_ended" }]);
+            // Another computer that may still run it keeps the schedule going.
+            await db.automationAssignment.create({ data: { automationId: automation.id, machineId: own.id, enabled: true } });
+            expect(await holds()).toBeUndefined();
+            await db.automationAssignment.deleteMany({ where: { automationId: automation.id, machineId: own.id } });
+            await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
+            expect(await holds()).toBeUndefined();
+        });
+    });
+
     it("projects recurring holds onto the authenticated Workflow trigger set with one batched holder read", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });

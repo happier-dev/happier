@@ -24230,6 +24230,8 @@ const ca: WorkflowTriggersCopy = {
         nextPending: 'Pendent',
         heldByRun: 'Esperant que acabi l’execució anterior',
         heldShort: 'Esperant l’execució anterior',
+        heldByEndedAccess: "Ja no tens accés a aquest ordinador. Tria’n un altre perquè això es torni a executar.",
+        heldByEndedAccessShort: "Sense accés",
         skippedForOpenRun: 'Omesa: l’execució anterior encara era oberta',
         skippedUnchanged: 'Sense canvis des de l’última execució',
         skippedStale: 'Ja no espera cap resposta',

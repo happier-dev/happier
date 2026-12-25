@@ -10,14 +10,15 @@ export type ScheduleHold = NonNullable<
 /**
  * Why a recurring schedule is not starting its next run, as every trigger surface says it. The
  * scheduler starts one run at a time, so a due schedule waits while an earlier run is still open.
- * Detailed schedule rows name the Run holding the schedule.
+ * Detailed schedule rows name the Run holding the schedule. Without access to any of its computers it can't start at all.
  */
 export type ScheduleHoldPresentation = Readonly<{
   /** The sentence for a row's status line. */
   text: string;
   /** The same state for a compact trailing time slot. */
   short: string;
-  runId: string;
+  /** The Run that holds the schedule, when one does. */
+  runId?: string;
 }>;
 
 export function readTriggerScheduleHold(
@@ -47,6 +48,9 @@ export function presentScheduleHold(
   nowMs: number,
   holdingRun?: Pick<WorkflowRunSummaryV1, 'id' | 'state'> | null,
 ): ScheduleHoldPresentation | null {
+  if (hold?.reason === 'machine_access_ended') {
+    return { text: t('workflows.triggers.row.heldByEndedAccess'), short: t('workflows.triggers.row.heldByEndedAccessShort') };
+  }
   if (!hold || !('runId' in hold)) return null;
   const state = holdingRun?.id === hold.runId ? holdingRun.state : hold.runState;
   if (state === 'interrupted' || (nextRunAt !== null && nextRunAt > nowMs)) return null;

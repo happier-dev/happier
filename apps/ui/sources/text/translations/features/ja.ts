@@ -24149,6 +24149,8 @@ const ja: WorkflowTriggersCopy = {
         nextPending: '保留中',
         heldByRun: '前回の実行が終わるのを待っています',
         heldShort: '前回の実行待ち',
+        heldByEndedAccess: "このコンピューターにアクセスできなくなりました。再び実行するには、別のコンピューターを選んでください。",
+        heldByEndedAccessShort: "アクセスできません",
         skippedForOpenRun: 'スキップ：前回の実行がまだ終了していませんでした',
         skippedUnchanged: '前回の実行から変更なし',
         skippedStale: '回答待ちではなくなりました',

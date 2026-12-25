@@ -24241,6 +24241,8 @@ const pl: WorkflowTriggersCopy = {
         nextPending: 'Oczekuje',
         heldByRun: 'Czeka na zakończenie poprzedniego uruchomienia',
         heldShort: 'Czeka na poprzednie uruchomienie',
+        heldByEndedAccess: "Nie masz już dostępu do tego komputera. Wybierz inny, aby znów to uruchamiać.",
+        heldByEndedAccessShort: "Brak dostępu",
         skippedForOpenRun: 'Pominięto: poprzednie uruchomienie było nadal otwarte',
         skippedUnchanged: 'Bez zmian od ostatniego uruchomienia',
         skippedStale: 'Nie czeka już na odpowiedź',

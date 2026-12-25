@@ -24109,6 +24109,8 @@ const zhHant: WorkflowTriggersCopy = {
         nextPending: '待定',
         heldByRun: '正在等待上一次執行完成',
         heldShort: '等待上一次執行',
+        heldByEndedAccess: "你已無法存取這台電腦。請選擇另一台電腦以恢復執行。",
+        heldByEndedAccessShort: "無存取權",
         skippedForOpenRun: '已略過：上一次執行尚未結束',
         skippedUnchanged: '自上次執行以來無變更',
         skippedStale: '不再等待回答',

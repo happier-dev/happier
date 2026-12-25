@@ -13,6 +13,7 @@ import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcEr
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import type { AgentIsolationMemberOperations } from '../agentIsolation/createAgentIsolationMemberOperations';
+import { listWorkflowRequesterCredentialScopes, retireWorkflowTriggerRequesterCredentials } from '../workflows/requesterCustody';
 
 export type CleanupRequesterMachineTerminals = (input: Readonly<{
   requesterAccountId: string;
@@ -35,6 +36,8 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
   readLiveWorkInventory?: () => Promise<LiveWorkInventoryV1>;
   readRequesterMachineResourceAccountIds?: () => readonly string[];
   resolveInstallationId: () => string | null;
+  /** Where this Machine keeps the sign-ins of other people's saved triggers; they end on full loss. */
+  happyHomeDir?: string;
   cleanupRequesterMachineTerminals?: CleanupRequesterMachineTerminals;
   /** Computer selections hold this Machine's display open-endedly, like a terminal;
    * they end with the access that admitted them (full loss or Manage narrowed to Use). */
@@ -67,7 +70,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
     try {
       const stillCurrent = () => !context.signal.aborted && isCurrentInstallation();
       // The Home records only `cleanup_incomplete`; name the unsettled phase here (closed codes only).
-      const incomplete = (phase: 'terminals' | 'selections' | 'currentness' | 'resources' | 'sessions' | 'members') => {
+      const incomplete = (phase: 'terminals' | 'selections' | 'currentness' | 'resources' | 'sessions' | 'triggers' | 'members') => {
         logger.warn('[DAEMON RUN] Machine access-loss cleanup incomplete', { phase });
         return { kind: 'incomplete' as const };
       };
@@ -75,15 +78,23 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         if (!options.readLiveWorkInventory) return { kind: 'incomplete' as const };
         // Capture the retained target before either read can yield. An admitted
         // census completes on that pin; replacement refuses the next request.
-        const [retained, inventory] = await Promise.all([
+        const [retained, inventory, triggers] = await Promise.all([
           options.memberOperations?.readProvisionedRequesterAccounts({ rpcContext: context }),
           options.readLiveWorkInventory(),
+          options.happyHomeDir ? listWorkflowRequesterCredentialScopes({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
+            machineId: custody.machineId, installationId: custody.installationId }) : null,
         ]);
         const accountIds = new Set(options.readRequesterMachineResourceAccountIds?.() ?? []);
         let coverage = inventory.coverage;
         if (retained) {
           for (const accountId of retained.accountIds) accountIds.add(accountId);
           if (retained.coverage !== 'complete') coverage = 'unknown';
+        }
+        if (triggers) {
+          if (triggers.status === 'ready') {
+            for (const scope of triggers.bindings) if (scope.automationId !== undefined) accountIds.add(scope.attribution.accountId);
+          }
+          if (triggers.status !== 'ready' || triggers.unreadable) coverage = 'unknown';
         }
         for (const item of inventory.items) {
           if (item.category === 'service' && item.serviceIdentity?.kind === 'deployment') continue;
@@ -128,7 +139,12 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         const result = MachineAccessLossCustodyResponseV1Schema.safeParse(await options.cleanupRequesterMachineResources(input));
         return { kind: result.success && result.data.kind === 'settled' && stillCurrent() ? 'settled' : 'incomplete' };
       };
-      const resources = await cleanupOwnedWork();
+      const [resources, triggersEnded] = await Promise.all([
+        cleanupOwnedWork(),
+        options.happyHomeDir ? retireWorkflowTriggerRequesterCredentials({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
+          machineId: input.machineId, installationId: input.installationId, accountId: input.requesterAccountId, signal: input.signal })
+          .then(() => true, error => recordFailureCause(error, 'machine_access_loss.triggers', false)) : true,
+      ]);
       // Sessions end before member retirement, which waits for their exit.
       const sessions = options.endRequesterSessions
         ? MachineAccessLossCustodyResponseV1Schema.safeParse(await options.endRequesterSessions(input)) : null;
@@ -139,6 +155,7 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
         : options.cleanupRequesterMachineResources ? resources : terminal.data;
       const parsed = MachineAccessLossCustodyResponseV1Schema.safeParse(outcome);
       if (!parsed.success || parsed.data.kind !== 'settled') return incomplete(options.memberOperations ? 'members' : 'resources');
+      if (!triggersEnded) return incomplete('triggers');
       return stillCurrent() ? { kind: 'settled' as const } : incomplete('currentness');
     } catch (error) { return recordFailureCause(error, 'machine_access_loss.cleanup', { kind: 'incomplete' as const }); }
   });
