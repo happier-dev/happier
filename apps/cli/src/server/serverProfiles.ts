@@ -1,4 +1,4 @@
-import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -369,7 +369,8 @@ function resolveSavedServerProfileHomeIdentityId(servers: NonNullable<Settings['
     const savedProfileId = Object.prototype.hasOwnProperty.call(servers, profileId) ? profileId
       : findProfilesByHomeServerIdentityId(servers, profileId)[0]?.[0];
     const profile = savedProfileId ? coerceProfile(servers[savedProfileId]) : null;
-    const homeServerIdentityId = profile?.homeConnectionDescriptor?.homeServerIdentityId;
+    if (!profile?.homeConnectionDescriptor) return resolveSignedInHomeIdentityId(servers, savedProfileId ?? null, profileId);
+    const homeServerIdentityId = profile.homeConnectionDescriptor.homeServerIdentityId;
     return homeServerIdentityId && profile?.id === savedProfileId
       && profile.homeConnectionDescriptorAuthority === 'exact'
       && findProfilesByHomeServerIdentityId(servers, homeServerIdentityId).length === 1
@@ -378,6 +379,22 @@ function resolveSavedServerProfileHomeIdentityId(servers: NonNullable<Settings['
   } catch {
     return null;
   }
+}
+
+/** A Home that tells no address of its own has no descriptor; it is known by the identity saved when it accepted the sign-in. */
+function resolveSignedInHomeIdentityId(
+  servers: NonNullable<Settings['servers']>, savedProfileId: string | null, homeServerIdentityId: string,
+): string | null {
+  const signedInHomes = Object.entries(servers).flatMap(([id, value]) => {
+    const profile = coerceProfile(value);
+    const identity = profile && !profile.homeConnectionDescriptor
+      ? readSignedInHomeIdentityId(id, profile.localServerUrl ?? profile.serverUrl) : null;
+    return identity ? [{ id, identity }] : [];
+  });
+  const identity = savedProfileId ? signedInHomes.find(home => home.id === savedProfileId)?.identity : homeServerIdentityId;
+  // As with descriptors, an identity that several entries claim names none of them.
+  return identity && signedInHomes.filter(home => home.identity === identity).length === 1
+    && findProfilesByHomeServerIdentityId(servers, identity).length === 0 ? identity : null;
 }
 
 export async function refreshServerProfileHomeConnectionDescriptor(

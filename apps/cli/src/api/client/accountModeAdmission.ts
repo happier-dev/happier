@@ -5,7 +5,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, readSavedHttpHomeIdentityId, readStoredSignInForToken, writeAccountE2eeCustodyForServerId,
+import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, readSignedInHomeIdentityId, readStoredSignInForToken, writeAccountE2eeCustodyForServerId,
   sameStartedSignIn, type AccountE2eeCustodyHolder, type StoredCredentials, type StoredSignIn } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
@@ -72,7 +72,8 @@ async function followEncryptionOff(
 ): Promise<boolean> {
   const accountId = readAccountIdFromToken(credentials.token);
   const material = resolveCliAccountScopedCryptoMaterial(credentials);
-  const homeId = await resolveServerProfileHomeIdentityId(serverId) ?? readSavedHttpHomeIdentityId(serverId, serverBaseUrl);
+  // The statement concerns this sign-in only, so its own Home counts even when another saved entry names the same one.
+  const homeId = await resolveServerProfileHomeIdentityId(serverId) ?? readSignedInHomeIdentityId(serverId, serverBaseUrl);
   if (!accountId || !material || !homeId) return false;
   const offAtMs = readAccountEncryptionOffAtMsV1({ ciphertext: encryptionOffStatement, accountId, homeId, material });
   if (offAtMs === null || offAtMs <= (credentials.encryptionOffAtMs ?? -1)) return false;

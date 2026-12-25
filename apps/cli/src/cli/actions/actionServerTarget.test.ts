@@ -94,15 +94,14 @@ it.each(['explicit', 'ambient'] as const)('qualifies a URL-only Home from authen
     expect(target.fixedServer).toEqual(selection === 'explicit'
       ? { serverId: profile.id, serverIdentityId: observedIdentity, serverApiUrl: serverUrl } : null);
     expect((await getServerProfile(profile.id)).homeConnectionDescriptor).toBeUndefined();
-    expect(await resolveServerProfileHomeIdentityId(profile.id)).toBeNull();
+    expect(await resolveServerProfileHomeIdentityId(profile.id)).toBe('srv_withheld');
     expect(fetchBoundary).toHaveBeenCalledOnce();
-    // Identity is scoped to this observation; a later invocation must observe
-    // the endpoint again without creating a saved alias or a second read.
+    // A later invocation observes the endpoint again, once; the newest accepted answer is the saved one.
     observedIdentity = 'srv_changed';
     const next = await resolveActionCliCredentialTarget({ requestedServerId, requireServerIdentityId: true, deps });
     expect(next.serverIdentityId).toBe(observedIdentity);
     expect(fetchBoundary).toHaveBeenCalledTimes(2);
-    expect(await resolveServerProfileHomeIdentityId(profile.id)).toBeNull();
+    expect(await resolveServerProfileHomeIdentityId(profile.id)).toBe('srv_changed');
   });
 });
 

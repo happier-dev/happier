@@ -1742,17 +1742,27 @@ export function readSavedHttpHomeIdentityId(serverId: string, serverUrl: string)
   return saved ?? null;
 }
 
-/** Saves the Home that accepted this profile's sign-in. Only a new sign-in may replace a saved one. */
+/** The Home that last accepted this profile's sign-in at this address and published no descriptor, or null. */
+export function readSignedInHomeIdentityId(serverId: string, serverUrl: string): string | null {
+  const saved = readSavedProfileObservations(configuration.settingsFile)?.[serverId];
+  if (saved?.homeConnectionDescriptor !== undefined) return null;
+  return isPlainHttpUrl(serverUrl) ? readSavedHttpHomeIdentityId(serverId, serverUrl) : saved?.homeServerIdentityId ?? null;
+}
+
+/**
+ * Saves the Home that accepted this profile's sign-in. At a plain http address only a new sign-in may replace a
+ * saved one, which is compared before the sign-in is sent; at https the newest accepted answer counts.
+ */
 export async function saveHttpHomeIdentityId(input: Readonly<{
   serverId: string;
   serverUrl: string;
   homeServerIdentityId: string;
   replace?: true;
 }>): Promise<void> {
-  if (!isPlainHttpUrl(input.serverUrl)) return;
   await updateServerProfileObservations(current => {
     const saved = current[input.serverId];
-    if (saved?.homeConnectionDescriptor !== undefined || (saved?.homeServerIdentityId && !input.replace)) return current;
+    if (saved?.homeConnectionDescriptor !== undefined
+      || (saved?.homeServerIdentityId && !input.replace && isPlainHttpUrl(input.serverUrl))) return current;
     return { ...current, [input.serverId]: { ...saved, homeServerIdentityId: input.homeServerIdentityId } };
   });
   if (input.replace) heldHttpHomeIdentities.delete(heldHttpHomeKey(input.serverId));

@@ -6,13 +6,94 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { deriveServerIdFromUrl } from './serverId';
-import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, listServerProfiles, setServerProfileEndpointsById } from './serverProfiles';
+import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, isServerProfileHomeIdentity, listServerProfiles, readKnownServerProfileHomeIdentityIdSync, resolveServerProfileHomeIdentityId, setServerProfileEndpointsById } from './serverProfiles';
 import { observeServerProfileHomeConnection } from './profileObservation';
 import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
 
 describe('authenticated Home profile identity reuse', () => {
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
   afterEach(() => { env.restore(); vi.unstubAllGlobals(); reloadConfiguration(); });
+
+  it.each(['http://127.0.0.1:3005', 'https://home.example.test'])('knows the Home at %s that accepted the sign-in when it tells no address of its own', async serverUrl => {
+    await withTempDir('happier-profile-no-address-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      await setServerProfileEndpointsById({ id: 'at-home', serverUrl, webappUrl: serverUrl, use: true });
+      await setServerProfileEndpointsById({ id: 'other', serverUrl: 'http://127.0.0.1:3006', webappUrl: 'http://127.0.0.1:3006' });
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId('at-home', { token: 'fake-home-token' });
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_at_home' } } })));
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBeNull();
+      // What the daemon does at every start and reconnect.
+      const transport = await prepareDaemonHomeIrohTransport({ runtime: null,
+        profile: await resolveCurrentDaemonHomeProfile(), token: 'fake-home-token' });
+      await transport.release();
+
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBe('srv_at_home');
+      expect(await resolveServerProfileHomeIdentityId('srv_at_home')).toBe('srv_at_home');
+      expect(readKnownServerProfileHomeIdentityIdSync('at-home')).toBe('srv_at_home');
+      expect(await isServerProfileHomeIdentity('at-home', 'srv_at_home')).toBe(true);
+      expect(await isServerProfileHomeIdentity('other', 'srv_at_home')).toBe(false);
+
+      // An address where something else claims an already saved Home names neither.
+      await observeServerProfileHomeConnection({ profileId: 'other', serverUrl: 'http://127.0.0.1:3006', token: 'fake-other-token' });
+      expect(await resolveServerProfileHomeIdentityId('other')).toBeNull();
+    });
+  });
+
+  it('counts the newest Home that accepted the sign-in at an https address', async () => {
+    await withTempDir('happier-profile-newest-answer-', async homeDir => {
+      const serverUrl = 'https://home.example.test';
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      await setServerProfileEndpointsById({ id: 'at-home', serverUrl, webappUrl: serverUrl, use: true });
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId('at-home', { token: 'fake-home-token' });
+      let answering = 'srv_first';
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: answering } } })));
+      const connect = async () => {
+        const transport = await prepareDaemonHomeIrohTransport({ runtime: null,
+          profile: await resolveCurrentDaemonHomeProfile(), token: 'fake-home-token' });
+        await transport.release();
+      };
+      await connect();
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBe('srv_first');
+      answering = 'srv_second';
+      await connect();
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBe('srv_second');
+      expect(await isServerProfileHomeIdentity('at-home', 'srv_first')).toBe(false);
+
+      // A connection record alone decides once there is one, also when it doesn't name the Home for certain.
+      await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'at-home', observation: 'advisory', descriptor: {
+        v: 1, homeServerIdentityId: 'srv_second', canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
+      expect((await getServerProfile('at-home')).homeConnectionDescriptorAuthority).not.toBe('exact');
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBeNull();
+    });
+  });
+
+  it.each(['http://127.0.0.1:3005', 'https://home.example.test'])('saves nothing from an answer at %s that did not accept the sign-in', async serverUrl => {
+    await withTempDir('happier-profile-unsigned-answer-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      await setServerProfileEndpointsById({ id: 'at-home', serverUrl, webappUrl: serverUrl, use: true });
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId('at-home', { token: 'fake-home-token' });
+      const asked: string[] = [];
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+        asked.push(new URL(String(url)).pathname);
+        return String(url).endsWith('/authenticated') ? new Response(null, { status: 404 })
+          : Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_unsigned' } } });
+      }));
+      await observeServerProfileHomeConnection({ profileId: 'at-home', serverUrl, token: 'fake-home-token' });
+      expect(asked).toEqual(['/v1/features/authenticated', '/v1/features']);
+      expect(await resolveServerProfileHomeIdentityId('at-home')).toBeNull();
+    });
+  });
 
   it('refuses a different-URL server claiming another saved Home identity without redirecting its credential', async () => {
     await withTempDir('happier-profile-identity-hijack-', async homeDir => {

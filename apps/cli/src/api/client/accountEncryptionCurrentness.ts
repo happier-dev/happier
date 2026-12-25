@@ -14,7 +14,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { configuration } from '@/configuration';
-import { readSavedHttpHomeIdentityId, readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persistence';
+import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
 import { createHttpStatusError } from './httpStatusError';
@@ -413,7 +413,6 @@ async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
         });
         // The Home this computer saved with its sign-in counts before the one the address now names.
         const serverIdentityId = await resolveServerProfileHomeIdentityId(configuration.activeServerId)
-          ?? readSavedHttpHomeIdentityId(configuration.activeServerId, serverBaseUrl)
           ?? (snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() : null);
         if (serverIdentityId) {
           const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');

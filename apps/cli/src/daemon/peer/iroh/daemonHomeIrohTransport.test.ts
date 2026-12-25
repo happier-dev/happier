@@ -299,7 +299,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
         try {
           await expect(transport.verifyAuthenticated('fixture-terminal-token')).resolves.toEqual({ status: 'ready' });
           if (!initiallyAvailable) {
-            expect(await isServerProfileHomeIdentity(profile.id, descriptor.homeServerIdentityId)).toBe(false);
+            expect(await isServerProfileHomeIdentity(profile.id, descriptor.homeServerIdentityId)).toBe(true);
             expect((await getServerProfile(profile.id)).homeConnectionDescriptor).toBeUndefined();
             publicationAvailable = true;
             await expect(transport.verifyAuthenticated('fixture-terminal-token')).resolves.toEqual({ status: 'ready' });

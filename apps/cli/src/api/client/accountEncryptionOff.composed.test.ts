@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
@@ -8,6 +11,7 @@ import { createRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/a
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -22,7 +26,7 @@ import { inTx } from '../../../../server/sources/storage/inTx';
 
 // The Home is real: HTTP, sign-in, conversion and SQLite. The computer's stored sign-in and its readers are real too.
 // Only the App's request is written here, with the statement function the App itself uses.
-const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'NO_PROXY']);
 const REFUSED = { code: 'account_mode_downgrade_unverified', canTryAgain: false };
 const empty = { action: 'assert_empty' as const };
 
@@ -87,6 +91,15 @@ describe('turning encryption off reaches the person\'s own computers', () => {
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       });
     return {
+      /** A second saved entry whose Home names itself the same. */
+      saveSecondEntry: async () => {
+        const { setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+        const other = 'https://second-entry.example.test';
+        await setServerProfileEndpointsById({ id: serverId, serverUrl, webappUrl: serverUrl, use: true });
+        await setServerProfileEndpointsById({ id: 'second-entry', serverUrl: other, webappUrl: other });
+        await persistence.saveHttpHomeIdentityId({ serverId, serverUrl, homeServerIdentityId: homeId });
+        await persistence.saveHttpHomeIdentityId({ serverId: 'second-entry', serverUrl: other, homeServerIdentityId: homeId });
+      },
       accountId: account.id, custody, readHome, restart, statement,
       confirmByHand: async () => persistence.writeAccountE2eeCustodyForServerId(serverId, token, 'historical'),
       saved: async () => (await persistence.readStoredCredentialCustodyForServerId(serverId))!.encryption,
@@ -144,6 +157,42 @@ describe('turning encryption off reaches the person\'s own computers', () => {
       await expect(computer.readHome()).resolves.toBe('plain');
       await expect(computer.readHome()).resolves.toBe('plain');
     });
+  });
+
+  /** The same Home behind a certificate, as at an https address. */
+  async function atHttps(run: () => Promise<void>): Promise<void> {
+    const plainUrl = serverUrl;
+    const certificate = await createEphemeralTlsServerFixture();
+    const trusted = getCACertificates('default');
+    const home = createServer({ key: await readFile(certificate.privateKeyPath), cert: await readFile(certificate.leafCertificatePath) },
+      (request, response) => { app.server.emit('request', request, response); });
+    try {
+      await new Promise<void>(resolve => { home.listen(0, '127.0.0.1', resolve); });
+      setDefaultCACertificates([...trusted, await readFile(certificate.caCertificatePath, 'utf8')]);
+      env.patch({ NO_PROXY: '127.0.0.1' });
+      serverUrl = `https://127.0.0.1:${(home.address() as AddressInfo).port}`;
+      await run();
+    } finally {
+      serverUrl = plainUrl;
+      setDefaultCACertificates(trusted);
+      home.closeAllConnections();
+      await new Promise<void>(resolve => { home.close(() => resolve()); });
+      await certificate.cleanup();
+    }
+  }
+
+  it.each(['http', 'https'] as const)('follows the statement at an %s Home that publishes no connection record, also beside a second entry for it', async scheme => {
+    const follow = async () => {
+      for (const second of [false, true]) await withComputer(async computer => {
+        if (second) await computer.saveSecondEntry();
+        await computer.claimPlain(computer.statement(1_000, { homeId: 'another-home' }));
+        await expect(computer.readHome()).rejects.toMatchObject(REFUSED);
+        await computer.claimPlain(computer.statement(1_000));
+        await expect(computer.readHome(), second ? 'two entries' : 'one entry').resolves.toBe('plain');
+        expect(await computer.custody()).toBe('historical');
+      });
+    };
+    await (scheme === 'https' ? atHttps(follow) : follow());
   });
 
   it('goes on by itself on a computer 0.2 connected, when a newer App turned encryption off', async () => {
