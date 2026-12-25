@@ -207,8 +207,8 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
     }, [params.localCreationInFlight, params.requestId]);
     const readAcquired = () => {
         const acquired = executionScope && acquisition ? actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
-            acquisition.requestId, executionScope.serverId, executionScope.accountId) : null;
-        return acquired?.actionId === 'machines.managed.acquire' && acquired.state === 'succeeded'
+            acquisition.requestId, executionScope.serverId, executionScope.accountId, 'machines.managed.acquire') : null;
+        return acquired?.state === 'succeeded'
             && acquired.domainRef?.kind === 'managedMachine' && acquired.domainRef.childSessionId ? acquired : null;
     };
     const acquired = React.useSyncExternalStore(actionOperationStore.subscribe, readAcquired, readAcquired);

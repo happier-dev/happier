@@ -18,9 +18,8 @@ import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plu
 function readAccountPluginOperationRequestSnapshot(lifetime: ServerAccountScopeLifetime,
     request: Readonly<{ actionId: string; requestId: string }>) {
     if (!lifetime.isCurrent()) return null;
-    const snapshot = actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
-        request.requestId, lifetime.scope.serverId, lifetime.scope.accountId);
-    return snapshot?.actionId === request.actionId ? snapshot : null;
+    return actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
+        request.requestId, lifetime.scope.serverId, lifetime.scope.accountId, request.actionId);
 }
 
 /** Observe first publication through the existing request owner; a mounted Machine is not its target. */

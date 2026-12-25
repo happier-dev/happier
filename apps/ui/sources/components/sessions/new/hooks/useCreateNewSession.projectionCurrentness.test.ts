@@ -1211,7 +1211,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             version: 1, operationId: 'made-operation', requestId, revision: done ? 2 : 1, actionId: 'machines.managed.acquire',
             state: done ? 'succeeded' : 'running', scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install',
             createdAt: 1, startedAt: 1, ...(done ? { settledAt: 2 } : {}), cancellation: 'supported',
-            domainRef: { kind: 'managedMachine', id: 'made', resource, controller: controller!, ...(done ? { childSessionId: 'created-session' } : {}) } }] });
+            domainRef: { kind: 'managedMachine', id: 'made', resource, controller: controller!, ...(done ? { childSessionId: 'created-session' } : {}) } },
+            // The new computer starts the Session under the same request, and tells its Account so.
+            ...(done ? [{ version: 1 as const, operationId: 'guest-start', requestId, revision: 1, actionId: 'session.spawn_new', state: 'running' as const,
+                scope: { accountId: 'account-a', machineId: 'm1' }, title: 'Create session', createdAt: 2, startedAt: 2, cancellation: 'supported' as const }] : [])] });
         const work = (done: boolean) => {
             managedMachine = row(done);
             if (!home) report(done);
@@ -1362,7 +1365,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (thrown instanceof TypeError) expect(progress).toMatchObject({ failureCause: { errorClass: 'TypeError' } });
         } finally { await hook.unmount(); }
     });
-    it.each(['sent here', 'reloaded while it installs', 'reloaded with nothing installing', 'reloaded out of reach',
+    it.each(['sent here', 'reloaded while it installs', 'reloaded after a start straight from the preset',
+        'reloaded when only the computer is known', 'reloaded with nothing installing', 'reloaded out of reach',
         'reloaded and its sign-in is refused'] as const)(
         'continues the Composer requester enrollment question through the real managed Action (%s)', async journey => {
         // The Composer journey proves its admitted-pairing continuation. Administrator
@@ -1569,13 +1573,17 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
             const { t } = await import('@/text');
             const acquisition = { requestId: 'sent-before-reload', selection: selection.selection, managedId: row.id,
-                operation: { operationId: operation.operationId } };
-            const read = () => presentNewSessionManagedRun({ selection, acquisition, select: () => {},
+                ...(journey === 'reloaded when only the computer is known' ? {} : { operation: { operationId: operation.operationId } }) };
+            // Chosen as it stands, a preset has no reviewed facts, so the draft names no managing computer.
+            const chosen = journey === 'reloaded after a start straight from the preset' && selection.selection.kind === 'preset'
+                ? createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection: selection.selection, presetContentOverride,
+                    presetOrigin: { id: preset.id, homeId: preset.homeId, revision: preset.revision, name: 'Team sandbox' } }) : selection;
+            const read = () => presentNewSessionManagedRun({ selection: chosen, acquisition, select: () => {},
                 progress: hook.getCurrent().managedMachineCreationProgress,
                 retainedMachine: hook.getCurrent().retainedManagedMachine ?? undefined });
             const card = () => { const run = read(); return run?.kind === 'run' ? run : null; };
             const interrupted = t('managedMachines.creation.interruptedTitle');
-            hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection, managedMachineAcquisition: acquisition,
+            hook = await mount(await readCurrentProjection(), { managedMachineSelection: chosen, managedMachineAcquisition: acquisition,
                 selectedMachineId: null, selectedMachine: null, onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {} });
             try {
                 if (journey === 'reloaded with nothing installing') {

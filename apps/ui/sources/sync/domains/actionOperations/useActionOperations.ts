@@ -78,8 +78,8 @@ export function useActionOperation(address: ActionOperationAddress | null, accep
         const state = actionOperationStore.getSnapshot();
         if (address) return actionOperationSelectors.selectById(state, address);
         if (!requestId || !serverId || !machineId || !actionId || !lifetime?.isCurrent()) return null;
-        const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, requestId, serverId, lifetime.scope.accountId);
-        if (snapshot?.actionId !== actionId || snapshot.scope.machineId !== machineId) return null;
+        const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, requestId, serverId, lifetime.scope.accountId, actionId);
+        if (snapshot?.scope.machineId !== machineId) return null;
         return actionOperationSelectors.selectById(state, { serverId, operationId: snapshot.operationId });
     });
     const terminalComplete = operation?.snapshotComplete === true && isActionOperationTerminal(operation.snapshot.state);

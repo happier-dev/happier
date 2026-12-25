@@ -226,7 +226,8 @@ import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSess
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useManagedMachineOperationRead } from '@/components/settings/machines/managed/useManagedMachineOperationRead';
-import { isManagedCreationInterrupted, readManagedInstallationPrompt } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { currentManagedCreationOperation, isManagedCreationInterrupted, readManagedInstallationPrompt } from '@/components/settings/machines/managed/managedCreationPresentation';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { bindNewManagedMachineCreationScope } from '@/sync/ops/actions/managedCreationScopeBinding';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -772,10 +773,12 @@ export function useCreateNewSession(params: Readonly<{
         const operation = actionOperationSelectors.selectById(actionOperationStore.getSnapshot(), {
             serverId: sessionOperationAddress?.serverId ?? managedOperationServerId, operationId: managedOperationId,
         });
+        // A preset chosen as it stands names no managing computer; the operation is this draft's own by its id.
+        const managingMachineId = sessionOperationAddress?.machineId ?? managedOperationControllerId;
         return operation && operation.snapshot.scope.accountId === managedOperationAccountId
-            && operation.snapshot.scope.machineId === (sessionOperationAddress?.machineId ?? managedOperationControllerId) ? operation : null;
+            && (managingMachineId === undefined || operation.snapshot.scope.machineId === managingMachineId) ? operation : null;
     }, [managedOperationId, managedOperationServerId, managedOperationAccountId, managedOperationControllerId, managedAcquisitionMatchesSelection, sessionOperationAddress]);
-    const managedOperation = React.useSyncExternalStore(actionOperationStore.subscribe, readManagedOperation, readManagedOperation);
+    const namedManagedOperation = React.useSyncExternalStore(actionOperationStore.subscribe, readManagedOperation, readManagedOperation);
     const onManagedApprovalExecuted = React.useCallback(() => {}, []);
     const managedApproval = useActionApprovalContinuation({
         scopeKey: `new-session-managed:${params.targetAccountScope?.accountId ?? params.draftScope?.accountId ?? ''}:${launchIntentSignature}`,
@@ -3623,6 +3626,30 @@ export function useCreateNewSession(params: Readonly<{
         || (managedProgress.value.kind === 'ready' || managedProgress.value.kind === 'failed' && managedProgress.value.stoppedByPerson)
             && managedProgress.value.managedId === retainedManagedId
         ? managedProgress.value : { kind: 'idle' };
+    // The retained row's recorded facts, where no operation says them: the stages of a creation nothing reports for
+    // (the Account recipe this device runs, or one whose app was closed; 58B-U1), whether it was interrupted, and
+    // whether a failed one left a computer.
+    // A creation this page no longer runs, as after a reload, keeps its row: its work is read from there.
+    const readsRetainedRow = visibleManagedProgress.kind === 'idle' || visibleManagedProgress.kind === 'failed'
+        || visibleManagedProgress.kind === 'acquiring' && !namedManagedOperation;
+    const retainedRowId = readsRetainedRow && managedAcquisitionMatchesSelection
+        ? (visibleManagedProgress.kind === 'acquiring' || visibleManagedProgress.kind === 'failed' ? visibleManagedProgress.managedId : undefined) ?? retainedManagedId
+        : undefined;
+    const retainedInventory = useManagedMachineInventory(retainedRowId && managedOperationServerId ? [managedOperationServerId] : [],
+        retainedRowId);
+    const retainedRow = retainedRowId && managedOperationServerId
+        ? retainedInventory.machinesByServerId[managedOperationServerId]?.find(machine => machine.id === retainedRowId) : undefined;
+    const retainedInventoryServerId = managedOperationServerId ? resolveServerProfileScopeIdForIdentifier(managedOperationServerId) || managedOperationServerId : '';
+    // A draft that knows only its computer finds the work on it there, as the reader below does.
+    const readRowOperation = () => {
+        if (namedManagedOperation || params.managedMachineAcquisition?.operation || visibleManagedProgress.kind !== 'idle' || !retainedRow?.controller) return null;
+        const operation = currentManagedCreationOperation(retainedRow, actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
+            serverId: retainedInventoryServerId, accountId: managedOperationAccountId ?? null, machineId: retainedRow.controller.machineId, homeId: retainedRow.homeId,
+            managedId: retainedRow.id, enrolledMachineId: retainedRow.enrolledMachineId, managedMachine: retainedRow }));
+        return operation && MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1.some(id => id === operation.snapshot.actionId) ? operation : null;
+    };
+    const rowOperation = React.useSyncExternalStore(actionOperationStore.subscribe, readRowOperation, readRowOperation);
+    const managedOperation = namedManagedOperation ?? rowOperation;
     const recoveredManagedProgress: ManagedMachineCreationProgress = visibleManagedProgress.kind === 'idle' && retainedManagedId && managedOperation && managedOperation.snapshot.state !== 'succeeded'
         ? managedOperation.snapshot.state === 'failed' || managedOperation.snapshot.state === 'cancelled'
             ? { kind: 'failed', managedId: retainedManagedId, operation: managedOperation.snapshot,
@@ -3635,22 +3662,8 @@ export function useCreateNewSession(params: Readonly<{
         && (managedOperation?.snapshot.state === 'failed' || managedOperation?.snapshot.state === 'cancelled');
     const observedManagedProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation && !endedBeforeThisTry
         ? { ...recoveredManagedProgress, operation: managedOperation.snapshot, operationObservation: managedOperation.observation } : recoveredManagedProgress;
-    // The retained row's recorded facts, where no operation says them: the stages of a creation nothing reports for
-    // (the Account recipe this device runs, or one whose app was closed; 58B-U1), whether it was interrupted, and
-    // whether a failed one left a computer.
-    // A creation this page no longer runs, as after a reload, keeps its row: its work is read from there.
-    const readsRetainedRow = visibleManagedProgress.kind === 'idle' || observedManagedProgress.kind === 'failed'
-        || observedManagedProgress.kind === 'idle' || !managedOperation && observedManagedProgress.kind === 'acquiring';
-    const retainedRowId = readsRetainedRow && managedAcquisitionMatchesSelection
-        ? (observedManagedProgress.kind === 'acquiring' || observedManagedProgress.kind === 'failed' ? observedManagedProgress.managedId : undefined) ?? retainedManagedId
-        : undefined;
-    const retainedInventory = useManagedMachineInventory(retainedRowId && managedOperationServerId ? [managedOperationServerId] : [],
-        retainedRowId);
-    const retainedRow = retainedRowId && managedOperationServerId
-        ? retainedInventory.machinesByServerId[managedOperationServerId]?.find(machine => machine.id === retainedRowId) : undefined;
     const retainedManagedMachine = React.useMemo(() => retainedRow && managedOperationServerId
         ? { machine: retainedRow, serverId: managedOperationServerId } : null, [retainedRow, managedOperationServerId]);
-    const retainedInventoryServerId = managedOperationServerId ? resolveServerProfileScopeIdForIdentifier(managedOperationServerId) || managedOperationServerId : '';
     const retainedBinding = retainedInventory.bindings.get(retainedInventoryServerId);
     const retainedWork = useManagedMachineOperationRead({
         machine: visibleManagedProgress.kind === 'idle' ? retainedRow : undefined,

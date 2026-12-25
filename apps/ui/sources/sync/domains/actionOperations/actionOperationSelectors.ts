@@ -131,6 +131,8 @@ export type ActionOperationSelectors = Readonly<{
         requestId: string,
         serverId: string | null,
         accountId?: string | null,
+        /** One request can go on in a second Action, as a new computer's Session start does; only this one's is read then. */
+        actionId?: string,
     ): ActionOperationSnapshotV1 | null;
     selectActive(state: ActionOperationStoreSnapshot): readonly ActionOperationProjection[];
     selectMachineReboots(state: ActionOperationStoreSnapshot, scope: Readonly<{ serverId: string; accountId: string }> | null): readonly ActionOperationProjection[];
@@ -286,6 +288,7 @@ function readFollowUpAttention(
 type RequestSnapshotIndex = Readonly<{
     byServerAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
     byServerAccountAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
+    byServerAccountRequestAndAction: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
 }>;
 
 const requestSnapshotIndexCache = new WeakMap<ActionOperationStoreSnapshot, RequestSnapshotIndex>();
@@ -295,6 +298,7 @@ function readRequestSnapshotIndex(state: ActionOperationStoreSnapshot): RequestS
     if (cached) return cached;
     const byServerAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
     const byServerAccountAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
+    const byServerAccountRequestAndAction = new Map<string, ActionOperationSnapshotV1 | null>();
     for (const operation of state.operationsByKey.values()) {
         const snapshot = operation.snapshot;
         if (!snapshot.requestId) continue;
@@ -302,8 +306,10 @@ function readRequestSnapshotIndex(state: ActionOperationStoreSnapshot): RequestS
         byServerAndRequest.set(serverReqKey, byServerAndRequest.has(serverReqKey) ? null : snapshot);
         const scopedReqKey = `${operation.serverId}\0${snapshot.scope.accountId}\0${snapshot.requestId}`;
         byServerAccountAndRequest.set(scopedReqKey, byServerAccountAndRequest.has(scopedReqKey) ? null : snapshot);
+        const actionReqKey = `${scopedReqKey}\0${snapshot.actionId}`;
+        byServerAccountRequestAndAction.set(actionReqKey, byServerAccountRequestAndAction.has(actionReqKey) ? null : snapshot);
     }
-    const index: RequestSnapshotIndex = { byServerAndRequest, byServerAccountAndRequest };
+    const index: RequestSnapshotIndex = { byServerAndRequest, byServerAccountAndRequest, byServerAccountRequestAndAction };
     requestSnapshotIndexCache.set(state, index);
     return index;
 }
@@ -674,12 +680,15 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         requestId: string,
         serverId: string | null,
         accountId?: string | null,
+        actionId?: string,
     ): ActionOperationSnapshotV1 | null => {
         const normalizedRequestId = requestId.trim();
         const normalizedServerId = normalizeActionOperationServerId(serverId);
         const normalizedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
         if (!normalizedRequestId || !normalizedServerId || state.operationsByKey.size === 0) return null;
         const index = readRequestSnapshotIndex(state);
+        if (normalizedAccountId && actionId) return index.byServerAccountRequestAndAction
+            .get(`${normalizedServerId}\0${normalizedAccountId}\0${normalizedRequestId}\0${actionId}`) ?? null;
         return normalizedAccountId
             ? index.byServerAccountAndRequest.get(`${normalizedServerId}\0${normalizedAccountId}\0${normalizedRequestId}`) ?? null
             : index.byServerAndRequest.get(`${normalizedServerId}\0${normalizedRequestId}`) ?? null;
