@@ -79,14 +79,16 @@ vi.mock('axios', async (original) => ({
 }));
 vi.mock('socket.io-client', async original => ({ ...await original<typeof import('socket.io-client')>(), io: boundary.createSocket }));
 
+// The sign-in a released command line keeps: the Account's content key pair, never the recovery secret.
 const secret = new Uint8Array(32).fill(7);
+const accountPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(secret).publicKey);
 const accountCrypto = createAccountScopedCryptoMaterialSnapshotV1({
-  accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret },
+  accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: secret }, dataKeyPublicKey: accountPublicKey,
 });
 const credentials = {
   token: `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'account-admission-test', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
   credentialProvenance: 'stored_session' as const,
-  encryption: { type: 'legacy' as const, secret },
+  encryption: { type: 'dataKey' as const, publicKey: accountPublicKey, machineKey: secret },
 };
 // This computer's own key, as its daemon publishes it for an encrypted Account.
 const machineKey = new Uint8Array(32).fill(9);
@@ -224,8 +226,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
       });
     });
     sessionRecord = createSessionRecordFixture({
-      id: sessionId, active: true, encryptionMode: 'e2ee',
-      metadata: encodeBase64(encrypt(secret, 'legacy', { machineId, permissionMode: 'yolo' })),
+      id: sessionId, active: true, encryptionMode: 'e2ee', dataEncryptionKey: sealToAccount('session', sessionKey),
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { machineId, permissionMode: 'yolo' })),
     });
     vi.mocked(axios.get).mockImplementation(async (url) => {
       const data = readAccountHttp(String(url));
