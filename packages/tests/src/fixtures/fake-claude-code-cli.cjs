@@ -680,7 +680,7 @@ async function runSdkStreamUntilEof() {
     }
     const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
     // The real CLI finishes SessionStart before it takes the first message.
-    if (scenario === 'auth-refused-while-stale-token') await sessionStartReported;
+    if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once') await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
       const hookRequestId = `fake-claude-hook-${randomUUID()}`;
