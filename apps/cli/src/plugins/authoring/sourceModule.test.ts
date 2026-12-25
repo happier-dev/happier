@@ -147,7 +147,7 @@ describe('plugin author source module owner', () => {
 
     expect(source.evaluated.manifest.contributes.accountCollections.map(({ id }) => id).sort()).toEqual(collectionIds);
     expect(bundled.manifest.contributes.accountCollections).toEqual(source.evaluated.manifest.contributes.accountCollections);
-    expect(Object.keys(source.graph.module.collectionMigrations).sort()).toEqual(collectionIds);
+    expect(Object.keys(source.graph.module.collectionMigrations ?? {}).sort()).toEqual(collectionIds);
     expect(bundled.module.collectionMigrations).toEqual(source.graph.module.collectionMigrations);
   }, 120_000);
 

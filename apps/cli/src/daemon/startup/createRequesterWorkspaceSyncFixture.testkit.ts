@@ -651,14 +651,15 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           const { sessionActionOrigin, sessionActionSource, installationProof } = request;
           const session = sessionActionOrigin && sessionActionSource ? { sessionActionOrigin, sessionActionSource } : undefined;
           if (session) {
-            const valid = request.machineId === installed.machineId && session.sessionActionSource.machineId === installed.machineId
+            const requestId = request.envelope.requestId;
+            const valid = requestId !== undefined && request.machineId === installed.machineId && session.sessionActionSource.machineId === installed.machineId
               && session.sessionActionSource.installationId === installed.installation.installationId
               && session.sessionActionOrigin.caller.kind === 'session' && session.sessionActionOrigin.caller.sessionId === agentSessionId
               && installationProof !== undefined
               && verifyMachineInstallationProof({ publicKey: installed.installation.publicKey, proof: installationProof,
                 payload: { version: 1, machineId: installed.machineId, installationId: installed.installation.installationId,
                   accountId: sourceCustodianAccountId, externalActionOrigin: { homeId: installed.homeServerIdentityId,
-                    actionId: 'workspace.sync.relationship.create', requestId: request.envelope.requestId,
+                    actionId: 'workspace.sync.relationship.create', requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: session.sessionActionOrigin } } });
             if (!valid) return { status: 403, data: { error: 'access_denied' } };
           }
@@ -1176,7 +1177,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           serviceLabel: undefined, transferRuntimeStatePublisher: null,
           spawnSession: async () => { throw new Error('Unexpected Session'); },
           spawnSessionForInternalResume: async () => { throw new Error('Unexpected Session'); },
-          stopSession: async () => true, awaitAgentSessionOpen: async () => { throw new Error('Unexpected Session'); },
+          stopSession: async () => ({ status: 'stopped' }), awaitAgentSessionOpen: async () => { throw new Error('Unexpected Session'); },
           isSessionAlreadyRunning: async () => false, loadLocalSessionMetadataForHandoff: async () => null,
           beforeShutdown: async () => {}, requestShutdown() {}, directPeerServerLifecycle: null,
           // These hosts are not entered by client construction.

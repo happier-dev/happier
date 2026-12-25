@@ -78,17 +78,14 @@ it('fails closed when isolation policy remains unread (metadata_unavailable)', a
   });
   readiness.close();
 
-  await expect(prepareAgentAuxiliaryNativeOperation({
+  const refusal = await prepareAgentAuxiliaryNativeOperation({
     machine: { read: () => unread, awaitReadable: readiness.awaitReadable },
     requester,
     correlationId: 'aux-unread',
     signal: new AbortController().signal,
-  })).rejects.toSatisfy((error: unknown) => (
-    error instanceof PluginError
-    && error.code === 'agent_isolation_unavailable'
-    && error.retryable === true
-    && error.details?.reason === 'metadata_unavailable'
-  ));
+  }).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(PluginError);
+  expect(refusal).toMatchObject({ code: 'agent_isolation_unavailable', retryable: true, details: { reason: 'metadata_unavailable' } });
 });
 
 it('fails closed when isolation policy snapshot is absent (undefined)', async () => {

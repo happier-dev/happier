@@ -76,6 +76,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -230,7 +231,7 @@ describe('createCliActionDeps workflow boundary', () => {
       : { type: 'legacy' as const, secret: new Uint8Array(32).fill(20) } };
     const material = createAutomationAccountEncryptionMaterialSnapshotV1({ ...requesterCredentials,
       encryption: { type: 'legacy', secret: new Uint8Array(32).fill(20) } });
-    if (!material) throw new Error('installed_material_fixture_required');
+    if (!material?.contentPublicKeyFingerprint) throw new Error('installed_material_fixture_required');
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
     const witness = mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null }
       : { mode, version: 1, contentKeyFingerprint };
@@ -338,13 +339,13 @@ describe('createCliActionDeps workflow boundary', () => {
     }
     const context = { surface: 'cli' as const, externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization };
     const originalAuthorization = context.externalActionExecutionAuthorization;
+    const check = { automationId: 'selected-automation', triggerId: AutomationTriggerIdSchema.parse('selected-trigger'), runId };
     const result = readAutomatic
-      ? deps.actionAutomations!.wait!({ run: { automationId: 'selected-automation', triggerId: 'selected-trigger', runId }, context })
+      ? deps.actionAutomations!.wait!({ run: check, context })
       : readInvocation
       ? deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context })
       : deps.workflowAction!({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context });
     if (readAutomatic) {
-      const check = { automationId: 'selected-automation', triggerId: 'selected-trigger', runId };
       if (custody === 'session') {
         await expect(result).resolves.toMatchObject({ state: 'succeeded', finalResult, resultId: recordId });
         run.state = 'running';
@@ -3778,7 +3779,7 @@ describe('createCliActionDeps workflow boundary', () => {
       const allowInput = {
         selection: {
           automationId: 'author-auto',
-          triggerId: 'author-trigger',
+          triggerId: AutomationTriggerIdSchema.parse('author-trigger'),
           triggerRevision: 1,
           workflowId,
           workflowRevision: 1,

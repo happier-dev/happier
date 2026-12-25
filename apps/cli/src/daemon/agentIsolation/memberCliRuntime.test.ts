@@ -471,6 +471,7 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
       timeout: 5_000,
     });
     expect(applyRes.status, applyRes.stderr).toBe(0);
+    if (!happy.payloadStep.check) throw new Error('Expected the payload step to check its result');
     const checkRes = spawnSync('/bin/sh', ['-c', adaptOwnershipChecksForNonRootTest(happy.payloadStep.check.body)], {
       encoding: 'utf8',
       timeout: 5_000,

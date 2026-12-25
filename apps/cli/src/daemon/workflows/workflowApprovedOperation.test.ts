@@ -18,6 +18,7 @@ import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot, readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema, AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -171,12 +172,12 @@ describe('Workflow approved operation private custody', () => {
     const schema = (...fields: string[]) => ({ type: 'object', required: fields,
       properties: Object.fromEntries(fields.map(field => [field, text])) });
     const revision = { headerVersion: 1, bodyVersion: 1 };
-    const actionContracts = new Map([
-      [formatQualifiedPluginActionId(next), { inputSchema: schema('deploymentId'), outputSchema: { type: 'object' }, secretInputPaths: [] }],
-      [formatQualifiedPluginActionId(compare), { inputSchema: schema('environmentId'), outputSchema: schema('projectSourceId', 'liveDeploymentId'), secretInputPaths: [] }],
-      [formatQualifiedPluginActionId(settle), { inputSchema: schema('environmentId', 'projectSourceId', 'deploymentId', 'comparison'),
-        outputSchema: schema('settledDeploymentId'), secretInputPaths: [] }],
-    ]);
+    const actionContracts = new Map(Object.entries({
+      [formatQualifiedPluginActionId(next)]: { inputSchema: schema('deploymentId'), outputSchema: { type: 'object' }, secretInputPaths: [] },
+      [formatQualifiedPluginActionId(compare)]: { inputSchema: schema('environmentId'), outputSchema: schema('projectSourceId', 'liveDeploymentId'), secretInputPaths: [] },
+      [formatQualifiedPluginActionId(settle)]: { inputSchema: schema('environmentId', 'projectSourceId', 'deploymentId', 'comparison'),
+        outputSchema: schema('settledDeploymentId'), secretInputPaths: [] },
+    }));
     const materializer = { effects: { resolveTargetAvailability: async () => true,
       readActionContract: async (id: string) => id === WORKFLOW_TRIGGER_ADD_ACTION_ID
         ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id)))
@@ -284,7 +285,7 @@ describe('Workflow approved operation private custody', () => {
         effects: materializer.effects,
         admission: { kind: 'trigger', workDepth: 0, admitLeaf: unavailable, ...(eventOccurrence ? { eventOccurrence } : {}) } });
       if (!materialized.ok) throw new Error(materialized.error.code);
-      const approvedOperation = readTriggerApprovedOperationForRun(recipe.workflow.v, cause.triggerId, accountId, materialized.snapshot);
+      const approvedOperation = readTriggerApprovedOperationForRun(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v), cause.triggerId, accountId, materialized.snapshot);
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...snapshot(), ...materialized.snapshot, approvedOperation });
       const storage = createWorkflowRunStorageTestkit({ runId: id, accountId, machineId: 'host', state: 'running',
         origin: { kind: 'automation', automationId: row.id, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
@@ -1760,9 +1761,11 @@ describe('Workflow approved operation private custody', () => {
 
       // Mismatched witness identity (different actionCaller instance) falls back cleanly to fresh admission read and checks the admitted invocation:
       const mismatchedCallsBefore = trigStorage.calls.length;
+      const admittedCaller = trigPolicy?.policy.actionCaller;
+      if (!admittedCaller) throw new Error('Expected the admitted step caller');
       expect(await trigReader({
         runId, actionId: deployActionId, input: deployInput, semanticInput: deployInput,
-        context: { ...trigContext, actionCaller: { ...trigPolicy!.policy.actionCaller } }, phase: 'prepare',
+        context: { ...trigContext, actionCaller: { ...admittedCaller } }, phase: 'prepare',
       })).toBeNull();
       expect(trigStorage.calls.slice(mismatchedCallsBefore).some(c => c.operation === 'get')).toBe(true);
     } finally {

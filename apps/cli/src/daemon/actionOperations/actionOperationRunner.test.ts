@@ -1225,7 +1225,7 @@ describe('action operation canonical execution observer', () => {
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store, generateOperationId: () => 'cancelled-child-stop',
       resolveAction: actionId => ({ actionId, title: 'Move service', operation: {
-        version: 1, visibility: 'activity', progress: 'reported',
+        version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'activity' },
       } }) });
     await runner.observe({ actionId: 'projects.service.relocate', scope, input: {}, execute: async context => {
       context.updateProgress({ phase: 'stopping', label: 'Stopping service' });

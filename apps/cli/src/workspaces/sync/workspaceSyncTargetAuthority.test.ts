@@ -3924,7 +3924,7 @@ describe('workspace sync target bootstrap authority', () => {
     // carrier the installed ingress attaches (the rows it reads are refreshProjectSnapshot's).
     const openCustody = { savedSecretOperationContext: {} } as unknown as RequesterAccountActionContext;
     const withRequesterCustody = { ...authorization, requesterAccountProjection: { [requesterActionContext]: openCustody } } as unknown as typeof authorization;
-    const writerContext: RpcHandlerContext = { callerAuthority: 'present_user', callerInputAuthorization: withRequesterCustody,
+    const writerContext: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: withRequesterCustody,
       machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true,
       workspaceSyncSourceWriterTargetRouting: writerRouting };
     const replace = (replaceRelationshipId: string, context = writerContext) => harness.authority.preflightHandoffTargetReplacementHere({
@@ -5151,10 +5151,10 @@ describe('workspace sync target bootstrap authority', () => {
         sourceMachineId: 'machine-a', sourceRootPath: '/source',
         sourceContext: { machineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } }),
       verifyMachineAdmissionCurrent: async () => true };
-    const request = prepareRequest({ bootstrapOperationId: named,
+    const request = { ...prepareRequest({ bootstrapOperationId: named,
       owner: { kind: 'relationship', relationshipId: variant === 'renamed bootstrap' ? deriveWorkspaceSyncRelationshipId('renamed') : named },
-      transientRelationship: { ...prepareRequest().transientRelationship, relationshipId: named },
-      targetMachineId: 'machine-b', admittedTarget: { machineId: 'machine-b', rootPath: '/target' } });
+      transientRelationship: { ...prepareRequest().transientRelationship, relationshipId: named } }),
+      targetMachineId: 'machine-b', admittedTarget: { machineId: 'machine-b', rootPath: '/target' } };
     try {
       // The wire schema already ties a relationship owner to its bootstrap id; the renamed one never parses.
       if (variant === 'renamed bootstrap') await expect(harness.authority.prepareBootstrapAtTarget(request, context)).rejects.toThrow();

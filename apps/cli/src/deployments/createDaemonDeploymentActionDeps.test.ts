@@ -713,17 +713,19 @@ describe('installed deployment storage and target composition', () => {
         const deps = entry === 'native' ? native : createCliActionDeps({ token, credentials,
             sessionId: 'receipt-session', mode: 'plain', ctx: null,
             serverId: 'home', serverHttpBaseUrl: 'https://home.test' });
+        const { deploymentAction } = deps;
+        if (!deploymentAction) throw new Error('Expected the receipt reader of this entry');
         const input = { serverId: 'home', environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.toEqual({ ok: true, deployment, cancellable: false });
+        await expect(deploymentAction('deployments.receipts.get', input, {})).resolves.toEqual({ ok: true, deployment, cancellable: false });
         expect(contentReads).toBe(0);
         deployment = { ...deployment, state: 'failed' };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.toMatchObject({
+        await expect(deploymentAction('deployments.receipts.get', input, {})).resolves.toMatchObject({
             ok: true, failureSummary: { phase: 'build', code: 'build_failed',
                 requiredFact: 'verified_root_requester', remedy: 'retry_original_request' },
         });
         const source = receipt.content.sourceIntent;
         if (source.kind !== 'repository') throw new Error('Expected repository receipt fixture');
-        const failed = DeploymentReceiptGetResultV1Schema.parse(await deps.deploymentAction('deployments.receipts.get',
+        const failed = DeploymentReceiptGetResultV1Schema.parse(await deploymentAction('deployments.receipts.get',
             { ...input, projection: 'investigation' }, {}));
         expect(failed).toMatchObject({ ok: true, deployment, cancellable: false, failureSummary: { phase: 'build', code: 'build_failed',
             requiredFact: 'verified_root_requester', remedy: 'retry_original_request' }, investigation: {
@@ -737,30 +739,30 @@ describe('installed deployment storage and target composition', () => {
         deployment = { ...deployment, state: 'running' };
         content = { ...receipt.content, machineResults: receipt.content.machineResults.map(result => ({ ...result,
             activation: 'pending', incumbentStopped: true })) };
-        const stopped = await deps.deploymentAction('deployments.receipts.get', input, {});
+        const stopped = await deploymentAction('deployments.receipts.get', input, {});
         expect(DeploymentReceiptGetResultV1Schema.parse(stopped)).toMatchObject({ ok: true,
             cancellationConsequence: { kind: 'service-down-until-rollback' } });
         content = { ...receipt.content, machineResults: receipt.content.machineResults.map(result => ({ ...result,
             activation: 'pending', incumbentStopped: false })) };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.not.toHaveProperty('cancellationConsequence');
+        await expect(deploymentAction('deployments.receipts.get', input, {})).resolves.not.toHaveProperty('cancellationConsequence');
         expect(contentReads).toBe(4);
         expect(metadata).toHaveBeenCalledTimes(5);
         deployment = { ...deployment, state: 'failed' };
         content = { ...receipt.content, failure: { phase: 'send', code: 'plugin_action_execution_failed' } };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
+        await expect(deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: true, failureSummary: { phase: 'send', code: 'plugin_action_execution_failed',
                 requiredFact: 'deploymentActionResult', remedy: expect.stringMatching(/\S/) } });
         content = { ...receipt.content, failure: undefined };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
+        await expect(deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: true, failureSummary: null });
         content = { ...receipt.content, failure: { phase: 'invented', code: 'build_failed' } };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
+        await expect(deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
         available = false;
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
+        await expect(deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
         deployment = { ...deployment, environmentId: 'another-environment' };
-        await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
+        await expect(deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
         expect(contentReads).toBe(8);
     });
@@ -2178,7 +2180,10 @@ describe('installed deployment storage and target composition', () => {
                     ? [createPlainProjectAccountRefRow({ id: 'root-source-workspace', serverId: 'home', machineId: 'machine-a',
                         rootPath: rootSourceCheckoutPath, createdAtMs: 1,
                         source: { sourceId: rootSourceIntent.projectSourceId, revision: rootSourceIntent.sourceRevision } })] : [], url, value);
-                if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(value, id => documents.get(id) ?? null);
+                if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(value, id => {
+                    const document = documents.get(id);
+                    return document ? { ...document, id } : null;
+                });
                 candidatesCreated++;
                 const mutation = readCarrierMutation(value); const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
                 const version = Number(documents.get(id)?.bodyVersion ?? 0) + 1;
@@ -7281,6 +7286,7 @@ describe('installed deployment storage and target composition', () => {
         const nonMemberDeps = createDaemonDeploymentActionDeps({
             credentials: { token, encryption: null },
             serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-other',
+            resolveRequesterIdentity: resolveOwnerRequesterIdentity,
             runtime: { async acquire() { nonMemberAcquisitions++; throw new Error('Non-member host must be refused before target.review'); } },
         });
         await expect(nonMemberDeps.prepareDeploymentAction({

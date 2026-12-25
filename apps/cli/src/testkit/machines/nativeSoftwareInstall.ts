@@ -219,6 +219,8 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       ref: { pluginId: 'com.example.public-package', recipeId: options.packageName ?? 'jq', revision: '1' }, inputs: {},
     },
   }] } }]);
+  const [directSource] = sources;
+  if (directSource?.kind !== 'direct') throw new Error('Expected the direct setup source of this fixture');
   const initialDesired = excludedToSelected ? MachineSetupDesiredV1Schema.parse({ version: 1, revision: 0, sources,
     exclusions: [{ ref: { pluginId: 'com.example.public-package', recipeId: options.packageName ?? 'jq', revision: '1' }, reason: 'not_selected' }],
   }) : undefined;
@@ -806,7 +808,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   // command boundary models its selected target independently of that host.
   if (!nativeConfirmed) activateNativePlatform();
   recordFixturePhase('fixture_ready');
-  return { machine, client, liveWork, runtime, installation, pair, sources, context, apply, statePath, metadataWrites, rootLaunches, rootPlans, nativeCommands,
+  return { machine, client, liveWork, runtime, installation, pair, sources, directSource, context, apply, statePath, metadataWrites, rootLaunches, rootPlans, nativeCommands,
     machineSetupPlan: nativeDeps.machineSetupPlan, machineSetupApply: nativeDeps.machineSetupApply, machineSetupRemove: nativeDeps.machineSetupRemove,
     startInstalledRuntime, publicExecutor, createExecutor,
     sessionControlRuntime: () => startup?.runtime, connectedServiceRegistry,

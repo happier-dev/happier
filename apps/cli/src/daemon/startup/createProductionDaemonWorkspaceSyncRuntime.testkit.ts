@@ -621,8 +621,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     const localProfileId = localHomeTarget?.profileId ?? accountServerId;
     const accountSnapshot = options.targetCredentials ? { ...snapshot,
       workspaceRefs: snapshot.workspaceRefs.filter(ref => targetMachine
-        ? [targetRef.machineId, targetChildRef.machineId].includes(ref.machineId)
-        : options.sourceAccountIncludesTargetRefs || [sourceRef.machineId, childRef.machineId].includes(ref.machineId)) } : snapshot;
+        ? [targetRef.machineId, targetChildRef.machineId].some(id => id === ref.machineId)
+        : options.sourceAccountIncludesTargetRefs || [sourceRef.machineId, childRef.machineId].some(id => id === ref.machineId)) } : snapshot;
     const localSnapshot = localHomeTarget || accountServerId === serverId ? accountSnapshot : { ...accountSnapshot,
       workspaceRefs: accountSnapshot.workspaceRefs.map(ref => ({ ...ref, serverId: accountServerId })) };
     const sessions = new Map<string, MutagenSessionSummaryV1>();

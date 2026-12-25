@@ -36,6 +36,7 @@ const BASE_MACHINE = ManagedMachineFullV1Schema.parse({
 });
 
 const SYNC_WORKSPACE = {
+    v: 2 as const, kind: 'managed' as const, id: 'sync-workspace', createdAtMs: 1,
     serverId: HOME_ID,
     managedId: BASE_MACHINE.id,
     controller: BASE_MACHINE.controller!,

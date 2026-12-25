@@ -354,7 +354,7 @@ describe('workflow Session step executor', () => {
     const opens: ReturnType<typeof OpenProjectInputV1Schema.parse>[] = [];
     const guestRoot = await fs.mkdtemp(join(tmpdir(), 'workflow-project-files-guest-'));
     const sourceRoot = await fs.mkdtemp(join(tmpdir(), 'workflow-project-files-source-'));
-    onTestFinished(() => Promise.all([guestRoot, sourceRoot].map(root => fs.rm(root, { recursive: true, force: true }))));
+    onTestFinished(async () => { await Promise.all([guestRoot, sourceRoot].map(root => fs.rm(root, { recursive: true, force: true }))); });
     await fs.writeFile(join(sourceRoot, 'project.txt'), 'source repository');
     const sourceDirectory = join(guestRoot, 'unmounted-source-path');
     const openProject = async (input: ReturnType<typeof OpenProjectInputV1Schema.parse>) => {
@@ -2862,7 +2862,7 @@ describe('workflow Session step executor', () => {
     await expect(conversations.prepare({
       ...profileBase, step: profileStep,
       execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
-      origin: { actionPolicy: { approvalProfileId: 'builtin:external_restricted' } },
+      origin: { actionPolicy: { authority: 'present_user', approvalProfileId: 'builtin:external_restricted' } },
     })).rejects.toMatchObject({
       code: 'workflow_conversation_unavailable',
       details: { code: 'workflow_conversation_unavailable', reason: 'approvalProfileId' },
@@ -4564,6 +4564,7 @@ describe('workflow Session step executor', () => {
     const defaults = { agentTarget, profileId: profile.id };
     const definition = { version: 1, defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
+        input: [], result: { kind: 'text' },
     }] } satisfies WorkflowDefinitionV1;
     const invocation = {
       definition,
@@ -4931,7 +4932,7 @@ describe('workflow Session step executor', () => {
           expect(await running).toMatchObject({ result: { state: 'paused', reason: 'approval_required' } });
           if (!stored) throw new Error('Expected retained invitation Approval');
           if (!stored.automaticChecks) throw new Error('Expected pending invitation checks');
-          const admitted = await createAutomaticApprovalContinuation({}).admit('invitation-approval',
+          const admitted = await createAutomaticApprovalContinuation({}, async () => null).admit('invitation-approval',
             ApprovalRequestV2Schema.parse({ ...stored, automaticChecks: { ...stored.automaticChecks,
               humanDecision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() } } }),
             { surface: 'ui', authority: 'present_user' });

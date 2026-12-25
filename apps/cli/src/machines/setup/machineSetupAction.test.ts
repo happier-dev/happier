@@ -370,7 +370,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
   it.each([['plain', false], ['plain', true], ['e2ee', false], ['e2ee', true]] as const)('continues the frozen reviewed Workflow setup after partial publication (%s, recipes %s)', async (accountEncryptionMode, withRecipes) => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode });
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
-    const sources = [{ kind: 'direct' as const, setup: { ...(withRecipes ? { items: fixture.sources[0]!.setup.items } : {}), scripts: [
+    const sources = [{ kind: 'direct' as const, setup: { ...(withRecipes ? { items: fixture.directSource.setup.items } : {}), scripts: [
       { body: 'printf FIRST', affects: 'none' as const }, { body: 'exit 23', affects: 'none' as const },
       { body: 'printf THIRD', affects: 'none' as const },
     ] } }];
@@ -539,12 +539,10 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const preset = { kind: 'accountPresetOpaque' as const, presetId: 'creation-preset', presetRevision: 1, contentEncryptionMode: 'plain' as const };
     const direct = { kind: 'direct' as const, setup: {} };
-    const software = fixture.sources[0]!;
-    if (software.kind !== 'direct') throw new Error('Expected the fixture\'s direct software');
     // Home's HTTP is the boundary; it returns the creation's own retained content.
     const home = vi.spyOn(axios, 'post').mockImplementation(async url => new URL(String(url)).pathname === '/v1/machines/setup/resolve'
       ? { status: 200, data: { creation: { managedId: 'creation-machine', preset: { id: 'creation-preset', revision: 1 } },
-        sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Creation', setup: software.setup } },
+        sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Creation', setup: fixture.directSource.setup } },
           recipientEnvelope: null } }, direct] } }
       : { status: 200, data: {} });
     onTestFinished(() => home.mockRestore());
@@ -607,7 +605,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
   it.each(['plain', 'e2ee'] as const)('keeps detached opaque preset items local through Apply and frozen Workflow retry (%s)', async accountEncryptionMode => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode });
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
-    const items = fixture.sources[0]!.setup.items!;
+    const items = fixture.directSource.setup.items!;
     const local = { kind: 'accountPreset' as const, presetId: 'private-retained', presetRevision: 3,
       contentEncryptionMode: accountEncryptionMode, setup: { items } };
     await fixture.client.captureMachineSetupDesired().apply({ expectedDesiredRevision: 0,
@@ -871,7 +869,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
       desiredRevision: plan.desiredRevision, sources: plan.sources, exclusions: plan.exclusions,
       recipePlans: plan.recipePlans ?? [] }, context: fixture.context('machines.setup.apply') }))
       .toMatchObject({ operationId: expect.any(String) });
-    const item = fixture.sources[0]!.setup.items![0]!;
+    const item = fixture.directSource.setup.items![0]!;
     if (item.kind !== 'setupRecipe' && item.kind !== 'softwareRecipe') throw new Error('Expected the native package recipe');
     const itemKey = machineSetupItemKeyV1(item);
     expect(fixture.machine.metadata?.setup?.sourceFacts?.direct?.firstPresence?.[itemKey]).toBe(present ? 'present' : 'absent');
@@ -1055,7 +1053,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const sources = [{ kind: 'direct' as const, setup: {
-      items: fixture.sources[0]!.setup.items,
+      items: fixture.directSource.setup.items,
       scripts: [{ body: 'exit 23', affects: 'none' as const }],
     } }];
     const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({

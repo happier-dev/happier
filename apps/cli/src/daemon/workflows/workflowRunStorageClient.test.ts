@@ -10,6 +10,7 @@ vi.mock('axios', async importOriginal => {
   return { default: { defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } }, post } };
 });
 
+import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
@@ -406,8 +407,8 @@ describe('workflow Run storage client', () => {
   });
 
   it('retries exact get without includeUsage when an older Home returns 400 invalid-params and re-signs publisher proofs', async () => {
-    const createPublisherHeader = vi.fn(async ({ body }: { body: Record<string, unknown> }) =>
-      body.includeUsage === undefined ? 'signed-legacy' : 'signed-with-usage');
+    const createPublisherHeader = vi.fn<CreatePluginInstallationPublisherHeader>(async ({ body }) =>
+      !(body && typeof body === 'object' && 'includeUsage' in body) || body.includeUsage === undefined ? 'signed-legacy' : 'signed-with-usage');
     post.mockRejectedValueOnce({ response: { status: 400, data: { error: 'invalid-params' } } });
     post.mockResolvedValueOnce({ data: { run: { id: 'run-1' } } });
     const client = createWorkflowRunStorageClient({

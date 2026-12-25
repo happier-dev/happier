@@ -308,6 +308,7 @@ function startBlockedRemoteSettlement(params: Readonly<{
   } as const;
   const remote = params.throughCliAction ? (async () => {
     const unused = async (): Promise<never> => { throw new Error('Unexpected transport or interaction call'); };
+    const unusedNow = (): never => { throw new Error('Unexpected transport or interaction call'); };
     const dispose = registerCurrentSessionUiBinding({ sessionId: session.sessionId, service: { interactions: { request: unused } },
       signal: new AbortController().signal, isCurrent: () => true,
       capabilities: { readPermissionMode: () => 'default', permissionHandler: {
@@ -320,7 +321,7 @@ function startBlockedRemoteSettlement(params: Readonly<{
       } } });
     try {
       const deps = createCliPermissionActionDeps({ token: 'fixture', sessionId: session.sessionId, mode: 'plain', ctx: null }, {
-        callSessionActionRpc: unused, readSessionActionRpcOrigin: unused, resolveServerRequestHeaders: unused,
+        callSessionActionRpc: unused, readSessionActionRpcOrigin: unusedNow, resolveServerRequestHeaders: unusedNow,
         resolveTransportForSession: unused, resumeInactiveSessionTransport: unused, withProjectHome: operation => operation(),
       });
       const { mediator, decision: _decision, scope: _scope, ...input } = response;

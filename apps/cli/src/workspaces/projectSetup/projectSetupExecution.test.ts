@@ -133,7 +133,7 @@ describe('finite Project setup execution', () => {
         const f = await fixture([]);
         const plan = { ...f.plan, privateConfigEnvironment: { URL: 'original-private' },
             preparedLaunchInput: { environment: { URL: 'prepared-proxy', PORT: '42000' },
-                originalEnvironment: { URL: 'original-host' }, provenance: [], service: { kind: 'ready' as const } } };
+                originalEnvironment: { URL: 'original-host' }, provenance: [], serviceDiagnostics: [] } };
         expect(projectBaseEnvironment({ hostEnvironment: { URL: 'original-host', UNREVIEWED: 'absent' } }, plan))
             .toEqual({ URL: 'prepared-proxy', PORT: '42000' });
     });

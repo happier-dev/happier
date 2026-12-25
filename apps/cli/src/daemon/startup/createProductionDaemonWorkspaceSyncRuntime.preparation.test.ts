@@ -586,15 +586,17 @@ describe('signed Project clean preparation', () => {
         signed.push({ phase });
         const receiver = current.targetParentRpcHandlers.get(descriptor.method);
         if (!receiver) throw new Error(`The TARGET receiver is not registered: ${descriptor.method}`);
+        const sourceContext = source?.sourceContext;
+        if (!sourceContext) throw new Error('The SOURCE context is missing');
         const targetAdmission = { actorAccountId: person, custodianAccountId: 'target-owner',
           machineId: targetInstallation.machineId, installationId: targetInstallation.installationId,
           role: 'manage' as const, encryptionMode: 'plain' as const };
         const incoming: RpcHandlerContext = { signal: new AbortController().signal,
-          callerAuthority: source!.sourceContext!.callerAuthority,
+          callerAuthority: sourceContext.callerAuthority,
           machineAdmission: targetAdmission, callerInputAuthorization: presented,
           // The installed TARGET receives the writer → target routing; its own ingress projects the target phase.
           workspaceSyncSourceWriterTargetRouting: { v: 1, sourceWriter: { machineId: current.sourceRef.machineId,
-            installationId: 'parent-installation' }, source: source!, target: descriptor.routing },
+            installationId: 'parent-installation' }, source: { ...source, sourceContext }, target: descriptor.routing },
           verifyMachineAdmissionCurrent: async () => true };
         await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
           credentials: personCredentials, serverId: current!.serverId, publication: 'installed' }));

@@ -61,10 +61,10 @@ describe('receiving daemon backup receiver result', () => {
       expect(await fixture.client.getMachineSetupDesiredSnapshot()).toMatchObject({ status: 'ready',
         policy: { revision: plan.desiredRevision + 1,
           sourceFacts: { direct: { pendingScripts: [recoverScript === 'first' ? 0 : 1] } } } });
-      const context = fixture.context('machines.setup.apply', 'receiver-retry');
-      const authorization = context.externalActionExecutionAuthorization!;
-      context.externalActionExecutionAuthorization = { ...authorization, binding: { ...authorization.binding,
-        workflowActionOrigin: { runId: 'receiver-setup', requestId: 'receiver-retry' } } };
+      const retry = fixture.context('machines.setup.apply', 'receiver-retry');
+      const authorization = retry.externalActionExecutionAuthorization!;
+      const context = { ...retry, externalActionExecutionAuthorization: { ...authorization, binding: { ...authorization.binding,
+        workflowActionOrigin: { runId: 'receiver-setup', requestId: 'receiver-retry' } } } };
       const recipeEffects = fixture.rootLaunches.length;
       nativeTerminal.onLaunch = () => queueMicrotask(() => nativeTerminal.exit?.(0));
       result = await fixture.apply({ input, context });

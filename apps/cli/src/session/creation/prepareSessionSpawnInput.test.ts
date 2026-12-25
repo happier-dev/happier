@@ -22,6 +22,8 @@ import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/manag
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -93,7 +95,7 @@ it.each([
     sessionId: '', ctx: null, ...home, savedSecretOperationContext: operation, explicitMachineId: 'own-machine' }, home, {
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
-  const prepared = await prepare({ creationKey: 'pool-start', directory: { kind: 'path', path: '/repo' },
+  const prepared = await prepare({ creationKey: SessionCreationKeyV1Schema.parse('pool-start'), directory: { kind: 'path', path: '/repo' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
     sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset', poolId: 'pool', projectFiles: { kind: 'none' } },
   }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
@@ -118,8 +120,9 @@ it('starts a Crew row that names no Agent on the lead\'s Agent and Provider mode
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
-  const modelSelection = { v: 1 as const, updatedAt: 0, ref: { agentTargetKey: 'agent:happier.agent.codex/codex' as const,
-    providerConnectionId: 'pc_lead', modelId: 'lead-model' } };
+  const modelSelection = { v: 2 as const, updatedAt: 0, ref: { source: 'account_provider_connection' as const,
+    agentTargetKey: 'agent:happier.agent.codex/codex' as const,
+    providerConnectionId: ProviderConnectionIdSchema.parse('pc_lead'), modelId: 'lead-model' } };
   await expect(prepare({ crewRowId: 'deckhand' }, { surface: 'agent', authority: 'account_automation', defaultSessionId: 'lead',
     actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } }, {
     // A running Session's metadata names its built-in Agent this way.
@@ -246,7 +249,7 @@ it('preserves the CLI requester’s pool when the receiving Machine has no local
   const origin = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain', ctx: null,
     ...home, sessionId: 'parent-session', savedSecretOperationContext: operation }, home, inventory);
   const input = { multiProviderPoolId: 'my-pool', executionTarget: { serverId: 'home', machineId: 'machine' },
-    agentTarget, directory: { kind: 'path', path: '/repo' } };
+    agentTarget, directory: { kind: 'path' as const, path: '/repo' } };
   const prepared = await origin(input, context);
   const { sessionCreationDefaults } = ExternalActionRequesterInvocationV1Schema.parse(
     readExternalActionRequesterInvocation({ ...context, sessionCreationDefaults: prepared.defaults }),

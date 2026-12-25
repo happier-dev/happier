@@ -37,6 +37,7 @@ describe('W27-C daemon workflow execution cost contracts', () => {
       (_, index) => ({
         sourceKey: '$root',
         blockId: `step-${index + 1}`,
+        sessionIds: [],
       }),
     );
 
@@ -51,7 +52,7 @@ describe('W27-C daemon workflow execution cost contracts', () => {
       for (let i = 0; i < stepCount; i += 1) {
         const blockId = `step-${i + 1}`;
         const recordId = `rec-${i + 1}`;
-        const path = { blockId, scope: [] as const };
+        const path = { blockId, scope: [] };
         const progress: WorkflowProgressEnvelopeV1 = {
           kind: 'happier.workflow-progress.v1',
           logicalInvocationRecordId: recordId,
