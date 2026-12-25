@@ -26,8 +26,9 @@ const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessi
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
+test.use(secretBearingBrowserCapturePolicy);
+
 test.describe('ui e2e: auth + terminal connect', () => {
-  test.use(secretBearingBrowserCapturePolicy);
   test.describe.configure({ mode: 'serial', timeout: 420_000 });
 
   const suiteDir = run.testDir('auth-terminal-connect-suite');

@@ -878,6 +878,83 @@ it.each(['unpublished', 'different-home'] as const)(
     await hook.unmount();
 });
 
+it('retries opening the approved Home without answering the terminal again', async () => {
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const runtime = await import('@/sync/domains/server/serverRuntime');
+    const focusedUrl = 'https://terminal-focused.example.test';
+    const targetUrl = 'https://terminal-approved.example.test';
+    await runtime.upsertAndActivateServer({ serverUrl: focusedUrl, source: 'manual', scope: 'device' });
+    const focusedHome = runtime.getActiveServerSnapshot();
+    const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_terminal_approved', canonicalServerUrl: targetUrl,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: targetUrl }] };
+    await profiles.adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const focusedCredentials = { token: createAccountTokenForTests('focused-terminal-account') };
+    const targetCredentials = { token: createAccountTokenForTests('approved-terminal-account') };
+    expect(await TokenStorage.setCredentialsForServerUrl(focusedUrl, { serverId: focusedHome.serverId }, focusedCredentials)).toBe(true);
+    expect(await TokenStorage.setCredentialsForServerUrl(targetUrl, { serverId: descriptor.homeServerIdentityId }, targetCredentials)).toBe(true);
+    const approvalHomes: string[] = [];
+    let failToOpenTarget = true;
+    const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+    const credentialsBoundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, opts) => {
+        if (url === targetUrl && approvalHomes.length > 0 && failToOpenTarget) {
+            throw new Error('Temporary credential storage failure');
+        }
+        return readCredentials(url, opts);
+    });
+    runtimeFetchSpy.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        switch (url.pathname) {
+            case '/v1/auth/ping': return Response.json({});
+            case '/v1/account/encryption': return Response.json({ mode: 'plain', updatedAt: 1 });
+            case '/v1/account/encryption/currentness': return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            case '/v1/features':
+            case '/v1/features/authenticated':
+                return Response.json(createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true } } } }));
+            case '/v1/auth/response':
+                if (init?.method !== 'POST') return new Response('', { status: 405 });
+                approvalHomes.push(url.origin);
+                return new Headers(init.headers).get('authorization') === 'Bearer ' + targetCredentials.token
+                    ? Response.json({}) : new Response('', { status: 403 });
+            default: return new Response('', { status: 404 });
+        }
+    });
+    const { TerminalConnectRouteBody } = await import('@/components/terminalConnect/TerminalConnectRouteBody');
+    const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
+    const request = { ...terminalRequest(targetUrl, descriptor.homeServerIdentityId), homeConnectionDescriptor: descriptor,
+        publicKeyB64Url: encodeBase64(keys.publicKey, 'base64url'), supportsTokenOnly: true };
+    const admission: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: targetUrl };
+    const screen = await renderScreen(<InjectedAuthProvider credentials={focusedCredentials}>
+        <TerminalConnectRouteBody request={request} initialPresentation={admission} />
+    </InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('terminal-connect-approve');
+        await vi.waitFor(() => expect(approvalHomes).toEqual([targetUrl]));
+        expect(runtime.getActiveServerSnapshot().serverId).toBe(focusedHome.serverId);
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-next')).not.toBeNull());
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+        expect(replaceSpy).not.toHaveBeenCalled();
+
+        failToOpenTarget = false;
+        await screen.pressByTestIdAsync('terminal-connect-next');
+        const { PHONE_HOME_ROUTE } = await import('@/components/navigation/shell/PhoneHomeLogoButton');
+        const { getDeviceType } = await import('@/utils/platform/responsive');
+        await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(
+            getDeviceType() === 'phone' ? PHONE_HOME_ROUTE : '/',
+        ));
+        expect(runtime.getActiveServerSnapshot().serverId).toBe(descriptor.homeServerIdentityId);
+        expect(approvalHomes).toEqual([targetUrl]);
+    } finally {
+        credentialsBoundary.mockRestore();
+        await screen.unmount();
+    }
+});
+
 it('leads from a refused approval to the key repair of the Home in the link', async () => {
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());

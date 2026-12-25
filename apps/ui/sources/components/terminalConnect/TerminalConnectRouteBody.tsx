@@ -61,7 +61,7 @@ export function TerminalConnectRouteBody(props: Readonly<{
             } : undefined,
             onRepairKey,
             onHome: goHome,
-            onRetry: approvalProblem ? connection.retryApprovalDetails : connection.retryPresentation,
+            onRetry: approvalProblem ? connection.retryApproval : connection.retryPresentation,
         });
         const repair = connection.certificateRepair;
         if (state.kind === 'message' && repair && !declined) {
