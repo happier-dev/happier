@@ -67,6 +67,12 @@ function err(errorCode: DaemonTerminalErrorCode): { ok: false; errorCode: Daemon
   return { ok: false, errorCode, error: errorCode };
 }
 
+/** One envelope covers every launch refusal, so its reason goes to the caller and to this request's log line. */
+function refuseTerminalLaunch(context: Pick<RpcHandlerContext, 'reportOperationDiagnostics'> | undefined, code: string, details?: unknown) {
+  context?.reportOperationDiagnostics?.({ causeCode: code, phaseDurationsMs: {}, phaseTimingsMs: [] });
+  return { ...err('terminal_invalid_request'), error: code, ...(details === undefined ? {} : { details }) };
+}
+
 function sameTerminalCustody(left: TerminalPtyCustody | null, right: TerminalPtyCustody): boolean {
   return left !== null && left.serverId === right.serverId && left.requesterAccountId === right.requesterAccountId
     && left.machineId === right.machineId && left.installationId === right.installationId && left.rootPath === right.rootPath
@@ -619,8 +625,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     launchProcess: TerminalLaunchProcess | undefined, context: RpcHandlerContext | undefined,
     requesterIdentity: HostRequesterExecutionIdentity,
     nativeOperation?: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>>) => {
-    const refused = (code: string, details?: unknown) => ({ ...err('terminal_invalid_request'), error: code,
-      ...(details === undefined ? {} : { details }) });
+    const refused = (code: string, details?: unknown) => refuseTerminalLaunch(context, code, details);
     if (!context?.machineAdmission) return refused('machine_admission_required');
     let release: (() => Promise<void>) | undefined;
     try {
@@ -806,8 +811,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
   const runPackageScript = async (cwd: string, request: Readonly<{ cwd?: string; launch: Readonly<{ kind: 'package_script'; runTargetId: string }> }>,
     requesterIdentity: HostRequesterExecutionIdentity, context?: RpcHandlerContext) => {
     const runTargetId = request.launch.runTargetId;
-    const refused = (code: string, details?: unknown) => ({ ...err('terminal_invalid_request'), error: code,
-      ...(details === undefined ? {} : { details }) });
+    const refused = (code: string, details?: unknown) => refuseTerminalLaunch(context, code, details);
     const admission = context?.machineAdmission;
     if (!context || !admission) return refused('machine_admission_required');
     try {

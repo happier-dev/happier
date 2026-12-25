@@ -2365,6 +2365,25 @@ describe('registerMachineTerminalRpcHandlers', () => {
       expect(h.provider.spawned).toHaveLength(0);
     } finally { await h.dispose(); }
   });
+  it('names the reason in the daemon log when a package script is refused', async () => {
+    const h = await finiteHarness();
+    try {
+      const refusedReason = async (request: Record<string, unknown>) => {
+        const logger = vi.fn();
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger,
+          authorizeRequest: async () => ({ ok: true as const }) });
+        rpc.registerHandler(RPC_METHODS.DAEMON_TERMINAL_ENSURE, h.handlers.get(RPC_METHODS.DAEMON_TERMINAL_ENSURE)!);
+        const result = await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'mounted', cwd: h.root, ...request },
+          { rpcContext: { ...h.ingress, callerAuthority: 'account_automation' } });
+        const [, logged] = logger.mock.calls.find(([message]) => message === '[RPC] Request completed')!;
+        expect(logged).toMatchObject({ errorCode: 'terminal_invalid_request' });
+        return { result, logged };
+      };
+      const script = await refusedReason({ launch: { kind: 'package_script', runTargetId: 'web; echo untrusted:missing' } });
+      expect(script.result).toMatchObject({ ok: false, error: 'native_target_missing' });
+      expect(script.logged).toMatchObject({ causeCode: 'native_target_missing' });
+    } finally { await h.dispose(); }
+  });
   it('refuses package-script execution without authenticated finite Project admission', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-script-terminal-')));
     const cwd = join(root, 'web');
