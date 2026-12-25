@@ -81,6 +81,8 @@ describe('received video frame annotation', () => {
         const { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, clearSessionAttachmentDrafts } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
         const scope = { serverId: harness.scope.serverId, accountId: 'workspace-download-account' };
         const destination = { ...scope, sessionId: 'annotation-destination' };
+        await sync.refreshMachines({ serverId: harness.scope.serverId });
+        expect(storage.getState().machines[harness.scope.machineId]).toBeDefined();
         const originalState = storage.getState();
         storage.getState().activateProfileScope(scope);
         storage.getState().activateSessionLocalStateScope(scope);
