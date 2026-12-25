@@ -25555,9 +25555,14 @@ describe("external Action execution authorization", () => {
             expect(child.json().apiToken.grant).toEqual(childGrant);
             expect((await db.accountApiToken.findUniqueOrThrow({ where: { id: fixture.pat.tokenId } })).accessGrant).toEqual(machineGrant);
             publisherVisible = false;
-            const missingPublisher = await mintChild();
-            expect(missingPublisher.statusCode, missingPublisher.body).toBe(400);
-            expect(missingPublisher.json()).toEqual({ error: 'api_token_child_invalid' });
+            // A stopped Session still belongs to its computer.
+            const stopped = await mintChild();
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            await db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: {
+                accessGrant: { ...machineGrant, targets: { sessions: [], machines: ['another-machine'] } } } });
+            const outsideGrant = await mintChild();
+            expect(outsideGrant.statusCode, outsideGrant.body).toBe(400);
+            expect(outsideGrant.json()).toEqual({ error: 'api_token_child_invalid' });
         } finally { await app.close(); }
     });
 
