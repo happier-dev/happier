@@ -343,21 +343,23 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             expect(decreaseRequests).toEqual([{ units: 1, proration_behavior: "next_period" }]);
         }, { timeout: 5_000 });
         expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3 });
-        expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: renewed });
-        expect(await db.account.findUniqueOrThrow({ where: { id: recovery.id } })).toMatchObject({ planSource: "polar", planEndsAt: renewed });
-        expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: expired });
-        expect(await readVaultLapse()).toMatchObject({ state: "lapsed" });
-        expect(await readVault()).toBeNull();
+        // Teams are compared before Accounts, so the Accounts may still be on their way here.
         await vi.waitFor(async () => {
+            expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: renewed });
+            expect(await db.account.findUniqueOrThrow({ where: { id: recovery.id } })).toMatchObject({ planSource: "polar", planEndsAt: renewed });
+            expect(await readVaultLapse()).toMatchObject({ state: "lapsed" });
+            expect(await readVault()).toBeNull();
             expect(await readFirstVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "first-vault-subscription" });
         }, { timeout: 5_000 });
+        expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: expired });
         expect(await db.account.findUniqueOrThrow({ where: { id: firstVault.id } })).toMatchObject({ plan: null });
         expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, qualified.id, team.id, vaultOnly.id, firstVault.id].sort());
 
         // Wait until both workers schedule the next UTC day before jumping the test clock.
-        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+        // Each day has four such timers: one per worker for local grants, then one per worker once the sweep is sealed.
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
         await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
-        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
         fail = false;
         await vi.advanceTimersByTimeAsync(dayEndsAt - Date.now());
         await vi.waitFor(async () => {
@@ -366,9 +368,9 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
         }, { timeout: 5_000 });
 
-        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(7), { timeout: 5_000 });
         await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
-        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(8), { timeout: 5_000 });
         teamUnits = 1;
         pendingUnits = null;
         await vi.advanceTimersByTimeAsync(dayEndsAt + DAY_MS - Date.now());
