@@ -37,8 +37,8 @@ import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromC
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
-import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
-import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
+import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
@@ -590,8 +590,12 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     } catch (e: any) {
       answerStored?.resolve();
       if (ctrl2.cancelled) return;
-      const failedTurn = readRuntimeTurnFailureAlreadySurfacedEvent(e);
-      if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
+      const refusedTool = readExecutionRunRefusedTool(e);
+      const surfaced = readRuntimeTurnFailureAlreadySurfacedEvent(e)?.diagnostic;
+      // These end the turn, not the conversation.
+      const turnDiagnostic = refusedTool ? createExecutionRunRefusedToolDiagnostic(refusedTool)
+        : surfaced?.code === 'agent_context_window_exceeded' ? surfaced : undefined;
+      if (turnDiagnostic && ctrl2.turnEpoch === thisEpoch) {
         endTurnOnceAnswerIsStored();
         releaseTurnInteraction();
         if (localInputId && ctrl2.currentInputTurn) {
@@ -601,12 +605,12 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           publishInputTurns();
         }
         if (await publishExecutionRunTurn({ runId: args.runId, turnId, rawText: ctrl2.buffer,
-          diagnostic: failedTurn.diagnostic, finishedAtMs: args.getNowMs(), controller: ctrl2,
+          diagnostic: turnDiagnostic, finishedAtMs: args.getNowMs(), controller: ctrl2,
           controllers: args.controllers, runs: args.runs, profileCatalog: args.profileCatalog,
           sendAcp: args.sendAcp, parentProvider: args.parentProvider,
           reviewComments: args.reviewComments,
           onPublicStateUpdated: args.onPublicStateUpdated, admitNextInput,
-        })) return;
+        }) || refusedTool) return;
         answerStored?.resolve();
       }
       if (

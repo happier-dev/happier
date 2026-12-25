@@ -1,6 +1,7 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
@@ -75,9 +76,13 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
       && 'requestErrorCode' in details && typeof details.requestErrorCode === 'number' && Number.isSafeInteger(details.requestErrorCode)
       ? details.requestErrorCode : null;
+    // Happier refused this tool itself, so the row says the host's own sentence, not that the Agent failed.
+    const refusedTool = ExecutionRunRefusedToolSchema.safeParse(
+      details && typeof details === 'object' && !Array.isArray(details) && 'refusedTool' in details ? details.refusedTool : undefined).data;
     const meta = {
       source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
       runtimeIssueV1: issue,
+      ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
       ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
       ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
       ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
@@ -92,7 +97,8 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
         if (!causeAlreadyVisible && !projectedDiagnostics.has(diagnosticId)) {
           await commitRequiredRuntimeTranscriptMessage({
             session: params.session, provider: params.provider,
-            body: { type: 'message', message: formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, nativeReason) },
+            body: { type: 'message', message: (refusedTool && event.diagnostic.message)
+              || formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, nativeReason) },
             localId: diagnosticId, meta,
             provenance: { kind: 'non_dependent', source: 'background' }, eventKind: event.kind,
           });

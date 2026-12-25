@@ -20,7 +20,7 @@ import {
 } from '../../runtime/input/structuredInputV1.js';
 import { VendorPluginMentionV1Schema } from '../../runtime/input/vendorPluginMentionV1.js';
 import { SkillMentionV1Schema } from '../../runtime/input/skillMentionV1.js';
-import { ExecutionRunInputTurnV1Schema } from '../../execution/runs/responseSchemas.js';
+import { ExecutionRunInputTurnV1Schema, ExecutionRunRefusedToolSchema } from '../../execution/runs/responseSchemas.js';
 import { SessionFollowRuleSourceEvidenceV1Schema } from '../follow/sessionFollowRuleOccurrenceV1.js';
 import { SessionForkVisualOriginV1Schema } from '../board/forkVisualCopies.js';
 import { SESSION_REACTION_WAKE_META_KEY_V1, SessionReactionWakeMetaV1Schema } from './sessionReactionWakeV1.js';
@@ -211,6 +211,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       // including for collaborators without the owner's Session metadata.
       runtimeIssueSource: zod.catch(zod.optional(SessionRuntimeIssueSourceV1Schema), undefined),
       runtimeIssueV1: zod.catch(zod.optional(SessionRuntimeIssueV1Schema), undefined),
+      // The tool a background Run ended its turn on, so the reader words the refusal in their own language.
+      runtimeRefusedToolV1: z.catch(z.optional(ExecutionRunRefusedToolSchema), undefined),
     }).check(zod.superRefine((value, ctx) => {
       if (
         value[SESSION_INPUT_REQUEST_META_KEY] !== undefined

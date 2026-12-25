@@ -23,7 +23,7 @@ import type { ExecutionRunBackendController } from '@/agent/executionRuns/contro
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
-import { createExecutionRunDiagnosticError } from './errors';
+import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic } from './errors';
 import { createRetainedExecutionRunInputDelivery } from './pending/retainedExecutionRunInputDelivery';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { ScmComparisonSchema, readActionCompletionRunObservationV1, ExecutionRunGetResponseSchema } from '@happier-dev/protocol';
@@ -1690,6 +1690,20 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(replyMutations).toMatchObject([{ requestLocalId: 'refused-input', operation: {
                 turnId: 'refused-turn', outcome: { kind: 'failed' },
             } }]);
+        } finally { await attachment.release(); }
+    });
+
+    it('names a refused tool once in the conversation, in words', async () => {
+        const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun();
+        try {
+            await acceptInput('write-input', 'write-turn');
+            emitRuntimeEvent({ kind: 'turn-failed', sessionId: 'native-session', sequence: 2, emittedAtMs: 2, turnId: 'write-turn',
+                diagnostic: createExecutionRunRefusedToolDiagnostic({ name: 'Write', readOnly: true }) });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(transcriptPublications.filter(item => item.body.type === 'message')).toMatchObject([
+                { body: { message: 'This Run is read-only, so Write was refused. The Agent stopped there without an answer.' },
+                    meta: { runtimeIssueCode: 'execution_run_tool_refused', runtimeRefusedToolV1: { name: 'Write', readOnly: true } } },
+            ]);
         } finally { await attachment.release(); }
     });
 

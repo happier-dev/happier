@@ -72,6 +72,7 @@ import {
 import {
     createRunScopedExecutionPermissionHandler,
     readRunScopedExecutionProviderRequestId,
+    type RefusedRunTool,
 } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -114,6 +115,7 @@ import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/t
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
+import { createRefusedToolTurnEndReader } from './refusedToolTurnEnd';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
@@ -184,6 +186,8 @@ export type NativeAgentSessionContextLeaseFactory = ((params: Readonly<{
     respondToPermissionRequest?: (requestId: string, approved: boolean, response?: PermissionResult) => ReturnType<ExecutionRunPermissionResponder>;
     abortPendingPermissionRequests?: (reason: string) => Promise<void>;
     onTurnTerminal?: (turnId: string) => Promise<void>;
+    /** The tool that the running turn was refused last. Read before `onTurnTerminal`, which ends it. */
+    readRefusedTool?: () => RefusedRunTool | null;
     resolveStructuredInputForDispatch?: (params: Readonly<{
         input: AgentSessionInput;
         localId: string;
@@ -211,7 +215,7 @@ export type NativeAgentExecutionRunContextLeaseFactory = ((params: Readonly<{
     actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>) => Promise<NativeAgentExecutionRunContextLease> | NativeAgentExecutionRunContextLease) & Pick<
     NativeAgentSessionContextLeaseFactory,
-    'bindInvocationServices' | 'respondToPermissionRequest' | 'abortPendingPermissionRequests' | 'onTurnTerminal' | 'resolveStructuredInputForDispatch'
+    'bindInvocationServices' | 'respondToPermissionRequest' | 'abortPendingPermissionRequests' | 'onTurnTerminal' | 'readRefusedTool' | 'resolveStructuredInputForDispatch'
 >;
 
 export type NativeAgentRuntimeLeaseIdentity = Readonly<{
@@ -779,6 +783,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         async abortPendingPermissionRequests(reason: string) {
             await runPermissionScope.dispose(reason);
         },
+        readRefusedTool: runPermissionScope.readRefusedTool,
         async onTurnTerminal(turnId: string) {
             await runPermissionScope.settleTurnPermissions();
             await params.getPermissionRequestStore?.()?.retireCompletedRequestsForTurn?.(turnId);
@@ -1255,6 +1260,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }>) | undefined;
     const turnInteraction = createNativeAgentTurnInteraction(runId);
     let conversationTurnSettlement: Promise<void> | null = null;
+    const readRefusedTurnEnd = createRefusedToolTurnEndReader({
+        readRefusedTool: (params.createExecutionRunContext ?? params.createSessionContext)?.readRefusedTool,
+        readOnly: normalizeExecutionRunPermissionMode(params.options.permissionMode) === 'read-only',
+    });
     const processOwner = params.options.scope === 'detached'
         ? params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost() : null;
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
@@ -1346,7 +1355,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         rejectTurnCompletion(error);
     }
 
-    function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>): void {
+    function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>, refusedTurn?: Error): void {
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
         if (message) emit(message);
         if (normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
@@ -1360,9 +1369,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ? createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId)
                     : undefined;
                 rejectTerminal(new ExecutionRunTurnCancelledError(error));
-            } else if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
-                void params.options.connectedServiceRuntimeTurnCompleted().then(resolveTerminal, resolveTerminal);
-            } else resolveTerminal();
+                return;
+            }
+            const settleTurn = () => { if (refusedTurn) rejectTerminal(refusedTurn); else resolveTerminal(); };
+            if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
+                void params.options.connectedServiceRuntimeTurnCompleted().then(settleTurn, settleTurn);
+            } else settleTurn();
         } else if (normalizedEvent.kind === 'run-failed') {
             if (!usesSharedConversation) turnInteraction.retire();
             terminal = true;
@@ -1457,7 +1469,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         settleEvent({ kind: 'run-cancelled', runId, sequence: ++lastSequence, emittedAtMs: Date.now() });
     }
 
-    function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true): void {
+    function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true, refusedTurn?: Error): void {
         const parsed = AgentExecutionRunEventSchema.safeParse(event);
         if (!parsed.success) {
             failRuntime(`Native Agent execution run '${runId}' emitted an invalid runtime event`);
@@ -1521,7 +1533,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt);
             return;
         }
-        settleEvent(normalizedEvent);
+        settleEvent(normalizedEvent, refusedTurn);
     }
 
     function handleConversationEvent(
@@ -1536,8 +1548,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
         type RunEventInput<Event = AgentExecutionRunEvent> = Event extends AgentExecutionRunEvent
             ? Omit<Event, 'sequence' | 'runId' | 'emittedAtMs'> : never;
+        // Read now: the turn's end below takes the refusal back.
+        const refusedTurnEnd = readRefusedTurnEnd(event);
         const emitRunEvent = (value: RunEventInput, allowRecovery = true): void => {
-            handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs: event.emittedAtMs ?? Date.now() }, allowRecovery);
+            const emittedAtMs = event.emittedAtMs ?? Date.now();
+            handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
+                refusedTurnEnd ? createExecutionRunDiagnosticError(refusedTurnEnd, emittedAtMs) : undefined);
         };
         if (event.kind === 'usage-observed') {
             emitRunEvent(event);
@@ -2337,6 +2353,12 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let disposed = false;
     let turnOrdinal = 0;
     let pendingTurnTerminalSettlement: Promise<void> | null = null;
+    /** The last turn ended on a refused tool, until the next input is sent. */
+    let refusedTurnFailure: Error | null = null;
+    const readRefusedTurnEnd = createRefusedToolTurnEndReader({
+        readRefusedTool: params.createSessionContext.readRefusedTool,
+        readOnly: normalizeExecutionRunPermissionMode(params.options.permissionMode) === 'read-only',
+    });
     let pendingTurnInputId: string | null = null;
     let pendingTurnAdmissionFailure: Exclude<AgentSessionSendResult, { status: 'admitted' }> | null = null;
     const readPendingTurnAdmissionFailure = () => pendingTurnAdmissionFailure;
@@ -2514,8 +2536,13 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     if (message) emit(message);
                 };
                 const onTurnTerminal = params.createSessionContext.onTurnTerminal;
-                unsubscribeEvents = operations.subscribeRuntimeEvents((event) => {
-                    if ('type' in event) return;
+                unsubscribeEvents = operations.subscribeRuntimeEvents((observed) => {
+                    if ('type' in observed) return;
+                    // Read now: the end of the turn below takes the refusal back.
+                    const refusedTurnEnd = readRefusedTurnEnd(observed);
+                    const event = refusedTurnEnd && observed.kind === 'turn-complete'
+                        ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
+                    if (refusedTurnEnd) refusedTurnFailure = createExecutionRunDiagnosticError(refusedTurnEnd, event.emittedAtMs);
                     if (event.kind === 'skill-usage' && !disposed && !signal.aborted && params.lease.isCurrent()
                         && sourceSession?.skillsDelivered !== false) {
                         void sessionContext.observeSkillUse?.(event).catch(() => undefined);
@@ -2575,7 +2602,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 if (pendingTurnTerminalSettlement === settlement) pendingTurnTerminalSettlement = null;
             }
         }
-        if (!completionError) return;
+        if (!completionError) {
+            if (refusedTurnFailure) throw refusedTurnFailure;
+            return;
+        }
         const event = readRuntimeTurnFailureAlreadySurfacedEvent(completionError);
         if (event?.diagnostic.code !== WORKFLOW_INTERACTION_CAPACITY_EXCEEDED) {
             if (!event) throw sanitizeThrownError(completionError, sanitize, { runId });
@@ -2728,7 +2758,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 assertUsable();
                 // A never-delivered first turn has no completion to join. For
                 // delivered turns the canonical owner also retires interactions.
-                if (turnOrdinal > 0) await waitForTurnCompletion(timeoutMs);
+                if (turnOrdinal > 0) await waitForTurnCompletion(timeoutMs).catch(error => {
+                    // A turn that ended on a refused tool leaves the conversation ready.
+                    if (error !== refusedTurnFailure) throw error;
+                });
                 assertUsable();
                 return operations?.canStartNewTurn?.() === true;
             } catch {
@@ -2744,6 +2777,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     const turnId = `${runId}-turn-${++turnOrdinal}`;
                     pendingTurnInputId = `${runId}-input-${turnOrdinal}`;
                     pendingTurnAdmissionFailure = null;
+                    refusedTurnFailure = null;
                     operations!.beginTurnLifecycle();
                     try {
                         await operations!.sendTurnPrompt(withRunSkillIndex({ text: options.initialPrompt }, skillIndex).text, {
@@ -2791,6 +2825,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             }
             pendingTurnInputId = localId;
             pendingTurnAdmissionFailure = null;
+            refusedTurnFailure = null;
             operations!.beginTurnLifecycle();
             try {
                 resolvedInput = withSupportedNativeOutputSchema(resolvedInput, params.options.selectedModelSupportsStructuredOutput);

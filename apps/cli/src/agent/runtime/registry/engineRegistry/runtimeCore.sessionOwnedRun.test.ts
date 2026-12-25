@@ -555,7 +555,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           JSON.stringify({ published: Object.keys(state.requests ?? {}), permissionResult })).toMatchObject({ nativeChoices: offer }));
         const pendingAtTerminal: boolean[] = [];
         runtime.subscribeRuntimeEvents?.(event => {
-          if (event.kind === 'turn-complete' || event.kind === 'turn-cancelled') {
+          if (event.kind === 'turn-complete' || event.kind === 'turn-cancelled' || event.kind === 'turn-failed') {
             pendingAtTerminal.push(state.requests?.[requestId] !== undefined);
           }
         });
@@ -564,8 +564,12 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           await runtime.waitForTurnCompletion?.();
         } else {
           await expect(settleFromProvider!()).resolves.toBe(true);
+          const completion = runtime.waitForTurnCompletion!();
+          // This Agent ends its turn after the refusal without a word, so the turn did not succeed.
+          const settled = decision === 'denied' ? expect(completion).rejects.toMatchObject({
+            executionRunErrorCode: 'execution_run_tool_refused', refusedTool: { name: 'Bash', readOnly: false } }) : completion;
           finishTurn!();
-          await runtime.waitForTurnCompletion?.();
+          await settled;
         }
         expect(pendingAtTerminal).toEqual([false]);
         expect(state.requests?.[requestId]).toBeUndefined();

@@ -3553,6 +3553,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         runDetails: {
             failedToLoad: '載入執行失敗',
             failedWithoutCause: "此執行因錯誤而停止。",
+            toolRefused: "一個工具被拒絕，代理就此停止，沒有給出回答。",
+            toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此執行為唯讀，因此 ${tool} 被拒絕。` : `${tool} 被拒絕。`}代理就此停止，沒有給出回答。`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: '最新工具結果',
             latestToolResultRaw: '原始負載',

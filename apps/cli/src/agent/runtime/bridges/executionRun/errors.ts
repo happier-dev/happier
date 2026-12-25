@@ -7,7 +7,7 @@ import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -70,6 +70,22 @@ export class ExecutionRunTurnCancelledError extends Error {
     super('Native Agent turn cancelled', { cause });
     this.name = 'AbortError';
   }
+}
+
+/** What a turn that ended on a refused tool failed with; the error below is made from it. */
+export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool): AgentRuntimeDiagnosticDataV1 {
+  return {
+    code: EXECUTION_RUN_TOOL_REFUSED, severity: 'error',
+    message: refusedTool.readOnly
+      ? `This Run is read-only, so ${refusedTool.name} was refused. The Agent stopped there without an answer.`
+      : `${refusedTool.name} was refused. The Agent stopped there without an answer.`,
+    details: { refusedTool: { name: refusedTool.name, readOnly: refusedTool.readOnly } },
+  };
+}
+
+export function readExecutionRunRefusedTool(error: unknown): ExecutionRunRefusedTool | undefined {
+  return ExecutionRunRefusedToolSchema.safeParse(
+    error && typeof error === 'object' && 'refusedTool' in error ? error.refusedTool : undefined).data;
 }
 
 export type ExecutionRunTimeoutError = Error & Readonly<{
@@ -218,11 +234,13 @@ export function projectExecutionRunError(
     nativeErrorReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
   } : cause;
   const failureCause = withExecutionRunFailureRequestId(publicCause, context?.requestId);
+  const refusedTool = readExecutionRunRefusedTool(error);
   return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message,
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),
     ...(providerError ? { providerError } : {}),
     ...(failureCause ? { failureCause } : {}),
+    ...(refusedTool ? { refusedTool } : {}),
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
@@ -314,6 +332,9 @@ export function createExecutionRunCodedError(code: string, message: string): Err
 
 export function createExecutionRunDiagnosticError(diagnostic: AgentRuntimeDiagnosticDataV1, occurredAt: number, agentId?: string): Error {
   const details = diagnostic.details;
+  // Happier refused the tool: the Agent itself had no failure that a runtime issue could name.
+  const refusedTool = readExecutionRunRefusedTool(details);
+  if (refusedTool) return Object.assign(createExecutionRunCodedError(diagnostic.code, diagnostic.message ?? diagnostic.code), { refusedTool });
   const actionCause = ActionFailureCauseV1Schema.safeParse(details && typeof details === 'object' && 'failureCause' in details
     ? details.failureCause : undefined).data;
   const runtimeCause = actionCause ? undefined : readSessionRuntimeFailureCause(diagnostic);

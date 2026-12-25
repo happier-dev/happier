@@ -50,7 +50,8 @@ starts, when a Session is reopened, and when you change the permission:
 In **Default** and **Read only**, Droid asks before it edits files, runs
 commands that change something or fetches pages; an execution run in
 **Read only** refuses edits and such commands without asking. Droid ends its
-turn after a refusal. In **Auto**, Droid also fetches pages and writes outside
+turn after a refusal. If it said nothing by then, the run fails and names the
+refused tool; a run that you can keep writing to takes your next message. In **Auto**, Droid also fetches pages and writes outside
 the working folder without asking. If Droid doesn't offer the mode for **Auto**
 or **YOLO**, the next one that asks more is used. If it doesn't accept the mode,
 the Session does not start and shows the reason.

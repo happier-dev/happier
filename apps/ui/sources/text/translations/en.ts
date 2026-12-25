@@ -2604,6 +2604,8 @@ const enRuns = {
   runDetails: {
     failedToLoad: 'Failed to load run',
     failedWithoutCause: "This run stopped with an error.",
+    toolRefused: "A tool was refused, and the Agent stopped there without an answer.",
+    toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `This run is read-only, so ${tool} was refused.` : `${tool} was refused.`} The Agent stopped there without an answer.`,
     httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
     latestToolResultTitle: 'Latest tool result',
     latestToolResultRaw: 'Raw payload',

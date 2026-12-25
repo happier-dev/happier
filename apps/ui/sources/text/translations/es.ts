@@ -3519,6 +3519,8 @@ export const es: TranslationStructure = {
       controlFailed: 'No se pudo actualizar esta conversación',
       failedToLoad: "No se pudo cargar la ejecución",
       failedWithoutCause: "Esta ejecución se detuvo con un error.",
+      toolRefused: "Se rechazó una herramienta y el agente se detuvo ahí sin responder.",
+      toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Esta ejecución es de solo lectura, así que se rechazó ${tool}.` : `Se rechazó ${tool}.`} El agente se detuvo ahí sin responder.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Último resultado de la herramienta",
       latestToolResultRaw: "Carga sin procesar",

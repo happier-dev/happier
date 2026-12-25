@@ -12,11 +12,12 @@ import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
 export { readTranscriptAttachmentsMeta } from './structured/happierMetaEnvelope';
 import { resolveUnsupportedContentLabel } from '@/sync/domains/messages/resolveUnsupportedContentLabel';
 import { readAgentStartupFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { EXECUTION_RUN_TOOL_REFUSED } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
 import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
-import { formatSessionFailureLine, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
 import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import {
@@ -94,7 +95,9 @@ export function prepareTranscriptMessageBody(
     const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
-    const runtimeFailure = presentedIssue?.recoveryAction === 'choose_model'
+    const runtimeFailure = runtimeIssue?.code === EXECUTION_RUN_TOOL_REFUSED
+        ? presentExecutionRunFailure({ code: runtimeIssue.code, refusedTool: message.meta?.runtimeRefusedToolV1 })?.message ?? null
+        : presentedIssue?.recoveryAction === 'choose_model'
         ? formatSessionFailureLine([presentedIssue.summary])
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.

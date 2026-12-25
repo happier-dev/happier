@@ -1346,6 +1346,39 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
         expect(screen.getTextContent()).toContain(expected);
     });
+    it('says on a kept Run that goes on that its last turn ended on a refused tool', async () => {
+        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'failed',
+            error: { code: 'execution_run_tool_refused', message: 'raw', refusedTool: { name: 'Write', readOnly: true } } } } });
+        await mount(); await loaded();
+        expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('runs.runDetails.toolRefusedNamed');
+    });
+    it.each(['a refused tool', 'the reason of the Agent'] as const)('says %s once when the conversation has its failure too', async kind => {
+        recyclerBoundary.measured = true;
+        const refusedTool = kind === 'a refused tool' ? { name: 'Write', readOnly: true } : undefined;
+        const code = refusedTool ? 'execution_run_tool_refused' : 'provider_error';
+        const said = refusedTool ? 'runs.runDetails.toolRefusedNamed' : 'The model is not available.';
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 7,
+            sanitizedPreview: 'Provider session failed' } as const;
+        runState = liveRun({ intent: 'agent', inputTurns: { occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'failed',
+            error: { code, message: 'raw', ...(refusedTool ? { refusedTool } : { runtimeIssueV1: { ...issue,
+                failureCause: { code, phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: said } } }) } } } });
+        const row = (id: string, seq: number, role: 'user' | 'agent', text: string, meta?: Record<string, unknown>) => ({
+            id, seq, createdAt: seq, sidechainId: runState.sidechainId, messageRole: role,
+            content: { t: 'plain', v: { role, isSidechain: true, sidechainId: runState.sidechainId,
+                content: role === 'user' ? { type: 'text', text } : { type: 'acp', agentId: 'droid',
+                    data: { type: 'message', message: text, sidechainId: runState.sidechainId } }, ...(meta ? { meta } : {}) } } });
+        sidechainHistory = SessionMessagesPageV1Schema.parse({ hasMore: false, nextBeforeSeq: null, messages: [
+            row('question', 6, 'user', 'Write the file'),
+            row('failure', 7, 'agent', `Droid turn failed: ${said}`, { source: 'runtime', runtimeIssueCode: code, runtimeIssueV1: issue,
+                ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}) }),
+        ] });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Write the file'));
+        expect(screen.getTextContent().split(said)).toHaveLength(2);
+        expect(screen.getTextContent()).not.toContain('Provider session failed');
+        expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(refusedTool !== undefined);
+    });
     it('mounts the exact retained Run composer before any tool marker, with canonical queue/steer controls', async () => {
         runState = liveRun();
         await mount({ retryInputLocalId: 'first-input-1' }); await loaded();

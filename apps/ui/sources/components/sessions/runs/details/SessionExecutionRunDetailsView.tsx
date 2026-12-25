@@ -64,6 +64,7 @@ import {
     useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
+import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -1012,9 +1013,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const transcriptStatesFailure = failedTurn === null && transcriptMessage?.kind === 'tool-call'
         && presentExecutionRunResultFailure(transcriptMessage.tool?.result) !== null;
     const turnFailure = presentExecutionRunFailure(runError);
+    const lastMessage = runTranscriptMessages.at(-1);
+    // The conversation below ends in a row that says the same sentence.
+    const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'
+        && resolveTranscriptMessageDisplayText(lastMessage).text === turnFailure?.message;
     // The failure text a Run also returned as its latest result is that failure, already said above.
-    const latestResultIsFailure = turnIssue !== undefined && state.status === 'loaded' && typeof state.latestToolResult === 'string'
-        && (state.latestToolResult === turnIssue.sanitizedPreview || state.latestToolResult === state.run.error?.message);
+    const latestResultIsFailure = (turnIssue !== undefined || runError?.refusedTool !== undefined) && state.status === 'loaded' && typeof state.latestToolResult === 'string'
+        && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message);
 
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
@@ -1106,7 +1111,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         {fallbackReason}
                     </Text>
                 ) : null}
-                {turnFailure && !transcriptStatesFailure ? <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
+                {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                     {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                 </Text> : null}
                 {turnFailure?.recovery ? <RoundButton testID="session-run-details-turn-failure-action" size="small" display="default"

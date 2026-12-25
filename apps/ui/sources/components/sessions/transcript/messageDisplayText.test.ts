@@ -38,6 +38,17 @@ describe('resolveTranscriptMessageDisplayText', () => {
         }
     });
 
+    it('names the refused tool a Run ended its turn on', () => {
+        const row = (runtimeRefusedToolV1?: unknown) => normalizeRawMessage('refusal', 'refusal', 100, {
+            role: 'agent', content: { type: 'acp', agentId: 'droid', data: { type: 'message', message: 'raw' } },
+            meta: { source: 'runtime', ...(runtimeRefusedToolV1 ? { runtimeRefusedToolV1 } : {}), runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'execution_run_tool_refused', source: 'agent_session_error', occurredAt: 100, sanitizedPreview: 'Provider session failed' } },
+        })?.meta;
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: row({ name: 'Write', readOnly: true }), text: 'raw' })).text)
+            .toBe(t('runs.runDetails.toolRefusedNamed', { tool: 'Write', readOnly: true }));
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: row(), text: 'raw' })).text).toBe(t('runs.runDetails.toolRefused'));
+    });
+
     it('words a startup preparation failure row with the start-failure presenter, not the raw provider line', () => {
         const preview = 'Agent isolation is unavailable. Ask the machine owner to review its setup, then retry the session.';
         const issue = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, code: 'agent_isolation_unavailable',

@@ -18,6 +18,7 @@ import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolv
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -136,6 +137,25 @@ it.each([
     await useLanguage('en');
     expect(presentSessionStartupFailureCause(code)).toMatch(explanation);
     expect(presentExecutionRunFailureSummary({ code }).summary).toMatch(explanation);
+});
+
+it('names the refused tool of a Run that ended there, and says so without the name where only the code is known', async () => {
+    const error = { code: 'execution_run_tool_refused', refusedTool: { name: 'Write', readOnly: true } };
+    const summaries = new Set<string>();
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const { summary } = presentExecutionRunFailureSummary(error);
+        expect(summary).toContain('Write');
+        expect(presentExecutionRunFailure({ ...error, refusedTool: { name: 'Write', readOnly: false } })?.message).not.toBe(summary);
+        summaries.add(summary);
+        // A Workflow step keeps the code and the raw message only.
+        const step = describeKnownWorkflowRunFailure(error.code)?.message;
+        expect(step).toBeTruthy();
+        expect(step).not.toContain(error.code);
+    }
+    expect(summaries.size).toBe(SUPPORTED_LANGUAGE_CODES.length);
+    await useLanguage('en');
+    expect(presentExecutionRunFailureSummary(error).summary).toMatch(/read-only.*Write.*refused/i);
 });
 
 it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported', 'invalid_output'] as const)(

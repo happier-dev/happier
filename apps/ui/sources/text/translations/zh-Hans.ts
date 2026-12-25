@@ -3330,6 +3330,8 @@ export const zhHans: TranslationStructure = {
     runDetails: {
       failedToLoad: "加载运行失败",
       failedWithoutCause: "此运行因错误而停止。",
+      toolRefused: "一个工具被拒绝，智能体就此停止，没有给出回答。",
+      toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此运行为只读，因此 ${tool} 被拒绝。` : `${tool} 被拒绝。`}智能体就此停止，没有给出回答。`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "最新工具结果",
       latestToolResultRaw: "原始负载",

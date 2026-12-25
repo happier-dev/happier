@@ -3199,6 +3199,8 @@ export const de: TranslationStructure = {
         runDetails: {
             failedToLoad: 'Lauf konnte nicht geladen werden',
             failedWithoutCause: "Dieser Lauf wurde mit einem Fehler beendet.",
+            toolRefused: "Ein Tool wurde abgelehnt, und der Agent hat dort ohne Antwort aufgehört.",
+            toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Dieser Lauf darf nur lesen, deshalb wurde ${tool} abgelehnt.` : `${tool} wurde abgelehnt.`} Der Agent hat dort ohne Antwort aufgehört.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Letztes Tool-Ergebnis',
             latestToolResultRaw: 'Rohdaten',

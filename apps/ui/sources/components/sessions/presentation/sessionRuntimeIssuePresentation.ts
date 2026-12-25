@@ -33,7 +33,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -185,6 +185,7 @@ function resolveSessionStartupFailureCause(
     }
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.
     if (code === 'invalid_output') return t('session.startFailure.cause.invalid_output');
+    if (code === EXECUTION_RUN_TOOL_REFUSED) return t('runs.runDetails.toolRefused');
     const startupRecovery = presentSessionStartupFailureRecovery([code]);
     if (startupRecovery) return startupRecovery.cause;
     if (code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) return t('errors.workspaceFolderMissing');
@@ -354,7 +355,7 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
     return redactBugReportSensitiveText(message).trim() || undefined;
 }
 
-type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details'>>;
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details' | 'refusedTool'>>;
 
 export function presentRunTeamCredentialRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
     if (reason === 'team_context_required') return t('session.startFailure.teamCredentialBinding.runTeamContextRequired');
@@ -385,6 +386,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (!error) return null;
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
+    if (error.refusedTool) return { reset: null, recovery: null, message: t('runs.runDetails.toolRefusedNamed', {
+        tool: error.refusedTool.name, readOnly: error.refusedTool.readOnly }) };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readUnexplainedTurnReason(issue, error.runtimeIssueV1)

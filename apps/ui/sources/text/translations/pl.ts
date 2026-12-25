@@ -3356,6 +3356,8 @@ export const pl: TranslationStructure = {
         runDetails: {
           failedToLoad: "Nie udało się wczytać uruchomienia",
           failedWithoutCause: "To uruchomienie zatrzymało się z błędem.",
+          toolRefused: "Odmówiono użycia narzędzia i agent zatrzymał się w tym miejscu bez odpowiedzi.",
+          toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `To uruchomienie jest tylko do odczytu, więc odmówiono użycia ${tool}.` : `Odmówiono użycia ${tool}.`} Agent zatrzymał się w tym miejscu bez odpowiedzi.`,
           httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
           latestToolResultTitle: "Ostatni wynik narzędzia",
           latestToolResultRaw: "Surowe dane",

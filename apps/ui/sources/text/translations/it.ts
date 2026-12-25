@@ -3332,6 +3332,8 @@ export const it: TranslationStructure = {
     runDetails: {
       failedToLoad: "Impossibile caricare l'esecuzione",
       failedWithoutCause: "Questa esecuzione si è interrotta con un errore.",
+      toolRefused: "Uno strumento è stato rifiutato e l'agente si è fermato lì senza rispondere.",
+      toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Questa esecuzione è in sola lettura, quindi ${tool} è stato rifiutato.` : `${tool} è stato rifiutato.`} L'agente si è fermato lì senza rispondere.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Ultimo risultato dello strumento",
       latestToolResultRaw: "Payload grezzo",

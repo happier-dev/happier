@@ -3,10 +3,14 @@ import type { ExecutionRunPermissionInteractionMode } from './executionRunPermis
 import { type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { prepareRunToolPolicy, type RunToolPolicyOptions, type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
+import type { PermissionResult } from '@/agent/permissions/providerEnforced/handler';
 import { isHostOccurrenceQuestion } from '@/agent/permissions/requestKind';
 import { buildRunScopedExecutionPermissionRequestId, readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 
 export { buildRunScopedExecutionPermissionRequestId };
+
+/** The tool this turn was refused last, with the Agent's own call id. */
+export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string }>;
 
 export function readRunScopedExecutionProviderRequestId(params: Readonly<{
   runId: string;
@@ -36,6 +40,8 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
 }>): Readonly<{
   handler: Omit<AcpPermissionHandler, 'handleToolCall'> & Pick<ExecutionRunPermissionHandler, 'handleToolCall' | 'settleObservedDecision'>;
   respondToPermissionRequest: ExecutionRunPermissionResponder;
+  /** The refused tool, unless a later one was allowed in the same turn. */
+  readRefusedTool: () => RefusedRunTool | null;
   settleTurnPermissions: () => Promise<void>;
   dispose: (reason: string) => Promise<void>;
 }> {
@@ -51,6 +57,10 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   const toolPolicy = params.toolPolicy ? prepareRunToolPolicy(params.toolPolicy) : undefined;
   const cleanupRequestIds = new Set<string>();
   const abortingRequestIds = new Set<string>();
+  let refusedTool: RefusedRunTool | null = null;
+  const noteDecision = (toolCallId: string, toolName: string, decision: PermissionResult['decision']) => {
+    refusedTool = decision === 'denied' ? { toolCallId, toolName } : null;
+  };
   const scopedRequestId = (requestId: string) => buildRunScopedExecutionPermissionRequestId({
     runId,
     controllerOccurrenceId,
@@ -94,15 +104,21 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     handler: {
       ...(params.handler.getImmediateDecision
         ? {
-            getImmediateDecision: (toolCallId, toolName, input, context) =>
-              params.handler.getImmediateDecision!(scopedRequestId(toolCallId), toolName, input, scopedContext(toolName, context)),
+            getImmediateDecision: (toolCallId, toolName, input, context) => {
+              const result = params.handler.getImmediateDecision!(scopedRequestId(toolCallId), toolName, input, scopedContext(toolName, context));
+              if (result) noteDecision(toolCallId, toolName, result.decision);
+              return result;
+            },
           }
         : {}),
       async handleToolCall(toolCallId, toolName, input, context) {
         const requestId = scopedRequestId(toolCallId);
         pendingRequestCounts.set(requestId, (pendingRequestCounts.get(requestId) ?? 0) + 1);
         try {
-          return await params.handler.handleToolCall(requestId, toolName, input, scopedContext(toolName, context));
+          const result = await params.handler.handleToolCall(requestId, toolName, input, scopedContext(toolName, context));
+          // An answer that arrives while the request is taken back is not about the tool.
+          if (!abortingRequestIds.has(requestId)) noteDecision(toolCallId, toolName, result.decision);
+          return result;
         } finally {
           const count = pendingRequestCounts.get(requestId);
           if (count && !abortingRequestIds.has(requestId)) {
@@ -128,7 +144,11 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
       if (!responder) return false;
       return responder(requestId, response);
     },
-    settleTurnPermissions: () => abortPendingRequestsAndFlush('Execution run turn ended', { preserveQuestions: true }),
+    readRefusedTool: () => refusedTool,
+    settleTurnPermissions() {
+      refusedTool = null;
+      return abortPendingRequestsAndFlush('Execution run turn ended', { preserveQuestions: true });
+    },
     dispose: abortPendingRequestsAndFlush,
   };
 }

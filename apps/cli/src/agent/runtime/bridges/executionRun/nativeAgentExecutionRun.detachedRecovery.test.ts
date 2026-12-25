@@ -1151,6 +1151,7 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
                     await expect(approve('mcp__happier__action_execute', {
                         actionId: 'settings.set', input: { anchor: 'voiceConversations.minSpeechMs', value: 1100 },
                     })).resolves.toMatchObject({ status: 'declined' });
+                    listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Went on without them' });
                     listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
                     return { status: 'admitted' };
                 },

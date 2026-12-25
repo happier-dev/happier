@@ -3496,6 +3496,8 @@ export const ja: TranslationStructure = {
     runDetails: {
       failedToLoad: "実行を読み込めませんでした",
       failedWithoutCause: "この実行はエラーで停止しました。",
+      toolRefused: "ツールが拒否され、エージェントは回答せずにそこで停止しました。",
+      toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `この実行は読み取り専用のため、${tool} は拒否されました。` : `${tool} は拒否されました。`}エージェントは回答せずにそこで停止しました。`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "最新のツール結果",
       latestToolResultRaw: "生のペイロード",

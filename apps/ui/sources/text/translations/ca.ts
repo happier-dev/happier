@@ -3353,6 +3353,8 @@ export const ca: TranslationStructure = {
         runDetails: {
             failedToLoad: 'No s\'ha pogut carregar l\'execució',
             failedWithoutCause: "Aquesta execució s'ha aturat amb un error.",
+            toolRefused: "S'ha rebutjat una eina i l'agent s'ha aturat aquí sense donar cap resposta.",
+            toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Aquesta execució és només de lectura, així que s'ha rebutjat ${tool}.` : `S'ha rebutjat ${tool}.`} L'agent s'ha aturat aquí sense donar cap resposta.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Últim resultat de l\'eina',
             latestToolResultRaw: 'Càrrega bruta',

@@ -5948,6 +5948,17 @@ the Run keeps the existing input in custody until its observer can settle it.
 Workflow History carries the available sanitized cause and the originating
 Action request identity. An uncertain Send is never replayed automatically.
 
+Some Agents end their turn at the first refused tool and report it as complete.
+The Run permission scope keeps the tool it refused last; a tool allowed later in
+the turn clears it. When the turn completes on that refusal without any assistant
+text, `refusedToolTurnEnd.ts` fails it with `execution_run_tool_refused`, and the
+Run error's `refusedTool` carries the tool's name and whether the Run is
+read-only. A one-time Run fails; a kept Run fails that turn and takes the next
+message. An empty answer without a refusal stays a success. The Session socket
+carries only the code, never the tool's name. The conversation of a kept Run gets
+one row that names the refused tool; its `runtimeRefusedToolV1` lets the App word
+it in the reader's language, and the Run's page then leaves out its own line.
+
 ## Execution Run recovery and observation
 
 The Run persistence owner publishes a local terminal transcript mapping in

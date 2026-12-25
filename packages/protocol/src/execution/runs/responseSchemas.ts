@@ -251,6 +251,16 @@ export type ExecutionRunStatus = ExecutionRunStatusBase;
 export const ExecutionRunListRequestSchema: typeof ExecutionRunListRequestSchemaBase = ExecutionRunListRequestSchemaBase;
 export type ExecutionRunListRequest = ExecutionRunListRequestBase;
 
+/** The turn ended on a tool Happier refused, without an answer; `refusedTool` names it. */
+export const EXECUTION_RUN_TOOL_REFUSED = 'execution_run_tool_refused';
+
+export const ExecutionRunRefusedToolSchema = lazyZodSchema(() => z.looseObject({
+  name: z.string().check(z.minLength(1)),
+  /** The Run may only read, so every other tool like it is refused too. */
+  readOnly: z.boolean(),
+}));
+export type ExecutionRunRefusedTool = z.infer<typeof ExecutionRunRefusedToolSchema>;
+
 export const ExecutionRunErrorSchema: z.ZodMiniObject<{
     code: z.ZodMiniString<string>;
     message: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -262,6 +272,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+    refusedTool: z.ZodMiniOptional<typeof ExecutionRunRefusedToolSchema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   code: z.string().check(z.minLength(1)),
   message: z.optional(z.string()),
@@ -272,6 +283,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
   providerError: z.optional(ProviderErrorV1Schema),
   failureCause: z.optional(ActionFailureCauseV1Schema),
+  refusedTool: z.optional(ExecutionRunRefusedToolSchema),
 }));
 export type ExecutionRunError = z.infer<typeof ExecutionRunErrorSchema>;
 

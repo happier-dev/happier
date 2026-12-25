@@ -3111,7 +3111,7 @@ describe('createPublicAcpSession', () => {
             localId: 'message-' + index,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: launchIntent },
           })).resolves.toMatchObject({ status: 'admitted' });
-          // A denied write is refused to the Agent, which then ends the turn itself.
+          // A denied write is refused to the Agent, which then ends the turn itself without a word.
           const completion = host.waitForTurnCompletion!().then(
             () => ({ status: 'complete' }), error => ({ status: 'cancelled', error }),
           );
@@ -3120,7 +3120,8 @@ describe('createPublicAcpSession', () => {
             expect(answers).toHaveLength(index + 1);
             expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: nativeChoice } });
           });
-          await expect(completion).resolves.toEqual({ status: 'complete' });
+          await expect(completion).resolves.toMatchObject({ status: 'cancelled',
+            error: { executionRunErrorCode: 'execution_run_tool_refused', refusedTool: { name: tool.kind, readOnly: true } } });
           // Both attempts still reached the same retained ACP child.
 
         }

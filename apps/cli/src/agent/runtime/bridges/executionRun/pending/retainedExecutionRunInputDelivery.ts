@@ -26,7 +26,7 @@ import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunIn
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { readExecutionRunTurnResult } from '../turnResult';
-import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
+import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 
 import type {
     ExecutionRunPendingInputDelivery,
@@ -380,7 +380,9 @@ export function createRetainedExecutionRunInputDelivery(
                 try {
                     await controller.backend.waitForTurnCompletion?.();
                 } catch (error) {
-                    if (!(error instanceof ExecutionRunTurnCancelledError) || !options.prepareNextBoundedTurn) throw error;
+                    // A turn that ended on a refused tool leaves the conversation ready.
+                    if (!readExecutionRunRefusedTool(error)
+                        && (!(error instanceof ExecutionRunTurnCancelledError) || !options.prepareNextBoundedTurn)) throw error;
                 }
                 await controller.pendingHostBarrier;
             } catch (cause) {

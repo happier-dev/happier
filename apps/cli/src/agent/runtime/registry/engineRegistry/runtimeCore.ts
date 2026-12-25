@@ -1082,6 +1082,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                     await runPermissionScope.dispose(reason);
                                 },
                                 onTurnTerminal: runPermissionScope.settleTurnPermissions,
+                                readRefusedTool: runPermissionScope.readRefusedTool,
                             });
                         }
                         const detachedContextLeaseFactory = hasDetachedInteractionIdentity
