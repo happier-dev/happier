@@ -404,6 +404,9 @@ describe('Project setup through ordinary authoring', () => {
             await expect.poll(() => screen.getTextContent()).toContain(t('projects.authoring.draftTitle', { project: 'repo' }));
             expect(screen.findHostByTestId('project-setup-draft-footnote')).not.toBeNull();
             expect(reopened.sessionName).toBe(t('projects.authoring.draftTitle', { project: 'repo' }));
+            // Once it is sent and starting, "Nothing starts until you press Send" is no longer true.
+            await screen.update(React.createElement(ProjectSetupDraftFootnote, { origin: reopened.authoringOrigin, launching: true }));
+            expect(screen.findHostByTestId('project-setup-draft-footnote')).toBeNull();
             expect(resolveCurrentProjectAuthoringReturn(reopened.authoringOrigin)).toMatchObject({ kind: 'unavailable' });
         } finally { await screen.unmount(); }
     });

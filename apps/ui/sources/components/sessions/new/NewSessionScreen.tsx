@@ -526,8 +526,8 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     ), [authoringOrigin, draftAddress, draftConflictBanner.collapsed, draftConflictBanner.hide, draftScope, exactDraft?.conflict, exactDraft?.materialized]);
     // A seeded Project draft says where it will author and that nothing starts before Send (lab `s-setup` ENTRY).
     const composerBottomContent = React.useMemo(
-        () => (authoringOrigin ? <ProjectSetupDraftFootnote origin={authoringOrigin} /> : null),
-        [authoringOrigin],
+        () => (authoringOrigin ? <ProjectSetupDraftFootnote origin={authoringOrigin} launching={launchInCustody} /> : null),
+        [authoringOrigin, launchInCustody],
     );
     const statusBadges = React.useMemo(() => {
         if (!draftSyncStatusBadge && !draftConflictBanner.statusBadge) return EMPTY_STATUS_BADGES;

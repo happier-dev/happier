@@ -188,13 +188,13 @@ export const ProjectSetupDraftHeader = React.memo(
 /** Below the seeded composer: nothing starts before Send. The eyebrow names the Project and the composer's chip the Machine, so the note names neither. */
 export const ProjectSetupDraftFootnote = React.memo(
   function ProjectSetupDraftFootnote(
-    props: Readonly<{ origin: PluginUiNewSessionSeedOriginV1 }>,
+    props: Readonly<{ origin: PluginUiNewSessionSeedOriginV1; launching?: boolean }>,
   ) {
     const { theme } = useUnistyles();
     const target = useProjectSetupDraftTarget(props.origin);
     // The composer's own column: the note starts where the composer's text and the header above it start.
     const column = useLayoutMaxWidthStyle();
-    if (!target) return null;
+    if (!target || props.launching) return null;
     return (
       <View testID="project-setup-draft-footnote" style={[styles.footnote, column]}>
         <Icon name="info" size={14} color={theme.colors.text.tertiary} />
