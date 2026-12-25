@@ -10555,7 +10555,7 @@ export const zhHans: TranslationStructure = {
           untrustedAssertion: '无法验证这条消息的来源。',
           idempotencyConflict: '这条消息已为另一个目标排队。',
           sourceAuthorityMismatch: '这条消息属于另一个来源，无法从此处发送。',
-          permissionCeilingRejected: '请求的权限超出了此会话允许的范围。',
+          permissionCeilingRejected: '这条消息需要的权限超出了此会话现有的权限，例如此会话设为“只读”。请更改权限模式，然后重新发送这条消息。',
           encryptionModeMismatch: '这条消息与会话的加密模式不匹配。',
         },
 	        empty: "没有待发送消息。",

@@ -11656,7 +11656,7 @@ const enSession = {
       sourceAuthorityMismatch:
         'This message belongs to another source and can’t be sent from here.',
       permissionCeilingRejected:
-        'The requested permissions exceed what this session allows.',
+        'This message needs more permissions than this session has, for example because it is set to Read only. Change the permission mode, then send the message again.',
       encryptionModeMismatch:
         'This message doesn’t match the session’s encryption mode.',
     },

@@ -11178,7 +11178,7 @@ localTailscale: {
           untrustedAssertion: 'メッセージの出所を確認できませんでした。',
           idempotencyConflict: 'このメッセージはすでに別の宛先向けにキューに入っています。',
           sourceAuthorityMismatch: 'このメッセージは別のソースに属しており、ここからは送信できません。',
-          permissionCeilingRejected: '要求された権限はこのセッションで許可される範囲を超えています。',
+          permissionCeilingRejected: 'このメッセージには、このセッションより広い権限が必要です（例：セッションが「読み取り専用」になっている）。権限モードを変更してから、もう一度送信してください。',
           encryptionModeMismatch: 'このメッセージはセッションの暗号化モードと一致しません。',
         },
 	        empty: "保留中のメッセージはありません。",

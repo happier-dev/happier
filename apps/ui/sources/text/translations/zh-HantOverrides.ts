@@ -9216,7 +9216,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     untrustedAssertion: '無法驗證這則訊息的來源。',
                     idempotencyConflict: '這則訊息已為另一個目標排入佇列。',
                     sourceAuthorityMismatch: '這則訊息屬於另一個來源，無法從此處傳送。',
-                    permissionCeilingRejected: '要求的權限超出此工作階段允許的範圍。',
+                    permissionCeilingRejected: '這則訊息需要的權限超出此工作階段現有的權限，例如此工作階段設為「唯讀」。請變更權限模式，然後重新傳送這則訊息。',
                     encryptionModeMismatch: '這則訊息與工作階段的加密模式不符。',
                 },
 	                empty: '沒有待傳送訊息。',
