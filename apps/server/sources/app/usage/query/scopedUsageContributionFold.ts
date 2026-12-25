@@ -152,7 +152,7 @@ type ExactUsageFact = {
 function createExactUsageReplay(diagnostics: UsageDiagnostics, summedReplies: ReadonlySet<string>) {
     const observed = new Map<string, ExactUsageFact>();
     const newFact = (row: ScopedUsageEventRow): ExactUsageFact => ({
-        amount: createUsageSeries(), modelId: row.modelId,
+        amount: new UsageSeries(), modelId: row.modelId,
     });
     return (row: ScopedUsageEventRow) => {
         const identity = scopedUsageInferenceId(row);
@@ -210,7 +210,7 @@ function createSameSourceUsageIncrements() {
             let increment = measured;
             const first = !identity || !state.exact.has(identity);
             if (identity) {
-                const exact = state.exact.get(identity) ?? createUsageSeries();
+                const exact = state.exact.get(identity) ?? new UsageSeries();
                 increment = admitThreadUsageIncrement(measured, exact.read(row.cost.currency, scopedReportedUsageCostKind(row.cost)));
                 exact.add(increment);
                 state.exact.set(identity, exact);
@@ -559,15 +559,20 @@ function retainsUncoveredMeasurement(row: UsageMeasurements, covered: UsageMeasu
         || Object.entries(row.cost.breakdown ?? {}).some(([key, value]) => uncovered(value, cost?.breakdown?.[key]));
 }
 
-type ScopedUsageCost = UsageMeasurements['cost'];
 type ScopedReportedCostKind = ReturnType<typeof scopedReportedUsageCostKind>;
-type UsageSeriesView = { operands(): Iterable<UsageMeasurements> };
+type UsageSeriesCost = { currency: string } & Partial<Record<ScopedReportedCostKind, UsageMeasurements['cost']>>;
 
-function createUsageSeries() {
-    let tokens: UsageAnalyticsTokens = createEmptyUsageTokens();
-    const costs = new Map<string, Partial<Record<ScopedReportedCostKind, ScopedUsageCost>>>();
-    function read(currency: string, kind: ScopedReportedCostKind, includeInvoice = true): UsageMeasurements {
-        const parts = costs.get(currency);
+/** A long conversation keeps several of these for each reply and running total, so one holds its amounts only. */
+class UsageSeries {
+    private tokens: UsageAnalyticsTokens = createEmptyUsageTokens();
+    private readonly costs: UsageSeriesCost[] = [];
+
+    private costOf(currency: string) {
+        return this.costs.find(cost => cost.currency === currency);
+    }
+
+    read(currency: string, kind: ScopedReportedCostKind, includeInvoice = true): UsageMeasurements {
+        const parts = this.costOf(currency);
         let cost = parts?.[kind] ?? createEmptyUsageCost(currency);
         if (kind === 'api_equivalent') {
             // The invoice is an independent monetary fact on both raw report forms.
@@ -580,13 +585,15 @@ function createUsageSeries() {
         } else if (!includeInvoice) {
             cost = { ...cost, invoiceUsd: null };
         }
-        return { tokens, cost };
+        return { tokens: this.tokens, cost };
     }
-    const add = (row: UsageMeasurements) => {
-        tokens = addUsageMeasuredTokens(tokens, row.tokens);
+
+    add(row: UsageMeasurements) {
+        this.tokens = addUsageMeasuredTokens(this.tokens, row.tokens);
         const { cost } = row;
         const { currency } = cost;
-        const parts = costs.get(currency) ?? {};
+        let parts = this.costOf(currency);
+        if (!parts) this.costs.push(parts = { currency });
         const kind = scopedReportedUsageCostKind(cost);
         if (kind === 'reported') {
             parts.reported = addUsageCost(parts.reported ?? createEmptyUsageCost(currency), cost);
@@ -598,42 +605,46 @@ function createUsageSeries() {
                     { ...cost, costSource: 'none', reportedUsd: null, breakdown: undefined });
             }
         }
-        costs.set(currency, parts);
-    };
-    const includeMaximum = (row: UsageMeasurements) => {
-        add(admitThreadUsageIncrement(row, read(row.cost.currency, scopedReportedUsageCostKind(row.cost))));
-    };
-    return {
-        read,
-        add,
-        *operands(): Iterable<UsageMeasurements> {
-            for (const parts of costs.values()) {
-                if (parts.reported) yield { tokens, cost: parts.reported };
-                if (parts.api_equivalent) yield { tokens, cost: { ...parts.api_equivalent, costSource: vendorApiEquivalentUsageCostSource } };
-            }
-        },
-        addSeries(other: UsageSeriesView) {
-            let first = true;
-            for (const value of other.operands()) {
-                add(first ? value : { ...value, tokens: createEmptyUsageTokens() });
-                first = false;
-            }
-        },
-        includeMaximum,
-        includeSeriesMaximum(other: UsageSeriesView) {
-            // Token facets share a stream. Money retains its denomination and report kind.
-            for (const value of other.operands()) includeMaximum(value);
-        },
-        hasVendorEquivalent: (currency: string) => {
-            const vendor = costs.get(currency)?.api_equivalent;
-            return vendor?.reportedUsd != null || vendor?.breakdown !== undefined;
-        },
-        hasReported: (currency: string) => costs.get(currency)?.reported?.reportedUsd != null,
-        currencies: () => costs.keys(),
-    };
-}
+    }
 
-type UsageSeries = ReturnType<typeof createUsageSeries>;
+    *operands(): Iterable<UsageMeasurements> {
+        const { tokens } = this;
+        for (const parts of this.costs) {
+            if (parts.reported) yield { tokens, cost: parts.reported };
+            if (parts.api_equivalent) yield { tokens, cost: { ...parts.api_equivalent, costSource: vendorApiEquivalentUsageCostSource } };
+        }
+    }
+
+    addSeries(other: UsageSeries) {
+        let first = true;
+        for (const value of other.operands()) {
+            this.add(first ? value : { ...value, tokens: createEmptyUsageTokens() });
+            first = false;
+        }
+    }
+
+    includeMaximum(row: UsageMeasurements) {
+        this.add(admitThreadUsageIncrement(row, this.read(row.cost.currency, scopedReportedUsageCostKind(row.cost))));
+    }
+
+    includeSeriesMaximum(other: UsageSeries) {
+        // Token facets share a stream. Money retains its denomination and report kind.
+        for (const value of other.operands()) this.includeMaximum(value);
+    }
+
+    hasVendorEquivalent(currency: string) {
+        const vendor = this.costOf(currency)?.api_equivalent;
+        return vendor?.reportedUsd != null || vendor?.breakdown !== undefined;
+    }
+
+    hasReported(currency: string) {
+        return this.costOf(currency)?.reported?.reportedUsd != null;
+    }
+
+    currencies() {
+        return this.costs.map(({ currency }) => currency);
+    }
+}
 
 type CheckpointBounds = {
     maximum: UsageSeries;
@@ -649,13 +660,13 @@ type CheckpointBounds = {
  */
 function createCheckpointBounds(rows: readonly ScopedUsageEventRow[]) {
     let root: CheckpointBounds | undefined;
-    const node = (): CheckpointBounds => ({ maximum: createUsageSeries() });
+    const node = (): CheckpointBounds => ({ maximum: new UsageSeries() });
     const advance = (bounds: CheckpointBounds, credit: UsageSeries) => {
         bounds.maximum.addSeries(credit);
-        (bounds.pending ??= createUsageSeries()).addSeries(credit);
+        (bounds.pending ??= new UsageSeries()).addSeries(credit);
     };
     const pull = (bounds: CheckpointBounds) => {
-        bounds.maximum = createUsageSeries();
+        bounds.maximum = new UsageSeries();
         if (bounds.left) bounds.maximum.includeSeriesMaximum(bounds.left.maximum);
         if (bounds.right) bounds.maximum.includeSeriesMaximum(bounds.right.maximum);
     };
@@ -824,7 +835,7 @@ function normalizeThreadCheckpoint(row: ThreadUsageObservation, counter: UsageCo
     const checkpoint = measured ? { ...row, tokens: { ...row.tokens, measured } } : row;
     if (reset) {
         counter.epochBase = counter.level;
-        counter.level = createUsageSeries();
+        counter.level = new UsageSeries();
         if (!witnessedReset) diagnostics.note(row, 'counter_discontinuity');
     }
     const costKind = scopedReportedUsageCostKind(row.cost);
@@ -858,8 +869,8 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
         ['native', createCheckpointBounds(ordered)],
         ['runtime', createCheckpointBounds(ordered)],
     ]);
-    const exactFloor = createUsageSeries();
-    const admitted = createUsageSeries();
+    const exactFloor = new UsageSeries();
+    const admitted = new UsageSeries();
     const sums = new Map(ordered.flatMap(row => {
         const sum = readUsageSum(row.metadata);
         return sum ? [[row.id, sum] as const] : [];
@@ -883,8 +894,8 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
         const path = threadUsageSource(row);
         let counter = counters.get(path);
         if (!counter) {
-            counter = { epochBase: createUsageSeries(), level: createUsageSeries(),
-                exact: createUsageSeries() };
+            counter = { epochBase: new UsageSeries(), level: new UsageSeries(),
+                exact: new UsageSeries() };
             counters.set(path, counter);
         }
         const currency = row.cost.currency;
@@ -905,7 +916,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             if (fact && (increased || previousCompletion !== fact.nativeCompletionEnd)) {
                 const firstIndex = fact.firstObservedIndex!;
                 const originalSource = threadUsageSource(ordered[firstIndex]!);
-                const credit = createUsageSeries();
+                const credit = new UsageSeries();
                 if (increased) credit.add(increment);
                 for (const [source, bounds] of checkpoints) {
                     // Only the first presentation establishes source order for
@@ -933,7 +944,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             continue;
         }
 
-        const maximum = createUsageSeries();
+        const maximum = new UsageSeries();
         maximum.includeSeriesMaximum(exactFloor);
         for (const bounds of checkpoints.values()) {
             if (bounds.maximum) maximum.includeSeriesMaximum(bounds.maximum);
