@@ -9,12 +9,12 @@ import { DesignParameterBatchInputSchema } from '../artifacts/designParameters.j
 import { DESIGN_RASTER_SCALES } from '../artifacts/designExport.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
-import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DESIGN_ACTION_IDS, type DesignRenderActionId } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef } from './designActions.js';
 import { DesignRepoRefSchema, DesignRepoSaveBasisSchema } from './designRepoContracts.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
-export type RenderActionId = keyof typeof renderInput;
+export type RenderActionId = DesignRenderActionId;
 
 const scene = { frameId: designId, frameRevision: z.number().int().positive(), viewportId: designId, modeId: designId };
 const artifactInput = z.strictObject({ ...scene, ref: designArtifactRef, revision: ArtifactRevisionV1Schema,
@@ -59,7 +59,7 @@ export const renderInput = {
         ({ ...artifactTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
     [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, ...target }) =>
         ({ ...workTarget(target), scale, filledValues, operation: { kind: 'lint/geometry' } as const })),
-};
+} satisfies Record<RenderActionId, z.ZodType>;
 
 function declaration(title: PluginActionDeclaration['title'], cli: string[], input: typeof lintInput | typeof stylesInput | typeof captureInput) {
     return {

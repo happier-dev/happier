@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
-import { DESIGN_PLUGIN_ID, isDesignRenderAction, openRepoWorkOnDaemon, runDesignRenderAction, type DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
+import { DESIGN_PLUGIN_ID, isDesignRenderAction, type DesignRenderActionId } from '@happier-dev/plugins-design/action-ids';
+import type { DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
 import type { JsonValue, PluginInvocationContext, PluginSourceCustodyV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -25,8 +26,7 @@ import type { SessionImageMediaWriter } from '@/session/media/createSessionImage
 
 import { createMountedRenderReverseDispatcher } from '../automation/reverseDispatch';
 
-type RenderActionId = Parameters<typeof runDesignRenderAction>[0];
-export type DaemonDesignRenderRoute = (action: RenderActionId, input: JsonValue,
+export type DaemonDesignRenderRoute = (action: DesignRenderActionId, input: JsonValue,
     invocation: PluginInvocationContext, admitted?: ActionExecutorContext) => Promise<JsonValue>;
 
 /** Bind only the committed bundled Design declaration, after ordinary contributed Action admission. */
@@ -98,6 +98,8 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
             if (!serverId) failure('design_home_mismatch', 'The Design Artifact belongs to a different Home.');
             return serverId;
         };
+        // The renderer loads with the first drawing, not with every daemon start.
+        const { openRepoWorkOnDaemon, runDesignRenderAction } = await import('@happier-dev/plugins-design/render-actions');
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
             async reverse(request, clientId) {

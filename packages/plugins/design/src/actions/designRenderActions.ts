@@ -15,7 +15,7 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { designCheckHint } from './designActionIds.js';
 import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
-export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
+export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, isDesignRenderAction } from './designActionIds.js';
 export { openRepoWorkOnDaemon } from './designActions.js';
 
 type RenderTarget = MountedRenderRequestV1['target'];
@@ -62,10 +62,6 @@ export type DesignRenderEffects = Readonly<{
         | Readonly<{ ok: false; errorCode: string; message?: string; cleanupFailed?: true }>>;
     persist(pngBase64: string, ref: DesignRenderTarget['ref'], destination: CaptureDestination): Promise<SavedScreenshot>;
 }>;
-
-export function isDesignRenderAction(localId: string): localId is RenderActionId {
-    return Object.hasOwn(renderInput, localId);
-}
 
 function failure(code: string, message: string, cleanupFailed?: true): never {
     throw new PluginError({ code, message, ...(cleanupFailed ? { details: { cleanupFailed } } : {}) });

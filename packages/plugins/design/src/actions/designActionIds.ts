@@ -40,3 +40,10 @@ export function designActionName(id: string) {
 export function designCheckHint<T>(input: T) {
     return { action: DESIGN_ACTION_IDS.lint, input } as const;
 }
+
+/** The Actions the daemon's own browser carries out. A host asks this before it loads the renderer. */
+export type DesignRenderActionId = (typeof DESIGN_ACTION_IDS)['screenshot' | 'stylesRead' | 'lint'];
+
+export function isDesignRenderAction(localId: string): localId is DesignRenderActionId {
+    return localId === DESIGN_ACTION_IDS.screenshot || localId === DESIGN_ACTION_IDS.stylesRead || localId === DESIGN_ACTION_IDS.lint;
+}

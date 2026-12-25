@@ -26,7 +26,9 @@ describe('daemon plugin import closure', () => {
     for (const file of await listTypeScriptFiles(daemonRoot)) {
       if (file.endsWith('.test.ts')) continue;
       const source = await readFile(file, 'utf8');
-      if (source.includes('@happier-dev/plugins-')) {
+      // Types are erased, `/action-ids` holds only names, and `await import` loads on first use.
+      if (/^(?:import(?! type\b)|export)\b[^;]*?from ['"]@happier-dev\/plugins-(?![a-z-]+\/action-ids['"])/mu.test(source)
+        || /^import ['"]@happier-dev\/plugins-/mu.test(source)) {
         offenders.push(relative(daemonRoot, file));
       }
     }
