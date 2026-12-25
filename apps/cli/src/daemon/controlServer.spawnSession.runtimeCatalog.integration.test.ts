@@ -456,7 +456,7 @@ describe('daemon control server: /spawn-session', () => {
         sessionId: 'explicit-session',
         spawnNonce: 'spawn-nonce-1',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-        codexBackendMode: 'acp',
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'acp' } },
         transcriptStorage: 'direct',
         capabilitySelection: { mcp: {
           v: 1,
@@ -473,9 +473,9 @@ describe('daemon control server: /spawn-session', () => {
           TMUX_SESSION_NAME: 'legacy-ignored',
         },
         connectedServices: {
-          v: 1,
+          v: 2,
           bindingsByServiceId: {
-            anthropic: { source: 'connected', profileId: 'work' },
+            'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'work' },
           },
         },
       });
@@ -1399,6 +1399,7 @@ describe('daemon control server: /spawn-session', () => {
       });
       expect(observed).toEqual({
         directory: '/tmp',
+        spawnNonce: expect.stringMatching(/^daemon\.spawn_session:/u),
         backendTarget: {
           kind: 'backend',
           backendId: 'codex',

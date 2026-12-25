@@ -778,7 +778,12 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       surface: 'agent', authority: 'account_automation', bypassApprovals: true,
       defaultSessionId: 'runner-session', sessionListAccess: 'current_session',
       runtimeAccountId: 'runtime-runner-account',
-    })).rejects.toMatchObject({ code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+      effectAttempted: false,
+      failureCause: { errorCode: 'session_runner_unavailable', phase: 'rpc.session_runner' },
+    });
     expect(sessionSocketStubState.fetchSessionByIdMock).toHaveBeenCalledTimes(callsAfterAllowed);
   });
 

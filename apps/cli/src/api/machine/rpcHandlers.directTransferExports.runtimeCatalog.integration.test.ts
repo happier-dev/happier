@@ -6,6 +6,7 @@ import { registerMachineRpcHandlers } from './rpcHandlers';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '../rpc/types';
 import { createDirectPeerTransferRegistry } from '@/machines/transfer/directPeerTransport';
+import { createOwnerFilesystemEffectAdmission, createOwnerRpcHandlerContext } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
 type Handler = (data: unknown, context?: RpcHandlerContext) => Promise<unknown>;
@@ -143,7 +144,7 @@ describe('rpcHandlers (direct transfer exports)', () => {
         expect(prepareExportSession).toHaveBeenCalledWith({
             t: 'prompt_asset_download_v1',
             path: '/skills/writer',
-        });
+        }, undefined, undefined);
     });
 
     it('delegates prompt registry export prepare through the registered direct transfer export handler', async () => {
@@ -201,7 +202,7 @@ describe('rpcHandlers (direct transfer exports)', () => {
             itemId: 'skills_sh:featured:item-1',
             version: '1'.repeat(40),
             kind: 'skill',
-        });
+        }, undefined, undefined);
     });
 
     it('delegates workspace file export prepare through the registered direct transfer export handler', async () => {
@@ -219,6 +220,9 @@ describe('rpcHandlers (direct transfer exports)', () => {
             sizeBytes: 5,
         }));
         const mgr = createRpcHandlerManager();
+        const context = createOwnerRpcHandlerContext('machine');
+        const scope = { requesterAccountId: 'owner', rootPath: '/repo' };
+        const createFilesystemTransferScope = vi.fn(() => scope);
 
         registerMachineRpcHandlers({
             rpcHandlerManager: mgr as any,
@@ -230,6 +234,7 @@ describe('rpcHandlers (direct transfer exports)', () => {
                     prepareExportSession,
                 },
             },
+            deps: { filesystemEffectAdmission: createOwnerFilesystemEffectAdmission(), createFilesystemTransferScope },
         });
 
         const handler = mgr.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE);
@@ -242,7 +247,7 @@ describe('rpcHandlers (direct transfer exports)', () => {
             workingDirectory: '/repo',
             path: '/repo/hello.txt',
             asZip: false,
-        })).resolves.toEqual({
+        }, context)).resolves.toEqual({
             success: true,
             transferId: 'transfer-3',
             endpointCandidates: [
@@ -261,7 +266,8 @@ describe('rpcHandlers (direct transfer exports)', () => {
             workingDirectory: '/repo',
             path: '/repo/hello.txt',
             asZip: false,
-        });
+        }, scope, context);
+        expect(createFilesystemTransferScope).toHaveBeenCalledWith('/repo', context);
     });
 
     it('delegates a bounded Composer media inspection to the same direct export prepare owner', async () => {
@@ -307,6 +313,6 @@ describe('rpcHandlers (direct transfer exports)', () => {
             name: 'camera.png',
             sizeBytes: 2,
         });
-        expect(prepareExportSession).toHaveBeenCalledWith(request);
+        expect(prepareExportSession).toHaveBeenCalledWith(request, undefined, undefined);
     });
 });
